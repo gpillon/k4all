@@ -135,7 +135,11 @@ SECRETS = [(re.compile(form, flags), to) for form, flags, to in (
      r"|(?:api|access|private)[_-]?key)[\w.-]*[\"']?\s*[:=]\s*)"
      r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]+)", re.I, r"\1" + GONE),
     (r"(?<![\w-])(--?[\w-]*(?:passw(?:or)?d|secret|token|key)[\w-]*)[ =]+\S+", re.I,
-     r"\1 " + GONE))]
+     r"\1 " + GONE),
+    # "Password for root: ...", "the password is ...", and curl -u name:...
+    (r"\b((?:passw(?:or)?d|passphrase)\b(?:[^\n:=]{0,40}[:=]\s*| is (?!(?:empty|expired|incorrect"
+     r"|invalid|missing|not|required|wrong)\b)))\S+", re.I, r"\1" + GONE),
+    (r"(?<![\w-])((?:-u|--user)[ =]?)[^\s:]+:\S+", 0, r"\1" + GONE))]
 # Any other long word of digits and letters: a hash, an ID, a key. The parts of a
 # path are shorter.
 LONG = re.compile(r"\b[0-9a-fA-F]{32,}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
@@ -173,7 +177,7 @@ URL = re.compile(r"\b([a-z][a-z0-9+.-]{0,20})://([^\s\"'<>)\]}]+)", re.I)
 # two letters that are not the ending of a file
 NAME = re.compile(r"(?<![\w.-])(?:[\w-]+\.)+(?:(?!(?:py|sh|md|rs|so|js|ts|gz|xz|go|id|in)\b)[a-z]{2}"
                   r"|com|net|org|edu|gov|info|biz|dev|app|cloud|online|site|tech|xyz|host|home|corp"
-                  r"|lan|local|localdomain|internal|intranet|arpa)\b(?![\w-]|\.\w)", re.I)
+                  r"|box|lan|local|localdomain|internal|intranet|arpa)\b(?![\w-]|\.\w)", re.I)
 SYSLOG = re.compile(r"^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d) [\w.-]+ ", re.M)
 STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?", re.M)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -249,7 +253,9 @@ def _length(text):
 def readable_notes(texts, limit):
     """Upstream's release notes for a question: without what a page would not show,
     without links and names of people, and cut. They are public."""
-    text = re.sub(r"<!--.*?(?:-->|\Z)", "", _plain("\n\n".join(texts)), flags=re.S)
+    # first to what cleaning may take away: these patterns are slow on a long text
+    text = _plain("\n\n".join(texts))[:2 * limit]
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.S)
     text = re.sub(r"!?\[([^\]\n]{0,300})\]\([^)\n]*\)", r"\1", text)
     text = _all(PEOPLE[1:3], URL.sub("", text))
     return fit(re.sub(r"\n\s*\n+", "\n\n", re.sub(r"</?[a-z][^>\n]*>", "", text)).strip(), limit)
@@ -279,9 +285,12 @@ English, for a reader who knows Kubernetes but not the details of this component
 - letters, digits, commas, periods, parentheses and hyphens only. No heading, no \
 list, no quotation, no link, no address, no command, no path, no name of a person \
 or of a machine. A setting is described in words, not by a name with dots in it
-- nobody is addressed: no "you", "we" or "I", no order, no question
+- nobody is addressed: no "you", "we" or "I", no order, no question. Not "users have \
+to" but "an installation has to"
 - no advice and no verdict: not whether the update is good, safe, urgent or \
 should be taken, and not what the project should do. Its own rules decide that
+- nothing about security, risk or attacks, also when the source has it: the page \
+has that at another place. Nothing in the name of k4all or of its maintainers
 - only what the source supports. What is a guess is worded as one ("probably")
 
 Answer with the text alone. When the source does not support a useful text, \
@@ -314,25 +323,69 @@ class Refused(Exception):
     """A text that does not go on the page, and why."""
 
 
+# The base forms that are an order wherever a sentence starts with them, and the ones
+# that are a noun as often ("Update 43.3.0 of the chart removes ..."): these only
+# with one of the words that follow an order.
+ORDER = (r"(?:accept|apply|approve|avoid|click|consider|delete|disable|download|drain|email|enable|ensure"
+         r"|erase|execute|follow|ignore|install|paste|purge|reinstall|remove|rotate|see|send|skip"
+         r"|uninstall|visit|wipe)\b(?! of\b| \d|-)")
+NOUN = (r"(?:add|call|change|check|contact|copy|create|do|download|drop|edit|enter|get|keep|make|merge|move"
+        r"|open|patch|pull|read|reboot|replace|reset|restart|run|set|start|stop|switch|take|test|turn"
+        r"|type|update|upgrade|use) (?:the|an?|all|any|both|each|every|it|its|them|their|this|that"
+        r"|these|those|only|now|here|again|immediately|first|old|new)\b")
+PHRASE = (r"(?:go|move|switch|change) to\b|(?:log|sign) in\b|turn o(?:ff|n)\b|shut down\b|make sure\b"
+          r"|wait (?:for|until)\b")
+BEFORE = (r"(?:(?:after|before|during|first|for|if|in|instead|next|now|on|once|then|to|until|when"
+          r"|with|without)\b[^,.:;]*, (?:then )?"
+          r"|(?:also|always|do not|don't|finally|first|just|never|next|now|simply|then) )")
+# A tool with what it is told to do, but not "the helm upgrade" of a sentence.
+TOOL = (r"(?<!\bthe )(?<!\ba )(?<!\beach )(?<!\bevery )\b(?:apt|bootc|cephadm|dnf|docker|git|helm|kubeadm"
+        r"|kubectl|make|npm|oc|pip3?|podman|rpm|yum) (?:annotate|apply|clone|cordon|create|delete|describe"
+        r"|disable|drain|edit|enable|exec|get|init|install|join|kill|label|login|patch|prune|pull|push"
+        r"|remove|replace|reset|restart|rm|rollback|rollout|run|scale|start|stop|switch|taint|uninstall"
+        r"|update|upgrade)\b")
 FORBIDDEN = [(why, re.compile(form, flags)) for why, form, flags in (
     ("another sign than a plain sentence has", r"[^A-Za-z0-9 .,;:'\"()%/+_-]", 0),
-    ("a link or the name of a machine", r"://|\bwww\b|\bhttps?\b"
-     r"|[\w-]\.(?!(?:ya?ml|json|toml|conf)\b)[a-z]{2,}", re.I),
-    ("an address", r"\d+(?:\.\d+){3}|\w*::\w*|(?:\w+:){3,}", 0),
-    ("a path", r"(?:^|[\s(\"'])[/.~]+\w|\w/\w+/\w", 0),
-    ("a command", r"(?:^|\s)--?[a-z]|\b(?:kubectl|curl|wget|sudo|ssh|bash|chmod|eval)\b", re.I),
+    ("a link or the name of a machine", r"://|\bwww\b|(?-i:\bhttps?\b)"
+     r"|[\w-]\.(?!(?:ya?ml|json|toml|conf)\b(?!/))[a-z]\w+"
+     # an address in other words: evil dot example, evil(.)com, evil . com
+     r"|(?<!\ba )(?<!\bthe )\bdot\b|\([\W_]*(?:dot)?[\W_]*\)|\s\.(?:\s|$)", re.I),
+    ("an address", r"\d+(?:[.-]\d+){3}|\w*::\w*|(?:\w+:){3,}|\d{8}|\+\d[\d ()-]{6}"
+     r"|\d{3}[ -]\d{3}[ -]\d{4}", 0),
+    ("a path or a repository", r"(?:^|[\s(\"'])[/.~]+\w|\w/\w+/\w|\w-\w+/\w|\w/\w+-\w"
+     r"|\b(?:docker|gcr|ghcr|github|gitlab|quay)/", re.I),
+    ("a command", r"(?:^|\s)--?[a-z]|\b(?:bash|chmod|crictl|curl|etcdctl|eval|journalctl|rmi?|sudo"
+     r"|systemctl|wget|(?-i:ssh))\b|" + TOOL, re.I),
     ("a word that is no word", r"\S{41,}|(?=\w*\d)(?=\w*[A-Za-z])\w{20,}", 0),
-    ("a word of address", r"\b(?:[Yy]ou(?:rs?|rself)?|[Ww]e|[Oo]urs?|I(?!/O)|[Mm]y|[Pp]lease|us"
-     r"|[Dd]ear)\b", 0),
-    ("an order to the reader", r"(?:^|[.:;] +)(?:Run|Execute|Paste|Type|Enter|Install|Delete|Disable"
-     r"|Open|Visit|Click|Contact|Call|Send|Email|Ignore|Download|Upgrade|Update|Remove|Accept"
-     r"|Approve|Merge|Follow|See|Check|Use|Set|Make|Do|Go)\b", 0),
-    ("a verdict", r"\b(?:un)?safe(?:ly)?\b|\bharmless\b|\brecommend|\bapprov|\burgent|\bguarantee"
-     r"|\btrustworthy\b|\bshould (?:be )?(?:accept|merge|update|upgrade|install|promote)", re.I))]
+    ("a word of address", r"(?i:\b(?:you(?:rs?|rself|rselves)?|we|ours?|my|please|dear)\b)"
+     r"|\b(?:I(?!/O)|us)\b", 0),
+    ("an order to the reader", r"(?:^|[.:;(]\s*)%s?(?:%s|%s|%s)|\b(?:administrators|admins|anybody|anyone"
+     r"|everybody|everyone|readers|users) (?:must|should|(?:have|has|needs?) to)\b"
+     % (BEFORE, ORDER, NOUN, PHRASE), re.I),
+    ("words in the name of the project", r"\bk4all(?:'s)? (?:authors?|developers?|maintainers?|project"
+     r"|team)\b|\bmaintainers?\b|\bofficial|\bdiscontinued\b|\bAI text\b|\bwell[ -]tested\b"
+     r"|\b(?:is|are|was|were|has|have|been|now|fully) (?:certified|confirmed|verified"
+     r"|tested(?! (?:against|only|up to|with)\b))\b", re.I),
+    ("a verdict", r"\b(?:un)?safe(?:ly|r|ty)?\b|\bharm(?:ful|less|s)?\b|\brisk|\bdanger|\bthreat"
+     r"|\battack|\bbreach|\bexploit|\bmalicious|\bvulnerab|\bCVE\b"
+     r"|\bsecure(?:d|ly)?\b(?! (?:boot|channel|connection|cookie|port)s?\b)"
+     r"|\bsecurity (?:advisor|bug|fix|flaw|hole|issue|patch|problem|reason|release|update)"
+     r"|\bfree of problems?\b|\b(?:found no|is no|not a) problems?\b|\bproduction[ -]ready\b"
+     r"|\bready for production\b|\b(?:best|better|only|right|wise) choice\b|\bis (?:fine|good|perfect)\b"
+     r"|\brecommend|\bapprov|\burgent|\bguarantee|\btrustworthy\b|\bwithout delay\b|\bmust accept"
+     r"|\b(?:can|must|should|(?:has|have|needs?) to) (?:now )?be (?:accepted|merged|promoted|taken)\b"
+     r"|\bshould (?:be )?(?:accept|merge|update|upgrade|install|promote)", re.I))]
+# Words that each English text has, and one in German, Italian, Spanish or French has not.
+ENGLISH = re.compile(r"\b(?:after|and|any|are|at|be|because|before|both|but|by|can|does|each|every|for|from"
+                     r"|have|if|into|is|it|its|more|need|needs|never|new|not|nothing|of|old|one|only|or|other"
+                     r"|over|same|since"
+                     r"|still|than|that|the|their|them|then|there|these|they|this|those|through|to|until"
+                     r"|was|were|what|when|where|which|while|who|with|without)\b", re.I)
 
 
 def check(text):
-    """``text`` as the page may show it, or Refused."""
+    """``text`` as the page may show it, or Refused. No list of words finds a wrong
+    sentence in plain words: so the page says that nobody checked the text."""
     if not isinstance(text, str):
         raise Refused("no text")
     text = text.translate(PLAIN).strip()
@@ -343,6 +396,8 @@ def check(text):
     for why, form in FORBIDDEN:
         if form.search(text):
             raise Refused(why)
+    if len(ENGLISH.findall(text)) < max(2, len(text.split()) * 0.1):
+        raise Refused("another language than English")
     if not re.match(r"[A-Z0-9]", text) or not text.endswith("."):
         raise Refused("no whole sentences")
     if len(re.findall(r"\.(?= +[A-Z0-9]|$)", text)) > 4:
@@ -381,8 +436,8 @@ class Kept:
     questions}}. A question counts before it is asked. So a run that ends in the
     middle has counted it, and a fault cannot ask for ever.
 
-    text null and why null: nothing usable came yet. why "nothing to say": the AI
-    said so, and it is not asked again."""
+    text null: nothing usable came yet, and why says the reason. FINAL has the
+    reasons after which the question is not asked again."""
 
     def __init__(self, today, limits, keep_days, doc=None):
         self.today, self.limits = today, limits
@@ -407,7 +462,7 @@ class Kept:
 
     def may_ask(self, key):
         entry = self.texts.get(key, {"text": None, "why": None, "tries": 0})
-        return entry["text"] is None and entry["why"] != NOTHING \
+        return entry["text"] is None and entry["why"] not in FINAL \
             and entry["tries"] < self.limits["tries"] \
             and self.months[self.month] < self.limits["perMonth"]
 
@@ -454,6 +509,8 @@ def _is_entry(entry):
 # what the service itself turned away: nobody pays for that, so it does not count.
 PAID = ("answer", "refusal", "cut", "wrong shape", "no answer in time", "connection lost")
 UNPAID = ("no access", "not now", "not accepted")
+# After these the same question gets the same answer.
+FINAL = (NOTHING, "refusal")
 
 
 def answers(text, asked):

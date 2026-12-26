@@ -19,7 +19,13 @@ name: Status page
 #             main alone, and not while GitHub Pages is off
 # The page is always in the artifact status-page of the run too: index.html, and
 # status.json for programs. The next run reads there what this one could not
-# read, and since when.
+# read, and since when. With texts of an AI it is in status-page-with-texts.
+#
+# Each job of a run can delete an artifact and make another one of that name,
+# whatever its permissions are, and `ai` runs packages of others. So the pages and
+# the store of the texts are handed on by their number: it is new for each
+# artifact, and no job can change the output of another. `|| 'none'`, because no
+# number would mean all artifacts.
 #
 # No other job looks whether this one still runs. The page does: a small script
 # in it says that it is too old.
@@ -61,6 +67,8 @@ jobs:
       checks: read          # and its tests
     outputs:
       pages: ${{ steps.pages.outputs.pages }}
+      site: ${{ steps.site.outputs.artifact-id }}
+      store: ${{ steps.stored.outputs.artifact-id }}
       # not before the store that counts the questions is safe
       asks: ${{ steps.stored.outcome == 'success' && steps.ai.outputs.asks }}
     env:
@@ -109,6 +117,7 @@ jobs:
           if-no-files-found: error
 
       - name: Keep the page
+        id: site
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: status-page
@@ -129,12 +138,6 @@ jobs:
             echo "${TEXT}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload the page for GitHub Pages
-        if: ${{ steps.pages.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
-        with:
-          path: site/
-
   ai:
     name: ai
     needs: page
@@ -142,6 +145,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: true
+    # The images are built with what is in the cache of GitHub Actions, and this job
+    # runs packages of others.
+    cache-mode: none
     # No environment: with one, GitHub gives this job another name than the one
     # that the federation rule in the Claude Console accepts.
     permissions:
@@ -161,12 +167,14 @@ jobs:
       - name: Fetch the questions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: ai-texts
+          artifact-ids: ${{ needs.page.outputs.store || 'none' }}
           path: ${{ runner.temp }}/ai
 
       - name: Ask the AI service
         # The four IDs are no keys, only not for the public log. Without one of
-        # them there is no text.
+        # them there is no text. The program's own limit is for the time between two
+        # pieces of an answer, so a slow one could go on for ever.
+        timeout-minutes: 5
         env:
           ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
           ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
@@ -179,7 +187,7 @@ jobs:
         with:
           name: ai-answers
           path: ${{ runner.temp }}/ai/answers.json
-          retention-days: 14
+          retention-days: 1       # nobody has checked them
           overwrite: true
 
   texts:
@@ -192,7 +200,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      site: ${{ steps.ready.outputs.site }}
+      site: ${{ steps.site.outputs.artifact-id }}
     # What it fetches is never in the checkout, where the scripts are.
     steps:
       - name: Check out the repository
@@ -203,17 +211,18 @@ jobs:
       - name: Fetch the page
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: status-page
+          artifact-ids: ${{ needs.page.outputs.site || 'none' }}
           path: ${{ runner.temp }}/site
 
       - name: Fetch the texts and the questions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: ai-texts
+          artifact-ids: ${{ needs.page.outputs.store || 'none' }}
           path: ${{ runner.temp }}/ai
 
       - name: Fetch the answers
-        # In a folder of their own: a file of that job replaces none of the others.
+        # By name: whatever that job hands over, nobody trusts it. In a folder of
+        # their own: a file of that job replaces none of the others.
         continue-on-error: true     # without them the questions still count
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -234,25 +243,16 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-      - name: Keep the page
+      - name: Keep the page with the texts
+        # The last step: `publish` takes this one as soon as it is there.
+        id: site
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: status-page
+          name: status-page-with-texts
           path: ${{ runner.temp }}/site/
           retention-days: 14
           overwrite: true
           if-no-files-found: error
-
-      - name: Upload the pages for GitHub Pages
-        if: ${{ needs.page.outputs.pages == 'true' }}
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
-        with:
-          name: github-pages-with-texts
-          path: ${{ runner.temp }}/site/
-
-      - name: Say which pages to publish
-        id: ready
-        run: echo "site=github-pages-with-texts" >> "$GITHUB_OUTPUT"
 
   publish:
     name: publish
@@ -268,8 +268,22 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - name: Fetch the page
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.texts.outputs.site || needs.page.outputs.site || 'none' }}
+          path: ${{ runner.temp }}/site
+
+      - name: Upload it for GitHub Pages
+        # Here and not before: the next step finds it by its name alone, and refuses
+        # when a run has two of that name. So a second attempt has a name of its own.
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/site
+
       - name: Publish on GitHub Pages
         id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
         with:
-          artifact_name: ${{ needs.texts.outputs.site || 'github-pages' }}
+          artifact_name: github-pages-${{ github.run_attempt }}

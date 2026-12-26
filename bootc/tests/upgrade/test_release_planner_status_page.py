@@ -1080,17 +1080,37 @@ def test_a_text_of_an_ai_says_that_it_is_one(page):
     page.ai = {"update:traefik:43.3.0": "Two old settings are gone. k4all's values have neither."}
     page.make()
     assert page.item("decision")["ai"] == page.ai["update:traefik:43.3.0"]
-    for label in EN["ai"].values():
-        assert "AI" in label and "wrong" in label
-    # once, and next to the text
-    assert text_of(page).count(EN["ai"]["notes"] + " Two old settings are gone.") == 1
-    assert text_of(page).count(" AI") == 1 and EN["ai"]["log"] not in page.html
+    for label, _ in EN["ai"].values():
+        assert "AI model" in label and "Not checked" in label
+    # once, and next to the text, with a link to what the AI had read
+    label, what = EN["ai"]["notes"]
+    assert text_of(page).count("%s %s : Two old settings are gone." % (label, what)) == 1
+    assert text_of(page).count(" AI") == 1 and EN["ai"]["log"][0] not in page.html
+    news = page.item("decision")["data"]["news"]
+    assert '<blockquote><b>%s <a href="%s">%s</a>:</b> Two old' % (
+        label, news, what.replace("'", "&#x27;")) in page.html
+
+
+def test_a_text_of_an_ai_stands_apart_from_state_and_verdict(page):
+    orange_decision(page)
+    page.ai = {"update:traefik:43.3.0": "Two old settings are gone in this version."}
+    page.make()
+    [article] = [part for part in re.findall(r"<article.*?</article>", page.html, re.S)
+                 if "Two old settings" in part]
+    text = article.index("<blockquote>")
+    # after the title with the colour, the next step and the buttons, in a box of its own
+    for before in ("</h3>", EN["next"], 'class="links"'):
+        assert article.index(before) < text
+    assert re.search(r"</blockquote></div>", article)
+    # and in no title, table or list of the four pages
+    for name, content in status_html.pages(page.state, EN).items():
+        assert content.count("Two old settings are gone") == (name == "index.html"), name
 
 
 def test_a_guess_at_a_red_run_is_called_one(page):
     red_weekly_test_failed(page)
     page.ai = {"failed:vm-weekly": "The download of an image probably failed at the start."}
-    assert "%s The download of an image" % EN["ai"]["log"] in text_of(page.make())
+    assert "%s %s : The download of an image" % EN["ai"]["log"] in text_of(page.make())
 
 
 @pytest.mark.parametrize("ai", [None, {}, {"update:traefik:43.3.0": 5}, {"update:traefik:43.3.0": " "},
@@ -1099,7 +1119,7 @@ def test_the_page_is_complete_without_an_ai(page, ai):
     orange_decision(page)
     page.ai = ai
     page.make()
-    assert page.item("decision")["ai"] is None and EN["ai"]["notes"] not in page.html
+    assert page.item("decision")["ai"] is None and EN["ai"]["notes"][0] not in page.html
     assert page.state["answer"] == "needs-you"
 
 

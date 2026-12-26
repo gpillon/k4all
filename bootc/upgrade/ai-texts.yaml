@@ -19,9 +19,9 @@ price:
   output: 20.00
 
 # With these a question costs less than 0.15 dollars whatever it is about, and a
-# month less than 6 dollars. perRun is the limit that needs no memory: should the
-# count of the month ever fail, 20 runs a day cost less than 90 dollars a month.
-# The limit of the Claude Console comes on top.
+# month less than 6 dollars. The limit of the Claude Console comes on top. perRun
+# needs no count, but it is no limit of a month: should the count fail, 35 runs a
+# day cost up to 160 dollars a month, and only the limit of the Console holds.
 limits:
   perRun: 1           # questions of one run of the page
   perMonth: 40        # questions of a calendar month. 0 switches the questions off

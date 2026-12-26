@@ -101,14 +101,15 @@ def download(path):
 def last_kept():
     """kept.json of the newest run that has one, or None: none of the last ones
     has, or it is of another format. ApiError: nobody knows. A run that failed
-    counts too: it may have asked. The branch of a fork can be named main, but
-    these events are never a fork's."""
+    counts too: it may have asked. So does one that GitHub does not call finished
+    yet: only one at a time works on main (concurrency in status-page.yaml). The
+    branch of a fork can be named main, but these events are never a fork's."""
     base = "repos/%s/actions" % REPOSITORY
-    rows = get(base + "/workflows/status-page.yaml/runs?branch=main&status=completed&per_page=50")
-    runs = [row["id"] for row in rows["workflow_runs"]
+    rows = get(base + "/workflows/status-page.yaml/runs?branch=main&per_page=50")
+    runs = [str(row["id"]) for row in rows["workflow_runs"]
             if row["event"] in ("schedule", "workflow_dispatch", "workflow_run")][:LOOK_BACK]
     # first this run itself: it can be the second attempt
-    for run in [os.environ.get("GITHUB_RUN_ID"), *runs]:
+    for run in dict.fromkeys([os.environ.get("GITHUB_RUN_ID"), *runs]):
         found = get("%s/runs/%s/artifacts?name=ai-texts" % (base, run))["artifacts"] if run else ()
         for artifact in found:
             if not artifact["expired"]:

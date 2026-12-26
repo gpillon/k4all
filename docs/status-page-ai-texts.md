@@ -7,8 +7,8 @@ At two places the status page can have a text of two or three sentences that an 
 
 The AI only writes text. The colours, the merges and the promotions come from the rules of the
 release planner, and a text is added to a page that is complete already. Without an answer the page
-is the same, without the text. The page says at each text that an AI wrote it and that it can be
-wrong.
+is the same, without the text. At each text the page says that an AI model wrote it, from what, and
+that it is not checked. The text stands in a box of its own, after the state and the next step.
 
 `bootc/upgrade/ai-texts.yaml` has the model, its price and all limits. The rules are in
 `bootc/upgrade/release_planner/ai_texts.py`, the program is `bootc/upgrade/ai-texts.py`, and the
@@ -47,22 +47,36 @@ and the cost, and the answer when it passed the check. The answer is not on the 
 
 ## What a text can cost
 
-A run asks one question at most, a month has 40, and a text is asked for twice at most. So a month
-costs less than 6 dollars. Each question counts before it is asked, in the artifact `ai-texts` of
-the run, which also keeps the texts. When that artifact cannot be read, nothing is asked. The limit
-of the Claude Console comes on top.
+A run asks one question at most, a month has 40, and a text is asked for twice at most, after a
+refusal of the model once. So a month costs less than 6 dollars. Each question counts before it is
+asked, also when the job then fails before it could ask. The artifact `ai-texts` of the run has the
+count and the texts. When it cannot be read, nothing is asked. The limit of the Claude Console comes
+on top. It is the only one that holds when the count is wrong: one question in each of 35 runs a day
+can cost 160 dollars a month.
 
 `perMonth: 0` in `ai-texts.yaml` switches the questions off. A kept text stays on the page as
 long as its update or its failed run is there.
 
 ## What is not trusted
 
-Anybody may have written a part of the release notes or of a log. The job that asks can write
-nothing, and only a small file leaves it. The next job refuses a text with a link, markup, an
-address, a command, a word to the reader or a verdict; it does not repair one. A log is cleaned
-before it is sent: addresses, names of machines, user names, e-mail addresses and secrets. The
-cleaning cannot know a name that is a plain word, or a secret in an unknown form. Logs of the lab's
-machines are never read.
+Anybody may have written a part of the release notes or of a log, also an order for the model.
+
+**The text.** The job `texts` checks it, and refuses what it does not like; it does not repair a
+text. No markup, link or IP address gets through. For orders, commands, verdicts, words about risk,
+words in the name of the project, addresses in other words and other languages it has lists of
+words, and a list has holes. **The check cannot tell whether a text is true.** A wrong sentence in
+plain words, a blame with a name or an insult can get through, when the model was fooled. That is
+why the page says that nobody checked it, and links the source.
+
+**The job that asks.** It can write nothing in the repository and nothing in the cache of GitHub
+Actions, and one small file leaves it. It runs packages of others, each with its hash
+(`bootc/upgrade/ai-requirements.txt`). The jobs hand on the pages by the number of their artifact,
+so that this one cannot put other pages in their place. It has the access to the AI service, so a bad
+package could spend up to the limit of the Claude Console.
+
+**A log.** It is cleaned before it is sent: addresses, names of machines, user names, e-mail
+addresses and secrets. The cleaning cannot know a name that is a plain word, or a secret in an
+unknown form. Logs of the lab's machines are never read.
 
 ## Another service
 
