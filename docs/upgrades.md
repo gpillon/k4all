@@ -841,10 +841,18 @@ than v2.9.0 had, which can be the repair. Two things are different:
 
 - **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
 - **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
-  `kubernetesGoesBack: true` on the entry of v2.9.0. A control plane never goes back a minor, and
-  the way to every later release goes through v2.10.0, so a cluster that was installed from v2.9.0
-  has to be installed again. The node's tool plans the hop all the same, and with `autoAllow: minor`
-  it starts by itself. So the text of the release has to say it: the command above does.
+  `kubernetesGoesBack: true` on the entry of v2.9.0. Only a minor that was never Latest can have
+  that. A control plane never goes back a minor, and the way to every later release goes through
+  v2.10.0, so a cluster that was installed from v2.9.0 has to be installed again. The text of the
+  release says it: the command above writes it. Only a node with `mode: auto` and
+  `autoAllow: minor` starts that hop by itself, everywhere else a person asks for it. The upgrade
+  tool of v2.9.0 and later refuses it in its preflight: the hop is on HOLD with this reason, and
+  the tool has downloaded, drained and changed nothing. In the mode `managed`, on a cluster with
+  several nodes, the k4all-operator has drained the first node by then, and that node stays
+  cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
+  The tool refuses one more hop: a bootstrap node whose image went back after its control plane had
+  got the newer Kubernetes. That cluster does not have to be installed again. The node needs a
+  release with the Kubernetes minor of its control plane, or a newer one.
 
 **A cluster on the given-up v2.9.0**, which somebody installed by hand, stays as it is. Neither
 the node's tool nor the operator does anything, and it gets no fix. When v2.10.0 is Latest, its
@@ -1347,6 +1355,8 @@ Don't unmask it.
    stops in HOLD when a PodDisruptionBudget would keep its drain from ever
    ending, and from v2.7.2 on the k4all-operator's verdict too (see
    [Drains that never end](#drains-that-never-end)).
+   From v2.9.0, a hop to an older Kubernetes minor stops in HOLD: only a
+   [given-up minor](#giving-up-a-minor) can meet one.
 2. **Backup.** The tool runs `k4all-backup.sh` (etcd snapshot, PKI, configs)
    and copies the kubelet config to
    `/var/lib/k4all/upgrade/backup/<from>-<to>/`.

@@ -265,7 +265,8 @@ GRAPHS = {
         doc_of(gave_up(replacedBy="v2.10.0"), more=[of_28("v2.8.4"), of_137("v2.10.0", "v2.8.4")]),
         {"v2.7.8": ["v2.8.0", "v2.8.4", "v2.10.0"], "v2.8.0": ["v2.8.4", "v2.10.0"],
          "v2.9.0": ["v2.10.0"]}),
-    # nothing in the tools stops the way back to an older Kubernetes minor
+    # no rule of the graph stops the way back to an older Kubernetes minor: the preflight of
+    # the hop does (test_older_kubernetes.py)
     "then the next minor with the older Kubernetes": (
         doc_of(gave_up(replacedBy="v2.10.0", kubernetesGoesBack=True),
                more=[of_28("v2.10.0", kind="minor")]),

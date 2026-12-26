@@ -40,9 +40,9 @@ GIVEN_UP = """\
 """
 # {place}: what takes its place, by whether somebody has named it
 AFTER = "{place}, and a cluster on {version} can go there when that is the Latest release."
-KUBERNETES = ("{place}, with an older Kubernetes version, and Kubernetes does not go back. Do not take a "
-              "cluster that was installed from {version} there: install it again. With `autoAllow: minor` it "
-              "goes there by itself, so take that out of its settings first.")
+KUBERNETES = ("{place}, with an older Kubernetes version, and Kubernetes does not go back. A cluster that "
+              "was installed from {version} cannot go there: the upgrade does not start, and the cluster has "
+              "to be installed again.")
 
 
 def _marked(name, text=""):

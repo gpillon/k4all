@@ -616,9 +616,9 @@ def test_the_command_of_the_docs_marks_a_given_up_release(tmp_path):
 
 def test_it_says_when_kubernetes_goes_back(tmp_path):
     said = said_first(give_up(tmp_path, replacedBy="v2.10.0", kubernetesGoesBack=True).stdout)
-    assert ("v2.10.0 takes its place, with an older Kubernetes version, and Kubernetes does not go back. Do not "
-            "take a cluster that was installed from v2.9.0 there: install it again. With `autoAllow: minor` it "
-            "goes there by itself, so take that out of its settings first.") in said
+    assert ("v2.10.0 takes its place, with an older Kubernetes version, and Kubernetes does not go back. A "
+            "cluster that was installed from v2.9.0 cannot go there: the upgrade does not start, and the "
+            "cluster has to be installed again.") in said
     assert "can go there" not in said
 
 

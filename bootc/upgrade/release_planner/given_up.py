@@ -210,9 +210,9 @@ def goes_back(entry, version, old, new):
                      % (version, new[1], entry.version, old[1]))
     elif minors[0] < minors[1] and not entry.kubernetes_back:
         found.append(
-            "%s has Kubernetes %s, and %s, which was given up, had %s. Kubernetes does not support the "
-            "way back to an older minor, and no tool of a node stops it: a cluster that somebody "
-            "installed from %s must not go to %s, and has to be installed again. When a person accepts "
+            "%s has Kubernetes %s, and %s, which was given up, had %s. Kubernetes does not go back to "
+            "an older minor, and the tool of a node refuses that hop: a cluster that somebody "
+            "installed from %s cannot go to %s, and has to be installed again. When a person accepts "
             "that: write `kubernetesGoesBack: true` on %s in `%s`, and put it into the text of its "
             "GitHub release (docs/upgrades.md, \"%s\")" % (
                 version, new[1], entry.version, old[1], entry.version, version, entry.version, LIST,

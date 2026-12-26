@@ -196,6 +196,7 @@ KUBE_VIP_IMAGE = "ghcr.io/kube-vip/kube-vip"
 # From this stream on k4all has no keepalived: see Upgrader._no_keepalived.
 KEEPALIVED_GONE_IN = (2, 8)
 KEEPALIVED_GUIDE = "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
+GIVEN_UP_GUIDE = "https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#giving-up-a-minor"
 SUPER_ADMIN_KUBECONFIG = "/etc/kubernetes/super-admin.conf"
 OPERATOR_NAMESPACE = "k4all-operator-system"
 OPERATOR_DEPLOYMENT = "k4all-operator-controller-manager"
@@ -1436,6 +1437,28 @@ def kubelet_version(host):
     if not match:
         raise UpgradeError("cannot parse kubelet version from %r" % out)
     return match.group(1)
+
+
+def older_kubernetes(hop, node="", control_plane=""):
+    """Why ``hop`` cannot start where the node or its control plane runs a
+    newer Kubernetes minor, or None. Kubernetes does not go back to an older
+    minor. A node meets such a release when k4all gave up the minor that it
+    was installed from. An older node with a newer control plane is one whose
+    image went back after kubeadm (k4all#413). Empty: nobody knows it."""
+    target = hop["kubernetes"]
+    if node and k8s_minor(target) < k8s_minor(node):
+        where = "this node runs %s" % node
+        so = ("this cluster cannot go to %s, and has to be installed again"
+              % hop["to"])
+    elif control_plane and k8s_minor(target) < k8s_minor(control_plane):
+        where = "the control plane runs %s" % control_plane
+        so = ("this node cannot go to %s, and needs a release with Kubernetes "
+              "%d.%d or newer" % ((hop["to"],) + k8s_minor(control_plane)))
+    else:
+        return None
+    return ("%s has Kubernetes %s, and %s. Kubernetes does not go back to an "
+            "older minor: %s. See %s"
+            % (hop["to"], target, where, so, GIVEN_UP_GUIDE))
 
 
 def kubeconfig_for(host, role):
@@ -4306,6 +4329,9 @@ class Upgrader:
         if parse_version(booted) != parse_version(hop["from"]):
             raise UpgradeError("node runs %s, the hop starts from %s"
                                % (booted, hop["from"]))
+        older = older_kubernetes(hop, node=kubelet_version(host))
+        if older:
+            raise UpgradeError(older)
         for where, key in (("/sysroot", "minFreeSysrootGiB"),
                            ("/var", "minFreeVarGiB")):
             free = host.free_gib(where)
@@ -4352,6 +4378,12 @@ class Upgrader:
                 if k8s_key(cluster) < k8s_key(target):
                     raise NotYet("the cluster is at %s; run the upgrade on the "
                                  "bootstrap node first" % cluster)
+            elif role == "bootstrap":
+                # kubeadm would take the control plane to the target
+                older = older_kubernetes(
+                    hop, control_plane=cluster_kubernetes_version(host, kc))
+                if older:
+                    raise RefusedAfterTheWaits(older)
         if role == "control":
             behind = bootstrap_behind(nodes, self._node_name(), hop)
             if behind:
