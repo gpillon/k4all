@@ -398,6 +398,20 @@ def test_what_the_latest_release_has_was_moved_before(world):
     assert world.ask()[0] == PROMOTE
 
 
+def test_what_a_release_took_over_is_moved_by_it(world):
+    # no cluster has v2.8.1, so v2.8.2 brings its Cilium, also when it changes nothing there
+    moving(world, cilium=MOVED)
+    world.block("v2.8.1", takenOverBy="v2.8.2")
+    moving(world, "v2.8.2", kind="node", cert_manager=MOVED)
+    code, decision, _ = world.ask()
+    assert (code, decision["version"], decision["lab"]["untested"]) == (NOTHING, "v2.8.2", ["cilium"])
+    # the repair of one that failed can take it back
+    world.block("v2.8.2", fixedBy="v2.8.3")
+    moving(world, "v2.8.3", kind="node", cilium={"version": "1.0.0"})
+    code, decision, _ = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.3")
+
+
 @pytest.mark.parametrize("lab, state, person, why", [
     (None, "waiting", False, "v2.8.1 is waiting for a lab since"),
     ("error", "waiting", False, "v2.8.1 is waiting for a lab since"),
@@ -741,7 +755,8 @@ def test_when_another_run_starts(waiting, runs, start, why):
     (lambda world: world.cluster("v2.8.1", isDraft=True, prerelease=False), "no candidate"),
     (lambda world: world.cluster("v2.8.1", prerelease=False), "a human is needed first"),
     (lambda world: (world.cluster("v2.8.1"), world.cluster("v2.8.2")), "a human is needed first"),
-    (lambda world: (world.cluster("v2.8.1"), world.tags.append("v2.8.2")), "v2.8.2 is tagged"),
+    (lambda world: (world.cluster("v2.8.1"), world.cluster("v2.8.2", blocked=True)),
+     "v2.8.2 is published, is newer than v2.8.1"),
     (lambda world: (world.cluster("v2.8.1"), world.promoted_before("v2.8.1")), "promoted before"),
     (lambda world: world.publish("v2.8.1"), "releases.yaml on main has no entry for v2.8.1"),
     (lambda world: (world.cluster("v2.8.1"), world.assets["v2.8.1"].pop(MANIFEST)), "no asset"),
@@ -751,6 +766,26 @@ def test_nothing_starts_for_what_the_promotion_would_not_take(world, change, why
     world.lab.clear()
     start, said = due(world)
     assert not start and why in said, said
+
+
+def test_a_newer_tag_without_a_release_does_not_keep_the_lab_from_starting(waiting):
+    # its build does not go on while v2.8.1 waits (k4all#255)
+    waiting.tags.append("v2.8.2")
+    assert due(waiting) == (True, "v2.8.1: no lab run of it began yet. lab-candidate.yaml starts one")
+
+
+@pytest.mark.parametrize("field", ["takenOverBy", "fixedBy"])
+def test_of_a_takeover_the_new_release_gets_the_lab_test(waiting, field):
+    # a cluster patch waits, and a node patch takes it over: a hop, and no sync
+    waiting.block("v2.8.1", **{field: "v2.8.2"})
+    waiting.node("v2.8.2", checks=OTHERS["node"])
+    proc, decision = lab_due(waiting)
+    assert (proc.returncode, decision["version"]) == (0, "v2.8.2")
+    assert decision["title"] == LAB_TITLES["node"] % "v2.8.2"
+    waiting.lab_run("v2.8.1")       # it says nothing about v2.8.2
+    stays(waiting, "v2.8.2 is waiting for a lab")
+    waiting.lab_run("v2.8.2")
+    assert waiting.ask()[0] == PROMOTE
 
 
 @pytest.mark.parametrize("name", ["releases.json", "tags.json", "v2.8.1/release.json"])

@@ -1,5 +1,5 @@
 #!/bin/bash
-# promote-facts.sh OUT
+# promote-facts.sh OUT [next]
 #
 # The facts of "release-planner.py promote" and "lab-due", in the directory OUT
 # (release_planner/promotion.py and lab_gate.py say what each file has):
@@ -12,6 +12,10 @@
 # file is there only when its fetch succeeded: the
 # planner turns a gap into a red reason, or into a question for a person. Exit 1 when
 # something is missing.
+#
+# With "next" only what says which release is on its way: the releases, the tags
+# and the assets of each of those prereleases. For "release-planner.py
+# next-release" and "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -153,6 +157,12 @@ final() {
 keep tags.json tags
 if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     --json tagName,isDraft,isPrerelease,isLatest,publishedAt; then
+  if [ "${2:-}" = next ]; then
+    for tag in $(final '.isPrerelease and (.isDraft | not)'); do
+      keep "$tag/release.json" assets "$tag"
+    done
+    exit "$status"
+  fi
   latest=""
   for tag in $(final .isLatest); do
     latest="$tag"
