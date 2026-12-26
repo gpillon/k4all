@@ -566,9 +566,9 @@ there is one hop, as without `both`.
 
 **The new components on the old image.** The bootstrap node hops first, and then syncs the release
 manifest. From then on every other node runs the new components on the old image, until its own
-reboot: in four hops of three nodes 10 to 14 minutes on the first worker and 20 to 26 on the
-second. Nothing waits for them: the operator may cordon the next node two seconds after the sync,
-and does not ask whether every pod runs. So during the whole hop
+reboot: with three nodes 10 to 14 minutes on the first worker and 20 to 26 on the second. Nothing
+waits for them: the operator may cordon the next node two seconds after the sync, and does not ask
+whether every pod runs. So during the whole hop
 [`lab-old-image.sh`](../bootc/tests/lab/lab-old-image.sh) asks the API server every 15 seconds for
 the nodes, the pods and the release manifest, and writes down each look, also one without an
 answer. It only reads, and nothing waits for it: the hop is the one that a user has. After the hop
@@ -583,26 +583,33 @@ between the sync and its reboot. Every pod counts, but for the lab's own and tho
     10 minutes in all. A DaemonSet that had a pod on the node before is not Ready as long as it has
     none. A node may reboot before that. So what has an error (a container that cannot be made, an
     image that cannot be pulled, a mount that fails, a pod that the kubelet refuses) is red after 2.5
-    minutes since it last ran, when it still has the error at the end. The slowest good pod so far
-    took 164 seconds, nearly all of it the download of its image.
+    minutes since it last ran, when it still has the error at the end. A registry that is away at
+    that moment is red too. A good pod takes up to 3 minutes, nearly all of it the download of its
+    image.
   - A WARN and no PASS, when nobody knows: no look at the node for 2 minutes, because the API server
     gave no answer, the node was not Ready or the one who looks was gone; a node that took more than
     10 minutes to come back, or whose time with the old image is in no look; the cluster's warnings
     could not be read, and only they tell of a mount that fails; something did not come to run in the
-    time that it had; or a DaemonSet that is new, or has a new pod, and came to a worker only with
-    the new image. A user's node has no such component until its reboot.
+    time that it had; a container that started again three times or more, and did not run for the
+    last 200 seconds; or a DaemonSet that is new and came to a worker only with the new image, or
+    whose new pod came to no worker before that. A user's node has no such component until its
+    reboot.
   - Told in the line, and no reason for a WARN: something that did not come to run in less than 5
-    minutes, when the same images ran on another node with the old image; and a container that
-    started again three times or more, and ran after that. When the control plane is slow, healthy
-    programs lose their lease and do that.
+    minutes, when the same images ran on another node with the old image; a worker that kept the old
+    pod of a DaemonSet until its reboot, when another one had the new pod; and a container that
+    started again three times or more, and ran for the last 200 seconds. When the control plane is
+    slow, healthy programs lose their lease and do that.
+  - Not found: a program that runs for more than a minute each time, and starts again fewer than
+    three times before the reboot, as it can be on the first worker; one that runs for more than 200
+    seconds each time; and what stops for good less than 2.5 minutes before the reboot.
   - A component that may only be ready once the last node has the new image can go on the list
-    `LATE`, with its reason, which the line then tells. The list is empty: no component needed it so
-    far;
+    `LATE`, with its reason, which the line then tells. The list is empty;
 - `old-image-unseen`, always a WARN, names the other new pods that ran on no node with the old image,
-  or had too little time there. Where the only pod of a Deployment runs is chance. A DaemonSet is
-  here only when no worker has it at the end either: `traefik` runs on the control plane, so in the
-  lab only on the node that hops first. With more control-plane nodes a user may have it on the old
-  image;
+  or had too little time there. The drain takes the pods of a Deployment away long before the reboot,
+  on the first worker 1 to 8 minutes after the sync. So one that started again three times there is
+  here too. Where the only pod of a Deployment runs is chance. A DaemonSet is here only when no worker
+  has it at the end either: `traefik` runs on the control plane, so in the lab only on the node that
+  hops first. With more control-plane nodes a user may have it on the old image;
 - `old-image-avc` lists the SELinux denials on the old image since the sync, with the node, the time
   and what was denied. Not those of the old release's allow-list, nor those that the same boot had
   before the sync: they are the old release's own.

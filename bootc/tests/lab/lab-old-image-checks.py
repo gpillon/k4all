@@ -23,16 +23,19 @@ prints them:
                       ran there before is not Ready as long as it has no pod;
                       or, since it last ran, it was not Ready for longer than ERROR, and had an
                       error at the end: a node may have less time than LIMIT.
+                    RESTARTS of a container are a WARN, when it did not run for STEADY after them.
                     WARN, when nobody knows: no look at a node for longer than UNSEEN (no
                     answer, a node that is not Ready, or the one who looks is gone), or it was
                     away for longer than AWAY; the sync, a node or its reboot is in no look; the
                     cluster's warnings could not be read; something did not come to run in the
                     time that it had; or a DaemonSet has a new pod, or its first one on a node,
                     only with the new image.
-                    Told, and neither: what had less than SHORT and ran on another old node;
-                    RESTARTS of a container that ran for good after them; the list LATE.
+                    Told, and neither: what had less than SHORT and ran on another old node; a
+                    worker that kept the old pod of a DaemonSet until its reboot; RESTARTS with
+                    STEADY after them; the list LATE.
   old-image-unseen  WARN: the other new pods that did not run on an old node, or had too little
-                    time there. Where a pod of a Deployment runs is chance. No line without any.
+                    time there, or RESTARTS before the drain took them away soon after the sync.
+                    Where a pod of a Deployment runs is chance. No line without any.
   old-image-avc     the SELinux denials on the old image since the sync, but for those that
                     the old release's allow-list has, and those that the same boot had before:
                     WARN, with the node, the time and what was denied. WARN too when they
@@ -67,15 +70,18 @@ SHORT = 300
 RECENT = 130    # an error, before the end
 KEPT = 3600     # Kubernetes forgets a warning after that
 # So many in a healthy cluster too, when etcd stands still and programs lose their lease (three
-# in run 51889695703, the most of all that were read). So they are only told.
+# in run 51889695703, the most of all that were read). So they are only told, when it rests after
+# them for STEADY. The kubelet ends topolvm-node 130 to 190 after its start when its health check
+# never answers. More would be too much: that healthy program had 237 before a reboot.
 RESTARTS = 3
+STEADY = 200
 # What is not Ready says since when. So a failed look or two hide nothing.
 UNSEEN = 120
 # As in lab-cni-checks.py: a reboot took 147 to 209.
 AWAY = 600
 # The components that may only be ready once the last node has the new image, each with the
-# reason: {name in the release manifest: reason}. None needed it so far, and an entry has a
-# price: during a hop a user does not have that component on those nodes either.
+# reason: {name in the release manifest: reason}. An entry has a price: during a hop a user does
+# not have that component on those nodes either.
 LATE = {}
 # What a container that only starts says. Every other word is an error.
 STARTS = ("ContainerCreating", "PodInitializing", "Pending", "not Ready")
@@ -296,8 +302,8 @@ class Place:
         # Seconds without Ready: all of them, and those since it was Ready for LASTS.
         self.total = self.tail = 0
         self.words, self.ids, self.lasted, self.last, self.absent = [], set(), set(), [], False
-        base, count = {one["id"]: None for one in looks[window.first - 1]["pods"]}, {}
-        start = last = looks[window.first]["second"]
+        base, self.count = {one["id"]: None for one in looks[window.first - 1]["pods"]}, {}
+        start = last = self.trouble = looks[window.first]["second"]
         state = None                    # Ready, not Ready, or None: it has no place there
         for i in window.good:
             now, mine = looks[i]["second"], here[i].get(key, [])
@@ -314,7 +320,6 @@ class Place:
                 if not state:
                     self.words.append((now, next((one["why"] for one in mine if not one["ready"]), NO_POD)))
                 self.last, self.absent, self.ready, self.end = mine or self.last, not mine, state, now
-            last = now
             for one in mine:
                 self.ids.add(one["id"])
                 # A pod of before the sync brings its restarts with it. Each container for itself:
@@ -322,8 +327,13 @@ class Place:
                 if base.get(one["id"], one) is None:
                     base[one["id"]] = one["restarts"]
                 old = base.get(one["id"], {})
-                count[one["id"]] = max([n - old.get(name, 0) for name, n in one["restarts"].items()], default=0)
-        self.restarts = max(count.values(), default=0)
+                again = max([n - old.get(name, 0) for name, n in one["restarts"].items()], default=0)
+                if again > self.count.get(one["id"], (0, 0))[0]:
+                    # Its pod may have stayed Ready. Then it was at some time since the last look.
+                    self.trouble = max(last, min(when(one["since"]), now))
+                self.count[one["id"]] = again, one["rev"]
+            last = now
+        self.time = self.end - start
 
     def close(self, after, warned):
         """The place with what is known at the end. AFTER: pods_on all nodes when the hop is
@@ -336,12 +346,14 @@ class Place:
         self.part = (after.get(self.key) or newest)[0]["part"]
         self.name = self.of if self.absent else shown["name"]
         self.ok = self.rev in self.lasted and self.tail <= ERROR
+        self.restarts = max([again for again, rev in self.count.values() if rev == self.rev], default=0)
+        self.rest = self.end - max([self.trouble] + [when(one["since"]) for one in self.last]) if self.ready else 0
         # The kubelet tries again at least every two minutes. So an older error is over. One
         # that began after the reboot is of the new image.
         since = self.end - RECENT
         words = [word for second, word in self.words if second > since]
         errors = [word for word in words if word not in STARTS + (NO_POD,)]
-        errors += [text for first, second, text in (warned.get(uid, (0, 0, "")) for uid in self.ids)
+        errors += [text for first, second, text in sorted(one for uid in self.ids for one in warned.get(uid, []))
                    if first <= self.end and second > since]
         self.error, self.why = bool(errors), (errors or words or [""])[-1]
         return self
@@ -359,17 +371,17 @@ def places_of(looks, window, settled):
 
 
 def warnings_of(events):
-    """{uid of a pod: (first, last, reason and message)} of the last warning that is an error."""
+    """{uid of a pod: [(first, last, reason and message)]} of the warnings that are errors."""
     found = {}
-    for event in sorted(events.get("items") or [], key=lambda e: sc.seconds_of(e) or 0):
+    for event in events.get("items") or []:
         last = sc.seconds_of(event)
         if event.get("reason") not in NO_ERROR and last:
             try:
                 first = when(event.get("firstTimestamp") or event.get("eventTime"))
             except (AttributeError, ValueError):
                 first = last
-            found[(event.get("involvedObject") or {}).get("uid")] = (first, last, " ".join(
-                ("%s: %s" % (event.get("reason"), event.get("message"))).split())[:300])
+            found.setdefault((event.get("involvedObject") or {}).get("uid"), []).append((first, last, " ".join(
+                ("%s: %s" % (event.get("reason"), event.get("message"))).split())[:300]))
     return found
 
 
@@ -411,7 +423,7 @@ def judge(rows, names, events):
         every += places
         for place in places:
             judge_place(place, places, rows[-1]["second"], say, red, unknown, told, unseen)
-        unseen += judge_new(looks, group, settled, places, say, unknown)
+        unseen += judge_new(looks, group, settled, places, say, unknown, told)
 
     found = []
     if red or unknown:
@@ -425,7 +437,7 @@ def judge(rows, names, events):
             text += "; the slowest was %s, %d s on %s" % (slowest.name, slowest.total, slowest.window.name)
     found.append(("FAIL" if red else "WARN" if unknown else "PASS", "old-image", "; ".join([text] + told)))
     if unseen:
-        found.append(("WARN", "old-image-unseen", "new, and not seen to run on a node with the old image: %s" % ", ".join(
+        found.append(("WARN", "old-image-unseen", "nobody saw these run for good on a node with the old image: %s" % ", ".join(
             sorted(set(unseen)))))
     return found
 
@@ -445,17 +457,27 @@ def judge_place(place, places, asked, say, red, unknown, told, unseen):
     on = "on %s with %s" % (place.window.release, place.window.new)
     if place.total > LIMIT or place.tail > ERROR and place.error and place.rev in place.wanted:
         say(red, place.part, "%s was not Ready for %d s %s: %s" % (who, place.total, on, place.why))
-    elif place.ok:
+        return
+    loops = place.restarts >= RESTARTS and place.rest < STEADY
+    if place.ok and not loops:
         if place.restarts >= RESTARTS:
-            told.append("%s was started again %d times %s, and ran after that" % (who, place.restarts, on))
+            told.append("%s was started again %d times %s, and ran for the last %d s" % (who, place.restarts, on, place.rest))
     elif place.wanted and (place.bound or place.rev in place.wanted):
         # That it runs elsewhere explains a slow start, and not that it ran here and stopped.
-        stopped = place.rev in place.lasted
+        stopped = loops or place.rev in place.lasted
         others = [] if stopped else sorted({other.window.name for other in places if other.ok and other.what == place.what})
         text = "%s was Ready for less than %d s at its end %s" % (who, LASTS, on) if place.ready else \
             "%s was not Ready for %d s at its end %s" % (who, place.tail, on)
+        if loops:
+            text = "%s was started again %d times %s, and %s" % (
+                who, place.restarts, on, "ran for %d s only after that" % place.rest if place.ready else "was not Ready at its end")
         if others and place.tail <= SHORT and asked - place.end < KEPT:
             told.append("%s, too short to know, and it ran on %s" % (text, ", ".join(others)))
+        elif loops and not place.bound and place.time < 2 * STEADY:
+            # The drain takes the pods of Deployments from the first worker soon after the sync, so
+            # those that lost their lease had no time to rest there.
+            unseen.append("%s (%s), which was started again %d times on %s" % (
+                place.part, place.of, place.restarts, place.window.name))
         elif place.bound or place.tail > SHORT or stopped:
             say(unknown, place.part, "%s, and nobody knows whether it would run%s" % (
                 text, ": " + place.why if place.why else ""))
@@ -464,7 +486,7 @@ def judge_place(place, places, asked, say, red, unknown, told, unseen):
             unseen.append("%s (%s), which had too little time on %s" % (place.part, place.of, place.window.name))
 
 
-def judge_new(looks, group, settled, places, say, unknown):
+def judge_new(looks, group, settled, places, say, unknown, told):
     """What came with the release and ran on no node with the old image. A DaemonSet has its
     pod on each node by intent, so that is a question. The one pod of a Deployment is somewhere
     by chance: these are returned."""
@@ -481,7 +503,11 @@ def judge_new(looks, group, settled, places, say, unknown):
                 chance.append("%s (%s)" % (part, of))
         elif here and fresh and not any(place.rev in fresh for place in here):
             say(unknown, part, "the new %s (%s) came to no node with the old image" % (part, of))
-        elif fresh and not here and not away:
+        elif here and fresh:
+            # The update goes from node to node, and nothing waits for it.
+            told += ["%s: %s (%s) got its new pod only with the new image" % (place.window.name, part, of)
+                     for place in here if place.rev not in fresh]
+        elif fresh and not away:
             chance.append("%s (%s)" % (part, of))       # it is for the first node only
         for window in away if of.startswith("DaemonSet ") else []:
             # Since when it was elsewhere. It may be younger than this node's time with the old image.

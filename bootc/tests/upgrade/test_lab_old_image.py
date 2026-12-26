@@ -276,8 +276,8 @@ def lost_leases(now, doc, times=(43, 105, 158), on="w2"):
 def test_restarts_of_a_healthy_cluster_are_told_and_not_red():
     level, text = judge(rows(lost_leases))["old-image"]
     assert level == "PASS", text
-    assert re.search(r"worker2: \S+ \(snapshot-controller-x\) was started again 3 times on v2.7.8 with v2.8.0, and ran after that",
-                     text), text
+    assert re.search(r"worker2: \S+ \(snapshot-controller-x\) was started again 3 times on v2.7.8 with v2.8.0, "
+                     r"and ran for the last 1176 s", text), text
     # what it did before the sync is not counted, and two are not worth a word
     level, text = judge(rows(lambda now, doc: lost_leases(now, doc, (43, 105))))["old-image"]
     assert level == "PASS" and "started again" not in text
@@ -290,6 +290,108 @@ def test_restarts_of_a_healthy_cluster_are_told_and_not_red():
         item["status"]["containerStatuses"] = [dict(one, name="c%d" % n) for n in range(5)]
         return doc
     assert "started again" not in judge(rows(each))["old-image"][1]
+
+
+def test_restarts_need_a_time_of_rest_after_them():
+    # the last look at worker2 is at 1335
+    assert judge(rows(lambda now, doc: lost_leases(now, doc, (1015, 1077, 1130))))["old-image"][0] == "PASS"
+    level, text = judge(rows(lambda now, doc: lost_leases(now, doc, (1025, 1087, 1140))))["old-image"]
+    assert level == "WARN", text
+    assert "(snapshot-controller-x) was started again 3 times on v2.7.8 with v2.8.0, and ran for 194 s only after that" in text
+    # two are no loop yet
+    assert judge(rows(lambda now, doc: lost_leases(now, doc, (1087, 1140))))["old-image"][0] == "PASS"
+
+
+def leaves(now, doc, until, times=(43, 105, 158)):
+    """The drain takes snapshot-controller away from worker2 at second UNTIL."""
+    if now < until:
+        return lost_leases(now, doc, times)
+    return dict(doc, items=doc["items"] + [pod("snapshot-controller-y", "b", "ReplicaSet/snapshot-controller-1", now=now,
+                                               space="kube-system", made=until, ready=until + 5)])
+
+
+def test_restarts_of_a_pod_that_the_drain_takes_away_soon_are_told_only():
+    # in run 51969415562 the pods of Deployments left the first worker 89 s after the sync, and
+    # its reboot came 10 minutes later. So nobody can ask for a time of rest there
+    found = judge(rows(lambda now, doc: leaves(now, doc, 250)))
+    assert found["old-image"][0] == "PASS", found
+    assert "(Deployment snapshot-controller), which was started again 3 times on worker2" in found["old-image-unseen"][1]
+    # the drain of the last worker comes late: who still does it then is no healthy program
+    level, text = judge(rows(lambda now, doc: leaves(now, doc, 981, (700, 800, 900))))["old-image"]
+    assert level == "WARN" and "worker2: kube-system (snapshot-controller-x) was started again 3 times" in text, text
+
+
+def dies_after(life, on, seen=True):
+    """nmstate-handler runs for LIFE seconds each time, on the nodes ON. What the kubelet waits
+    is twice as long each time. SEEN: it tells that the pod was not Ready."""
+    spells, start, wait = [], 60, 10
+    while start < END:
+        spells.append((start, start + life))
+        start, wait = start + life + wait, min(2 * wait, 300)
+
+    def change(now, doc):
+        for item in [one for name in on for one in named(doc, "nmstate-handler-" + name) if 60 <= now < BOOT[name]]:
+            if seen:
+                runs(item, now, spells, {"reason": "CrashLoopBackOff"})
+            item["status"]["containerStatuses"][0]["restartCount"] = sum(one[0] <= now for one in spells) - 1
+        return doc
+    return change
+
+
+# topolvm-node has no readiness probe, and the kubelet ends it 130 to 190 s after its start when
+# its health check never answers
+@pytest.mark.parametrize("life", [30, 55, 70, 80, 100, 120, 130, 150, 170, 190])
+def test_a_crash_loop_with_long_lives_is_no_pass(life):
+    level, text = judge(rows(dies_after(life, ("w1", "w2"))))["old-image"]
+    assert level != "PASS" and "worker2: nmstate (nmstate-handler-w2) was " in text, text
+    assert "ran for the last" not in text
+
+
+@pytest.mark.parametrize("life,level", [(30, "FAIL"), (70, "WARN"), (80, "WARN"), (100, "WARN"), (120, "WARN"),
+                                        # fewer than three restarts in the nine minutes of worker1.
+                                        # docs/lab-runner.md says so
+                                        (150, "PASS"), (190, "PASS")])
+def test_a_crash_loop_on_the_first_worker_only(life, level):
+    found, text = judge(rows(dies_after(life, ("w1",))))["old-image"]
+    assert found == level, text
+    if level == "WARN":
+        assert re.search(r"worker1: nmstate \(nmstate-handler-w1\) was started again \d times .*nobody knows", text), text
+
+
+def test_a_crash_loop_that_another_node_does_not_have_is_no_pass():
+    # a reboot after five minutes. The pod runs on worker2, and that explains no restarts here
+    boots = dict(BOOT, w1=350)
+    level, text = judge(rows(dies_after(40, ("w1",)), boots=boots), boots=boots)["old-image"]
+    assert level == "WARN" and "(nmstate-handler-w1) was started again 3 times" in text and "s only after that" in text, text
+
+
+def test_a_pod_that_is_gone_after_its_restarts_is_no_pass():
+    # it was away for less than ERROR when the node went down
+    def change(now, doc):
+        for item in named(doc, "nmstate-handler-w2") if now < BOOT["w2"] else []:
+            item["status"]["containerStatuses"][0]["restartCount"] = max(0, min(3, now // 50))
+        return without("nmstate-handler-w2")(now, doc) if 1250 <= now < BOOT["w2"] else doc
+    level, text = judge(rows(change))["old-image"]
+    assert level == "WARN" and "was started again 3 times" in text and "was not Ready at its end" in text, text
+
+
+def test_a_restart_counts_also_when_the_pod_stayed_ready():
+    # the new container runs before the kubelet looks again
+    level, text = judge(rows(dies_after(100, ("w2",), seen=False)))["old-image"]
+    assert level == "WARN" and "(nmstate-handler-w2) was started again" in text, text
+
+
+def test_the_restarts_of_the_old_pod_are_not_those_of_the_new_one():
+    late = instead("w2", made=1200, ready=1290)
+
+    def change(now, doc):
+        if now >= 1200:
+            return late(now, doc)
+        old = handler("w2", 0)
+        old["status"]["containerStatuses"][0]["restartCount"] = max(0, min(3, now // 100))
+        return dict(doc, items=without("virt-handler-w2")(now, doc)["items"] + [old])
+    level, text = judge(rows(change))["old-image"]
+    assert level == "PASS" and "started again" not in text, text
 
 
 # A container that ends after 3 s: what the kubelet waits is twice as long each time.
@@ -718,6 +820,17 @@ def test_a_daemonset_whose_new_pod_came_to_no_old_node_is_no_pass(image):
     assert level == "WARN" and "kubevirt (DaemonSet virt-handler) came to no node with the old image" in text
 
 
+def test_a_worker_that_kept_the_old_pod_until_its_reboot_is_told():
+    # the update went from node to node, and worker1 was no longer there when it was its turn
+    def change(now, doc):
+        return dict(doc, items=[handler("w1", 0) if item["metadata"]["name"].startswith("virt-handler-w1") else item
+                                for item in doc["items"]]) if now < BOOT["w1"] else doc
+    level, text = judge(rows(change))["old-image"]
+    assert level == "PASS" and text.startswith("every other pod was Ready"), text
+    assert "worker1: kubevirt (DaemonSet virt-handler) got its new pod only with the new image" in text
+    assert "got its new pod" not in judge(rows())["old-image"][1]
+
+
 def test_what_ran_on_no_old_node_is_told_in_a_line_of_its_own():
     # where one pod of a Deployment runs is chance: nothing went wrong, and nothing was seen
     level, text = judge(rows())["old-image-unseen"]
@@ -872,6 +985,10 @@ def test_a_warning_from_after_the_reboot_is_of_the_new_image():
     looks = mount(made=340)
     assert judge(looks, {"items": [event(620, "FailedCreatePodSandBox")]})["old-image"][0] == "PASS"
     assert judge(looks, {"items": [event(530, "FailedMount")]})["old-image"][0] == "FAIL"
+    # and one of after the reboot does not hide the one before it
+    both = [event(530, "FailedMount"), event(620, "FailedCreatePodSandBox")]
+    level, text = judge(looks, {"items": both})["old-image"]
+    assert level == "FAIL" and "FailedMount" in text and "SandBox" not in text, text
     # the same warning again and again is one event, with its first and its last time
     assert judge(looks, {"items": [dict(event(620, "FailedMount"), firstTimestamp=at(400))]})["old-image"][0] == "FAIL"
 
