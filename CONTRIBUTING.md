@@ -172,7 +172,10 @@ a history entry, which starts with `X.Y.Z (k4all vA.B.C):`, `X.Y.Z:` or
 `k4all vA.B.C:` and stands at the end of its comment block; everywhere else it
 names the line only ("1.19", "chart 12"). A test checks this for the pinned
 versions; follow it also for the application version of a chart, which the
-test cannot know.
+test cannot know. A version of another component has that one's name right
+before it, each time: `k4all-operator v0.7.3`. Without the name the test takes
+it for one of the component that the comment is about, and is red on the day
+when that one gets the same number.
 
 ## When the release bot merges by itself
 
