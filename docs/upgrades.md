@@ -131,6 +131,9 @@ watches the one that makes it: when that stops, the page itself says after 26 ho
 old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
 `status_texts.py`.
 
+What happened to the releases, the updates and the decisions stays in git, on a branch of its own,
+and the status page shows it: see [release-history.md](release-history.md).
+
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
 [ADR-0010](adr/0010-releases-come-from-main-in-version-order.md).
@@ -219,9 +222,10 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    ```
 
 7. When the lab run and the whole run of the tag are green, the promotion makes it
-   Latest on Thursday. It leaves a minor to you, and a release that moves Cilium, for
-   which it opens an issue: step 7 of the next section, with this version. The
-   summary of the run has the commands ready to copy.
+   Latest on Thursday. It leaves a minor to you: step 7 of the next section, with this
+   version. A release that changes something about Cilium gets
+   [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
+   `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
 make v2.8.2 Latest. Say on its release that it failed, and ship the fix as v2.8.3,
@@ -309,11 +313,12 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    ```
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
-   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you, and a
-   release that moves Cilium, also with a new k4all-operator or image only. For that one it
-   opens an issue: test it on a cluster with Cilium first. The
+   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you. A release
+   that changes something about Cilium, also with a new k4all-operator or image only, gets
+   [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by
+   itself, with `-f cni=cilium`, and needs both. The
    next command says what it would do, and changes nothing. With `-f dry_run=false`
-   it promotes the release now, with the same checks: for one of these, or for one
+   it promotes the release now, with the same checks: for a minor, or for one
    that cannot wait.
 
    ```bash
@@ -700,7 +705,7 @@ rules make that enough, and tests hold them:
 
 What v2.8.3 moves is always counted from the Latest release. So when v2.8.2 moves
 Cilium, v2.8.3 does too, and
-[waits for a person](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person).
+[is tested twice](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
 
 What a new release cannot do:
 
@@ -760,13 +765,11 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 |---|---|
 | Every final release is published as a candidate | the build of its tag |
 | The published files are tested again on GitHub's runners, and leave results | the same run |
-| A lab tests them on three nodes, and leaves a result | `lab.yaml`, which `lab-candidate.yaml` starts |
+| A lab tests them on three nodes, and leaves a result. A release that changes something about Cilium is tested once more, on a cluster with Cilium | `lab.yaml`, which `lab-candidate.yaml` starts |
 | The candidate becomes Latest on Thursday | `promotion.yaml` |
 
-**Nobody has to do anything for a release that is green.** Two kinds wait for the
-maintainer: a minor, and a release that moves Cilium. When the promotion is red it opens
-its `ready-for-human` issue. It opens the same issue, with another title, when a green
-release waits because of Cilium: a robot may have cut it, and nobody knows. The first run
+**Nobody has to do anything for a release that is green.** Only a minor waits for the
+maintainer. When the promotion is red it opens its `ready-for-human` issue. The first run
 with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
@@ -791,16 +794,14 @@ not:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. A result that is missing or cannot be
   read is not green. The result of `lab` comes from the lab's own run and from no
-  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate);
+  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate).
+  A release that changes something about Cilium, its version or its values in the release
+  manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,
+  [the same test on a cluster with Cilium](lab-runner.md#a-release-that-moves-cilium-is-tested-twice);
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that;
-- it does not move Cilium, which no automatic test runs: not its version or its values
-  in the release manifest, and not with a k4all-operator or an image that has changes
-  about Cilium.
-  Such a release waits for a person too, and the run is not red when all else is green
-  ([why, and what to do](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person));
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -829,8 +830,8 @@ The rules are in `release-planner.py promote`; the format of a result is in
 `lab_gate.py` next to it. The weekly watch is red when the
 promotion stops running.
 
-A dispatch by a person promotes one release on any day: an urgent one, a minor, one
-that moves Cilium, or one that was promoted before. The last five rules do not hold for it, and all the others
+A dispatch by a person promotes one release on any day: an urgent one, a minor, or one
+that was promoted before. The last four rules do not hold for it, and all the others
 do, so it cannot promote a release without results either. It is also the way to
 finish a promotion that stopped after its record. Without `dry_run=false` it
 only says what it would do, and there the 24 hours count:
@@ -2515,7 +2516,8 @@ What v2.8.0 does with what is left of keepalived:
 - **A backup of a cluster with keepalived is not restored.** When the node
   config in the backup says `ha.type: keepalived`, the installer does not
   offer its restore, and the first boot restores nothing, makes no new
-  cluster and says why at the login prompt. Restore it with the
+  cluster and says why at the login prompt. If the backup on this node is the
+  only copy, first copy it to another place. Then restore it with the
   k4all v2.7.8 ISO, move the API address to kube-vip there and make a new
   backup. A `keepalived.conf` in the backup does not count: a cluster moved to
   kube-vip restores as usual, without that file. To install a new cluster
@@ -2529,12 +2531,30 @@ itself. The reason and what to do are at the console's login prompt, at SSH
 logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
 `journalctl -u fck8s-restore`.
 
+- If the backup on this node is the only copy, first copy it to another place: a
+  new installation clears the disk. The message names the file.
 - The restore runs again at every boot until it succeeds. Fix the cause and
   reboot, or install the node again.
 - Delete the archive and reboot only when the message says "Nothing was
-  restored", as for a refused backup: the node is then a new install. After a
+  restored", as for a refused backup. The node then restores the next backup
+  that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
   certificates, and without the archive it would make a new cluster with them.
+- For a full restore after a stop, the safe way is to fix the cause and then to
+  install the node again with a good copy of the backup. If you only fix the
+  cause, or put a good copy in the place of the file, and reboot, the backup's
+  data comes back, but the firewall and role settings of the installer can stay
+  on the node.
+- From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
+  cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
+  node was set up as a new one, and the only sign was the line "No backup
+  archive found" in the log. That could happen with a good backup too
+  ([#423](https://github.com/gpillon/k4all/issues/423)).
+- The node looks for a backup in `/var/opt/k4all/restore`, where the installer
+  puts the one you chose, and then in `/var/opt/k4all/backups`. The first
+  folder with such a file decides, and in it the last path by name: of one
+  node's backups next to each other the newest. When that file is not good, the
+  node takes no other one by itself, also not from the next folder.
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,

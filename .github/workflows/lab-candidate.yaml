@@ -6,9 +6,10 @@ name: Lab test of the candidate
 #
 # The rules are in the release planner, not here (release-planner.py lab-due;
 # release_planner/lab_gate.py has the table of what each class runs). This starts
-# one run for the files of a candidate. It starts another one only when no lab
-# took the first in 24 hours, or, once, when the lab gave no clear answer. It
-# never starts one after a test that failed: a human looks first.
+# one run for the files of a candidate and, when that one is green and the release
+# changes something about Cilium, a second one with Cilium. It starts one of them
+# again only when no lab took it in 24 hours, or, once, when the lab gave no clear
+# answer. It never starts one after a test that failed: a human looks first.
 #
 # It runs when the build of a tag has ended, green or not, because then a candidate
 # may be there. And it runs every three hours, so a candidate whose lab was off gets

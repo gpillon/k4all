@@ -27,6 +27,7 @@ LEVELS = {
     "vm-sync": ("vm", "the update of the components, without a reboot"),
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
     lab_gate.LAB: ("lab", None),
+    lab_gate.CHECK[lab_gate.CILIUM]: ("lab", "with Cilium as the network"),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}

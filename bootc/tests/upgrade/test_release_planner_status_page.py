@@ -9,7 +9,6 @@ import html
 import html.parser
 import importlib
 import importlib.util
-import inspect
 import json
 import os
 import re
@@ -782,6 +781,19 @@ def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
     assert "waits for the summer" in text_of(page) and "30 June 2027" in text_of(page)
 
 
+@pytest.mark.parametrize("public", ["The new version is not tested yet.", None])
+def test_only_the_public_sentence_of_a_hold_is_on_the_page(page, public):
+    green_on_hold(page)
+    page.holds.clear()
+    page.hold("topolvm", "17.4.0", "2027-02-15", public)
+    page.make()
+    assert page.item("on-hold")["data"]["reason"] == public
+    assert ("Reason The new version is not tested yet." in text_of(page)) is bool(public)
+    assert "On hold until 15 February 2027" in text_of(page)
+    assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
+    assert "colleagues" not in page.html + json.dumps(page.state)
+
+
 def test_a_new_version_counts_when_seven_days_are_over(page):
     page.upstream("cert-manager", "v1.21.4", "2026-12-23T10:00:00Z")
     page.make()
@@ -966,6 +978,26 @@ def test_a_test_that_did_not_start_is_not_passed(page):
     assert "Not run : " + EN["tests"]["kind-e2e"] in text_of(page)
 
 
+@pytest.mark.parametrize("parts, app, colour, kind, result", [
+    # after an hour a check that never started is stuck, and one that runs is not
+    (dict(tests_1="success", tests_2=None), "github-actions", "green", "pull-runs", "running"),
+    (dict(tests_1="success", tests_2="success"), "github-actions", "green", "pull-runs", "running"),
+    (dict(tests_1=None, tests_2="failure"), "github-actions", "red", "pull-failed", "running"),
+    (dict(tests_1=None, tests_2=None), "somebody", "orange", "pull-stuck", "not-run"),
+    ({}, "github-actions", "orange", "pull-stuck", "not-run"),
+])
+def test_the_unit_tests_run_while_their_parts_are_there(page, parts, app, colour, kind, result):
+    # GitHub lists the last job of checks.yaml only when the ones before it have ended
+    page.a_pull(lint_and_test="", committed="2026-12-25T15:00:00Z")
+    page.pulls[0]["checks"] += [
+        {"id": 10 + n, "name": name.replace("_", " "), "app": app, "conclusion": said,
+         "status": "completed" if said else "in_progress", "completed": None}
+        for n, (name, said) in enumerate(parts.items())]
+    page.make()
+    assert [(item["colour"], item["kind"]) for item in page.state["items"]] == [(colour, kind)]
+    assert {test["name"]: test["result"] for test in page.item(kind)["tests"]}["lint-and-test"] == result
+
+
 def test_only_a_check_of_github_actions_counts_and_only_the_newest(page):
     page.a_pull()
     checks = page.pulls[0]["checks"]
@@ -1010,7 +1042,9 @@ def test_each_check_of_a_pull_request_has_words():
         if "pull_request" in triggers(workflow):
             for key, job in workflow["jobs"].items():
                 if "refs/tags/" not in job.get("if", ""):       # not for a pull request
-                    assert job.get("name", key) in EN["tests"]
+                    for part in job.get("strategy", {}).get("matrix", {}).get("part", [""]):
+                        name = job.get("name", key).replace("${{ matrix.part }}", str(part))
+                        assert name in EN["tests"]
 
 
 # --- a text of an AI ---------------------------------------------------------------------
@@ -1289,6 +1323,7 @@ def test_a_failed_test_of_something_that_is_no_release_is_worth_a_look(page, cha
 
 @pytest.mark.parametrize("test", [None, 5, {}, {"version": "v2.8.0"}, {
     "scenario": "hop", "version": None, "fault": None, "graph": False}, {
+    "scenario": "hop", "version": "v2.8.0", "fault": None, "graph": False, "cni": "<b>"}, {
     "scenario": "hop", "version": "<b>", "fault": 5, "graph": "x"}])
 def test_a_lab_run_whose_name_says_nothing_is_not_on_purpose(page, test):
     page.runs["lab"].insert(0, dict(a_lab_run("2026-12-25", "failure"), test=test))
@@ -1303,6 +1338,8 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
         "inputs.scenario": lambda given: given["scenario"],
         "inputs.version || 'the newest release'":
             lambda given: given["version"] or "the newest release",
+        "inputs.cni == 'cilium' && ', with Cilium' || ''":
+            lambda given: ", with Cilium" if given["cni"] == "cilium" else "",
         "inputs.graph && ', with another graph' || ''":
             lambda given: ", with another graph" if given["graph"] else "",
         "inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || ''":
@@ -1311,24 +1348,28 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
     found = re.search(r"^lab_test='(.*?)'$", facts_script(), re.M | re.S).group(1)
 
     def read(**given):
-        given = {"scenario": "sync", "version": "", "graph": "", "fault": "none", **given}
+        given = {"scenario": "sync", "version": "", "graph": "", "fault": "none", "cni": "calico", **given}
         title = re.sub(r"\$\{\{ (.*?) \}\}", lambda each: pieces[each.group(1)](given), name)
         proc = subprocess.run(["jq", "-cn", "--arg", "title", title, "$title | " + found],
                               capture_output=True, text=True, check=True)
         return json.loads(proc.stdout)
 
     assert read(version="v2.8.1") == {
-        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": None}
+        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": None, "cni": "calico"}
+    # a test with Cilium is another one
+    assert read(version="v2.8.1", cni="cilium") == dict(read(version="v2.8.1"), cni="cilium")
+    assert read(version="v2.8.1", cni="cilium", graph="https://x/y", fault="hold") == {
+        "scenario": "sync", "version": "v2.8.1", "graph": True, "fault": "hold", "cni": "cilium"}
     assert read(scenario="smoke") == {
-        "scenario": "smoke", "version": "latest", "graph": False, "fault": None}
+        "scenario": "smoke", "version": "latest", "graph": False, "fault": None, "cni": "calico"}
     assert read(version="v2.9.0-rc.1", graph="https://x/y", fault="wrong-sha256") == {
-        "scenario": "sync", "version": "v2.9.0-rc.1", "graph": True, "fault": "wrong-sha256"}
+        "scenario": "sync", "version": "v2.9.0-rc.1", "graph": True, "fault": "wrong-sha256", "cni": "calico"}
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
     for scenario in inputs["scenario"]["options"]:
         for fault in inputs["fault"]["options"]:
             assert read(scenario=scenario, version="v2.8.1", fault=fault) == {
                 "scenario": scenario, "version": "v2.8.1", "graph": False,
-                "fault": None if fault == "none" else fault}
+                "fault": None if fault == "none" else fault, "cni": "calico"}
     # somebody's words are no version
     assert read(version="v2.8.1, or pve1.lan") is None
 
@@ -1426,8 +1467,7 @@ def test_the_texts_of_these_reasons_are_the_ones_of_the_checks():
     # of the promotion (k4all#254), and of the test in the lab that starts by itself (k4all#259)
     ("promotion.py", ("the Latest release %s does not have the assets that were tested before ",
                       "could not check: ", ("is waiting for a lab: it has", "lab_gate"))),
-    ("lab_gate.py", ("%s is waiting for a lab since %s: %s", "the check lab is not green: ",
-                     '"state": ', '"needsPerson": ', '"untested": ', '"run": '))])
+    ("lab_gate.py", ('"state": ', '"needsPerson": ', '"run": '))])
 def test_the_words_of_what_comes_later_are_known(module, words):
     path = os.path.join(UPGRADE, "release_planner", module)
     if not os.path.exists(path):
@@ -1447,16 +1487,16 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     gate = importlib.import_module("release_planner.lab_gate")
     assert {gate.WAITING, gate.RUNNING, gate.RED, gate.GREEN, gate.NOT_NEEDED} == \
         set(status.LAB_STATES)
-    # what a person has to test, and how that one promotes it afterwards
-    source = inspect.getsource(gate)
-    for words in ("no automatic test runs", BY_COMMAND.replace("v2.8.1", "%s"),
-                  "%s is waiting for a lab since %s: it has a green test ("):
-        assert words in source, words
-    # what the page calls these is what they are tested with
-    for name, tested in gate.NEEDS_PERSON.items():
-        assert (EN["testedAs"].get(name) or EN["components"][name][0]) == tested, name
-    # the operator sets the values of Cilium, and the image has the firewall's rules for it
-    assert EN["testedAs"][gate.OPERATOR] == EN["testedAs"][gate.IMAGE] == "Cilium"
+    # and what the promotion says of each of its tests is known here
+    began = datetime.datetime(2026, 12, 25, tzinfo=datetime.timezone.utc)
+    old, new = ({"html_url": "%s/actions/runs/%d" % (WEB, number), "began": began + datetime.timedelta(hours=number)}
+                for number in (1, 2))
+    for cni in gate.WITH:
+        for word, again in ((None, None), (gate.FAILED, None), (gate.PASSED, new)):
+            found = gate.Look(word, old, None, word or gate.ERROR, None, again, None, 1)
+            why = gate._say(found, "cluster", "v2.8.1", cni, "2026-12-25", True).why
+            assert status.reason_kind(why)[0] == "waits-for-lab", why
+            assert bool(status.AGAIN.match(why)) is bool(again), why
 
 
 NEW_OPERATOR = ("v2.8.1 has an operator that changes something about Cilium (k4all-operator v0.8.0 -> "
@@ -1697,6 +1737,7 @@ def test_a_release_that_no_lab_tested_is_never_promised(page, fact):
 @pytest.mark.parametrize("run, known", [
     (a_lab_run("2026-12-25T10:00:00Z"), True),
     (a_lab_run("2026-12-25T10:00:00Z", fault="hold"), False),       # it cannot pass
+    (a_lab_run("2026-12-25T10:00:00Z", cni="cilium"), False),       # each release needs the one with Calico
     (a_lab_run("2026-12-25T10:00:00Z", graph=True), False),     # not the published files
     (a_lab_run("2026-12-25T10:00:00Z", scenario="smoke"), False),       # one computer
     (a_lab_run("2026-12-25T10:00:00Z", scenario="install"), False),     # not the update of a cluster
@@ -2749,6 +2790,39 @@ def test_a_second_test_after_a_green_one_is_no_missing_result(page, state, day, 
     assert item["link"] == WEB + "/actions/runs/502"
 
 
+@pytest.mark.parametrize("other", ["waiting", "running"])
+def test_a_second_test_does_not_hide_the_missing_one_with_cilium(page, other):
+    yellow_a_person_started_a_second_test(page)
+    mine = {"cni": "calico", "state": "waiting", "run": WEB + "/actions/runs/502"}
+    for state, kinds in (("green", ["candidate-lab-again"]), (other, ["candidate-no-lab"])):
+        page.promotion["lab"]["tests"] = [mine, {"cni": "cilium", "state": state, "run": None}]
+        page.make()
+        assert page.kinds() == kinds
+        assert ("the first result counts" in text_of(page)) is (state == "green")
+
+
+@pytest.mark.parametrize("red, green", [("cilium", "calico"), ("calico", "cilium")])
+def test_a_red_test_is_not_hidden_by_a_later_green_one_with_the_other_network(page, red, green):
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T10:00:00Z", "failure", "v2.8.0", "hop", number=1801, cni=red))
+    page.make()
+    assert "lab-release" in page.kinds()
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T12:00:00Z", "success", "v2.8.0", "hop", number=1802, cni=green))
+    page.make()
+    assert "lab-release" in page.kinds() and page.item("lab-release")["link"].endswith("/1801")
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T14:00:00Z", "success", "v2.8.0", "hop", number=1803, cni=red))
+    page.make()
+    assert "lab-release" not in page.kinds()
+
+
+def test_a_red_test_with_cilium_stops_the_next_release_too(page):
+    # without the word of the promotion
+    page.a_published_patch()
+    page.runs["lab"][:0] = [a_lab_run("2026-12-25T12:00:00Z", number=1802),
+                            a_lab_run("2026-12-25T10:00:00Z", "failure", number=1801, cni="cilium")]
+    page.make()
+    assert page.kinds() == ["stopped"]
+
+
 def test_a_second_test_does_not_hide_another_red_check(page):
     yellow_a_person_started_a_second_test(page)
     page.promotion["red"].append("the check vm-sync is not green: x")
@@ -3125,6 +3199,29 @@ def test_a_cluster_patch_restarts_nothing(page):
     assert "Type Component update, no restart" in text_of(page)
 
 
+def test_the_unit_tests_of_a_release_are_one_test(page):
+    # checks.yaml runs them in parts, and its last job has the word for all
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(jobs=(
+        "test / tests 1", "test / tests 2", "test / lint", "test / lint-and-test",
+        "vm-sync / sync from v2.8.0"))
+    page.make()
+    assert [test["name"] for test in page.state["history"][0]["tests"]] == ["code", "sync"]
+
+
+@pytest.mark.parametrize("conclusion, result", [(None, "running"), ("cancelled", "not-run")])
+def test_the_unit_tests_of_a_build_run_until_its_end(page, conclusion, result):
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(conclusion, jobs=("test / tests 1", "test / tests 2"), **{
+        "tests 2": None})
+    page.make()
+    assert {"name": "code", "from": None, "result": result} in page.state["history"][0]["tests"]
+
+
 def test_a_cluster_patch_without_its_own_test_says_so(page):
     page.a_patch()
     page.releases[0]["isLatest"] = False
@@ -3341,7 +3438,7 @@ ADDRESS = re.compile(r"\b(you|your|yours|yourself|we|our|ours|us|me|my|I|somebod
 def test_each_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
     scenario(page)
     page.make()
-    assert list(page.files) == list(status_html.PAGES) == list(EN["pages"])
+    assert list(page.files) == list(status_html.PAGES) + ["history.html"] == list(EN["pages"])
     for text in page.files.values():
         parsed = Parsed(text)
         assert text.startswith("<!doctype html>\n<html lang=\"en\"")
@@ -3362,7 +3459,7 @@ def test_each_page_leads_to_the_others(page):
     page.make()
     for name, text in page.files.items():
         parsed = Parsed(text)
-        assert [link for link in parsed.links if link in page.files] [:4] == list(page.files)
+        assert [link for link in parsed.links if link in page.files][:5] == list(page.files)
         [current] = re.findall(r'<a href="([^"]*)" aria-current="page">', text)
         assert current == name
 
@@ -3514,7 +3611,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = set(page.files) | {"data:,", "status.json", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links
@@ -3812,7 +3909,7 @@ def a_row(number, day, conclusion="success", event="schedule", branch="main"):
 ANSWERS = {
     "/releases/latest": {"tag_name": "v2.8.0"},
     "/releases?": [{"tag_name": "v2.8.0", "draft": False, "prerelease": False, "body": "long",
-                    "published_at": "2026-12-24T17:49:47Z"},
+                    "published_at": "2026-12-24T17:49:47Z", "updated_at": "2026-12-24T23:16:09Z"},
                    {"tag_name": "v2.7.8", "draft": False, "prerelease": False,
                     "published_at": "2026-12-24T00:41:50Z"}],
     "/git/matching-refs/tags/v": [{"ref": "refs/tags/v2.7.8"}, {"ref": "refs/tags/v2.8.0"}],
@@ -3896,14 +3993,14 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     proc, files, _ = fetch(tmp_path, ANSWERS)
     assert files["releases.json"][0] == {
         "tagName": "v2.8.0", "isDraft": False, "isPrerelease": False, "isLatest": True,
-        "publishedAt": "2026-12-24T17:49:47Z"}
+        "publishedAt": "2026-12-24T17:49:47Z", "updatedAt": "2026-12-24T23:16:09Z"}
     assert files["tags.json"] == ["v2.7.8", "v2.8.0"]
     assert files["runs-watch.json"]["runs"] == [
         {"id": 1, "created_at": "2026-12-20T06:00:00Z", "event": "schedule",
          "status": "completed", "conclusion": "success"}]
     assert "test" not in files["runs-watch.json"]["runs"][0]
     assert files["runs-lab.json"]["runs"][0]["test"] == {
-        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": "wrong-sha256"}
+        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": "wrong-sha256", "cni": "calico"}
     # whether a lab took the ones that failed: yes, no, and not known; nobody asks about the others
     assert [run.get("reached", "-") for run in files["runs-lab.json"]["runs"]] == [
         "-", True, False, None, "-"]

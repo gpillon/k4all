@@ -82,9 +82,9 @@ ceph_state() {
 }
 guest_facts() {
     # Nothing old: a guest that is gone must not be seen in the last answer.
-    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json"
+    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json" "$FACTS/guest-pods.json"
     # shellcheck disable=SC2086 # GUEST is an option and its value
-    { save vmis $GUEST get vmi && save vmims $GUEST get vmim; } || true
+    { save vmis $GUEST get vmi && save vmims $GUEST get vmim && save guest-pods $GUEST get pods; } || true
 }
 kubevirt_state() {
     rm -f "$FACTS/kubevirt.json" "$FACTS/cdi.json"
@@ -98,7 +98,7 @@ rollout_state() {
     checks ceph-rollout "$FACTS"
 }
 guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
-guest_state() { guest_facts; checks guest "$FACTS" ${SYNC:+--sync}; }
+guest_state() { guest_facts; checks guest "$FACTS" --nodes "$NODES" ${SYNC:+--sync}; }
 
 # rook_logs WHEN: the names, sizes and times of the log files that Ceph's tools leave on
 # each node, in rook-logs-WHEN.txt. Never what is in them, which can be a key. No check
@@ -123,7 +123,7 @@ crashes() {
         timeout 30 "$HERE/lab-cluster.sh" ssh "$name" "sudo find /var/lib/rook/rook-ceph -maxdepth 3 \
             -path '*/crash/*' -name '*Z_*'" </dev/null 2>/dev/null || echo "not read"
     done <"$CLUSTER_DIR/nodes" >"$FACTS/crash-dumps.txt"
-    checks ceph-crash "$FACTS" --since "$1" | tee -a "$FACTS/checks.txt"
+    checks ceph-crash "$FACTS" --nodes "$NODES" --since "$1" | tee -a "$FACTS/checks.txt"
 }
 
 setup() {
