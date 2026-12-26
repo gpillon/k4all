@@ -2056,12 +2056,22 @@ def test_what_is_no_security_problem_of_a_part(page, line):
     assert page.state["answer"] == "nothing"
 
 
-@pytest.mark.parametrize("pin, there", [("v0.9.1", True), ("v0.9.2", False)])
-def test_a_problem_of_a_part_goes_when_a_newer_release_moves_it(page, pin, there):
+@pytest.mark.parametrize("line, pin, there", [
+    (PART, "v0.9.1", True), (PART, "v0.9.2", False), (PART, "v0.10.0", False),
+    # it moved, and not as far as the fix
+    (PART.replace("0.9.2", "0.9.3"), "v0.9.2", True), (PART, "v0.9.0", True),
+    (PART.replace(", fixed in 0.9.2", ""), "v0.9.2", True),
+    # nobody can compare them: the line has the number of the application, the pin that of its chart
+    (PART.replace("0.9.1", "0.7.1").replace("0.9.2", "0.7.2"), "v0.9.2", True),
+    (PART, "v0.9.2-rc.1", True), (PART, None, True)])
+def test_a_problem_of_a_part_goes_when_a_newer_release_has_its_fix(page, line, pin, there):
     # the weekly check saw v2.8.0, and users have the cluster patch v2.8.1 since then
     page.the_patch_is_the_newest()
-    page.tag_pins["v2.8.1"]["metrics-server"] = page.pins["metrics-server"] = pin
-    page.advisories["lines"].append(PART)
+    for pins in (page.tag_pins["v2.8.1"], page.pins):
+        pins["metrics-server"] = pin
+        if pin is None:
+            del pins["metrics-server"]
+    page.advisories["lines"].append(line)
     page.make()
     assert bool([kind for kind in page.kinds() if kind == "security-part"]) is there
     # what nobody can compare stays

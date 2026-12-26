@@ -5,9 +5,9 @@ compared with the release manifest of the Latest release by its own text
 
 People write that text, along a template: "Affected Versions" and "Fixed
 Versions", each with lines like "Headlamp <= v0.38.0". It is about one project,
-which is one of k4all's components or one that k4all does not ship. Only the
-forms that the feed has are read. For all else there is no answer, and a person
-has to look: a doubt must never become "not affected".
+which is one of k4all's components or a CSI driver that k4all does not ship.
+Only the forms that the feed has are read. For all else there is no answer, and
+a person has to look: a doubt must never become "not affected".
 """
 
 import collections
@@ -28,8 +28,6 @@ Said = collections.namedtuple("Said", "project ranges fixes")
 # the entry's, and the others are None.
 Answer = collections.namedtuple("Answer", "name version release affected fixed")
 
-# A longer line is no heading, and is not looked at as one.
-LINE = 200
 V = r"v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 NAME = r"(?P<name>[A-Za-z0-9][A-Za-z0-9 ./#+_-]*?)"
 AFFECTED = (        # the range first: "v0.1.0 -" can be the end of a name
@@ -42,21 +40,28 @@ AFFECTED = (        # the range first: "v0.1.0 -" can be the end of a name
 FIXED = re.compile(NAME + r":?(?: versions?)?:? (?:>= ?)?(?P<fix>%s)"
                    r"(?: - fixed by \S+| https://\S+)?" % V)
 # Lines of "Fixed Versions" that name no version.
-NO_FIX = re.compile(r"%s (?:main|master) - fixed by \S+|To upgrade, refer to the documentation:.*"
+NO_FIX = re.compile(r"%s (?:main|master) - fixed by \S+|To upgrade, refer to the documentation: \S+"
                     % NAME)
-HEADING = re.compile(r"#{1,6} *(?P<hashes>.+?)[ #]*|\*\*(?P<bold>[^*]+)\*\*:?|_(?P<low>[^_]+)_")
+SECTIONS = ("affected versions", "fixed versions")
+HEADING = re.compile(r"(#{1,6})\s+(.*)")
+# People write a heading as a bold or an italic line too.
+SMALL = re.compile(r"(\*\*|__|_)(.*)\1:?")
+COMMAND = re.compile(r"/[a-z][a-z-]*( .*)?")        # for a bot, at the end of a text
 # A version anywhere in the text; one with two numbers only with its v, because
 # a CVSS score has two.
 ANY_VERSION = re.compile(
     r"(?<![\w.])(?:v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})|v(\d{1,6})\.(\d{1,6}))(?!\d)")
+# What says, outside of the two sections, that they are not all: a heading about
+# versions, and words that people add when a fix was not enough.
+ABOUT = re.compile(r"\b(versions?|affected|(un)?fix(ed|es)?)\b")
+DOUBT = re.compile(
+    r"\b((all|later|newer|unsupported) (\w+ )?(versions?|releases?)|versions? v?\d+\.\d+(?!\.?\d)|"
+    r"\d+\.x|incomplete|partial(ly)?|not (yet )?(complete|fixed)|no (\w+ )?fix|unfixed|unpatched|"
+    r"again|re-?introduced|regressions?|revert(ed|s)?|still (affected|vulnerable))\b|\bupdate:")
 
 # Words that do not tell one project of Kubernetes from another.
 COMMON = {"kubernetes", "k8s", "csi", "driver"}
 FILLERS = {"the", "for"}
-# What k4all's clusters run or have built in, and no file of ours names: what
-# kubeadm starts, the sidecars of the CSI drivers, and Kubernetes' libraries.
-NOT_LISTED = {"etcd", "coredns", "pause", "livenessprobe", "attacher", "provisioner", "resizer",
-              "snapshotter", "registrar", "health", "client", "api", "apimachinery"}
 # An entry about anything can tell its reader to run it.
 COMMANDS = {"kubernetes", "kubectl"}
 
@@ -72,22 +77,32 @@ def names(text, project):
     return " %s " % " ".join(words(project)) in " %s " % " ".join(words(text))
 
 
-def _lines(text, title):
-    """The lines of the section ``title`` without their list marks; None when
-    there is not exactly one. What names a version ends no section."""
-    found, inside = [], False
-    for line in (line.strip() for line in text.split("\n")):
-        ends = len(line) <= LINE and not ANY_VERSION.search(line)
-        heading = ends and HEADING.fullmatch(line)
-        if heading:
-            inside = heading[heading.lastgroup].strip(" :").lower() == title
-            if inside:
-                found.append([])
-        elif ends and line.startswith("/"):
-            inside = False          # the commands for a bot, at the end
-        elif inside and line:
-            found[-1].append(re.sub(r"\*\*|`|^[-*] +", "", line).replace("\\-", "-").strip())
-    return found[0] if len(found) == 1 else None
+def _sections(text):
+    """The lines of "Affected Versions" and of "Fixed Versions" without their list
+    marks; None when there is not exactly one of each, or when something else in
+    the text can be about versions."""
+    found, others, inside, level = {}, [], None, 0
+    for line in filter(None, map(str.strip, text.split("\n"))):
+        heading, plain = HEADING.fullmatch(line), not ANY_VERSION.search(line)
+        # a smaller one is a line of the section, and so is one with a version
+        if heading and (inside is None or (len(heading[1]) <= level and plain)):
+            title, inside = heading[2].rstrip(" #:").lower(), None
+            if title in SECTIONS and title not in found:
+                inside, level = found.setdefault(title, []), len(heading[1])
+                continue
+        elif inside is None or (COMMAND.fullmatch(line) and plain):
+            small = SMALL.fullmatch(line)
+            title = small[2].lower() if small else ""
+        else:
+            inside.append(re.sub(r"\*\*|`|^[-*] +", "", line).replace("\\-", "-").strip())
+            continue
+        if ABOUT.search(title):
+            return None
+        others.append(line)
+    if len(found) != len(SECTIONS) or DOUBT.search(
+            " ".join(re.sub(r"[*_`]", "", " ".join(others)).lower().split())):
+        return None
+    return [found[title] for title in SECTIONS]
 
 
 def _range(line):
@@ -110,8 +125,8 @@ def _range(line):
 
 def read(title, text):
     """The Said of an entry, or None when anything in it is not certain."""
-    sections = [_lines(text, name) for name in ("affected versions", "fixed versions")]
-    if None in sections or _lines(text, "affected components") is not None:
+    sections = _sections(text)
+    if not sections:
         return None
     ranges = [_range(line) for line in sections[0]]
     fixes = [FIXED.fullmatch(line) for line in sections[1] if not NO_FIX.fullmatch(line)]
@@ -164,7 +179,7 @@ class Shipped:
         for entry in policy:
             ours += [entry.name, entry.source, entry.releases or "", *entry.pins, *entry.app_pins,
                      *entry.more_images.values()]
-        self.words = NOT_LISTED.union(*map(words, ours)) - COMMON
+        self.words = set().union(*map(words, ours)) - COMMON
 
     def _of(self, entry):
         """The names of a policy entry."""
@@ -195,9 +210,11 @@ class Shipped:
         if any(names(title + " " + text, other) for other in others):
             return None
         if not entries:
+            # Of all that Kubernetes makes, only a CSI driver is never built into
+            # something else, or there under another name: it has to be installed.
             project = set(words(said.project)) - COMMON
-            return None if not project or project & self.words else \
-                Answer(said.project, None, None, None, None)
+            return Answer(said.project, None, None, None, None) if project and \
+                names(said.project, "CSI driver") and not project & self.words else None
         try:
             versions = self._versions(entries[0]) if len(entries) == 1 else None
         except (FactError, PinError, KeyError, TypeError):
