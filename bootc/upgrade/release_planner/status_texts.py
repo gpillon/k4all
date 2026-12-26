@@ -26,7 +26,7 @@ STATES = (
     "Problem", "Action pending", "Notice", "Normal",
     # a test, a step of a release, a run
     "Passed", "Failed", "Running", "Queued", "Pending", "Scheduled", "Overdue", "Blocked",
-    "No result", "Not run", "Not required", "Not available",
+    "No result", "Not run", "Not required", "Not available", "Not on record",
     # a release
     "Withdrawn",
     # an update of a component
@@ -566,9 +566,11 @@ EN = {
         "node": ("System image", "restart required"),
         "cluster": ("Component update", "no restart"),
     },
+    "noRecord": "Not on record",      # results that nobody can read any more
     # what a release brings: the points of its notes, and its components
     "groups": {"new": "New", "fixed": "Fixed", "changed": "Changed"},
     "changes": ("1 component change", "{count} component changes"),
+    "points": ("1 further point", "{count} further points"),
     "noChanges": "No component changes.",
     "changesNotKnown": "Component changes: not available.",
     "by": {"bot": "Automatic", "hand": "Manual"},

@@ -31,6 +31,7 @@ OPEN = ("red", "orange")
 # The step of the release line at which a candidate is, by its place in STEPS.
 AT = {"building": 0, "testing": 1, "lab": 2, "waiting": 3}
 BEFORE = 3      # so many releases before the current one are on the line
+POINTS = 4      # so many points of a group are in the open on the page of the releases
 TITLE = 120     # characters of a title from outside
 # The sign of an update's state, while nothing about it is out of the ordinary.
 UPDATE_SIGNS = {"Scheduled": "clock", "On hold": "hold", "Merged": "check"}
@@ -302,7 +303,9 @@ def _folded(summary, *content, **attributes):
 def _validation(rows, texts):
     """The tests of a release in one word, with their names behind it; all of them
     in the open when one did not pass."""
-    if rows and all(row["result"] == "passed" for row in rows):
+    if not rows:
+        return tag("span", texts["noRecord"])
+    if all(row["result"] == "passed" for row in rows):
         name, word = texts["testResults"]["passed"]
         return _folded(_state(name, word), ", ".join(
             test for test, _ in _test_names(rows, texts)))
@@ -377,7 +380,8 @@ def _thing(item, words, texts, heading=True):
     return tag(
         "article",
         # what goes on by itself is not a result, so it has no check
-        tag("h3", sign(*(("clock", "live") if colour == "green" else (colour,))), tag("span", texts["colours"][colour] + ": ", class_="unseen"),
+        tag("h3", sign(*(("clock", "live") if colour == "green" else (colour,))),
+            tag("span", texts["colours"][colour] + ": ", class_="unseen"),
             tag("span", title)) if heading else None,
         tag("div", main, class_="said") if any(main) else None,
         _facts(rows), class_="thing" + (" open" if colour in OPEN else ""))
@@ -489,22 +493,30 @@ def _changes(changes, words):
     return rows
 
 
+def _highlights(groups):
+    """groups: [(name, texts)]."""
+    found = [tag("div", tag("h4", name), tag("ul", [tag("li", text) for text in points]))
+             for name, points in groups if points]
+    return tag("div", found, class_="highlights") if found else None
+
+
 def _brought(release, words, texts):
     """What a release brings: its highlights, and all the changes of components."""
     changes = release.get("changes")
     groups = [(name, [each["text"] for each in release.get("highlights") or ()
                       if each["group"] == group]) for group, name in texts["groups"].items()]
-    highlights = [tag("div", tag("h4", name), tag("ul", [tag("li", text) for text in found]))
-                  for name, found in groups if found]
-    if changes:
-        rows = _changes(changes, words)
-        changed = _folded(fill(texts["changes"], {"count": len(rows)}), _table(
+    more = [(name, points[POINTS:]) for name, points in groups]
+    rows, count = _changes(changes or (), words), sum(len(points) for _, points in more)
+    folded = [fill(sentence, {"count": number}) for sentence, number in (
+        (texts["changes"], len(rows)), (texts["points"], count)) if number]
+    return [
+        _highlights([(name, points[:POINTS]) for name, points in groups]),
+        None if changes else tag("p", texts["changesNotKnown" if changes is None else "noChanges"],
+                                 class_="quiet"),
+        _folded(listed(texts, folded), _table(
             "changes", ("part", "old", "new"),
-            [[tag("b", name), old or texts["none"], new] for name, old, new in rows], texts))
-    else:
-        changed = tag("p", texts["changesNotKnown" if changes is None else "noChanges"],
-                      class_="quiet")
-    return [tag("div", highlights, class_="highlights") if highlights else None, changed]
+            [[tag("b", name), old or texts["none"], new] for name, old, new in rows], texts)
+                if rows else None, _highlights(more)) if folded else None]
 
 
 def _release(release, words, texts, about, drawn, *classes):
@@ -677,13 +689,17 @@ def components(state, texts):
     words = Words(state, texts)
     updates = _updates(state, words)
     known = not any("upstream" in item["data"].get("facts", ()) for item in state["items"])
+    # what goes on by itself with more than one of them: when, and who starts it
+    together = {item["id"]: item for item, part, _ in updates if part and item["colour"] == "green"}
     holds = [item["link"] for item, _, _ in updates if item["kind"] in ("on-hold", "hold-ends")]
     return _page(state, texts, "components.html", [
         _table("updates", ("component", "from", "to", "released", "state"),
                [_update(item, part, given, words, texts) for item, part, given in updates], texts)
         if updates else tag("p", texts["noUpdates" if known else "updatesNotKnown"]),
         tag("p", texts["holdNote"], " ", _link(_opens(holds[0], texts), holds[0]), class_="quiet")
-        if holds else None])
+        if holds else None,
+        tag("section", tag("div", [_thing(item, words, texts) for item in together.values()],
+                           class_="things notes")) if together else None])
 
 
 def automation(state, texts):
