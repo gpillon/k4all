@@ -1,0 +1,46 @@
+{
+ "release": "v2.7.6",
+ "components": {
+  "calico": {
+   "type": "manifest",
+   "version": "v3.33.1"
+  },
+  "cilium": {
+   "type": "helm-oci",
+   "version": "1.20.5",
+   "repo": "quay.io/cilium/charts/cilium"
+  },
+  "gateway-api": {
+   "type": "manifest",
+   "version": "v1.6.3",
+   "source": "https://github.com/kubernetes-sigs/gateway-api/releases/download/{{ version }}/standard-install.yaml"
+  },
+  "snapshot-controller": {
+   "type": "manifest",
+   "version": "v8.7.1"
+  },
+  "csi-driver-nfs": {
+   "type": "helm",
+   "version": "4.13.6",
+   "chart": "csi-driver-nfs",
+   "repo": "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts"
+  },
+  "headlamp": {
+   "type": "helm",
+   "version": "0.46.0",
+   "chart": "headlamp",
+   "repo": "https://kubernetes-sigs.github.io/headlamp/"
+  },
+  "metrics-server": {
+   "type": "manifest",
+   "version": "v0.9.1",
+   "source": "https://github.com/kubernetes-sigs/metrics-server/releases/download/{{ version }}/components.yaml"
+  },
+  "argocd": {
+   "type": "helm",
+   "version": "10.19.1",
+   "chart": "argo-cd",
+   "repo": "https://argoproj.github.io/argo-helm"
+  }
+ }
+}
