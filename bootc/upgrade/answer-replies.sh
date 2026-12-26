@@ -5,8 +5,8 @@
 # the answer cannot be written. "release-planner.py answers replies" says which, and what.
 # An issue of anybody whose answers do not count gets nothing.
 #
-# Runs in a checkout, with GH_TOKEN (contents and pull-requests: read, issues: write),
-# GITHUB_REPOSITORY_OWNER and GITHUB_RUN_ATTEMPT.
+# Runs in a checkout, with GH_TOKEN (contents and pull-requests: read, issues: write) and
+# GITHUB_RUN_ATTEMPT.
 set -euo pipefail
 
 UPGRADE="$(dirname "$(readlink -f "$0")")"

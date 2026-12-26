@@ -5,8 +5,7 @@ cluster track cuts none of its own. Nothing here reads a file or the network."""
 import collections
 import datetime
 
-from release_planner import candidates, code, versions
-from release_planner.classifier import RELEASE_BOT
+from release_planner import bot_branches, candidates, code, versions
 
 # The promotion runs every Thursday and wants a release that is 24 hours old
 # (k4all#254): when nothing is wrong, a release waits for 8 days at most.
@@ -26,7 +25,7 @@ Release = collections.namedtuple("Release", "tag hangs since")
 Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
-BRANCH = "bot/release"
+BRANCH = "bot/release"          # or bot/release.2 and so on: bot_branches.py
 # A branch with one of these names and a version is somebody's release: release/v2.8.3,
 # release-v2.8.3. One without a version (release-notes-typo) is not.
 OF_A_RELEASE = ("release/", "release-")
@@ -105,7 +104,8 @@ def entry(version, begun, when, now):
 
 def is_the_bots(pull):
     """Whether an open pull request is the release bot's own release pull request."""
-    return (pull["headRef"], pull["author"], pull["sameRepo"]) == (BRANCH, RELEASE_BOT, True)
+    return (pull["sameRepo"] is True and bot_branches.is_the_bots(pull)
+            and bot_branches.is_one_of(BRANCH, pull["headRef"]))
 
 
 def _of_a_release(name, latest):

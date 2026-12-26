@@ -14,10 +14,9 @@
 # human must act; a verdict that is missing is red. Exit 1 when red.
 #
 # Runs in a checkout of main with its history, with GH_TOKEN (contents,
-# pull-requests and checks: read), GITHUB_REPOSITORY_OWNER, GITHUB_RUN_ATTEMPT,
-# RUN_URL, and in BOT_TOKEN the release bot's token (contents and pull-requests:
-# write), which only the merge and the comment use: a merge with the default
-# token would start no build of main.
+# pull-requests and checks: read), GITHUB_RUN_ATTEMPT, RUN_URL, and in BOT_TOKEN
+# the release bot's token (contents and pull-requests: write), which only the merge
+# and the comment use: a merge with the default token would start no build of main.
 set -euo pipefail
 
 TOLD="$(realpath "$1")"

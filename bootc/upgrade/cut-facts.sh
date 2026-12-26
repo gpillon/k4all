@@ -19,8 +19,8 @@
 #               a merged branch. And commit/, with releases.yaml and the notes that it has
 #
 # It only reads. Runs in a checkout of main with its history and all tags, with
-# GH_TOKEN (contents, pull-requests and checks: read), GITHUB_REPOSITORY and
-# GITHUB_REPOSITORY_OWNER. Only a token with contents: write sees a draft release.
+# GH_TOKEN (contents, pull-requests and checks: read) and GITHUB_REPOSITORY. Only
+# a token with contents: write sees a draft release.
 set -uo pipefail
 
 UPGRADE="$(dirname "$(readlink -f "$0")")"

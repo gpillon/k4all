@@ -15,7 +15,8 @@ import yaml
 from conftest import REPO
 from test_release_planner_bot_owned import Merging, Run
 from test_release_planner_candidates import RELEASES
-from test_release_planner_cluster_track import BOT_EMAIL
+from test_release_planner_cluster_track import (BOT_EMAIL, LOOK_ALIKES, MOMENTS, WEB_FLOW, look_alike,
+                                                race, refused)
 from release_planner import versions
 from release_planner.policy import MANIFEST, POLICY
 
@@ -244,12 +245,21 @@ def with_a_commit_of_a_person(cutting):
     cutting.push_to_the_branch()
 
 
+def with_a_branch_that_was_left(cutting):
+    """A person pushed to the bot's branch, and closed its pull request."""
+    with_a_commit_of_a_person(cutting)
+    cutting.save(pulls=[dict(pull, state="closed") if pull["ref"] == "bot/cluster-track" else pull
+                        for pull in cutting.pulls()])
+
+
 # {name: (what is there before, how many versions the bump moves, what the run says)}
 DRY = {
     "nothing is open": (lambda c: None, 1, "the release bot opens a pull request with this bump"),
     "both are open": (both_open, 2, "the release bot updates #301 with this bump"),
     "nothing is left to move": (both_open, 0, "the release bot closes #301"),
     "a person's work": (with_a_commit_of_a_person, 2, "#301 has work that is not the bot's"),
+    "a branch that was left": (with_a_branch_that_was_left, 2,
+                               "the branch `bot/cluster-track` has work of a person"),
 }
 
 
@@ -783,8 +793,109 @@ def test_the_commit_of_a_person_on_the_bots_branch(cutting):
     assert "waits for a human" in cutting.saved("comments")[-1]
 
 
-def test_a_person_stops_the_release_pull_request(cutting):
+@pytest.mark.parametrize("there", ["nothing", "the branch of a closed one", "an open one"])
+@pytest.mark.parametrize("moment", MOMENTS)
+def test_a_push_of_a_person_a_moment_before_the_release_files_is_not_lost(cutting, there, moment):
+    cutting.ship()
+    if there != "nothing":
+        cutting.cut(jobs=JOBS[:5], patch=0)
+        cutting.ship(801, component="metallb")      # so that the bot writes them again
+    if there == "the branch of a closed one":
+        cutting.close()
+    theirs = race(cutting, "bot/release", "main" if there == "nothing" else "bot/release", moment)
+    before = [(pull["ref"], pull["state"]) for pull in cutting.pulls()]
+    track = cutting.cut(patch=0)
+    assert results(track, "release", "release-pull-request") == ["success", "failure"], log(track)
+    assert refused("bot/release") in cutting.issue(), log(track)
+    assert cutting.at("bot/release") == theirs and cutting.tags() == []
+    assert [(pull["ref"], pull["state"]) for pull in cutting.pulls()] == before
+
+
+def test_a_push_of_a_person_while_the_bot_closes_the_release_pull_request(cutting):
     cutting.cut(jobs=JOBS[:5])
+    [old] = cutting.of("bot/release")
+    cutting.tag(cutting.next + "-rc.1")
+    theirs, comments = race(cutting, "bot/release", "bot/release"), cutting.saved("comments")
+    track = cutting.cut(patch=0)
+    assert track.jobs["release-pull-request"]["result"] == "failure", log(track)
+    assert cutting.at("bot/release") == theirs and refused("bot/release") in cutting.issue()
+    assert cutting.of("bot/release") == [old]
+    assert not [said for said in cutting.saved("comments") if "closes this" in said], comments
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("name", LOOK_ALIKES)
+def test_what_only_looks_like_the_bots_is_never_lost(cutting, name, closed):
+    cutting.cut(jobs=JOBS[:5])
+    theirs = look_alike(cutting, name, "bot/release")
+    if closed:
+        cutting.close()
+    track = cutting.cut()
+    assert cutting.at("bot/release") == theirs, log(track)
+    if closed:
+        assert results(track) == ["success"] * 4 and cutting.tags() == [cutting.next], log(track)
+        assert cutting.pulls()[-1]["ref"] == "bot/release.2"
+    else:
+        assert track.jobs["release-pull-request"]["result"] == "failure" and cutting.tags() == []
+        assert ("does not list" if "not list" in name else theirs[:7]) in cutting.issue(), log(track)
+
+
+def test_after_a_persons_commit_the_next_ones_come_from_other_branches(cutting):
+    both_open(cutting)
+    theirs = {}
+    for branch in ("bot/cluster-track", "bot/release"):
+        theirs[branch] = cutting.persons_commit(branch)
+    cutting.save(pulls=[dict(pull, state="closed") for pull in cutting.pulls()])
+    track = cutting.cut(patch=2)
+    assert results(track, *JOBS) == ["success"] * 8, log(track)
+    assert "`bot/cluster-track` has work of a person" in track.jobs["pull-request"]["log"]
+    assert "`bot/release` has work of a person" in track.jobs["release-pull-request"]["log"]
+    # what they wrote is there, and in no release
+    assert {branch: cutting.at(branch) for branch in cutting.branches()} == theirs
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
+    assert "mine" not in cutting.git(cutting.origin, "ls-tree", "--name-only", cutting.next).split()
+    # the waits, the judges and the merges looked at the later ones
+    assert [(pull["ref"], pull.get("merged", False)) for pull in cutting.pulls()[-2:]] == [
+        ("bot/cluster-track.2", True), ("bot/release.2", True)]
+    merges = cutting.git(cutting.origin, "log", "-2", "--first-parent", "--format=%s", "main")
+    assert [line.partition(" from ")[2] for line in merges.splitlines()] == [
+        "gpillon/bot/release.2", "gpillon/bot/cluster-track.2"]
+    # the branches that are left are no release that somebody prepares
+    cutting.save(latest=cutting.next, releases=cutting.saved("releases") + [cutting.release(cutting.next)])
+    track = cutting.cut(patch=2)
+    assert "Nothing is cut: main has nothing" in track.jobs["release"]["log"], log(track)
+    assert cutting.issue() is None
+
+
+def test_a_stranger_on_the_bots_branches_stops_nothing(cutting):
+    # anybody can open a pull request from a branch that is there
+    strangers = {"bot/cluster-track": 666, "bot/release": 667}
+    old = cutting.git(cutting.origin, "-c", "author.name=x", "-c", "author.email=" + BOT_EMAIL, "-c",
+                      "committer.name=x", "-c", "committer.email=" + WEB_FLOW, "commit-tree",
+                      "main^{tree}", "-p", "main", "-m", "an old one of the bot").strip()
+    for branch in strangers:
+        cutting.git(cutting.origin, "branch", branch, old)
+    cutting.save(signed=[old], pulls=[
+        {"number": number, "ref": branch, "state": "open", "title": "x", "body": "y",
+         "user": {"login": "somebody"}} for branch, number in strangers.items()])
+    track = cutting.cut()
+    # red, with all the work done
+    assert results(track, *JOBS) == ["failure"] + ["success"] * 3 + ["failure"] + ["success"] * 3, log(track)
+    assert cutting.tags() == [cutting.next]
+    assert [pull["ref"] for pull in cutting.pulls() if pull.get("merged")] == [
+        "bot/cluster-track.2", "bot/release.2"]
+    for branch, number in strangers.items():
+        assert "close #%d and delete its branch `%s`" % (number, branch) in cutting.issue()
+
+
+@pytest.mark.parametrize("branch", ["bot/release", "bot/release.2"])
+def test_a_person_stops_the_release_pull_request(cutting, branch):
+    cutting.cut(jobs=JOBS[:5])
+    if branch != "bot/release":
+        cutting.persons_commit("bot/release")
+        cutting.close()
+        cutting.cut(jobs=JOBS[:5])
+    assert cutting.pull()["ref"] == branch
     cutting.save(pulls=cutting.pulls()[:-1] + [dict(cutting.pulls()[-1], labels=[{"name": "hold"}])])
     # it does nothing, and that is no failure
     track = cutting.cut()

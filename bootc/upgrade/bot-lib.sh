@@ -3,6 +3,9 @@
 # in a checkout of main, with $WORK, a directory for its files, and GH_TOKEN.
 # shellcheck disable=SC2154
 
+# The verdict is moved to $VERDICT. With /dev/null there, root would replace the device.
+if [ -e "${VERDICT:-}" ] && [ ! -f "$VERDICT" ]; then echo "::error::not a plain file: $VERDICT"; exit 1; fi
+
 # open_pulls BRANCH
 # The open pull requests from BRANCH into main, with their commits and reviews, as
 # $WORK/pulls.json: what the planner decides on.
@@ -58,10 +61,36 @@ signed_commit() {
   git reset --quiet --soft "$commit"
 }
 
-# The names of the bot's branches of which there can be more than one: a closed pull request
+# push BRANCH HEAD COMMIT
+# Makes COMMIT the one of BRANCH on GitHub, or takes the branch away without COMMIT. HEAD is the
+# commit that this run saw there, or nothing when there was no such branch: git refuses the push
+# when that is not true any more, and the commit of a person stays. Then the script ends with 1,
+# and the planner's verdict in $WORK/verdict.json, when it is there, gets the reason. It goes to
+# $VERDICT, when that is set.
+push() {
+  local branch="$1" head="$2" why
+  if LC_ALL=C git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin \
+      "$3:refs/heads/${branch}" 2> "$WORK/push.err"; then return 0; fi
+  cat "$WORK/push.err" >&2
+  why="GitHub did not take the push of the release bot to \`${branch}\`"
+  if grep -qF 'stale info' "$WORK/push.err"; then
+    why="somebody changed \`${branch}\` while the release bot worked, and it left the branch as it is"
+  fi
+  why+=": start the workflow again"
+  echo "::error::${why}"
+  if [ -s "$WORK/verdict.json" ]; then
+    jq --arg why "$why" '.red += [$why] | .sections[0].red += [$why]' "$WORK/verdict.json" \
+      > "$WORK/next.json"
+    mv "$WORK/next.json" "${VERDICT:-$WORK/verdict.json}"
+  fi
+  exit 1
+}
+
+# The names of the bot's branches. There can be more than one of a kind: a closed pull request
 # leaves its branch, and a commit of a person on it stays (release_planner/bot_branches.py).
 # shellcheck disable=SC2034 # for the scripts that source this
-UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$'
+UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$' \
+  CLUSTER_BRANCHES='^bot/cluster-track([.][0-9]+)?$' RELEASE_BRANCHES='^bot/release([.][0-9]+)?$'
 
 # pulls_from NAMES
 # Prints [{number, branch, author, title, body}]: the open pull requests into main from the
@@ -79,7 +108,8 @@ pulls_from() {
 #   $WORK/all-pulls.json  the open pull requests from them, as open_pulls gives them, each with
 #                         its branch, title and body
 #   $WORK/branches.json   [{branch, head, commits}] of the branches without one. commits: those
-#                         that main does not have, as open_pulls gives them
+#                         that main does not have, as open_pulls gives them, or null when it
+#                         has none in common with main
 bot_branches() {
   local branch head
   pulls_from "$1" > "$WORK/named.json"
@@ -98,10 +128,17 @@ bot_branches() {
       > "$WORK/left.json"
   echo '[]' > "$WORK/branches.json"
   for head in $(jq -r '[.[].head] | unique[]' "$WORK/left.json"); do
-    gh api --paginate "repos/{owner}/{repo}/compare/main...${head}?per_page=100" |
+    if gh api --paginate "repos/{owner}/{repo}/compare/main...${head}?per_page=100" \
+        > "$WORK/compare.json" 2> "$WORK/compare.err"; then
       jq -s '[.[].commits[] | {sha, email: .commit.author.email, committer: .commit.committer.email,
                                parents: (.parents | length),
-                               verified: .commit.verification.verified}]' > "$WORK/commits.json"
+                               verified: .commit.verification.verified}]' "$WORK/compare.json" \
+        > "$WORK/commits.json"
+    else
+      cat "$WORK/compare.err" >&2
+      grep -qF 'No common ancestor' "$WORK/compare.err" || exit 1
+      echo null > "$WORK/commits.json"
+    fi
     jq --arg head "$head" --slurpfile left "$WORK/left.json" --slurpfile commits "$WORK/commits.json" \
       '. + [$left[0][] | select(.head == $head) | . + {commits: $commits[0]}]' \
       "$WORK/branches.json" > "$WORK/next.json"

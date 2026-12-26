@@ -530,12 +530,17 @@ and since when. The same is in `decision.json` of the run's artifact `release`, 
 
 **To hold one release**, add the label `hold` to the release pull request, make it a draft,
 or ask for changes in a review. The run stays green for two weeks. Then it is red, because a
-forgotten stop also holds all that comes later, and the issue says who can end it. With the commit of a person on
-`bot/release` the pull request is not the bot's any more. The run is red and says so. Then
-that person merges it and tags the version on `main`, or closes it. The same is true for a
-person's change of the entry or of the notes on `main`, also when it was squashed into the
-bot's commit: the run is red until that person tags the version, or takes the entry and the
-notes out. The row in the table of this page is always the bot's: it writes it again.
+forgotten stop also holds all that comes later, and the issue says who can end it.
+
+**With the commit of a person on its branch** the release pull request is not the bot's any more.
+The run is red and says so. Then that person merges it and tags the version on `main`, or
+closes it. The branch of a closed one stays, and the next release pull request comes from
+`bot/release.2`: the bot
+[never pushes over the commit of a person](../CONTRIBUTING.md#your-commit-on-a-branch-of-the-bot).
+
+**A person's change of the entry or of the notes on `main`** makes the run red too, also when
+it was squashed into the bot's commit, until that person tags the version, or takes the entry
+and the notes out. The row in the table of this page is always the bot's: it writes it again.
 
 **To stop the track for longer**, set `autoCut` to `report-only` on `main`. That is a pull
 request with the required checks, so it takes about half an hour. The bot reads the switch
@@ -603,7 +608,8 @@ check `next-release` refuses a release that does not.
 
    ```bash
    V=v2.8.2
-   gh pr list --repo gpillon/k4all --head bot/release --state all --limit 1
+   gh pr list --repo gpillon/k4all --state all --limit 100 --json number,state,headRefName,url \
+     --jq 'map(select(.headRefName | startswith("bot/release")))[0]'
    git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"
    gh release view "$V" --repo gpillon/k4all --json isPrerelease,url
    ```
@@ -707,7 +713,8 @@ A newer version of the same line updates the same pull request. When you push a 
 the bot leaves it to you: it writes nothing there any more, and does not close it, also not
 after an answer. When you close it, its branch stays with your commit, and the next pull request
 comes from another one, for example `bot/update/metallb.2`. Delete the branch when nobody needs
-it. The same goes for `bot/answers`.
+it. [All branches of the bot](../CONTRIBUTING.md#your-commit-on-a-branch-of-the-bot) work like
+that.
 
 **A pull request that a stranger opened** from a branch of the bot takes no place and stops
 nothing. The run is red after its work, and says which one to close, as long as it is open. The

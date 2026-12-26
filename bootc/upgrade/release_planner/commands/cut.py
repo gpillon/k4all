@@ -21,12 +21,13 @@
                 bot's release pull request is open and nothing is cut now. Empty in a
                 dry run, when it is red, and while the switch `autoCut` in
                 bootc/upgrade/bump-policy.yaml is not `cluster-patch`.
-  pull-request  --plan DIR --attempt N --run-url URL < the open pull requests of the
-                bot's branch
+  pull-request  --plan DIR --github DIR --attempt N --run-url URL
                 prints {action, number, head, branch, stopAutoMerge, title, body,
                 comment}: create, update, close, or none, and why: the switch is off on
-                main now, or the work of somebody else is in it. The format on stdin is
-                the one of open_pulls in bootc/upgrade/bot-lib.sh. Of the plan it takes
+                main now, or the work of somebody else is in it. The branch of one that
+                is closed stays too when it has such work, and the new one comes from
+                the next name (release_planner/bot_branches.py). github: what
+                bot_branches of bootc/upgrade/bot-lib.sh wrote. Of the plan it takes
                 what to do and the version, and no text.
   paths         --plan DIR
                 prints the files of the release pull request, one a line.
@@ -65,12 +66,10 @@ normally takes. Everything that cannot be read is red, and nothing is cut.
 import hashlib
 import json
 import os
-import sys
 
-from release_planner import REPO, bot_owned, classifier, cluster_patches, cut, entry, error
+from release_planner import REPO, bot_branches, bot_owned, cluster_patches, cut, entry, error
 from release_planner import in_flight, release_notes, verdict, versions
 from release_planner.commands import bot_owned as merge
-from release_planner.commands import bot_pull_request
 from release_planner.commands import release_notes as notes_command
 from release_planner.facts import FactError, Facts
 from release_planner.policy import MANIFEST, POLICY, PolicyError, load_auto_cut
@@ -111,6 +110,8 @@ def add_arguments(parser):
             mode.add_argument("--output", required=True, metavar="DIR")
         if name in ("pull-request", "paths"):
             mode.add_argument("--plan", required=True, metavar="DIR")
+        if name == "pull-request":
+            mode.add_argument("--github", required=True, metavar="DIR")
         if name == "judge":
             mode.add_argument("--written", required=True, metavar="SHA")
         if name in ("confirm", "refused", "tag", "untagged"):
@@ -238,20 +239,21 @@ def write(path, text):
 
 
 # --- the release pull request ----------------------------------------------------------------
-def pull_request(plan, pulls, facts, attempt, run_url):
+def pull_request(plan, github, facts, attempt, run_url):
     """(the decision, red reasons, lines). plan: of the job without the key, which ran
     upstream's charts: only what to do and the version count, and the version is one.
-    pulls: the open ones of the bot's branch. FactError, PolicyError, ValueError."""
-    decision = {"action": "none", "number": None, "head": None, "branch": in_flight.BRANCH,
+    github: the Facts about the bot's branches. FactError, PolicyError, ValueError."""
+    decision = {"action": "none", "number": None, "head": None, "branch": None,
                 "stopAutoMerge": False, "title": None, "body": None, "comment": None}
     if attempt != 1:
         return decision, ["the release bot did not write its release pull request: "
                           + merge.NEW_ATTEMPT], []
     if not _is_on(facts):
         return decision, [], ["The release bot writes nothing: %s." % OFF]
-    if plan["go"] not in (cut.WRITE, CLOSE) or not isinstance(pulls, list):
-        raise ValueError("the plan asks for no pull request, or there is no list of them")
-    closes, pull = plan["go"] == CLOSE, (pulls or [None])[0]
+    pulls, branches = bot_branches.read(github)
+    if plan["go"] not in (cut.WRITE, CLOSE):
+        raise ValueError("the plan asks for no pull request")
+    closes, pull, red = plan["go"] == CLOSE, bot_branches.own(pulls), bot_branches.strangers(pulls)
     if not closes:
         if not bot_owned.SHA.fullmatch(str(plan["commit"])):
             raise ValueError("the plan names no commit")
@@ -259,27 +261,26 @@ def pull_request(plan, pulls, facts, attempt, run_url):
         decision.update(title=cut.title(plan["version"]), body=cut.body(
             plan["version"], entry.image_release(doc, plan["version"]), run_url))
     if pull is None:
-        return (decision, [], ["The bot has no open release pull request."]) if closes else (
-            dict(decision, action="create"), [], [])
-    decision.update(number=pull["number"], head=pull["head"])
-    who = pull["author"]
-    others = [commit["sha"][:7] for commit in pull["commits"]
-              if bot_pull_request.is_somebodys(commit)]
-    why = ("was opened by %s" % bot_owned.cell(who) if who != classifier.RELEASE_BOT else
-           "has work that is not the bot's (%s)" % ", ".join(others) if others else None)
+        if closes:
+            return decision, red, ["The bot has no open release pull request."]
+        branch, head, left = bot_branches.free(in_flight.BRANCH, pulls, branches)
+        return dict(decision, action="create", branch=branch, head=head), red, left
+    decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
+    others = bot_branches.theirs(pull)
+    why = "has work that is not the bot's (%s)" % ", ".join(others) if others else None
     if closes:
         # with it a person's stop would go, and the next one would have none
         stopped = bot_owned.stops(pull["draft"], pull["labels"], pull["reviews"])
         if why or stopped:
-            return decision, [], ["#%d stays open: it %s." % (pull["number"], why or
-                                                              "was stopped by somebody")]
-        return dict(decision, action="close", comment=cut.closing(run_url)), [], []
+            return decision, red, ["#%d stays open: it %s." % (pull["number"], why or
+                                                               "was stopped by somebody")]
+        return dict(decision, action="close", comment=cut.closing(run_url)), red, []
     if why:
-        return decision, [
+        return decision, red + [
             "#%d %s, so it is not the release bot's any more, and nothing is cut: merge it and tag "
             "%s on main, or close it, and the next run opens a new one"
             % (pull["number"], why, plan["version"])], []
-    return dict(decision, action="update", stopAutoMerge=pull["autoMerge"]), [], []
+    return dict(decision, action="update", stopAutoMerge=pull["autoMerge"]), red, []
 
 
 # --- judge and confirm --------------------------------------------------------------------------
@@ -478,9 +479,15 @@ def _of_the_plan(args):
             print("\n".join(entry.paths(plan["version"])))
             return 0
         decision, red, lines = pull_request(
-            plan, json.load(sys.stdin), Facts(None, None, args.repo), args.attempt, args.run_url)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, PolicyError) as exc:
-        error("cannot read the plan or the open pull requests: %r" % exc)
+            plan, Facts(args.github, None, None), Facts(None, None, args.repo), args.attempt,
+            args.run_url)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, FactError,
+            PolicyError) as exc:
+        why = str(exc) if isinstance(exc, FactError) else (
+            "cannot read the plan or the open pull requests: %r" % exc)
+        error(why)
+        if getattr(args, "verdict", None):
+            verdict.write(args.verdict, "cluster", [(PULL, [why], [])])
         return 1
     print(json.dumps(decision, indent=1, ensure_ascii=False))
     for reason in red:
