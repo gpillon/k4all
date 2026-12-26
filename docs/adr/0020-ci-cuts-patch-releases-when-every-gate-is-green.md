@@ -16,8 +16,10 @@ track will cut the node patches the same way. A minor stays a person's decision.
   being made. The required checks of `main` are green. A fact that cannot be read is a no.
 - **A person's release goes first.** A tag, a rehearsal, a draft, an open release pull
   request, a release branch or an entry that is not the bot's holds the track. It never
-  changes or closes any of them. Only who can write to the repository can hold it: a pull
-  request from a fork never does.
+  changes or closes any of them. But nothing holds it in silence for ever: after 8 days, or
+  after four weeks for a branch, the run is red. So it is after two weeks when a person
+  stopped the bot's own pull request. Only a draft release has no date. Only who can write
+  to the repository can hold it: a pull request from a fork never does.
 - **The files of the release go to `main` through a pull request.** The bot opens a second
   one, after the one with the pins. It has three files: the graph entry, the notes and the
   row in the table of releases. See below for the reason.
@@ -37,9 +39,15 @@ track will cut the node patches the same way. A minor stays a person's decision.
   `main`. The last one asks all the questions again before the merge and before the tag, and
   makes the files again. One thing it cannot make: the two sections of the notes on versions
   and images, which need the charts. It knows only their sha256, from the job that made them
-  a second time. So the worst that a bad chart can do is a wrong text in these two sections
-  of a release, when it takes over both jobs. With one of them it can make the run red, or
-  put wrong files into a pull request that the bot then does not merge.
+  a second time. So a bad chart that takes over both jobs can put a wrong text into these two
+  sections of a release. With one of them it can make the run red, or put wrong files into a
+  pull request that the bot then does not merge. It can also upload a verdict in the name of
+  another job. The issue of the track then misses a reason, but the run is red all the same.
+- **"Only `main`'s scripts" depends on how an artifact is unpacked.** Two jobs with the key unpack an
+  artifact of a job that rendered charts. `actions/download-artifact` before v7.0.0 let such an
+  archive write outside of its folder, over the scripts of `main`. So the action is pinned by
+  its commit to a version that does not, the archive goes to a folder outside of the checkout,
+  and a unit test (`test_artifact_pins.py`) refuses another version or a tag.
 - **One switch, off by default.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is
   `report-only`, and each run only says what it would cut. A change of it is a pull request
   that a person merges. The bot reads it on `main` each time before it writes. A dispatch is
@@ -80,15 +88,18 @@ And a release often ships only what people merged, when there is no pin to move.
 - `main` can have the entry of a release that has no tag yet: after a run that stopped, after
   a person merged the bot's pull request, or when the switch went off after the merge. The
   next run of the track makes the tag. Until then the track is red and its issue says so,
-  with the command that starts it.
+  with the command that starts it. That is also so when the person merges while the run looks.
+  There is one exception: a person who merges the pull request after the run has ended gets no
+  message. The next run then makes the tag, or says why not.
 - Whoever changes the entry or the notes, or puts a commit on `bot/release`, takes the
-  release over from the bot, and tags it. A squash that names a co-author counts as that
-  person's. The row in the table of `docs/upgrades.md` is always the bot's: a release that it
-  cuts has the row as the planner writes it.
+  release over from the bot, and tags it. The track is red until then, because that person may
+  not know it. A squash that names a co-author counts as that person's. The row in the table of
+  `docs/upgrades.md` is always the bot's: a release that it cuts has the row as the planner
+  writes it.
 - `main` can pin an operator that no release has brought to the clusters yet. The release that
   ships it has to name it, and `next-release` checks that. Before, the pin and the release had
   to come in one pull request, so no release could be cut from it by itself.
-- A release that failed and was given up holds the track until its entry says which release
+- A release that failed and is blocked holds the track until its entry says which release
   follows it. A person writes that, because only a person knows whether the failure is
   repaired.
 

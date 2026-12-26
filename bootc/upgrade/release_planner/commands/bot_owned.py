@@ -56,8 +56,9 @@ Everything else, and everything that cannot be read, is a no.
 
 Red (exit 1, with the decision complete all the same): a required check that is
 not green and whatever could not be checked, always; with the switch on also
-every other reason, unless a person stopped the merge: that person knows. A
-release on its way is not red in the days that it normally takes.
+every other reason, unless a person stopped the merge: that person knows. A stop
+that is there for more than two weeks is red all the same: it may be forgotten.
+A release on its way is not red in the days that it normally takes.
 
 The facts, in one directory, are of bot-owned-facts.sh, and `judge`
 needs upstream.json too (watch-facts/upstream.sh).
@@ -87,8 +88,10 @@ OVER, NOT_YET, NOT_IT = 0, 1, 3     # exit codes of `ended`; argparse has 2
 
 # Why the bot does not merge. others: what is no news while a human merges
 # anyway. releases: the ones that it waits for, when nothing is wrong. unknown:
-# what could not be checked. lines: of the report.
-Look = collections.namedtuple("Look", "others releases checks stopped unknown lines")
+# what could not be checked. lines: of the report. forgotten: why a person has to look
+# at what is in stopped.
+Look = collections.namedtuple("Look", "others releases checks stopped unknown lines forgotten",
+                              defaults=[()])
 
 
 def time_of(text):
@@ -208,6 +211,11 @@ def read_stops(facts, pull):
     return bot_owned.stops(pull["draft"], facts.json("labels.json"), facts.json("reviews.json"))
 
 
+def read_forgotten(facts, pull, now):
+    return bot_owned.forgotten(pull, facts.json("labels.json"), facts.json("reviews.json"),
+                               facts.json("stops.json"), now)
+
+
 # --- the verdict --------------------------------------------------------------------
 def _look(facts, pull, written, now, remake):
     """The Look. remake: make the bump again too, from upstream's versions."""
@@ -243,7 +251,7 @@ def _look(facts, pull, written, now, remake):
         bot_owned.short(others) + [why for why, hangs in releases if hangs],
         [why for why, hangs in releases if not hangs],
         ask(lambda: bot_owned.wrong_checks(facts.json("checks.json"))),
-        ask(read_stops, facts, pull), unknown, lines)
+        ask(read_stops, facts, pull), unknown, lines, ask(read_forgotten, facts, pull, now))
 
 
 def _weigh(facts, pull, look):
@@ -263,6 +271,8 @@ def weigh(pull, look, merges):
         red += said
     else:
         lines += said
+    if merges:
+        red += look.forgotten
     lines += ["%s waits: %s" % (name, reason) for reason in look.releases]
     lines += look.lines
     if not merges:

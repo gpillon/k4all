@@ -79,10 +79,12 @@ def test_every_change_with_its_pull_request_and_paths(repo):
     assert doc["changes"] == [
         # both sides of a move, and a name with a newline
         {"commit": commits["merge"], "pullRequest": 7, "author": "gpillon",
+         "merged": "2026-12-19T01:59:20Z",
          "paths": ["a\nb", "new", "old"]},
         {"commit": commits["squash"], "pullRequest": 8, "author": "k4all-release-bot[bot]",
+         "merged": "2026-12-19T01:59:20Z",
          "paths": ["squashed"]},
-        {"commit": commits["direct"], "pullRequest": None, "author": None,
+        {"commit": commits["direct"], "pullRequest": None, "author": None, "merged": None,
          "paths": ["direct"]},
     ]
 

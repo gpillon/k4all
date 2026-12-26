@@ -470,47 +470,71 @@ What happens, in one run:
    docs, stops nothing. The build of the tag is the one of every cluster patch: see steps 3 to 7
    of ["Cutting a cluster patch"](#cutting-a-cluster-patch).
 
+**What was tested when the tag is made.** Not the tagged commit as a whole:
+
+- A change that ships nothing can come to `main` while the checks of the release pull request
+  run. The tag has it, and those checks did not see it. It can also be a change of `build.yaml`
+  or of a script of the build.
+- `kind-e2e` is green on a release pull request without a test, because the release manifest
+  does not change there. So nothing has tested all the updates together yet.
+
+The tests come after the tag. Its build runs `lint-and-test` and the sync in VMs
+(`vm-sync`) before it publishes anything. `kind-e2e` and the lab test the published files
+before the promotion. So a bad commit costs a version number, and no cluster gets it. When
+the build of a tag fails, no issue says so at once: the track is red in its next run on a
+Monday, up to two weeks later, because the tag is in the way.
+
 **The version** is the next patch number of the stream of the Latest release. Cluster
 patches and node patches share the numbers. A number with a tag, a release or an entry
 is never used again.
 
-**What holds the cut.** These need nobody at first, and the run stays green:
+**What holds the cut.** These need nobody at first, and the run stays green. When one is
+there for too long, the run is red, and the issue of the track says what waits, since when,
+and what a person can do:
 
-- a release is on its way: a tag newer than the Latest release;
-- the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed;
-- a draft release;
-- an open pull request that adds a version to `releases.yaml`, or one from a branch
-  `release/v2.8.3` or `release-v2.8.3`; also such a branch with no pull request. A branch
-  without a version in its name, like `release-notes-typo`, does not count, and a pull
-  request from a fork never does: anybody can open one;
-- an entry on `main` that has no tag and is not as the bot wrote it;
-- a change that needs a node patch or a minor.
+| What waits | Red after |
+|---|---|
+| a release on its way: a tag newer than the Latest release | 8 days |
+| the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed; only the last one counts | 8 days |
+| an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
+| an entry on `main` that a person wrote and that has no tag | 8 days |
+| the label `hold` on the release pull request of the bot, a review that asks for changes, or when somebody made it a draft | 2 weeks |
+| a branch `release/v2.8.3` or `release-v2.8.3` with no pull request, since its first own commit | 4 weeks |
+| a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
+| a draft release on GitHub: it has no date | never |
+
+A branch without a version in its name, like `release-notes-typo`, does not count. A pull
+request from a fork never does: anybody can open one.
 
 A release that a person makes always goes first, and the track touches nothing of it. Its
 own open release pull request is then an old one, and the bot closes it with a comment. It
-does the same when nothing is left to ship. A tag or a pull request that is there for more
-than 8 days makes the run red. Of the rehearsals only the last one counts. A draft, a
-branch and an entry never do, so nobody gets a message about them. The summary of each run
-says what it waits for and since when. The same is in `decision.json` of the run's artifact
-`release`, as `waits`. For a draft the time is not known.
+does the same when nothing is left to ship. The summary of each run says what it waits for
+and since when. The same is in `decision.json` of the run's artifact `release`, as `waits`.
 
 **What makes the run red**, with the issue of the track:
 
 - a change of the release manifest that has no class;
 - a fact that cannot be read. That is never the same as "nothing is in the way";
-- a release that was given up, when its entry does not say which release follows it
+- a blocked release, when its entry does not say which release follows it
   (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the
-  merge. The run says what to do.
+  merge. The run says what to do. It is red at once, also when a person changed the entry
+  or the notes since;
+- a switch that is not exactly one line, `autoCut: cluster-patch` or
+  `autoCut: report-only`, without quotes and with one space. Change that line: with a
+  second one the bot writes nothing;
+- something that holds the cut for too long, as above.
 
 **To hold one release**, add the label `hold` to the release pull request, make it a draft,
-or ask for changes in a review. The run stays green. With the commit of a person on
+or ask for changes in a review. The run stays green for two weeks. Then it is red, because a
+forgotten stop also holds all that comes later, and the issue says who can end it. With the commit of a person on
 `bot/release` the pull request is not the bot's any more. The run is red and says so. Then
 that person merges it and tags the version on `main`, or closes it. The same is true for a
 person's change of the entry or of the notes on `main`, also when it was squashed into the
-bot's commit. The row in the table of this page is always the bot's: it writes it again.
+bot's commit: the run is red until that person tags the version, or takes the entry and the
+notes out. The row in the table of this page is always the bot's: it writes it again.
 
 **To stop the track for longer**, set `autoCut` to `report-only` on `main`. That is a pull
 request with the required checks, so it takes about half an hour. The bot reads the switch
@@ -2750,12 +2774,33 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   restored", as for a refused backup. The node then restores the next backup
   that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
-  certificates, and without the archive it would make a new cluster with them.
-- For a full restore after a stop, the safe way is to fix the cause and then to
-  install the node again with a good copy of the backup. If you only fix the
-  cause, or put a good copy in the place of the file, and reboot, the backup's
-  data comes back, but the firewall and role settings of the installer can stay
-  on the node.
+  certificates. Before v2.8.3 it would make a new cluster with them when the
+  archive is gone.
+- From v2.8.3 the node waits after a stop: it takes no role, no proxy and no
+  firewall settings from the installer, and the setup does not reboot it. Fix the
+  cause, or put a good copy in the place of the file, and reboot: the restore
+  then starts from the beginning. Before v2.8.3 the firewall, proxy and role
+  settings of the installer could stay on the node
+  ([#431](https://github.com/gpillon/k4all/issues/431)): there, install the node
+  again with a good copy of the backup.
+- From v2.8.3 a node with a part of a backup on it does not become a new node when
+  the archive is gone: the first boot stops again and says so. A node that is
+  already set up goes on as it is.
+- Automatic updates do not know that the first boot is stopped. A node that waits
+  longer can take one, and reboot, in the upgrade window
+  ([#451](https://github.com/gpillon/k4all/issues/451)).
+- A backup of k4all 1.x does not bring back the settings of
+  `/etc/k4all-config.json`, such as the firewall, the proxy and the features.
+  Choose them in the installer as they were
+  ([#452](https://github.com/gpillon/k4all/issues/452)).
+- From v2.8.3 a restored node keeps the `/etc/k8s-config.yaml` of its backup, with
+  the cluster's networks and the names in `certSANs`. Before v2.8.3 it got the
+  template of a new node
+  ([#432](https://github.com/gpillon/k4all/issues/432)). To repair such a node,
+  take the file from the backup:
+  `tar -xzf BACKUP -O ./config/k8s-config.yaml`. Compare it with the one on the
+  node first, and keep a copy of that one. A file in the format `v1beta3` (k4all
+  up to 1.7) is converted: the old one stays as `/etc/k8s-config.yaml.v1beta3.bak`.
 - From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
   cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
   node was set up as a new one, and the only sign was the line "No backup
@@ -2765,7 +2810,11 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   puts the one you chose, and then in `/var/opt/k4all/backups`. The first
   folder with such a file decides, and in it the last path by name: of one
   node's backups next to each other the newest. When that file is not good, the
-  node takes no other one by itself, also not from the next folder.
+  node takes no other one by itself, also not from the next folder. It does not
+  look on USB drives and data partitions: choose a backup that is there in the
+  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
+  as places where the node finds it by itself; do not count on that
+  ([#429](https://github.com/gpillon/k4all/issues/429)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
@@ -2784,7 +2833,8 @@ touch /opt/k4all/restore.done
 
 Otherwise, from v2.8.0, the units that need the restore fail with it at every
 boot; on the bootstrap node the one that refreshes the dashboard's routes is
-among them. Do not only move the archive out of `/var/opt/k4all/restore`: the
+among them. From v2.8.3 the role dispatcher is too: the node then keeps the
+scripts of the older image. Do not only move the archive out of `/var/opt/k4all/restore`: the
 next boot would then restore the newest of the node's own backups in
 `/var/opt/k4all/backups`, over the running node.
 
@@ -2822,9 +2872,28 @@ worker. A usual cause is a join command that has expired: a control plane's
 after 2 hours, a worker's after a day. With an expired token kubeadm waits
 five minutes without a word after `[preflight] Running pre-flight checks`,
 then fails. Make a new command on a control plane, with
-`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and run
-`sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'` on the node. That
-join changed nothing on the node, so it does not need to be installed again.
+`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and use it on
+the node as below. That join changed nothing on the node, so it does not need to
+be installed again.
+
+#### The join code is a secret
+
+It has the join token (valid for a day) and, for a control plane, the key to the
+cluster's certificates (valid for 2 hours). `sudo` writes each command line to the
+journal of the node, and a journal can end in a log server or in a bug report.
+
+- From v2.8.3, run `sudo /var/opt/k4all/bin/join_cluster.sh` without an argument
+  and paste the code, on one line, when it asks. A program gives it on standard
+  input. `sudo` then writes nothing of the code to the journal.
+- Before v2.8.3, and when the code is an argument, the journal of the new node has
+  it. When others can read that journal and no join is under way, delete the
+  tokens on a control plane: `sudo kubeadm token list`, then for each one
+  `sudo kubeadm token delete <its first six characters>`. The key of the
+  certificates stops working after 2 hours by itself; to end it at once, delete the
+  Secret: `kubectl -n kube-system delete secret kubeadm-certs`.
+- The automatic join of a k4all 1.x install (`autoJoin`) still leaves the code in
+  the journal, also in v2.8.3: not in the text of the lines, but in their field
+  `_CMDLINE`, which `journalctl -o json` shows.
 
 #### A control plane whose join stopped halfway
 
@@ -2887,9 +2956,9 @@ has to start on another node first. Do not interrupt the command. Go on only
 when `kubectl get nodes` no longer lists the node: a join while the old Node is
 still being deleted was never tried. Then make a new join command, with
 `sudo /var/opt/k4all/bin/generate_join.sh control`. Without `sudo` it shows an
-error and still prints a command: do not use that one. Run the
-`join_cluster.sh` command it prints on the node, as
-`sudo /var/opt/k4all/bin/join_cluster.sh <code>`.
+error and still prints a code: do not use that one. On the node, run
+`sudo /var/opt/k4all/bin/join_cluster.sh` and paste the code (before v2.8.3 the
+code is its argument).
 
 ## Operator-driven upgrades (from v2.4.0)
 

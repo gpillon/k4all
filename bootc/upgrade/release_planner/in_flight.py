@@ -11,14 +11,18 @@ from release_planner.classifier import RELEASE_BOT
 # The promotion runs every Thursday and wants a release that is 24 hours old
 # (k4all#254): when nothing is wrong, a release waits for 8 days at most.
 NORMAL = datetime.timedelta(days=8)
+# For what a person may need some weeks: a release branch, or the node patch or the minor
+# that a change on main waits for. The cluster track runs every two weeks.
+LONG = datetime.timedelta(days=28)
 
 # A final version that is tagged and not the Latest release yet. hangs: it
 # waits for longer than it should. since: when it was tagged.
 Release = collections.namedtuple("Release", "tag hangs since")
 
-# Why the cluster track cuts nothing now. why: the same text in each run. hangs: it
-# is there for longer than it should be, so a person has to look. since: since when it
-# is there, a time in UTC, or None when nobody knows.
+# Why the cluster track cuts nothing now. why: what waits and what a person can do, the
+# same text in each run. hangs: a person has to look, for most because it is there for
+# longer than it should be. since: since when it is there, a time in UTC, or None for a
+# draft, which has no date.
 Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
@@ -28,9 +32,10 @@ BRANCH = "bot/release"
 OF_A_RELEASE = ("release/", "release-")
 
 
-def _too_old(when, now):
-    """Whether ``when``, a time of git or of GitHub in UTC, is too long ago. ValueError."""
-    return now - datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ") > NORMAL
+def too_old(when, now, limit=NORMAL):
+    """Whether ``when``, a time of git or of GitHub in UTC, is longer ago than ``limit``.
+    ValueError; TypeError when there is no time."""
+    return now - datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ") > limit
 
 
 def releases(latest, tags, graph, now):
@@ -42,7 +47,7 @@ def releases(latest, tags, graph, now):
     if versions.release_key(latest) is None or latest not in tags:
         raise ValueError("the Latest release %r is not one of the tags" % latest)
     listed, _ = candidates.entries(graph)
-    return [Release(tag, _too_old(tags[tag], now), tags[tag])
+    return [Release(tag, too_old(tags[tag], now), tags[tag])
             for tag in candidates.on_its_way(latest, tags, listed)]
 
 
@@ -65,7 +70,7 @@ def rehearsals(tags, now):
     return [Hold("the rehearsal %s is tagged, and no final release is newer: somebody prepares "
                  "one. If nobody does, delete that tag%s"
                  % (last, older and ", and the older ones: " + older),
-                 _too_old(tags[last], now), tags[last])]
+                 too_old(tags[last], now), tags[last])]
 
 
 def drafts(latest, names):
@@ -82,6 +87,20 @@ def prepared(latest, tags, listed):
     first."""
     return [version for version in candidates.on_its_way(latest, listed, listed)
             if version not in tags]
+
+
+def entry(version, begun, when, now):
+    """The Hold of an entry on main without a tag that the bot does not tag. begun: the
+    release bot began it. Then nobody else knows that it waits, and a person has to look
+    at once. when: since when it is there. ValueError, TypeError."""
+    why = "releases.yaml on main lists %s, which has no tag" % version
+    if begun:
+        return Hold("%s. The release bot began that release and does not end it: somebody changed "
+                    "the entry or the notes, or another entry has no tag either. Tag %s on main, or "
+                    "take its entry and its notes out of main" % (why, version), True, when)
+    return Hold("%s, and it is not as the release bot wrote it: a person makes that release. If "
+                "nobody does, take its entry and its notes out of main" % why,
+                too_old(when, now), when)
 
 
 def is_the_bots(pull):
@@ -118,14 +137,15 @@ def pulls(latest, on_main, found, now):
         else:
             continue
         holds.append(Hold("#%d is an open release pull request (%s)" % (pull["number"], why),
-                          _too_old(pull["created"], now), pull["created"]))
+                          too_old(pull["created"], now), pull["created"]))
     return holds
 
 
-def branches(latest, names, found, since):
+def branches(latest, names, found, since, now):
     """[Hold] for the release branches of this repository with no open pull request
-    (``found``, as for pulls()). since: {branch: when its first own commit was made}."""
+    (``found``, as for pulls()). since: {branch: when its first own commit was made}.
+    KeyError, ValueError."""
     open_ones = {pull["headRef"] for pull, _ in found if pull["sameRepo"]}
     return [Hold("the branch %s is there: somebody prepares a release. If nobody does, delete "
-                 "it" % code(name), False, since.get(name))
+                 "it" % code(name), too_old(since[name], now, LONG), since[name])
             for name in sorted(names) if name not in open_ones and _of_a_release(name, latest)]

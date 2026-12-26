@@ -2,6 +2,12 @@
 Description=K4All - Setup Proxy
 Requires=network-online.target
 After=network-online.target
+# A restore that fails (or refuses the backup) stops the first boot here. This
+# step then runs for the first time after the restore that succeeds, with the
+# backup's settings and not with the installer's (#431). Without a backup, or
+# once restored, the unit is skipped or succeeds.
+Requires=fck8s-restore.service
+After=fck8s-restore.service
 ConditionPathExists=!/opt/k4all/setup-proxy.done
 
 [Service]

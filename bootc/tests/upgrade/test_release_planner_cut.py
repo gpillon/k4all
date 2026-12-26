@@ -2,6 +2,7 @@
 and cut, on a main after v2.8.1. The run of the whole workflow, on a fake GitHub, is
 in test_cluster_track_cut.py."""
 
+import datetime
 import hashlib
 import json
 import os
@@ -73,7 +74,7 @@ class World:
         self.changes = [change(431, MANIFEST, author=BOT)]
         self.before = []        # since the last image, and in the Latest release
         self.written_by, self.missing = {}, set()
-        self.dates = {"branch-dates.json": {}, "listed-since.json": {}}
+        self.dates = {}         # {branch, or version without a tag: since when}
         self.upstream = {"github:metallb/metallb": {"versions": [
             {"version": version, "date": "2026-12-01T00:00:00Z",
              "url": "https://github.com/metallb/metallb/releases/tag/" + version}
@@ -143,8 +144,11 @@ class World:
                                          "changes": self.before + self.changes})
         self.json("classify-pre-reboot.json", {"since": "v2.8.0", "changed": False, "changes": []})
         self.json("written-by.json", self.written_by)
-        for name, dates in self.dates.items():
-            self.json(name, dates)
+        doc = yaml.safe_load(self.files[RELEASES])
+        listed = [str(row["version"]) for name in ("releases", "clusterPatches") for row in doc[name]]
+        for name, known in (("branch-dates.json", self.branches), ("listed-since.json", listed)):
+            self.json(name, {each: self.dates.get(each, "2027-01-02T00:00:00Z") for each in known
+                             if each not in self.tags})
         self.json("head.json", {"commit": SHA})
         self.json("latest.yaml", at_v281(MANIFEST))
         self.json("upstream.json", {"sources": self.upstream})
@@ -338,6 +342,17 @@ def test_a_switch_that_nobody_can_read_is_no_yes(world, value):
         load_auto_cut(world.repo / POLICY)
 
 
+@pytest.mark.parametrize("first, last", [
+    ("autoCut: report-only", "autoCut: cluster-patch"), ("autoCut: cluster-patch", "autoCut: report-only"),
+    ("autoCut: cluster-patch", "autoCut: cluster-patch"),
+    ("autoCut: report-only", '"autoCut": cluster-patch'), ("autoCut: report-only", "autoCut : cluster-patch")])
+def test_a_switch_that_is_there_twice_is_no_yes(world, first, last):
+    # YAML takes the last one, and a person who stops the bot may have written the first
+    world.files[POLICY] = re.sub("(?m)^autoCut: .*$", "%s\n%s" % (first, last), world.files[POLICY])
+    decision, _, red = world.plan()
+    assert decision["go"] == "" and "exactly one line has to begin with `autoCut:`" in red[0]
+
+
 # --- nothing to cut ----------------------------------------------------------------------
 @pytest.mark.parametrize("changes", [[], [change(432, "docs/x.md")],
                                      [change(433, "bootc/Containerfile")]])
@@ -372,6 +387,12 @@ def test_a_change_for_a_later_class_holds_the_cut(world, release_class):
     world.files["bootc/upgrade/changes/440.yaml"] = fragment(release_class)
     decision, said, red = world.plan()
     assert (decision["action"], decision["go"], red) == ("wait", "", []) and "#440" in said
+    [found] = decision["waits"]
+    assert found["since"] == "2027-01-02T00:00:00Z" and "(since 2027-01-02)" in said
+    # what a person can do
+    assert "ships with the next %s" % (
+        "node patch" if release_class == "node" else "minor") in found["why"]
+    assert "Make that release, or take #440 out of main again" in found["why"]
 
 
 # --- somebody makes a release ------------------------------------------------------------
@@ -388,8 +409,6 @@ IN_FLIGHT = {
     "a rehearsal of a minor": (lambda w: w.tag("v2.9.0-rc.2"), "the rehearsal v2.9.0-rc.2"),
     "a draft": (lambda w: w.releases.update({"v2.8.2": (True, False)}), "v2.8.2 is a draft release"),
     "an entry": (lambda w: w.cluster("v2.8.2"), "lists v2.8.2, which has no tag"),
-    "an entry marked as the bot's": (lambda w: w.cluster("v2.8.2", automatic=True),
-                                     "lists v2.8.2, which has no tag"),
     "a pull request": (lambda w: w.pull(releases=with_version(w.files[RELEASES])),
                        "#500 is an open release pull request (it lists v2.8.2)"),
     "one of a release branch": (lambda w: w.pull(head="release/v2.8.2"), "its branch is `release/v2.8.2`"),
@@ -422,7 +441,7 @@ def test_a_release_in_flight_holds_the_cut(world, name):
 SINCE = {
     "a candidate": "2027-01-02T00:00:00Z", "a tag alone": "2027-01-02T00:00:00Z",
     "a rehearsal": "2027-01-02T00:00:00Z", "a pull request": "2027-01-02T00:00:00Z",
-    "a branch": "2026-11-05T00:00:00Z", "an entry": "2026-11-06T00:00:00Z",
+    "a branch": "2026-12-10T00:00:00Z", "an entry": "2026-12-30T00:00:00Z",
     "a draft": None,        # GitHub gives no date that is surely the one of the draft
 }
 
@@ -430,8 +449,7 @@ SINCE = {
 @pytest.mark.parametrize("name", SINCE)
 def test_the_run_leaves_the_reason_and_since_when(world, name):
     IN_FLIGHT[name][0](world)
-    world.dates = {"branch-dates.json": {"release/v2.8.2": SINCE["a branch"]},
-                   "listed-since.json": {"v2.8.2": SINCE["an entry"]}}
+    world.dates = {"release/v2.8.2": SINCE["a branch"], "v2.8.2": SINCE["an entry"]}
     decision, said, _ = world.plan()
     [found] = decision["waits"]
     assert IN_FLIGHT[name][1] in found["why"] and found["since"] == SINCE[name]
@@ -440,13 +458,29 @@ def test_the_run_leaves_the_reason_and_since_when(world, name):
         assert (day in text) if day else "(since" not in text
 
 
-@pytest.mark.parametrize("doc", [None, "[]", "{}", "null", "x", '{"release/v2.8.2": 1, "v2.8.2": []}'])
-def test_a_date_that_nobody_knows_changes_no_decision(world, doc):
-    world.cluster("v2.8.2").branches.append("release/v2.8.2")
-    world.dates = {} if doc is None else dict.fromkeys(world.dates, doc)
-    decision, _, red = world.plan()
-    assert (decision["action"], red) == ("wait", [])
-    assert [each["since"] for each in decision["waits"]] == [None, None]
+# Else it would wait for ever, in green.
+@pytest.mark.parametrize("doc", [None, "[]", "{}", "null", "x", '{"release/v2.8.2": 1, "v2.8.2": []}',
+                                 '{"release/v2.8.2": null, "v2.8.2": "yesterday"}'])
+@pytest.mark.parametrize("fact, change_it", [
+    ("branch-dates.json", lambda w: w.branches.append("release/v2.8.2")),
+    ("listed-since.json", lambda w: w.cluster("v2.8.2"))])
+def test_a_date_that_nobody_knows_is_red(world, fact, change_it, doc):
+    change_it(world)
+    world.write()
+    world.missing.add(fact)
+    (world.facts / fact).unlink()
+    if doc is not None:
+        (world.facts / fact).write_text(doc)
+    decision, _, [why] = world.plan()
+    assert (decision["action"], decision["go"]) == ("stop", "") and "could not check" in why
+    assert world.in_flight()[0] == 1
+
+
+@pytest.mark.parametrize("merged", [None, "", "yesterday", 1])
+def test_a_change_of_another_class_without_a_date_is_red(world, merged):
+    world.changes.append(change(440, MANIFEST, merged=merged))
+    world.files["bootc/upgrade/changes/440.yaml"] = fragment("node")
+    assert world.plan()[2] == ["could not check: when #440 was merged"]
 
 
 def test_nothing_waits_when_a_release_is_cut(world):
@@ -485,14 +519,50 @@ def test_what_is_no_release_in_flight(world, name):
     assert world.plan()[0]["go"] == "write"
 
 
-@pytest.mark.parametrize("change_it", [
-    lambda w, when: w.tag("v2.8.2", when), lambda w, when: w.tag("v2.9.0-rc.1", when),
-    lambda w, when: w.pull(head="release/v2.8.2", created=when)])
-def test_one_that_hangs_needs_a_person(world, change_it):
-    change_it(world, "2026-12-20T00:00:00Z")
-    assert world.in_flight()[0] == 1
-    decision, _, red = world.plan()
-    assert decision["go"] == "" and len(red) == 1
+def for_another_class(world, when, release_class="node"):
+    world.changes.append(change(440, MANIFEST, merged=when))
+    world.files["bootc/upgrade/changes/440.yaml"] = fragment(release_class)
+
+
+# {what waits: (how it comes, the days after which a person has to look, what he can do)}
+HANGS = {
+    "a tag": (lambda w, when: w.tag("v2.8.2", when), 8, "give it up"),
+    "a rehearsal": (lambda w, when: w.tag("v2.9.0-rc.1", when), 8, "delete that tag"),
+    "a pull request": (lambda w, when: w.pull(head="release/v2.8.2", created=when), 8, "#500"),
+    "an entry": (lambda w, when: w.cluster("v2.8.2").dates.update({"v2.8.2": when}), 8,
+                 "take its entry and its notes out of main"),
+    "a branch": (lambda w, when: [w.branches.append("release/v2.8.2"),
+                                  w.dates.update({"release/v2.8.2": when})], 28, "delete it"),
+    "a change of class node": (for_another_class, 28, "Make that release, or take #440 out"),
+    "a change of class minor": (lambda w, when: for_another_class(w, when, "minor"), 28,
+                                "Make that release, or take #440 out"),
+}
+
+
+@pytest.mark.parametrize("name", HANGS)
+def test_one_that_hangs_needs_a_person(world, name):
+    change_it, days, do = HANGS[name]
+    began = datetime.datetime(2026, 12, 2, 7)
+    change_it(world, began.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def on(**after):
+        return world.plan(now=(began + datetime.timedelta(**after)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    decision, _, red = on(days=days)
+    assert (decision["action"], decision["go"], red) == ("wait", "", [])
+    decision, _, [why] = on(days=days, seconds=1)
+    assert (decision["action"], decision["go"]) == ("stop", "") and decision["waits"] == []
+    # what waits, what a person can do, and since when
+    assert do in why and why.endswith(" (since 2026-12-02)")
+    if "class" not in name:     # that one is no release that somebody makes
+        assert world.in_flight()[0] == 1
+
+
+def test_a_change_that_waits_for_long_hides_no_other_one(world):
+    for_another_class(world, "2026-11-01T00:00:00Z")
+    world.changes.append(change(441, MANIFEST))
+    world.files["bootc/upgrade/changes/441.yaml"] = fragment("minor")
+    decision, _, [why] = world.plan()
+    assert "#440 is `class: node`" in why and "#441 is `class: minor`" in decision["waits"][0]["why"]
 
 
 def test_only_the_last_rehearsal_gets_too_old(world):
@@ -506,7 +576,7 @@ def test_only_the_last_rehearsal_gets_too_old(world):
     assert found["why"].endswith("delete that tag, and the older ones: v2.9.0-rc.1, v2.9.0-rc.2")
     # when the last one is too old it is red, once
     _, _, red = world.plan(now="2027-01-12T00:00:00Z")
-    assert red == [found["why"]]
+    assert red == [found["why"] + " (since 2027-01-03)"]
 
 
 @pytest.mark.parametrize("change_it", [
@@ -644,13 +714,19 @@ def test_a_change_after_the_files_makes_them_again(world):
 
 @pytest.mark.parametrize("who", [["me@example.org"], [bot_owned.EMAIL, "me@example.org"]])
 def test_a_file_that_a_person_changed_is_the_persons(world, who):
+    # and he may not know it: the bot began that release, and its issue would close
     version = world.merged()
     path = "docs/release-notes/%s.md" % version
     world.files[path] += "And one more thing.\n"
     world.written_by[version] = who
-    decision, said, red = world.plan()
-    assert (decision["action"], decision["go"], red) == ("wait", "", [])
-    assert "lists v2.8.2, which has no tag" in said
+    decision, _, [why] = world.plan()
+    assert (decision["action"], decision["go"]) == ("stop", "")
+    assert "lists v2.8.2, which has no tag. The release bot began that release" in why
+    assert "Tag v2.8.2 on main, or take its entry and its notes out" in why
+    # the same words in each run, until somebody did it
+    assert world.plan(now="2027-01-18T07:00:00Z")[2] == [why]
+    world.tag(version)
+    assert world.plan()[0]["action"] == "wait"
 
 
 # main has the bot's entry, no tag, and this run will not make it: nobody else would say so.
@@ -679,10 +755,10 @@ def test_two_entries_without_a_tag_are_a_persons_choice(world):
     for version in ("v2.8.2", "v2.8.3"):
         world.cluster(version, automatic=True)
         world.written_by[version] = [bot_owned.EMAIL]
-    decision, said, red = world.plan()
-    assert (decision["action"], decision["version"], red) == ("wait", None, [])
-    for version in ("v2.8.2", "v2.8.3"):
-        assert "lists %s, which has no tag" % version in said
+    decision, _, red = world.plan()
+    assert (decision["action"], decision["version"], len(red)) == ("stop", None, 2)
+    for version, why in zip(("v2.8.2", "v2.8.3"), red):
+        assert "lists %s, which has no tag" % version in why
 
 
 def test_an_entry_with_nothing_to_ship_is_red(world):
@@ -831,7 +907,7 @@ class Judged(World):
                     (":100644 100644 %s %s M" % (SHA, HEAD), LADDER)]
         self.doc = {"pull": {"number": 300, "author": BOT, "draft": False, "base": "main",
                              "head": HEAD, "headRef": "bot/release", "headRepo": "gpillon/k4all",
-                             "baseRepo": "gpillon/k4all"},
+                             "baseRepo": "gpillon/k4all", "created": "2027-01-01T00:00:00Z"},
                     "checks": [{"id": n, "name": name, "app": "github-actions",
                                 "status": "completed", "conclusion": "success"}
                                for n, name in enumerate(bot_owned.REQUIRED)],
@@ -840,7 +916,7 @@ class Judged(World):
                     "commits": {"base": SHA, "commits": [
                         {"sha": HEAD, "author": BOT, "email": bot_owned.EMAIL,
                          "committer": bot_owned.WEB_FLOW, "parents": [SHA], "verified": True}]},
-                    "reviews": [], "labels": [], "comments": []}
+                    "reviews": [], "labels": [], "stops": [], "comments": []}
 
     def write(self):
         super().write()
@@ -996,7 +1072,7 @@ def test_the_comment_has_no_text_of_the_job_with_the_charts(judged):
 @pytest.mark.parametrize("stop", [
     lambda w: w.doc.update(labels=["hold"]), lambda w: w.doc["pull"].update(draft=True),
     lambda w: w.doc.update(reviews=[{"author": "gpillon", "association": "OWNER",
-                                     "state": "CHANGES_REQUESTED"}]),
+                                     "state": "CHANGES_REQUESTED", "at": NOW}]),
     lambda w: w.files.update({POLICY: with_switch(w.files[POLICY], "report-only")})])
 def test_a_person_stops_it_and_that_is_not_red(judged, stop):
     judged.judge()
@@ -1010,6 +1086,22 @@ def test_a_person_stops_it_and_that_is_not_red(judged, stop):
     decision, red, _ = judged.judge()
     assert decision["merge"] is False and red == []
     assert "Somebody stopped this" in decision["text"]
+
+
+@pytest.mark.parametrize("how, change_it", [
+    ("has the label `hold`", lambda doc: doc.update(labels=["hold"], stops=[
+        {"event": "labeled", "label": "hold", "at": "2026-12-01T00:00:00Z"}])),
+    ("is a draft", lambda doc: doc["pull"].update(draft=True, created="2026-12-01T00:00:00Z")),
+    ("has a review of `x` that asks for changes", lambda doc: doc.update(reviews=[
+        {"author": "x", "association": "OWNER", "state": "CHANGES_REQUESTED",
+         "at": "2026-12-01T00:00:00Z"}]))])
+def test_a_stop_that_somebody_forgot_is_red(judged, how, change_it):
+    change_it(judged.doc)
+    for decision, [why], _ in (judged.judge(), judged.confirm()):
+        assert decision["merge"] is False and "#300 %s since 2026-12-01. " % how in why
+    # with the switch off nothing waits for it
+    judged.files[POLICY] = with_switch(judged.files[POLICY], "report-only")
+    assert judged.judge()[1] == [] and judged.confirm()[1] == []
 
 
 def test_a_release_pull_request_that_is_not_open_any_more(judged):
@@ -1030,8 +1122,8 @@ def test_a_release_pull_request_that_is_not_open_any_more(judged):
     for decision, [why], _ in (judged.confirm(), judged.judge()):
         assert decision["merge"] is False and decision.get("comment") is None
         assert "main has the entry and the notes of v2.8.2, and no tag" in why and AGAIN in why
-    # and once is enough
-    assert judged.confirm()[1] == []
+    # also when the job before saw neither the pull request nor the entry
+    assert judged.confirm(number=None, head=None)[1] == [why]
 
 
 @pytest.mark.parametrize("name", ["a candidate", "a rehearsal", "a draft", "a pull request"])
@@ -1042,7 +1134,7 @@ def test_a_release_that_came_in_between_goes_first(judged, name):
     assert decision["merge"] is False and red == [] and IN_FLIGHT[name][1] in said
 
 
-@pytest.mark.parametrize("name", ["pull", "checks", "rules", "commits", "reviews", "labels"])
+@pytest.mark.parametrize("name", ["pull", "checks", "rules", "commits", "reviews", "labels", "stops"])
 def test_a_missing_fact_about_the_pull_request_merges_nothing(judged, name):
     judged.judge()
     del judged.doc[name]

@@ -110,10 +110,12 @@ def test_upstreams_charts_are_never_rendered_next_to_the_key():
     jobs = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["jobs"]
     for name in WITH_THE_KEY:
         assert not steps_with(jobs[name], "helm"), name
-    # what these jobs run asks cut-facts.sh for no notes, and only `notes` renders them
+    # what these jobs run asks cut-facts.sh for no notes, and only `notes` renders them. The
+    # commit is of another job: it stays one word, which cannot ask for more.
     texts = texts_of_the_bot()
-    for name in ("bot-merge.sh", "cut-release.sh"):
-        assert re.search(r'cut-facts\.sh" "\$WORK/facts" (pull|\\\n +commit) ', texts[name]), name
+    for name, asks in (("bot-merge.sh", "pull"), ("cut-release.sh", '\\\n    ${commit:+commit "$commit"}')):
+        assert re.findall(r'cut-facts\.sh" (.*(?:\\\n.*)?) \|\| true$', texts[name], re.M) == [
+            '"$WORK/facts" ' + asks], name
     assert re.findall(r"^(\w+)\(\)(?=.*\n(?:  .*\n|\n)*?.*chart-facts)", texts["cut-facts.sh"], re.M) == \
         ["notes"]
 
@@ -142,8 +144,8 @@ def test_the_scripts_that_judge_and_merge_are_never_the_ones_of_the_pull_request
     # work tree, before anybody can have pushed to it
     texts = texts_of_the_bot()
     # after the merge a second work tree has main, and nothing else
-    main = ("git fetch --quiet --no-tags origin main\n"
-            'git worktree add --quiet --detach "$WORK/main" FETCH_HEAD\n')
+    main = ("  git fetch --quiet --no-tags origin main\n"
+            '  git worktree add --quiet --detach "$WORK/main" FETCH_HEAD\n')
     assert main in texts["cut-release.sh"]
     texts["cut-release.sh"] = texts["cut-release.sh"].replace(main, "").replace(
         'git worktree remove --force "$WORK/main"', "")
@@ -234,7 +236,7 @@ def test_a_dispatch_writes_nothing_unless_somebody_says_so():
 def test_only_one_script_tags_and_only_after_it_asked():
     # with GitHub's API, which refuses a name that exists; never with a push
     text = texts_of_the_bot()["cut-release.sh"]
-    asked, made = text.index("planner tag "), text.index('repos/{owner}/{repo}/git/tags"')
+    asked, made = text.index("\nat_main tag "), text.index('repos/{owner}/{repo}/git/tags"')
     assert asked < text.index('[ "$(field tag)" = true ] || finish') < made
     assert made < text.index('repos/{owner}/{repo}/git/refs"')
     assert "force" not in text[made:]

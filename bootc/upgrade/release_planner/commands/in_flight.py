@@ -2,20 +2,22 @@
 """Whether a release is being made, so that the release automation cuts none now.
 
 Prints one line for each thing that stands in the way:
-  - a final version that is tagged, newer than the Latest release and not given up: a
-    candidate that waits for its promotion, or whose release job did not end;
+  - a final version that is tagged, newer than the Latest release and neither blocked
+    nor given up: a candidate that waits for its promotion, or whose release job did not end;
   - the tag of a rehearsal (v2.9.0-rc.1) that is newer than every final release;
   - a draft release, an entry of releases.yaml with no tag, a release branch
     (release/..., release-...), and an open pull request that adds a version to
     releases.yaml or comes from such a branch: somebody makes a release by hand, and
     that one goes first. The release bot's own pull request and entry do not count.
 
-Exit 0 when nothing does, 3 when something does, and 1 when it is there for more than 8
-days, so that a person has to look, or when a fact is missing. The facts are of
-bootc/upgrade/cut-facts.sh (release_planner/cut.py has their format).
+Exit 0 when nothing does, 3 when something does, and 1 when a person has to look, or when
+a fact is missing. That is for a tag, a pull request and an entry after 8 days, for a
+branch after 28, for a draft never, because it has no date, and at once for an entry that
+the release bot made and somebody changed. The facts are of bootc/upgrade/cut-facts.sh
+(release_planner/cut.py has their format).
 """
 
-from release_planner import REPO, cut, error, in_flight
+from release_planner import REPO, cut, error
 from release_planner.commands.bot_owned import time_of
 from release_planner.facts import FactError, Facts
 
@@ -38,7 +40,7 @@ def run(args):
     for hold in world.holds:
         print("- " + hold.why + cut.since(hold.since))
         if hold.hangs:
-            error("it is there for more than %d days: %s" % (in_flight.NORMAL.days, hold.why))
+            error("a person has to look: " + hold.why)
     if not world.holds:
         print("No release is being made. The Latest release is %s" % world.latest)
         return 0

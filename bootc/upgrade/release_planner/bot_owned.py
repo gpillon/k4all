@@ -8,6 +8,7 @@ Each function gives the reasons against it, as texts; none is a yes. What it
 does not know is a reason: only what the bot writes is described here.
 """
 
+import datetime
 import itertools
 import re
 
@@ -31,6 +32,8 @@ REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 ACTIONS = "github-actions"
 # The label that stops the merge. The bot never adds or removes a label.
 HOLD = "hold"
+# How long a person's stop can last before it is red: one run of the track.
+STOP = datetime.timedelta(days=14)
 # What GitHub calls the author of a review who cannot write to the repository.
 OUTSIDERS = ("CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "NONE")
 # A change of one of these on main, after the branch was made: the bump would
@@ -218,6 +221,17 @@ def wrong_checks(runs):
 
 
 # --- what a person says --------------------------------------------------------------
+def _asking(reviews):
+    """{who asks for changes: that review}, of those who can write here. It counts until
+    that person approves, or somebody dismisses it. reviews: oldest first."""
+    last = {}       # a comment takes nothing back
+    for review in reviews:
+        if review["association"] not in OUTSIDERS and review["state"] != "COMMENTED":
+            last[review["author"]] = review
+    return {author: review for author, review in last.items()
+            if review["state"] == "CHANGES_REQUESTED"}
+
+
 def stops(draft, labels, reviews):
     """How a person stopped the merge: with the label, a draft, or a review that
     asks for changes, of somebody who can write here. It counts until a person
@@ -227,12 +241,30 @@ def stops(draft, labels, reviews):
         found.append("it has the label `%s`" % HOLD)
     if draft is not False:
         found.append("it is a draft")
-    last = {}       # a comment takes nothing back
-    for review in reviews:
-        if review["association"] not in OUTSIDERS and review["state"] != "COMMENTED":
-            last[review["author"]] = review["state"]
-    return found + ["%s asked for changes" % cell(author)
-                    for author, state in last.items() if state == "CHANGES_REQUESTED"]
+    return found + ["%s asked for changes" % cell(author) for author in _asking(reviews)]
+
+
+def forgotten(pull, labels, reviews, events, now):
+    """Why a person has to look at the stop of ``pull``: it is there for longer than STOP,
+    and all that comes later waits behind it. events: [{event, label, at}] of GitHub, in
+    any order. A label or a draft that they do not name counts from when the pull request
+    was opened. ValueError, KeyError, TypeError."""
+    since = {event: max([each["at"] for each in events if each["event"] == event
+                         and (each["label"] or HOLD).lower() == HOLD], default=pull["created"])
+             for event in ("labeled", "convert_to_draft")}
+    there = []
+    if any(label.lower() == HOLD for label in labels):
+        there.append((since["labeled"], "has the label `%s`" % HOLD,
+                      "Take the label away, or close it"))
+    if pull["draft"] is not False:
+        there.append((since["convert_to_draft"], "is a draft",
+                      "Mark it as ready for review, or close it"))
+    there += [(review["at"], "has a review of %s that asks for changes" % cell(author),
+               "%s has to approve it, or somebody who can write here dismisses that review "
+               "or closes it" % cell(author)) for author, review in _asking(reviews).items()]
+    return ["#%d %s since %s. What it brings waits for that, and so does all that the release "
+            "bot would put in later. %s" % (pull["number"], how, when[:10], undo)
+            for when, how, undo in there if in_flight.too_old(when, now, STOP)]
 
 
 # --- a release on its way ------------------------------------------------------------

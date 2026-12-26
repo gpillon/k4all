@@ -10,6 +10,7 @@ the first-parent line from TAG to HEAD, oldest first, it writes
     commit       its full SHA
     pullRequest  the number of the merged pull request it came with, or null
     author       the login of who opened that pull request, or null
+    merged       when it was merged, in UTC, or null
     paths        the files it changes against its first parent, a moved file
                  with both names
 
@@ -77,6 +78,7 @@ def fetch(repo, tag, pulls_of):
         changes.append({"commit": commit,
                         "pullRequest": pull["number"] if pull else None,
                         "author": pull["user"]["login"] if pull else None,
+                        "merged": pull["merged_at"] if pull else None,
                         "paths": [path for path in paths.split("\0") if path]})
     return {"since": tag, "changes": changes}
 

@@ -65,13 +65,15 @@ branches() {
 WHEN=(--date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
 
 # {release branch: when its first commit was made that main does not have}, for the names
-# of OF_A_RELEASE in release_planner/in_flight.py. A branch with none has no date.
+# of OF_A_RELEASE in release_planner/in_flight.py. For a branch with none it is the time of
+# the commit that it points to: nobody works on it since then, or it is new.
 branch_dates() {
   local ref
   git fetch --quiet --no-tags --prune origin "+refs/heads/release/*:refs/cut/heads/release/*" \
     "+refs/heads/release-*:refs/cut/heads/release-*" || return 1
   git for-each-ref refs/cut/heads --format='%(refname)' | while IFS= read -r ref; do
-    TZ=UTC git log "${WHEN[@]}" "HEAD..${ref}" | tail -1 |
+    { TZ=UTC git log "${WHEN[@]}" "HEAD..${ref}" | tail -1 | grep . ||
+        TZ=UTC git log -1 "${WHEN[@]}" "$ref"; } |
       jq -R --arg branch "${ref#refs/cut/heads/}" '{($branch): .}'
   done | jq -s 'add // {}'
 }

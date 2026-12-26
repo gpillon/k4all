@@ -17,17 +17,36 @@ This page is for lab owners. The recipe is in
 | Label | Nodes | vCPU | RAM | Disk |
 |---|---|---|---|---|
 | `lab-3node` | 3 | about 12 | about 48 GiB | about 400 GB |
-| `lab-2node` | 2 | about 8 | about 32 GiB | about 280 GB |
+| `lab-2node` | 2 | about 8 | about 32 GiB, or less with [smaller nodes](#smaller-nodes) | about 80 GB |
 
 The label says which jobs your lab takes. Each nested node of a cluster gets 4
 vCPU, 12 GiB and a thin disk of 100 GB; the rest is for the VM itself, which
-keeps the nodes' disks in its cache. The smoke job asks for no size: every lab
-takes it. A job that asks for a size no lab offers waits, and ends after 24
-hours as [no-lab](#the-result-of-a-run).
+keeps the nodes' disks in its cache. Two nodes never have Ceph, and fill little
+of their disks: a fresh install and a hop wrote 26 GB. The smoke job asks for
+no size: every lab takes it. A job that asks for a size no lab offers waits,
+and ends after 24 hours as [no-lab](#the-result-of-a-run).
 
 The VM needs nested virtualization: turn it on in the hypervisor and give
 the VM the host's CPU type. It also needs direct HTTPS access to the internet
 (no proxy). Nothing has to reach the VM from the internet.
+
+### Smaller nodes
+
+A lab that offers `lab-2node` only can give its nodes less memory. Run the
+installer below with `NODE_MEM_MB`, the MiB of one node:
+
+```bash
+sudo NODE_MEM_MB=8192 bootc/tests/lab/runner/install.sh ~/settings.env
+```
+
+The VM's system must then see twice that and 6 GiB more. Give the VM a bit more
+than this sum, because its kernel takes a part: 24 GiB for nodes of 8192,
+16 GiB for nodes of 4608. The smaller of the two is not proven. Less than 4096,
+what k4all itself needs, is refused. A job that finds too little memory ends
+red at its first check, which says how much is needed.
+
+Do not set it for `lab-3node`: its nodes run Ceph and need 13312, and the check
+refuses any other value. The smoke job does not use it.
 
 ## What the lab gives away, and what it does not
 
@@ -114,6 +133,30 @@ Try it first. The scenarios `install`, `hop` and `sync` make a cluster: see
 
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
+
+### Keep a red run
+
+A lab can keep the nodes of a run that was not green, to look into them. In the
+VM, before you take the template:
+
+```bash
+sudo install -d -m 700 -o runner -g runner /var/lib/k4all-lab/red
+```
+
+It must be on the same disk as the runner's folder.
+
+After such a run the nodes' disks are in `work` there and the results in `out`.
+After a green one the directory is empty. The nodes were switched off, not shut
+down, so they start as after a power cut. Nodes from golden disks need the same
+golden disk again.
+
+The reset of the VM deletes all of it: make a snapshot or a copy of the VM's
+disk first. With `reset-loop.sh` this must be a part of `VM_RESET`, before the
+reset itself, because the loop resets the VM some seconds after it is off. On
+Kubernetes the disk goes with the VM, so nothing is kept there.
+
+A job was root on that disk. Start it only in a VM that is cut off from your
+network like the runner itself, and never mount it on your hypervisor.
 
 ## Registration
 
@@ -564,6 +607,60 @@ there is one hop, as without `both`.
    cluster: a second readiness report, every node Ready and not cordoned, and no
    PodDisruptionBudget that would hold the next drain.
 
+**The new components on the old image.** The bootstrap node hops first, and then syncs the release
+manifest. From then on every other node runs the new components on the old image, until its own
+reboot: with three nodes 10 to 14 minutes on the first worker and 20 to 26 on the second. Nothing
+waits for them: the operator may cordon the next node two seconds after the sync, and does not ask
+whether every pod runs. So during the whole hop
+[`lab-old-image.sh`](../bootc/tests/lab/lab-old-image.sh) asks the API server every 15 seconds for
+the nodes, the pods and the release manifest, and writes down each look, also one without an
+answer. It only reads, and nothing waits for it: the hop is the one that a user has. After the hop
+[`lab-old-image-checks.py`](../bootc/tests/lab/lab-old-image-checks.py) judges the looks at each node
+between the sync and its reboot. Every pod counts, but for the lab's own and those of Jobs:
+
+- `old-image` judges what a DaemonSet or a Deployment has on a node as one, also when its pod is made
+  again and again. It runs when it was Ready for 60 seconds without a break. In real hops a good new
+  pod had 103 seconds at least before the reboot, and healthy programs that lost their lease ran for
+  53 to 62 seconds before they started again.
+  - Red, with the component, the pod, the node and the reason: it was not Ready there for more than
+    10 minutes in all. A DaemonSet that had a pod on the node before is not Ready as long as it has
+    none. A node may reboot before that. So what has an error (a container that cannot be made, an
+    image that cannot be pulled, a mount that fails, a pod that the kubelet refuses) is red after 2.5
+    minutes since it last ran, when it still has the error at the end. A registry that is away at
+    that moment is red too. A good pod takes up to 3 minutes, nearly all of it the download of its
+    image.
+  - A WARN and no PASS, when nobody knows: no look at the node for 2 minutes, because the API server
+    gave no answer, the node was not Ready or the one who looks was gone; a node that took more than
+    10 minutes to come back, or whose time with the old image is in no look; the cluster's warnings
+    could not be read, and only they tell of a mount that fails; something did not come to run in the
+    time that it had; a container that started again three times or more, and did not run for the
+    last 200 seconds; or a DaemonSet that is new and came to a worker only with the new image, or
+    whose new pod came to no worker before that. A user's node has no such component until its
+    reboot.
+  - Told in the line, and no reason for a WARN: something that did not come to run in less than 5
+    minutes, when the same images ran on another node with the old image; a worker that kept the old
+    pod of a DaemonSet until its reboot, when another one had the new pod; and a container that
+    started again three times or more, and ran for the last 200 seconds. When the control plane is
+    slow, healthy programs lose their lease and do that.
+  - Not found: a program that runs for more than a minute each time, and starts again fewer than
+    three times before the reboot, as it can be on the first worker; one that runs for more than 200
+    seconds each time; and what stops for good less than 2.5 minutes before the reboot.
+  - A component that may only be ready once the last node has the new image can go on the list
+    `LATE`, with its reason, which the line then tells. The list is empty;
+- `old-image-unseen`, always a WARN, names the other new pods that ran on no node with the old image,
+  or had too little time there. The drain takes the pods of a Deployment away long before the reboot,
+  on the first worker 1 to 8 minutes after the sync. So one that started again three times there is
+  here too. Where the only pod of a Deployment runs is chance. A DaemonSet is here only when no worker
+  has it at the end either: `traefik` runs on the control plane, so in the lab only on the node that
+  hops first. With more control-plane nodes a user may have it on the old image;
+- `old-image-avc` lists the SELinux denials on the old image since the sync, with the node, the time
+  and what was denied. Not those of the old release's allow-list, nor those that the same boot had
+  before the sync: they are the old release's own.
+
+A cluster with two nodes has one such node, for about 10 minutes. The hop that a sync makes first has
+the same checks, in `hop/`. The looks are in `evidence/cluster/old-image.jsonl`, and the cluster's
+warnings at the end in `old-image-events.json`.
+
 **A candidate that is not a release yet** needs its image, under its version as
 the tag, and a graph with the image's digest:
 
@@ -643,10 +740,14 @@ hardest to upgrade:
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
   them back from Ceph, twice. A guest that was shut down and started again is red.
+  The seconds are between the times that the node's log gives the lines, so lines that
+  reach the log late are red too. `console.log` tells the two apart: when several lines
+  have the same time, and their `up` goes on in steps of about 10 seconds, the guest and
+  its disk never stood still.
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
-sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+sample, also of the free disk, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
 `rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
 on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of
@@ -662,13 +763,22 @@ does not have. A run with a fault, of any scenario, is never green. When the che
 the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
 gave no verdict, because the run ended before it, the line is "the fault NAME proved
 nothing", next to the line with the reason. Why the check is red is not looked at: read its
-line. With `ceph-vm` there are two more, and each must turn exactly one check red:
+line. With `ceph-vm` there are three more, and each is for exactly one check:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
 - `lost-vmi`: the hop starts with a guest that a drain shuts down, and that nothing
   starts again. Only `guest` fails. Its volume is `ReadWriteOnce`, so it cannot migrate:
-  KubeVirt's update leaves such a guest where it is, whatever the order of the nodes.
+  KubeVirt's update leaves such a guest where it is, whatever the order of the nodes;
+- `old-image`: on the worker that hops last, a directory in `/run` that `virt-handler` mounts is
+  a link to itself. The `virt-handler` that runs keeps what it has, and the new one cannot start.
+  After the reboot `/run` is new, so the hop ends well, and `old-image` fails. Its line can name
+  the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one that
+  worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
+  minutes after the hop and then moves the guest, which can fall into the checks of the nodes:
+  `pods` fails too when it meets the new launcher before that runs. The guest may run on every
+  node but the broken one, or its drain would have no end. The start release and the candidate
+  must have another KubeVirt, else the fault breaks nothing, and the run says so.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
@@ -1091,6 +1201,9 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well. The hops so far had two to four |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
 | `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
+| `old-image`: nobody knows whether the new components run on the nodes with the old image | yes | the check did not happen, or not for every node, or a component did not come to run there in the time that it had. The line says which one, and why. A DaemonSet that comes only with the new image is here too: when that is meant, it goes on the list `LATE` |
+| `old-image-avc`: a new denial on the old image, or the denials could not be read | yes | the new components do something that the policy of the older release does not allow. It lasts as long as the hop, and what it breaks may show nowhere else. When it does no harm, add a line `before vX.Y.Z:` for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main, with the candidate's version, and start the test again by hand |
+| `old-image-unseen`: new pods of a Deployment that ran on no node with the old image, or too shortly | no | where the only pod of a Deployment runs is chance, so nearly every hop has the line. In a user's hop it may be another node: look there first when something fails on an old node |
 | `component`: not on this cluster | no, but for Cilium on a cluster with Cilium | the promotion lists it as NOT TESTED |
 | `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
@@ -1108,7 +1221,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `images`: no check compared them | no | it is there in every run, and names them |
 | `components` of a node: a status that is not in the manifest any more | no | a leftover in a status |
 | `node`: it has no release annotation | no | `release` and `image` read the node itself |
-| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
+| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release. Those that came to an old node after the sync of a hop are in `old-image-avc` |
 | `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
 | `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
 | `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration, and is a WARN when there are more of them than nodes. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
@@ -1165,6 +1278,22 @@ how long it may take and how it ended:
 ```
 
 A run that is cancelled uploads nothing.
+
+A test waits until every pod is ready, and a pod that is only slow gets the whole time. The wait
+ends early when all that is left are pods that failed for good. The log then says `not waiting any
+longer`, with the pod, since when and why. After an install, a hop or a sync the run is red with the
+check `pods`, and before a hop or a sync with `can-start`. While Ceph and the guest are set up there
+is no check yet: the run says `Ceph or KubeVirt is not ready`. A pod has failed for good when its
+phase is `Failed`, that is five minutes old, and
+
+- nothing owns the pod, or
+- it belongs to a virtual machine that runs in another pod, which is not being deleted, and it was
+  not evicted.
+
+A failed pod of a Deployment, a DaemonSet, a StatefulSet or a Job may still be replaced, so for it
+the test waits as long as ever. So it does for a virtual machine that runs nowhere: KubeVirt may
+start it again. A pod that a node refused during a live migration, while the guest runs on, is only
+a WARN, and nobody waits for it (k4all-operator #205).
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 

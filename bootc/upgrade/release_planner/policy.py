@@ -162,11 +162,19 @@ def load_without_lab(path):
 
 def _switch(path, name, values):
     """What the switch ``name`` of the policy says. PolicyError, also when it is not
-    there: a switch that nobody can read is no yes."""
+    there, or there twice: YAML takes the last one, and a person who stops the bot may
+    have written the first. A switch that nobody can read is no yes."""
+    import yaml
     doc = _yaml(path)
     value = doc.get(name) if isinstance(doc, dict) else None
     if not isinstance(value, str) or value not in values:
         raise PolicyError("bump-policy.yaml: %s is not %s" % (name, " or ".join(values)))
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    keys = [key.value for key, _ in yaml.compose(text, Loader=yaml.SafeLoader).value]
+    if keys.count(name) != 1 or len(re.findall("^%s:" % name, text, re.M)) != 1:
+        raise PolicyError("bump-policy.yaml: exactly one line has to begin with `%s:`, and nothing "
+                          "else may set it" % name)
     return values[value]
 
 

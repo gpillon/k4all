@@ -151,6 +151,95 @@ def test_only_a_cluster_asks_for_a_size():
         assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
 
 
+def preflight(tmp_path, size, cpus, mem_gib, disk_gb, **env):
+    """The lines of lab-preflight.sh about the size of a machine that has so much."""
+    # MemTotal is less than what the hypervisor gave: the kernel has its part
+    (tmp_path / "meminfo").write_text("MemTotal: %d kB\n" % (mem_gib * 1048576 - 400000))
+    for tool, text in (("nproc", "echo %d" % cpus), ("df", "echo Avail; echo %d" % disk_gb)):
+        script(tmp_path / tool, text + "\n")
+    env = {**{key: value for key, value in os.environ.items() if key != "NODE_MEM_MB"},
+           "PATH": "%s:%s" % (tmp_path, os.environ["PATH"]),
+           "PREFLIGHT_MEMINFO": str(tmp_path / "meminfo"), **env}
+    proc = subprocess.run([os.path.join(LAB, "lab-preflight.sh"), size], capture_output=True,
+                          text=True, check=False, env=env, timeout=HANG)
+    lines = [line for line in proc.stdout.splitlines()
+             if re.match(r"(ok  |FAIL) (vCPU|RAM|free disk|NODE_MEM_MB)", line)]
+    failed = [line for line in lines if line.startswith("FAIL")]
+    assert proc.returncode == 1 if failed else proc.returncode in (0, 1), proc.stderr
+    return lines, failed
+
+
+@pytest.mark.parametrize("size,cpus,mem_gib,disk_gb", [
+    ("lab-3node", 12, 47, 360), ("lab-2node", 8, 31, 60), ("smoke", 4, 15, 60)])
+def test_a_machine_of_the_documented_size_is_a_runner_and_a_smaller_one_is_not(
+        tmp_path, size, cpus, mem_gib, disk_gb):
+    lines, failed = preflight(tmp_path, size, cpus, mem_gib, disk_gb)
+    assert len(lines) == 3 and not failed, lines
+    for less, what in (((cpus - 1, mem_gib, disk_gb), "vCPU"), ((cpus, mem_gib - 1, disk_gb), "RAM"),
+                       ((cpus, mem_gib, disk_gb - 1), "free disk")):
+        _, failed = preflight(tmp_path, size, *less)
+        assert len(failed) == 1 and what in failed[0], (less, failed)
+
+
+# The VM of bootc/tests/lab/runner/kubevirt, which takes every job
+@pytest.mark.parametrize("size", ["lab-3node", "lab-2node", "smoke"])
+def test_the_vm_of_the_recipe_takes_every_size(tmp_path, size):
+    assert preflight(tmp_path, size, 12, 48, 400)[1] == []
+
+
+def test_two_smaller_nodes_need_a_smaller_machine(tmp_path):
+    small = (8, 16, 72)
+    assert preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB="4608")[1] == []
+    for node in ("8192", ""):
+        _, failed = preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB=node)
+        assert any("RAM" in line for line in failed), (node, failed)
+    # the reason names the nodes, whose size the lab's owner can change
+    _, [failed] = preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB="8192")
+    assert failed == ("FAIL RAM, GiB: 15, at least 22 needed: "
+                      "2 nodes of 8192 MiB (NODE_MEM_MB) and 6 GiB for the rest")
+    # and bigger nodes need a bigger one than the documented size
+    assert preflight(tmp_path, "lab-2node", 8, 32, 72, NODE_MEM_MB="16384")[1]
+
+
+@pytest.mark.parametrize("node", ["2048", "4095", "8G", "-8192", "0x2000", "08192"])
+def test_nodes_too_small_for_k4all_are_refused(tmp_path, node):
+    _, failed = preflight(tmp_path, "lab-2node", 12, 48, 400, NODE_MEM_MB=node)
+    assert len(failed) == 1 and failed[0].startswith("FAIL NODE_MEM_MB: '%s'" % node), failed
+
+
+# lab-cluster.sh gives the setting to three nodes too. Bigger ones would not fit
+# in the machine that the check asks for.
+@pytest.mark.parametrize("node", ["4608", "8192", "12288", "16384", "junk"])
+def test_three_nodes_have_the_memory_that_ceph_needs(tmp_path, node):
+    _, failed = preflight(tmp_path, "lab-3node", 12, 48, 400, NODE_MEM_MB=node)
+    assert len(failed) == 1 and failed[0].startswith("FAIL NODE_MEM_MB: '%s'" % node), failed
+    for same in ("", "13312"):
+        assert preflight(tmp_path, "lab-3node", 12, 48, 400, NODE_MEM_MB=same)[1] == []
+
+
+@pytest.mark.parametrize("env,more", [({}, []), ({"NODE_MEM_MB": ""}, []),
+                                      ({"NODE_MEM_MB": "8192"}, ["NODE_MEM_MB=8192"])])
+def test_the_runner_gives_every_job_its_hooks_and_the_memory_of_a_node(tmp_path, env, more):
+    # Exactly these six lines of install.sh, and nothing else of it: what follows them makes
+    # a service that switches the machine off. They write to RUNNER_DIR only, and PATH has
+    # no command but cat.
+    with open(os.path.join(RECIPE, "install.sh"), encoding="utf-8") as fh:
+        text = fh.read()
+    [part] = re.findall(r'^cat >"\$RUNNER_DIR/\.env" <<CONF\n(?:[A-Z_]+=[\w./$-]+\n){3}CONF\n'
+                        r'\[ -z "\$\{NODE_MEM_MB:-\}" \] \|\| echo "NODE_MEM_MB=\$NODE_MEM_MB" >>?"\$RUNNER_DIR/\.env"\n',
+                        text, re.M)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "cat").symlink_to(shutil.which("cat"))
+    for _ in range(2):      # installed again, nothing is there twice
+        subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-euo", "pipefail", "-c", part],
+                       cwd=tmp_path, check=True, timeout=HANG,
+                       env={"PATH": str(tmp_path / "bin"), "HOME": str(tmp_path),
+                            "RUNNER_DIR": str(tmp_path), "LIB": "/lib/k4all-lab", **env})
+        assert (tmp_path / ".env").read_text().splitlines() == [
+            "LANG=C.UTF-8", "ACTIONS_RUNNER_HOOK_JOB_STARTED=/lib/k4all-lab/job-started.sh",
+            "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/lib/k4all-lab/job-completed.sh"] + more
+
+
 @pytest.mark.parametrize("scenario,steps", [("install", 5), ("hop", 9)])
 def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     # a job that runs into its limit uploads nothing
@@ -369,6 +458,7 @@ def test_what_no_lab_can_test_is_red_before_it_waits_for_one(tmp_path, args):
     ("install", "no-join", True), ("install", "stuck-pdb", False), ("install", "failed-unit", False),
     ("hop", "no-join", True), ("hop", "stuck-pdb", True), ("hop", "failed-unit", True),
     ("hop", "ceph-unhealthy", True), ("hop", "lost-vmi", True), ("install", "lost-vmi", False),
+    ("hop", "old-image", True), ("sync", "old-image", False),
 ])
 def test_a_fault_that_the_scenario_ignores_is_refused(tmp_path, scenario, fault, fine):
     proc, output, _ = graph_step(tmp_path, scenario=scenario, fault=fault, assets={OWN: "v2.7.7"})
@@ -512,6 +602,59 @@ def test_a_persistent_runner_stops_after_its_first_job(vm):
     script(vm / "runner" / "run.sh", '"$RUNNER_DIR/bin/Runner.Listener"\n')
     assert in_vm(vm, "run-one-job.sh", mode="persistent").returncode == 0
     assert (vm / "run.log").read_text() == "stopped\n"
+
+
+@pytest.mark.parametrize("wanted,result,kept", [
+    # no verdict is no good one: an empty file is what a full disk leaves
+    (True, '{"passed": false}', True), (True, None, True), (True, "{", True), (True, "", True),
+    (True, '{"passed": true}', False), (False, '{"passed": false}', False)])
+def test_the_disks_of_a_red_run_stay_when_the_lab_wants_them(vm, wanted, result, kept):
+    # GitHub's runner empties RUNNER_TEMP right after this hook
+    temp, red = vm / "temp", vm / "state" / "red"
+    (temp / "work" / "control").mkdir(parents=True)
+    (temp / "work" / "control" / "disk.qcow2").write_text("disk")
+    (temp / "out").mkdir()
+    if result is not None:
+        (temp / "out" / "result.json").write_text(result)
+    if wanted:
+        red.mkdir()
+    proc = in_vm(vm, "job-completed.sh", RUNNER_TEMP=str(temp))
+    assert proc.returncode == 0, proc.stderr
+    assert (vm / "state" / "job-done").exists()
+    assert (red / "work" / "control" / "disk.qcow2").exists() is kept
+    assert (red / "out").exists() is kept
+    assert (temp / "work").exists() is not kept
+    assert red.exists() is wanted
+
+
+def test_the_hook_after_a_job_never_fails_it(vm):
+    # a job that ended before its first step has no work
+    (vm / "state" / "red").mkdir()
+    assert in_vm(vm, "job-completed.sh", RUNNER_TEMP=str(vm / "none")).returncode == 0
+    (vm / "state" / "job-done").unlink()
+    (vm / "temp" / "work").mkdir(parents=True)
+    (vm / "state" / "red" / "work" / "x").mkdir(parents=True)       # it cannot be moved there
+    proc = in_vm(vm, "job-completed.sh", RUNNER_TEMP=str(vm / "temp"))
+    assert proc.returncode == 0 and "not kept" in proc.stdout
+    assert (vm / "state" / "job-done").exists()
+
+
+def test_without_a_folder_of_the_runner_the_hook_moves_nothing_of_the_machine(vm):
+    # "$RUNNER_TEMP/work" is then /work. The machine that runs this test may have one: so
+    # the hook's commands get a made-up root in front of every path outside of it.
+    root = vm / "root"
+    for name in ("work", "out"):
+        (root / name).mkdir(parents=True)
+    (vm / "state" / "red").mkdir()
+    (vm / "bash.env").write_text("""
+inside() { ARGS=(); for a; do case "$a" in "%(vm)s"/*) ;; /*) a="%(vm)s/root$a" ;; esac; ARGS+=("$a"); done; }
+[() { inside "$@"; builtin [ "${ARGS[@]}"; }
+mv() { inside "$@"; command mv "${ARGS[@]}"; }
+""" % {"vm": vm})
+    proc = in_vm(vm, "job-completed.sh", RUNNER_TEMP="", BASH_ENV=str(vm / "bash.env"))
+    assert proc.returncode == 0 and (vm / "state" / "job-done").exists(), proc.stderr
+    assert (root / "work").exists() and (root / "out").exists()
+    assert list((vm / "state" / "red").iterdir()) == []
 
 
 def test_a_jit_runner_reads_its_one_job_config_from_the_attached_disk(vm):

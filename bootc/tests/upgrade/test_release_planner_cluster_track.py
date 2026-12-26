@@ -776,10 +776,9 @@ def commit(sha):
             "commit": {"author": {"email": author}, "committer": {"email": committer},
                        "verification": {"verified": sha in state["signed"]}}}
 def shown(p):
-    repo = {"full_name": "gpillon/k4all"}
+    repo, now = {"full_name": "gpillon/k4all"}, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return dict({"user": {"login": BOT}, "draft": False, "auto_merge": None, "labels": [],
-                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                 "merged_at": "x" if p.get("merged") else None}, **dict(
+                 "created_at": now, "merged_at": now if p.get("merged") else None}, **dict(
         p, base={"ref": p.get("base", "main"), "repo": repo},
         head={"sha": p.get("sha") or git("rev-parse", "refs/heads/" + p["ref"]).strip(), "ref": p["ref"],
               "repo": {"full_name": p["fork"]} if p.get("fork") else repo}))
@@ -834,6 +833,9 @@ elif method == "GET" and parts[:2] == ["rules", "branches"]:
         {"context": each} for each in state["required"]]}}]
 elif method == "GET" and parts[0] == "issues" and parts[2:] == ["labels"]:
     out = number_of(parts[1]).get("labels", [])
+elif method == "GET" and parts[0] == "issues" and parts[2:] == ["events"]:
+    # GitHub has many other ones, of which some have a label too
+    out = [{"event": "closed", "created_at": "2020-01-01T00:00:00Z"}] + number_of(parts[1]).get("events", [])
 elif method == "GET" and parts[2:] == ["comments"]:
     out = [{"id": i, "user": {"login": BOT}, "body": body} for i, body in enumerate(state["comments"])]
 elif method == "POST" and parts == ["git", "trees"]:

@@ -7,9 +7,9 @@
                   decision.json     {action, go, version, image, commit, notes, judged,
                                     waits}. commit: main as this saw it. notes: the
                                     sha256 of the notes. waits: [{why, since}], what a
-                                    cut waits for and since when (null: not known), for
-                                    whoever shows it: it can be there for long, and is
-                                    never red
+                                    cut waits for and since when (null for a draft
+                                    release, which has no date). When it is there for
+                                    too long it is red, and not in waits any more
                   files/PATH        the files of the release pull request
                 and prints the version, the entry and the notes. action:
                   nothing  main has nothing that a cluster patch ships
@@ -42,6 +42,9 @@
                 the notes in the verdict. main may have moved since: when it ships
                 something new, the entry or the notes are not the right ones any more.
   refused       GitHub did not merge it: as `bot-owned refused`.
+  gone          --facts DIR --now TIME
+                a person merged it while the run looked: does main, as it is now, have
+                the entry and no tag? Then that is red.
   tag           --facts DIR --now TIME --told FILE --commit SHA --attempt N
                 --decision FILE
                 may the commit be tagged? The same questions once more, on main after
@@ -88,6 +91,7 @@ def add_arguments(parser):
                        ("judge", "may the bot merge it"),
                        ("confirm", "the same again, right before the merge"),
                        ("refused", "GitHub did not merge it"),
+                       ("gone", "a person merged it while the run looked"),
                        ("tag", "may the commit be tagged"),
                        ("untagged", "GitHub did not make the tag")):
         mode = modes.add_parser(name, help=text)
@@ -96,10 +100,10 @@ def add_arguments(parser):
                               help="also write the verdict there, for the issue command")
         if name not in ("pull-request", "paths", "untagged"):
             mode.add_argument("--facts", required=True, metavar="DIR")
-        if name in ("plan", "judge", "confirm", "tag"):
+        if name in ("plan", "judge", "confirm", "gone", "tag"):
             mode.add_argument("--now", required=True, type=merge.time_of,
                               metavar="YYYY-MM-DDTHH:MM:SSZ")
-        if name in ("plan", "pull-request", "judge", "confirm", "tag"):
+        if name in ("plan", "pull-request", "judge", "confirm", "gone", "tag"):
             mode.add_argument("--repo", default=REPO, metavar="DIR",
                               help="the checkout of main (default: this one)")
         if name == "plan":
@@ -302,7 +306,7 @@ def _merged(facts, files):
     return texts, entries
 
 
-def _look(facts, pull, written, plan, notes=None):
+def _look(facts, pull, written, plan, now, notes=None):
     """merge.Look on the release pull request. notes: the sha256 that its notes have, for a
     ``plan`` that does not know all of them."""
     theirs, unknown = _pull_facts(facts), []
@@ -332,7 +336,9 @@ def _look(facts, pull, written, plan, notes=None):
     return merge.Look(
         bot_owned.short(others), plan.waits,
         ask(lambda: bot_owned.wrong_checks(theirs.json("checks.json"))),
-        ([] if on is True or unread else [OFF]) + ask(merge.read_stops, theirs, pull), unknown, [])
+        ([] if on is True or unread else [OFF]) + ask(merge.read_stops, theirs, pull), unknown, [],
+        # with the switch off nothing waits for it
+        ask(merge.read_forgotten, theirs, pull, now) if on is True else [])
 
 
 def _gone(plan, said):
@@ -356,7 +362,7 @@ def judge(facts, written, now):
         red, lines = _gone(cut.decide(facts, now), "The bot has no open release pull request.")
         return decision, red, lines
     plan = _plan(facts, now)
-    yes, text, red, lines = merge.weigh(pull, _look(facts, pull, written, plan), True)
+    yes, text, red, lines = merge.weigh(pull, _look(facts, pull, written, plan, now), True)
     decision.update(number=pull["number"], head=pull["head"], merge=yes, text=text,
                     version=plan.version,
                     notes=_digest(plan.files.get(entry.NOTES % plan.version)))
@@ -371,7 +377,7 @@ def confirm(facts, told, now, attempt, run_url):
     plan = cut.decide(facts, now)       # no charts here
 
     def look(pull, told):
-        found = _look(facts, pull, told["head"], plan, str(told.get("notes")))
+        found = _look(facts, pull, told["head"], plan, now, str(told.get("notes")))
         if plan.version not in (None, told.get("version")):
             found.others.append("the next release is %s now, and not %s"
                                 % (plan.version, bot_owned.cell(str(told.get("version")))))
@@ -381,7 +387,7 @@ def confirm(facts, told, now, attempt, run_url):
         _pull_facts(facts), told, now, attempt, in_flight.BRANCH, look,
         lambda pull, found: merge.weigh(pull, found, True),
         lambda pull, told: cut.merge_message(pull, told.get("version"), run_url), believes=False)
-    if decision["number"] is None and not red and merge.read_told(told)["number"] is not None:
+    if decision["number"] is None and not red:
         red, lines = _gone(plan, lines[0])
     if merge.checked(_is_on, facts)[0] is not True or attempt != 1:
         decision["comment"] = None      # then the bot writes nothing at all
@@ -505,6 +511,9 @@ def run(args):
     elif args.mode == "refused":
         title, (decision, red, lines) = MERGE, merge.refused(_pull_facts(facts), args.told,
                                                              args.answer)
+    elif args.mode == "gone":
+        title, (red, lines) = MERGE, _gone(cut.decide(facts, now),
+                                           "Somebody merged the release pull request.")
     elif args.mode == "tag":
         title, (decision, red, lines) = TAG, tag(facts, args.told, args.commit, now, args.attempt)
     else:
