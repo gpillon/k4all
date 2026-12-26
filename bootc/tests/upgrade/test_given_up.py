@@ -113,6 +113,10 @@ def test_a_file_without_the_list_gives_an_empty_one(tmp_path, doc):
     (doc_of(gave_up(), patches=[dict(PATCH, blocked=True, fixedBy="v2.9.0")]),
      "v2.8.1 has `fixedBy: v2.9.0`"),
     # who takes its place
+    (doc_of(gave_up(replacedBy="v2.10.0"), gave_up("v2.10.0")),
+     "v2.9.0 has `replacedBy: v2.10.0`, which was given up too: take that line out"),
+    (doc_of(gave_up(wasLatest=True, replacedBy="v2.10.0"), gave_up("v2.10.0")),
+     "v2.10.0 can only be given up in the pull request of the release that takes the place of both"),
     (doc_of(gave_up(replacedBy="v2.10.0")), "releases.yaml does not list"),
     (doc_of(gave_up(replacedBy="v2.8.4"), more=[of_28("v2.8.4")]), "no newer release"),
     (doc_of(gave_up(replacedBy="v2.9.1")), "only the next minor takes the place"),
@@ -134,7 +138,8 @@ def test_what_is_wrong_with_the_list_stops_the_graph(tmp_path, doc, why):
            more=[of_137("v2.10.0", "v2.8.0")]),
     # a person accepted that Kubernetes goes back
     doc_of(gave_up(replacedBy="v2.10.0", kubernetesGoesBack=True), more=[of_28("v2.10.0", kind="minor")]),
-    # two minors in a row
+    # two minors in a row, before and after there is one that takes their place
+    doc_of(gave_up(), gave_up("v2.10.0")),
     doc_of(gave_up(replacedBy="v2.11.0"), gave_up("v2.10.0", replacedBy="v2.11.0"),
            more=[of_137("v2.11.0", "v2.8.0")]),
     # what the minor had taken over goes out in the next one

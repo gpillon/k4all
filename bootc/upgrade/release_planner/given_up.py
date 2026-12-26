@@ -117,9 +117,9 @@ def _names(row, kind):
             for field in fields + ("takenOverBy", "fixedBy") if tool.is_version(str(row.get(field)))]
 
 
-def _replaced(entry, listed):
+def _replaced(entry, listed, found):
     """What is wrong with `replacedBy` of ``entry``, or None. listed: the versions of the
-    two other lists."""
+    two other lists. found: read()."""
     version, after = entry.version, entry.replaced_by
     if after is None:
         # A saved plan of a node can name it, and the tool starts that hop when the graph
@@ -133,6 +133,13 @@ def _replaced(entry, listed):
     if is_minor(version) and not is_minor(after):
         return ("%s has `replacedBy: %s`: only the next minor takes the place of a minor, because "
                 "a patch cannot change the Kubernetes minor" % (version, after))
+    if after in found and entry.was_latest:
+        return ("%s was Latest, so `replacedBy` has to name a release that is listed: %s can only "
+                "be given up in the pull request of the release that takes the place of both"
+                % (version, after))
+    if after in found:
+        return ("%s has `replacedBy: %s`, which was given up too: take that line out, until the "
+                "release that takes the place of both is listed" % (version, after))
     if after not in listed:
         return ("%s has `replacedBy: %s`, which releases.yaml does not list: write it in the pull "
                 "request that lists that release" % (version, after))
@@ -165,7 +172,7 @@ def problems(doc):
             wrong.append("%s is a patch that was Latest: it stays listed, with `blocked: true`, "
                          "and is not given up" % version)
             continue
-        wrong += filter(None, [_replaced(entry, listed - set(found))])
+        wrong += filter(None, [_replaced(entry, listed - set(found), found)])
     for kind, version, row in rows:
         if version not in found and versions.release_key(version) and minor_of(version) in found:
             wrong.append("%s is a patch of %s, which was given up: the next release is the next "

@@ -178,6 +178,25 @@ def test_a_release_that_it_takes_over_is_said_to_a_person(repo):
 
 
 # --- the start of the branch -------------------------------------------------------------------------
+def test_the_next_patch_starts_at_the_one_before_when_a_second_minor_is_given_up(repo):
+    repo.start().pick(repo.fix).release()       # v2.8.4, which is Latest then
+    repo.git("checkout", "-q", "main")
+    repo.commit("feat(cilium)!: Cilium 1.22", {}, cilium="1.22.0")
+    repo.git("tag", "v2.10.0")
+    second = repo.commit("fix: another bug", {FIX: "repaired twice\n"})
+    repo.push("main", "v2.10.0")
+    repo.latest, repo.patch, repo.branch = "v2.8.4", "v2.8.5", "release/v2.8.5"
+    both = dict(LISTED, **{"v2.8.5": entry(), "v2.10.0": entry(gone=GONE._replace(version="v2.10.0"))})
+
+    def said():
+        return [problem.what for problem in older_stream.problems(
+            "v2.8.5", "v2.8.4", both, facts_of(repo.path, latest="v2.8.4"))]
+    repo.start().pick(second).release()
+    assert said() == []
+    repo.start(at="main").release()
+    assert any("main has the content of v2.10.0, which was given up" in reason for reason in said())
+
+
 def test_it_starts_at_the_latest_release(repo):
     repo.git("checkout", "-q", "-B", "older", "v2.8.3")
     repo.git("checkout", "-q", "--orphan", "elsewhere")
@@ -295,6 +314,20 @@ def test_the_replacement_closes_the_older_stream(main):
     main.minor("v2.10.0").tag("v2.10.0").node("v2.8.2").tag("v2.8.2", published=False)
     good, said = main.build("v2.8.2")
     assert not good and "v2.10.0 is published already and is higher than v2.8.2" in said
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_it_opens_again_when_the_replacement_is_given_up_too(main, tmp_path, published):
+    os.makedirs(tmp_path / "git")
+    with_facts(main.node("v2.8.2"), tmp_path, lambda repo: repo.pick(repo.fix).release())
+    main.minor("v2.10.0").tag("v2.10.0", published=published)
+    assert not main.pull()[0]
+    assert not main.tag("v2.8.2", published=False).build("v2.8.2")[0]
+    main.give_up("v2.10.0")
+    assert main.build("v2.8.2") == (True, "")
+    main.tags.remove("v2.8.2")
+    green, said = main.pull()
+    assert green and "v2.8.2 may be built" in said
 
 
 # --- before the first minor ------------------------------------------------------------------------------

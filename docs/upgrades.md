@@ -837,6 +837,12 @@ each commit that changes more than its source: a person looks at those.
 The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
 main, because it would bring the content of v2.9.0 along.
 
+**When v2.10.0 is bad too**, before it is Latest, it is given up with the same steps, and the
+stream is open once more. The next patch, v2.8.5, starts at the tag of v2.8.4 when that is Latest.
+The pull request that gives v2.10.0 up takes `replacedBy: v2.10.0` out of the entry of v2.9.0, and
+v2.11.0 takes the place of both. Only when v2.9.0 was Latest, v2.10.0 stays in `releases` until the
+pull request of v2.11.0 gives it up.
+
 **The next minor**, v2.10.0, has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0
 gets `replacedBy: v2.10.0` in the same pull request. It may have an older version of a component
 than v2.9.0 had, which can be the repair. Two things are different:
