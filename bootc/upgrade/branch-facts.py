@@ -15,7 +15,10 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      [{commit, subject, paths, sources}]. paths: what it changes, and of a
                      merge only what it has from no side. sources: the commits that its
                      message names, in the line of `git cherry-pick -x`:
-                     [{commit, onMain, paths, fragments, pull}]. reverts: the commits that
+                     [{commit, merge, onMain, paths, fragments, pull, reverts}]. merge: the
+                     commit on the first-parent line of main that brought the source, or the
+                     source itself. Its `reverts` are those of all that it merged. reverts:
+                     the commits that
                      its message names, in the line of `git revert`. same: whether its patch
                      is the one of its sources, or, when it has none, the opposite of what it
                      reverts, by `git patch-id`; null when it names none. The lines around a
@@ -130,6 +133,15 @@ def changed(repo, commit):
     return names(git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit))
 
 
+def merged(repo, commit):
+    """([``commit`` and those that it merged], [what their messages revert, and is not one of
+    them])."""
+    only = (commit, "^" + commit + "^1")
+    commits = git(repo, "rev-list", *only).split()
+    return commits, [name for name in REVERT.findall(git(repo, "log", "--format=%B", *only))
+                     if name not in commits]
+
+
 def unshipped(repo, image, old, on_main, line):
     if image is None:
         return []
@@ -137,10 +149,7 @@ def unshipped(repo, image, old, on_main, line):
     found = []
     for one in git(repo, "rev-list", "--first-parent", "--reverse", old,
                    "^refs/tags/%s^{commit}" % image).split():
-        paths, only = changed(repo, one), (one, "^" + one + "^1")
-        commits = git(repo, "rev-list", *only).split()
-        reverts = [name for name in REVERT.findall(git(repo, "log", "--format=%B", *only))
-                   if name not in commits]
+        paths, (commits, reverts) = changed(repo, one), merged(repo, one)
         found.append({
             "commit": one, "subject": title(repo, one), "paths": paths, "commits": commits,
             "fragments": brought(repo, one, paths, line, MAIN, old), "reverts": reverts,
@@ -206,15 +215,17 @@ def is_same(repo, commit, sources, reverts, there):
 def source(repo, commit, on_main, line):
     """line: the first-parent line of main, the newest first."""
     if commit not in on_main:
-        return {"commit": commit, "onMain": False, "paths": [], "fragments": [], "pull": []}
+        return {"commit": commit, "merge": commit, "onMain": False, "paths": [], "fragments": [],
+                "pull": [], "reverts": []}
     # what a merge brings is what somebody picks of it
-    paths, pull = changed(repo, commit), []
+    paths, pull, merge = changed(repo, commit), [], commit
     if commit not in line:
         after = set(git(repo, "rev-list", "--ancestry-path", "%s..%s" % (commit, MAIN)).split())
         merge = [one for one in line if one in after][-1]
         pull = brought(repo, merge, changed(repo, merge), line, MAIN)
-    return {"commit": commit, "onMain": True, "paths": paths,
-            "fragments": brought(repo, commit, paths, line, MAIN), "pull": pull}
+    return {"commit": commit, "merge": merge, "onMain": True, "paths": paths,
+            "fragments": brought(repo, commit, paths, line, MAIN), "pull": pull,
+            "reverts": merged(repo, commit)[1]}
 
 
 def facts(repo, latest, commit):

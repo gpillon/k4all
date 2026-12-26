@@ -89,7 +89,7 @@ class Repository:
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + branch, branch)
         return self.head()
 
-    def pull_a_revert(self, commit, text=None):
+    def pull_a_revert(self, commit, text=None, keep_fragments=False):
         """A pull request that takes ``commit`` of main back, as GitHub's button does. text:
         what the file HOST has then, when it is not just the revert. Its merge."""
         name = "revert-" + commit[:12]
@@ -97,7 +97,9 @@ class Repository:
         self.revert(commit)
         if text:
             (self.path / HOST).write_text(text)
-            self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        if keep_fragments:
+            self.git("checkout", "HEAD^1", "--", "bootc/upgrade/changes")
+        self.git("commit", "-q", "-a", "--amend", "--no-edit")
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + name, name)
         return self.head()

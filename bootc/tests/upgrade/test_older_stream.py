@@ -151,7 +151,7 @@ def test_a_change_of_a_minor_that_no_image_has_does_not_go_out(after_a_cluster_p
     (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(repo.path))
     assert ("v2.8.4 would ship 1 change of `class: minor`: v2.8.3 is a cluster patch, its tag is on main, and "
             "no image has it yet: `Merge pull request #1 from big` (%s)" % repo.big[:12]) == problem.what
-    assert "take each of them back on the branch with git revert" in problem.edit and problem.branch
+    assert "take each of them back on the branch" in problem.edit and problem.branch
 
 
 def test_the_branch_can_take_it_back_and_the_other_ones_are_named(after_a_cluster_patch):
@@ -482,6 +482,50 @@ def test_a_class_that_nobody_can_read_does_not_hide_a_minor(repo, tmp_path):
         repo, "minor", files={**fragment(449, "big"), HOST + "-new": "x\n"}))
     red, _ = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
     assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
+
+
+def after_the_tag(repo, commit, **more):
+    """main takes ``commit`` back when v2.8.3 has its tag already. The merge of that."""
+    repo.git("checkout", "-q", "main")
+    merge = repo.pull_a_revert(commit, **more)
+    repo.push("main")
+    return merge
+
+
+def pick_a_pull(repo, commit, merge):
+    return repo.pick(*(("-m", "1", commit) if merge else (commit + "^2",)))
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_the_branch_can_pick_the_revert_of_main(after_a_cluster_patch, merge):
+    # the title of the merge does not say what it reverts, the commit in it does
+    repo = after_a_cluster_patch
+    revert = after_the_tag(repo, repo.big)
+    pick_a_pull(repo.start(), revert, merge).pick(repo.fix).release()
+    red, look = said_of(repo)
+    assert red == [] and len(look) == 1
+    assert "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("second", [True, False])
+def test_but_not_with_the_one_that_brings_the_change_back(after_a_cluster_patch, first, second):
+    # the fragment of #440 stayed, as CONTRIBUTING.md says, so no diff of the two has it
+    repo = after_a_cluster_patch
+    gone = after_the_tag(repo, repo.big, keep_fragments=True)
+    again = after_the_tag(repo, gone)
+    assert said_of(pick_a_pull(repo.start(), gone, first).pick(repo.fix).release())[0] == []
+    red, _ = said_of(pick_a_pull(pick_a_pull(repo.start(), gone, first), again, second).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+
+
+def test_the_message_names_both_ways_to_take_a_change_back(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(
+        repo.start().pick(repo.fix).release().path))
+    assert problem.edit == (
+        "take each of them back on the branch: pick the commit of main that reverted it, if there is one, or "
+        "use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"")
 
 
 def test_only_what_the_pick_brings_to_a_node_counts(repo):

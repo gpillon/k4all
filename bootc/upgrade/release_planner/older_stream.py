@@ -90,7 +90,8 @@ def check(branch, latest):
         right = (branch["latest"] == latest and isinstance(branch["hasLatest"], bool)
                  and commits(branch["fromMain"]) and commits(branch["own"])
                  and all(isinstance(path, str) for row in branch["own"] for path in row["paths"])
-                 and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
+                 and all(shas([source["commit"], source["merge"], *source["reverts"]])
+                         and isinstance(source["onMain"], bool)
                          and isinstance(source["paths"], list)
                          and brought(source["fragments"]) and brought(source["pull"])
                          for row in branch["own"] for source in row["sources"])
@@ -162,12 +163,15 @@ def _taken_back(branch):
         for other in took[commit]:
             undo(other)
 
+    def named(changes, reverts):
+        """Those of ``changes`` that ``reverts`` name: on main, or all that they merged."""
+        return [old for old in changes if old["commit"] in reverts
+                or set(old["commits"]) - {old["commit"]} and set(old["commits"]) - {old["commit"]} <= reverts]
+
     before = []
     for change in branch["unshipped"]:
         reverts = set(change["reverts"])
-        # by its name on main, or by all that it merged
-        found = [old for old in before if old["commit"] in reverts
-                 or set(old["commits"]) - {old["commit"]} and set(old["commits"]) - {old["commit"]} <= reverts]
+        found = named(before, reverts)
         took[change["commit"]] = [old["commit"] for old in found]
         for old in found:
             undo(old["commit"])
@@ -175,11 +179,17 @@ def _taken_back(branch):
             exact.add(change["commit"])
             gone.add(change["commit"])
         before.append(change)
+    by_pick = {}        # {a commit of main that the branch picked: what it took back}
     for row in branch["own"]:
-        picked = {source["commit"] for source in row["sources"]}
+        picked = {name for source in row["sources"] for name in (source["commit"], source["merge"])}
+        reverts = set(row["reverts"]).union(*(source["reverts"] for source in row["sources"]))
+        for commit in {commit for name in reverts & set(by_pick) for commit in by_pick[name]}:
+            redo(commit)
+        found = [change["commit"] for change in named(branch["unshipped"], reverts)]
+        for commit in found:
+            undo(commit)
+        by_pick.update(dict.fromkeys(picked, found))
         for change in branch["unshipped"]:
-            if change["commit"] in row["reverts"]:
-                undo(change["commit"])
             if picked & set(change["commits"]):
                 redo(change["commit"])
     return gone
@@ -265,8 +275,9 @@ def problems(version, latest, listed, branch):
             "%s would ship %s of `class: minor`: %s is a cluster patch, its tag is on main, and no image "
             "has %s yet: %s" % (version, _many(minor, "change", "changes"), latest,
                                 "it" if len(minor) == 1 else "them", _commits(minor)),
-            "take each of them back on the branch with git revert (a merge needs -m 1), and keep the line "
-            "\"This reverts commit SHA\"", branch=True))
+            "take each of them back on the branch: pick the commit of main that reverted it, if there is "
+            "one, or use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"",
+            branch=True))
     picked, _, _ = _picked_of_a_minor(branch)
     if picked:
         found.append(Problem(
