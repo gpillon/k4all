@@ -129,6 +129,34 @@ describe('deviceFilter', () => {
         .map(d => d.name)
     ).toEqual(['sdb', 'nvme0n1']);
   });
+
+  // gpillon/k4all#390: an empty DVD drive has nothing on it, so it looked blank
+  it('never takes a DVD drive or a device with no size', () => {
+    const empty = { partitions: [], signatures: [], holders: [], mounts: [] };
+    const disks = [
+      { name: 'sr0', sizeBytes: 1073741312, ...empty },
+      { name: 'drive9', sizeBytes: 5, transport: 'cdrom', ...empty },
+      { name: 'sdb', sizeBytes: 0, ...empty },
+      { name: 'sdc', sizeBytes: null, ...empty },
+      { name: 'sdd', sizeBytes: 5, transport: 'usb', ...empty },
+    ];
+    for (const list of [
+      diskCandidates(disks, undefined),
+      diskCandidates(
+        disks,
+        undefined,
+        disks.map(d => `/dev/${d.name}`)
+      ),
+    ]) {
+      expect(list.map(d => [d.name, d.noDisk, d.blank, d.osd])).toEqual([
+        ['sr0', 'DVD drive', false, false],
+        ['drive9', 'DVD drive', false, false],
+        ['sdb', 'no medium', false, false],
+        ['sdc', undefined, true, true],
+        ['sdd', undefined, true, true],
+      ]);
+    }
+  });
 });
 
 describe('rookIssues', () => {

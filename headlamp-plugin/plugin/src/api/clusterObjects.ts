@@ -235,6 +235,7 @@ async function readInventories(): Promise<AgentInventories> {
             holders: arr(d.holders),
             mounts: arr(d.mounts),
             byId: arr(d.byId),
+            transport: typeof d.transport === 'string' ? d.transport : undefined,
           })),
         };
       } catch (err) {

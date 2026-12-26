@@ -49,6 +49,13 @@ function fmtSize(bytes: number | null): string {
 function DiskVerdict(props: { d: DiskCandidate; namedMode: boolean }) {
   const { d } = props;
   const inUse = [...d.partitions, ...d.signatures, ...d.holders, ...d.mounts].join(', ');
+  if (d.noDisk) {
+    return d.named ? (
+      <TonePill tone="warning" label={`${d.noDisk}: named, but gives no OSD`} />
+    ) : (
+      <TonePill tone="neutral" label={`${d.noDisk}: skipped`} />
+    );
+  }
   if (props.namedMode) {
     if (d.named) {
       return d.blank ? (
