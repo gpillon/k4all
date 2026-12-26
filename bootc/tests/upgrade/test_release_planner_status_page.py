@@ -1127,9 +1127,15 @@ def test_a_text_of_an_ai_never_changes_a_colour(page):
     four_colours(page)
     page.ai = None
     before = page.make().state
-    page.ai = {item["id"]: "All is well here, and the colour is green." for item in before["items"]}
+    # words that the check takes: with others no text would be there, and nothing proved
+    words = "All is well here, and it works the same as the one before it."
+    page.ai = {item["id"]: words for item in before["items"]}
     after = page.make().state
-    assert all(item["ai"] for item in after["items"])
+    assert before["items"] and all(item["ai"] == words for item in after["items"])
+    plain, made = status_html.pages(before, EN), status_html.pages(after, EN)
+    assert words in made["index.html"] and words not in plain["index.html"]
+    for name, content in plain.items():
+        assert re.sub(r"<blockquote>.*?</blockquote>", "", made[name]) == content, name
     for state in (before, after):
         for item in state["items"]:
             del item["ai"]
