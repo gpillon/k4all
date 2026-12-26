@@ -906,25 +906,31 @@ that brings a new version updates Headlamp during the release sync. Reload
 the page afterwards. Developer notes: `headlamp-plugin/DESIGN.md` and
 `headlamp-plugin/DISTRIBUTION.md`.
 
-## A Headlamp from 1.x, and the login token
+## The login token
 
-- A cluster restored from 1.x keeps its 1.x Headlamp, `Unmanaged` like the
-  other components found at the restore, so Headlamp has no k4all section.
-  Headlamp keeps no state of its own, so handing it to k4all is safe:
+`headlamp/headlamp-admin-token` has the token of the admin. A control plane shows it at each login of root, with the
+addresses of the dashboard. To read it, or to make one that ends by itself:
 
-  ```bash
-  kubectl patch releasemanifest k4all --type merge \
-    -p '{"spec":{"components":{"headlamp":{"management":"Managed"}}}}'
-  ```
+```bash
+kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d
+kubectl -n headlamp create token headlamp-admin
+```
 
-  The operator upgrades the same Helm release in place, with the k4all
-  plugin. NodePort 32323 and the 1.x Secret `headlamp/admin-user` stay, and
-  it adds the Secret `headlamp/headlamp-admin-token`. If the component turns
-  Failed with `not taking over: …` (`ValuesDropRefused`), carry or accept
-  the listed values as for Cilium above.
-- From v2.7.2 the login message of a control plane comes from
-  `k4all-login-info`. `k4all-login-info.service` rewrites the `K4ALL HELPER`
-  block of `/root/.bash_profile` into a call of that script at every boot,
-  and the block is written only when it differs. It shows the token of
-  `headlamp/headlamp-admin-token`, else of the 1.x `headlamp/admin-user`,
-  else how to get one (`kubectl -n headlamp create token headlamp-admin`).
+The login message is `/usr/local/bin/k4all-login-info`. The block `K4ALL HELPER` in `/root/.bash_profile` calls it, and
+`k4all-login-info.service` writes that block again at each boot.
+
+## A Headlamp from 1.x
+
+A cluster restored from 1.x keeps its Headlamp, `Unmanaged` like the other components that the restore found. So it has
+no k4all section, and its token is in `headlamp/admin-user`. Headlamp keeps no state of its own, so k4all can take it
+over:
+
+```bash
+kubectl patch releasemanifest k4all --type merge \
+  -p '{"spec":{"components":{"headlamp":{"management":"Managed"}}}}'
+```
+
+The operator upgrades the same Helm release, with the k4all addon. NodePort 32323 and the Secret `headlamp/admin-user`
+stay, and `headlamp/headlamp-admin-token` comes next to it. When the component is Failed with `not taking over: …`,
+carry or accept the values that it lists: see [To hand Cilium to
+k4all](networking.md#to-hand-cilium-to-k4all-from-v271), step 3.

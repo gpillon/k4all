@@ -143,14 +143,9 @@ disk loses data.
   first reconcile by k4all-operator v0.7.0. A `builtin-mgr` that exists is
   kept as it is. From 3 replicas up it is recorded `skipped`, and never
   made later.
-- From v2.7.0, a Ceph cluster that `features.rook.smallCluster: Allow`
-  creates on 2 nodes, with one disk each, stays in HEALTH_WARN
-  `TOO_FEW_OSDS` for good. Ceph warns while it has fewer OSDs than its
-  `osd_pool_default_size`, 3 by default, although k4all's pool `vm-pool` has
-  size 2 and is clean. The pool works, and `RookReady` stays True
-  (`CephHealthWarn`, with the check in its message). To clear the warning,
-  give the default the pool's size in the CephCluster, which k4all leaves to
-  you once it is created. Pools created later then default to 2 copies too:
+- **`TOO_FEW_OSDS`** stays for good on 2 nodes with one disk each. Ceph warns while it has fewer OSDs than its
+  `osd_pool_default_size`, which is 3, although `vm-pool` has size 2 and is clean. The pool works, and `RookReady` stays
+  True. To clear the warning, give the default the size of the pool. Pools created later then have 2 copies too:
 
   ```bash
   kubectl -n rook-ceph patch cephcluster rook-ceph --type merge \

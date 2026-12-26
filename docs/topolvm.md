@@ -89,19 +89,13 @@ sudo vgextend vg_data /dev/<disk>
 sudo lvextend -l +100%FREE vg_data/thin-pool
 ```
 
-## What k4all does with its class and its pods
+## When you change the class or the chart
 
-- From v2.6.5 TopoLVM's `topolvm-node` waits for lvmd's socket (init
-  container `wait-for-lvmd`) instead of crash-looping on a node that joins or
-  boots. The v2.6.5 manifest sync re-applies TopoLVM with the same chart:
-  `topolvm-node` restarts once on every node, one node at a time; lvmd does
-  not restart. A `componentOverrides.topolvm` that sets
-  `node.lvmdEmbedded: true` must also set `node.initContainers: []`.
-- From v2.6.6 (k4all-operator v0.5.6), when the operator recreates the
-  `topolvm-provisioner` StorageClass for a new `volumeBindingMode` (a
-  `componentOverrides.topolvm`, or TopoLVM switched from Unmanaged to
-  Managed), it saves the spec of the class's CDI StorageProfile
-  (`cloneStrategy`, `claimPropertySets`, ...) in the ConfigMap
-  `topolvm-system/topolvm-storageprofile-saved` and puts it back on the
-  profile CDI creates for the new class. Recreations done by older
-  operators are not covered: see the next item.
+`componentOverrides.topolvm` in the ClusterConfig changes the values of TopoLVM's chart.
+
+- **The class is made again when its `volumeBindingMode` changes**, also when TopoLVM goes from `Unmanaged` to
+  `Managed`. Volumes stay. CDI makes a new StorageProfile for the class, and k4all puts the `spec` of the old one back
+  (`cloneStrategy`, `claimPropertySets` and the others). Until then it is in the ConfigMap
+  `topolvm-system/topolvm-storageprofile-saved`.
+- **With `node.lvmdEmbedded: true`, also set `node.initContainers: []`.** `topolvm-node` waits for the socket of lvmd at
+  its start, and with an embedded lvmd that socket never comes.

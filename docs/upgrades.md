@@ -2188,6 +2188,19 @@ sudo systemctl edit k4all-image-prune.service
 `--days` and `--used-percent` change the 3 days and the 60 % there, with
 `--always` or without it.
 
+## `bootc busy (download in progress)`
+
+`bootc status` waits while another bootc command runs. That is a hop that downloads its image, or a `bootc switch` or
+`bootc upgrade` that somebody started. From v2.7.2 `k4all-upgrade` does not wait with it:
+
+- `status`, the agent and the preflight give up after 30 seconds and say `bootc busy (download in progress)`. That is no
+  HOLD: they try again;
+- the steps of a hop give up after 300 seconds. When that is just before kubeadm runs, kubeadm and its images come from
+  the internet and not from the new image. At another step the hop stops in [HOLD](#when-something-goes-wrong-hold): go
+  on when the download is over.
+
+Wait for the download. `ps aux | grep bootc` shows which command it is.
+
 ## Multi-node clusters
 
 From v2.4.0 a [ClusterUpgrade](#operator-driven-upgrades-from-v240) is the way
@@ -3136,57 +3149,30 @@ All findings, the fixes, how to write an answer, and what k4all changes for them
 The operator applies fixes only in upgrades that it drives. A hop that `k4all-upgrade` drives itself reads the
 operator's verdict and stops, but applies nothing: see [Drains that never end](#drains-that-never-end).
 
-## Things to know
+## The components: what a sync keeps, and what it refuses
 
-- The ReleaseManifest sync keeps `custom` and `management: Unmanaged` from the
-  cluster. Any other change you made to the ReleaseManifest by hand is
-  overwritten by the release.
-- Every k4all release pins its k4all-operator version. A cluster gets a new
-  operator only through the ReleaseManifest sync of a k4all release, never
-  because a newer operator was published.
-- `update-node.sh` still exists and now calls `k4all-upgrade`.
-- `bootc status` waits for bootc's lock, and a download holds it for
-  minutes: a hop's STAGE, or a `bootc switch` or `bootc upgrade` run by hand.
-  From v2.7.2 `k4all-upgrade` never waits on it for long:
-  - the agent, `k4all-upgrade status` and the preflight give it 30 seconds,
-    then say `bootc busy (download in progress)`. The preflight waits (not
-    yet, no HOLD) and the agent tries again at its next pass;
-  - the hop's own steps give it 300 seconds. When it does not answer in
-    PRE_REBOOT, kubeadm comes from dl.k8s.io and kubeadm pulls the
-    control-plane images;
-  - `k4all-bridge.sh` gives it 300 seconds (`K4ALL_BOOTC_STATUS_TIMEOUT`) and
-    stops without changing anything.
+The sync of a release writes the ReleaseManifest, and the operator moves the components to it.
 
-- From v2.6.6 (k4all-operator v0.5.7) a Helm release left `pending-install`,
-  `pending-upgrade` or `pending-rollback` by an operator that stopped in the
-  middle of the operation (on a fresh install k4all moves the operator pod
-  off CRI-O's bridge; an OOM kill or a node reboot does the same) is
-  recovered after a minute instead of failing its component for good with
-  "another operation (install/upgrade/rollback) is in progress": a first
-  install's stuck record is deleted and the install adopts what it created,
-  an upgrade is rolled back to the last deployed revision and done again.
-  Nothing is uninstalled.
+- **It keeps** `custom` and `management: Unmanaged` of each component. Any other change that you made in the
+  ReleaseManifest is overwritten. Put your values into `spec.componentOverrides` of the ClusterConfig.
+- **The operator comes with the release.** Each release pins one k4all-operator. A newer one that is published changes
+  no cluster.
+- **No component goes back.** When a release pins a lower version than the one that is installed, the component stays as
+  it runs. It is Failed with `not downgrading: …`, and the ReleaseManifest has the condition `DowngradeRefused`, which
+  names it. To allow it, for exactly that version:
 
-- From v2.7.0 (k4all-operator v0.6.0) the operator never moves a component
-  below the version it has installed. A release that pins a component
-  lower leaves it as it runs: the component is `Failed` with "not
-  downgrading: the release pins <version>, older than the installed
-  <version> (...)", and the ReleaseManifest has the condition
-  `DowngradeRefused`, which names the components. To allow one downgrade,
-  annotate the ReleaseManifest with
-  `k4all.magesgate.com/allow-downgrade: "<component>=<version>"` (entries
-  separated by commas); an entry allows exactly that version, so a stale
-  annotation allows nothing else. A pin that is not a version (`latest`)
-  is never refused (#77).
-- From v2.7.0 (k4all-operator v0.6.0) an operator that finds more
-  migrations recorded on the ClusterConfig than it knows (an older
-  operator after a newer one) reconciles no component. The ClusterConfig
-  and the ReleaseManifest get the condition `MigrationsAhead`, the
-  ReleaseManifest is not Ready, and the operator does not update itself
-  either: put the newer operator back by hand (#77). The k4all-operator
-  component is refused like any other, so a manifest sync that pins an
-  older operator does not get Ready, and the hop stops in HOLD on the
-  bootstrap node.
+  ```bash
+  kubectl annotate releasemanifest k4all k4all.magesgate.com/allow-downgrade="<component>=<version>"   # more with commas
+  ```
+
+  This does not see a pin that is no version, such as `latest`.
+- **An older operator does nothing.** When the cluster has seen a newer operator, whose migrations it does not know, it
+  leaves every component as it is, itself too. The ClusterConfig and the ReleaseManifest have the condition
+  `MigrationsAhead`, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the bootstrap node. Put the
+  newer operator back by hand.
+- **A Helm step that was cut off is done again.** When the operator stops in the middle of an installation or an
+  upgrade, the next one waits a minute, then goes on: a first installation takes over what is there, and an upgrade goes
+  back to the last good revision and starts again. Nothing is uninstalled.
 
 ## Moved
 
@@ -3207,3 +3193,14 @@ v2.2.3 or older can lose kube-vip's settings, and with them the API address: see
 The settings, the classes, and what keeps working for an Ingress of the class `nginx`: see
 [networking.md](networking.md#ingress-traefik). The hop into v2.4.0, which replaces ingress-nginx, is in
 [old-releases.md](old-releases.md#traefik-takes-over-the-hop-into-v240).
+
+### Things to know
+
+Each point is with its subject:
+
+- the address of a node, Cilium's values and the restart of its agents, firewalld: [networking.md](networking.md);
+- KVM or emulation, feature gates, turning Virtualization off: [virtualization.md](virtualization.md);
+- a Headlamp from 1.x, and the login token: [headlamp-plugin.md](headlamp-plugin.md#the-login-token);
+- `TOO_FEW_OSDS`: [rook.md](rook.md#small-clusters);
+- what a sync keeps, and what the operator refuses: [The
+  components](#the-components-what-a-sync-keeps-and-what-it-refuses).
