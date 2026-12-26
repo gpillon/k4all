@@ -597,8 +597,17 @@ def test_the_message_names_both_ways_to_take_a_change_back(after_a_cluster_patch
     (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(
         repo.start().pick(repo.fix).release().path))
     assert problem.edit == (
-        "take each of them back on the branch: pick the commit of main that reverted it, if there is one, or "
-        "use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"")
+        "take each of them back on the branch: use git revert (a merge needs -m 1), or pick the commit of main "
+        "that reverted it, if that one is not of `class: minor` itself, and keep the line \"This reverts commit "
+        "SHA\"")
+
+
+def test_the_message_names_the_file_with_the_class(repo):
+    pulled = a_change_of_the_host(repo, "minor")
+    (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(picks(repo, pulled).path))
+    assert problem.edit.endswith(
+        "When a change needs no minor, correct the `class` of its change fragment on main: the file in "
+        "bootc/upgrade/changes/ with the number of its pull request")
 
 
 def test_only_what_the_pick_brings_to_a_node_counts(repo):

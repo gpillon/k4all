@@ -274,16 +274,16 @@ def problems(version, latest, listed, branch):
             "%s would ship %s of `class: minor`: %s is a cluster patch, its tag is on main, and no image "
             "has %s yet: %s" % (version, _many(minor, "change", "changes"), latest,
                                 "it" if len(minor) == 1 else "them", _commits(minor)),
-            "take each of them back on the branch: pick the commit of main that reverted it, if there is "
-            "one, or use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"",
-            branch=True))
+            "take each of them back on the branch: use git revert (a merge needs -m 1), or pick the commit of "
+            "main that reverted it, if that one is not of `class: minor` itself, and keep the line \"This "
+            "reverts commit SHA\"", branch=True))
     picked, _, _ = _picked_of_a_minor(branch)
     if picked:
         found.append(Problem(
             "%s picks %s of `class: minor` from main, which only a minor can bring: %s" % (
                 version, _many(picked, "change", "changes"), _commits(picked)),
-            start + ". When a change needs no minor, correct the `class` of its change fragment on main",
-            branch=True))
+            start + ". When a change needs no minor, correct the `class` of its change fragment on main: the "
+            "file in bootc/upgrade/changes/ with the number of its pull request", branch=True))
     unnamed = [row for row in branch["own"]
                if not _says_why(row, branch) and not all(map(_is_own, row["paths"]))]
     if unnamed:
