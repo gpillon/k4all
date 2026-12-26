@@ -686,7 +686,8 @@ def check_no_drain(rep, d, before, cluster, since):
     evicted. An eviction that somebody asks the API for leaves no event, and its pod is
     soon gone. So a pod that the cluster patch does not change and that was replaced or
     restarted is told, a WARN: it may do so by itself, or a new operator rolls it, and
-    lab runs must first show what is normal."""
+    lab runs must first show what is normal. When the cluster patch brings a new
+    k4all-operator, the line says that it can have replaced the pod."""
     def alive(name):
         return {(p["metadata"].get("namespace"), p["metadata"]["name"], p["metadata"].get("uid")): p
                 for p in uc.items(d, name) if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
@@ -715,6 +716,7 @@ def check_no_drain(rep, d, before, cluster, since):
     was, now = components(before), components(cluster)
     changed = {name for name in set(was) | set(now) if was.get(name) != now.get(name)}
     spaces = {(now.get(name) or was.get(name) or {}).get("namespace") for name in changed} - {None, "kube-system"}
+    operator = pins(was.get("k4all-operator")) != pins(now.get("k4all-operator"))
     replaced, same, away = {}, 0, False
     for key, pod in sorted(old.items(), key=str):
         owners, where = owner_of(pod, dict(was, **now)), "/".join(key[:2])
@@ -727,7 +729,8 @@ def check_no_drain(rep, d, before, cluster, since):
             if not owners and not may:
                 notes.append("%s was replaced, and is of no component that is known here" % where)
             elif not may:
-                notes.append("%s, which the cluster patch does not change: %s was replaced" % (name, where))
+                notes.append("%s, which the cluster patch does not change: %s was replaced%s" % (
+                    name, where, " (the new k4all-operator can have done it)" if operator else ""))
             continue
         again = restarts(new[key]) - restarts(pod)
         same += not again

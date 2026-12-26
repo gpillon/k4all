@@ -740,10 +740,19 @@ hardest to upgrade:
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
   them back from Ceph, twice. A guest that was shut down and started again is red.
-  The seconds are between the times that the node's log gives the lines, so lines that
-  reach the log late are red too. `console.log` tells the two apart: when several lines
-  have the same time, and their `up` goes on in steps of about 10 seconds, the guest and
-  its disk never stood still.
+
+  The node's log can get the lines of the console late, while the guest runs. So each line
+  has the guest's uptime too, and a silence counts only when both know of it: the times of
+  the log and the uptime. When lines came late the check `guest` says how many, by how many seconds
+  and when, and it stays a PASS. What else can happen to the two clocks:
+
+  | What | `guest` in a hop |
+  |---|---|
+  | the guest is paused, or its disk hangs, for more than 45 s, or one after the other | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
+  | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
+  | from some line on, the log is behind until the end | red: it looks like a pause |
+  | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
+  | the guest boots again, so its uptime starts at 0 | red, by its boot id |
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
@@ -763,7 +772,7 @@ does not have. A run with a fault, of any scenario, is never green. When the che
 the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
 gave no verdict, because the run ended before it, the line is "the fault NAME proved
 nothing", next to the line with the reason. Why the check is red is not looked at: read its
-line. With `ceph-vm` there are three more, and each is for exactly one check:
+line. With `ceph-vm` there are three more, and each must turn exactly one check red:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
@@ -772,11 +781,10 @@ line. With `ceph-vm` there are three more, and each is for exactly one check:
   KubeVirt's update leaves such a guest where it is, whatever the order of the nodes;
 - `old-image`: on the worker that hops last, a directory in `/run` that `virt-handler` mounts is
   a link to itself. The `virt-handler` that runs keeps what it has, and the new one cannot start.
-  After the reboot `/run` is new, so the hop ends well, and `old-image` fails. Its line can name
-  the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one that
-  worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
-  minutes after the hop and then moves the guest, which can fall into the checks of the nodes:
-  `pods` fails too when it meets the new launcher before that runs. The guest may run on every
+  After the reboot `/run` is new, so the hop ends well, and only `old-image` fails. Its line can
+  name the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one
+  that worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
+  minutes after the hop and then moves the guest. The guest may run on every
   node but the broken one, or its drain would have no end. The start release and the candidate
   must have another KubeVirt, else the fault breaks nothing, and the run says so.
 
@@ -854,7 +862,7 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
-| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. A WARN too: the sync is over an hour old, and its first events are gone |
+| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. With a new k4all-operator in the cluster patch the line says that it can have replaced the pod: the operator's own manifests can change a component that keeps its version. A WARN too: the sync is over an hour old, and its first events are gone |
 | `images` | always a WARN: the images that no check compared, by name |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
@@ -1325,6 +1333,13 @@ A failed pod of a Deployment, a DaemonSet, a StatefulSet or a Job may still be r
 the test waits as long as ever. So it does for a virtual machine that runs nowhere: KubeVirt may
 start it again. A pod that a node refused during a live migration, while the guest runs on, is only
 a WARN, and nobody waits for it (k4all-operator #205).
+
+The evidence of a node is collected after that wait. A pod that is made in between, for example
+by KubeVirt when it moves a guest, may not run yet when the pods are read. When only such pods are
+not ready, the pods are read again for up to 60 seconds, into `pods-again.json` beside
+`pods.json`. `pods` goes by the last look. When it is a PASS it names the pods that did not run at
+the first look, and says which of them are gone at the last one. A pod that was there when the wait
+ended, that has failed, or whose container has ended and started again gets no second look.
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
