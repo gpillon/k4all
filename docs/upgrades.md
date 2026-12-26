@@ -1257,26 +1257,10 @@ the API, and the environment cannot tell it from the person. So no agent and no 
 answers a real request, whatever it may do elsewhere. A trial can be answered that way:
 it changes nothing.
 
-**The setup**, once for a repository. The run asks nobody while the environment
-`release-approval` is not there, has no required reviewer, or lets an administrator go on
-without a review: a job in it would run without a yes. The issue of the promotion then says
-so. GitHub takes up to six reviewers, users or teams. Each needs read access to the
-repository. An administrator makes it, with the ids that `gh api users/NAME --jq .id` gives:
-
-```bash
-gh api --method PUT repos/OWNER/REPOSITORY/environments/release-approval --input - <<'EOF'
-{"wait_timer": 0, "prevent_self_review": false, "can_admins_bypass": false,
- "reviewers": [{"type": "User", "id": 1}, {"type": "User", "id": 2}],
- "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-EOF
-gh api --method POST repos/OWNER/REPOSITORY/environments/release-approval/deployment-branch-policies \
-  -f name=main -f type=branch
-gh api repos/OWNER/REPOSITORY/environments/release-approval     # read it back
-```
-
-`prevent_self_review` stays off: GitHub counts who last changed the schedule as the one who
-started a daily run, and that person could not approve it. After a move of the repository to
-an organization, look at the environment again.
+**The setup**, once for a repository, is in
+[release-automation.md](release-automation.md#the-environment-for-the-approval): the environment
+`release-approval` with its reviewers. While it is not right, the run asks nobody, and the issue of the
+promotion says so.
 
 ### Rehearsing a release
 
@@ -2690,7 +2674,7 @@ comes back: wait for it.
 
 It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
 endpoint that reaches the other control planes. When the lost node held the
-VIP, the API is away for 16 to 21 seconds, until another control plane takes
+VIP, the API is away for about 15 to 20 seconds, until another control plane takes
 it. When the endpoint is the bootstrap node's own name
 (`apiEndPointUseHostName`, [networking.md](networking.md)), every kubeconfig
 names the lost node, and this section does not cover it.
@@ -3176,7 +3160,7 @@ The sync of a release writes the ReleaseManifest, and the operator moves the com
 
 ## Moved
 
-These parts have a page of their own. Their headings stay here, because releases and tools name them.
+These parts have a page of their own. Their headings stay here, because releases, tools and the wiki name them.
 
 ### Node settings (from v2.7.0)
 
@@ -3184,14 +3168,24 @@ Max pods, the CPU manager, hugepages and the IOMMU, for all nodes: see [node-set
 
 ### kube-vip on HA clusters
 
-What k4all writes for kube-vip, and when: see [networking.md](networking.md#kube-vip-what-k4all-writes). A cluster on
-v2.2.3 or older can lose kube-vip's settings, and with them the API address: see
-[old-releases.md](old-releases.md#kube-vip-on-ha-clusters).
+**The bridge stopped, or the API address is gone?** The steps are in
+[old-releases.md](old-releases.md#kube-vip-on-ha-clusters). They are for a cluster on v2.2.3 or older, and for one that
+was installed with v2.2.4 or v2.3.0.
+
+What k4all writes for kube-vip, and when: see [networking.md](networking.md#kube-vip-what-k4all-writes).
+
+### kubelet's CRI endpoint: the hop into v2.7.2
+
+See [old-releases.md](old-releases.md#kubelets-cri-endpoint-the-hop-into-v272).
+
+### Cilium with one control plane: before the hop into v2.7.2
+
+See [old-releases.md](old-releases.md#cilium-with-one-control-plane-the-hop-into-v272).
 
 ### Ingress: Traefik (v2.4.0)
 
-The settings, the classes, and what keeps working for an Ingress of the class `nginx`: see
-[networking.md](networking.md#ingress-traefik). The hop into v2.4.0, which replaces ingress-nginx, is in
+The settings and the classes: see [networking.md](networking.md#ingress-traefik). The hop into v2.4.0, which replaces
+ingress-nginx, is in
 [old-releases.md](old-releases.md#traefik-takes-over-the-hop-into-v240).
 
 ### Things to know

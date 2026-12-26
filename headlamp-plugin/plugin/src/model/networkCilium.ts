@@ -102,7 +102,7 @@ export function ciliumWaits(
 
 /**
  * The steps that restart cilium-operator, then the agents: k4all-operator's
- * CiliumRestartCommand. The text is here and only here; docs/upgrades.md
+ * CiliumRestartCommand. The text is here and only here; docs/networking.md
  * quotes it. cilium-operator comes first: agents on a new configuration wait
  * for the CRDs that it registers, and one pod of it is enough. Its pods are
  * deleted, not rolled out: on a cluster of one node the second replica is
