@@ -324,12 +324,31 @@ def _github(entry):
     return entry.releases or entry.source
 
 
+def _sources_of(entry):
+    """The sources of upstream.json that the row of ``entry`` needs."""
+    if not entry.source:
+        return []
+    return ([_github(entry)] if _github(entry).startswith("github:") else []) + (
+        [entry.source] if entry.line == "chart" else [])
+
+
+def sources_to_fetch(moves):
+    """{source: [versions it must list]} for the table, as bumps.sources_to_fetch."""
+    wanted = {}
+    for move in moves:
+        for source in _sources_of(move.entry):
+            prefix = move.entry.tag_prefix if source.startswith("github:") else ""
+            text = prefix + (move.new or move.old).removeprefix("v")
+            listed = wanted.setdefault(source, [])
+            listed += [text] if text not in listed else []
+    return wanted
+
+
 def unread_sources(moves, sources):
     """Why each source of upstream.json that the table needs cannot be read."""
     problems = {}
-    for entry in (move.entry for move in moves if move.entry.source):
-        needed = [_github(entry)] if _github(entry).startswith("github:") else []
-        for source in needed + ([entry.source] if entry.line == "chart" else []):
+    for entry in (move.entry for move in moves):
+        for source in _sources_of(entry):
             try:
                 bumps.read_rows(sources, source)
             except bumps.CheckError as exc:

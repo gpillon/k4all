@@ -59,6 +59,7 @@ def decide(track, red, person, issues, run_url):
     mine = sorted((issue for issue in issues
                    if marker(track) in issue["body"].splitlines()),
                   key=lambda issue: issue["number"])
+    reasons = list(dict.fromkeys(reasons))      # two jobs can find the same one
     decision = {"action": "none", "numbers": [], "title": "", "body": "", "comment": ""}
     if not reasons:
         if mine:

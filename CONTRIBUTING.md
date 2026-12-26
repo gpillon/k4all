@@ -172,7 +172,10 @@ a history entry, which starts with `X.Y.Z (k4all vA.B.C):`, `X.Y.Z:` or
 `k4all vA.B.C:` and stands at the end of its comment block; everywhere else it
 names the line only ("1.19", "chart 12"). A test checks this for the pinned
 versions; follow it also for the application version of a chart, which the
-test cannot know.
+test cannot know. A version of another component has that one's name right
+before it, each time: `k4all-operator v0.7.3`. Without the name the test takes
+it for one of the component that the comment is about, and is red on the day
+when that one gets the same number.
 
 ## Workflows
 
@@ -241,13 +244,18 @@ It looks at all but upstream's versions once more right before the merge, and
 GitHub merges only the commit that was judged. GitHub's auto-merge is not used,
 so there is no yes that stays behind. In every other case the pull request waits
 for a human and one comment on it says why. The run is then red, with its issue,
-unless a person stopped the merge or merged it first. A new attempt of an old run
-never merges: start the cluster track itself again.
+unless a person stopped the merge or merged it first. A stop that is there for more than
+two weeks (the label `hold`, a draft, or a review that asks for changes) makes it red
+too: it may be forgotten, and all that comes later waits behind it. The issue says who
+can end it. A new attempt of an old run
+never merges: start the cluster track itself again, with `-f dry_run=false` (see below).
 
 A release on its way always holds the merge, and that is red only when its tag is
 older than 8 days: a promotion takes no longer when nothing is wrong. Nothing
 starts the cluster track after the promotion. Start it by hand, or the pull
-request waits for the next run, up to two weeks.
+request waits for the next run, up to two weeks. A start by hand is a dry run, which
+writes nothing and says what it would do. With `-f dry_run=false` it works as on a
+Monday.
 
 To stop a merge, do one of these on the pull request:
 
@@ -264,3 +272,8 @@ The switch for all of it is `autoMerge` in the same file. With `report-only` eac
 run prints the verdict and the bot merges nothing; only a required check that is
 not green makes it red. With `bot-owned` it merges. The value on `main` at the
 moment of the merge counts.
+
+After the merge the same run can cut a cluster patch, with a second pull request of
+the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
+the same ways to stop it:
+[docs/upgrades.md](docs/upgrades.md#the-cluster-track-cuts-a-cluster-patch).
