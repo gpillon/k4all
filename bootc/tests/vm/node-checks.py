@@ -14,7 +14,8 @@
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state, every pod Running and ready,
-or Succeeded, and none that goes on with an address of CRI-O's bridge. Else
+or Succeeded, and none that goes on with an address of CRI-O's bridge. A pod
+of a live migration that a node refused does not count (refused_launchers). Else
 exit 1 and say what it waits for.
 
 units: the failed units of `systemctl --failed --plain --no-legend` on
@@ -150,11 +151,33 @@ def component_waits(rm):
     return waits
 
 
-def pod_problems(pods):
-    """The pods that are not Running and ready, nor Succeeded."""
-    problems = []
+def refused_launchers(pods):
+    """[NAMESPACE/NAME] of the pods for a live migration that their node refused before they
+    ran, while the guest runs in another pod. KubeVirt tries again with a new pod, and the
+    refused one stays as it is, Failed, until the guest goes. A node refuses one while
+    KubeVirt replaces its virt-handler there (lab run 51893845161)."""
+    guests, refused = set(), {}
     for pod in (pods or {}).get("items") or []:
         meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        labels, statuses = meta.get("labels") or {}, status.get("containerStatuses") or []
+        guest = meta.get("namespace"), labels.get("vm.kubevirt.io/name")
+        if labels.get("kubevirt.io") != "virt-launcher" or not all(guest):
+            continue
+        if status.get("phase") == "Running" and statuses and all(c.get("ready") for c in statuses):
+            guests.add(guest)
+        elif (status.get("phase"), status.get("reason")) == ("Failed", "UnexpectedAdmissionError") \
+                and not statuses and labels.get("kubevirt.io/migrationJobUID"):
+            refused["%s/%s" % (meta.get("namespace"), meta.get("name"))] = guest
+    return [name for name, guest in refused.items() if guest in guests]
+
+
+def pod_problems(pods):
+    """The pods that are not Running and ready, nor Succeeded, nor of refused_launchers()."""
+    problems, refused = [], refused_launchers(pods)
+    for pod in (pods or {}).get("items") or []:
+        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        if "%s/%s" % (meta.get("namespace"), meta.get("name")) in refused:
+            continue
         phase = status.get("phase")
         if phase == "Succeeded":
             continue
@@ -558,13 +581,15 @@ def check_pods(rep, d):
     if pods is None:
         rep.fail("pods", "no pods")
         return
-    problems = pod_problems(pods)
+    problems, refused = pod_problems(pods), refused_launchers(pods)
     on_bridge, finished = pods_on_bridge(pods)
     if problems:
         rep.fail("pods", "not Running and ready: %s" % ", ".join(problems))
     else:
-        rep.ok("pods", "%d pods, each Running and ready, or Succeeded"
-               % len(pods.get("items") or []))
+        rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s"
+               % (len(pods.get("items") or []), ", but for the next line" if refused else ""))
+    if refused:
+        rep.warn("pods", "a node refused a live migration, and the guest runs elsewhere: %s" % ", ".join(refused))
     if on_bridge:
         rep.fail("crio-bridge", "pods on CRI-O's bridge %s: %s"
                  % (CRIO_BRIDGE, ", ".join(on_bridge)))

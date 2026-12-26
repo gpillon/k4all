@@ -1062,6 +1062,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
 | `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
 | `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
+| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`. `guest` has the verdict on the migration that failed. Any other failed pod is red |
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
 
