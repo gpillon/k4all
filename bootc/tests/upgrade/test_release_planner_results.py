@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from planner import SCRIPT, run
-from release_planner import promotion, release_notes, results
+from release_planner import lab_gate, promotion, release_notes, results
 
 VERSION = "v2.8.1"
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
@@ -149,10 +149,10 @@ def test_each_check_of_the_class_leaves_a_result_that_the_promotion_takes(tmp_pa
 
 
 def test_every_check_of_a_class_has_its_job():
-    # the lab's result is not the build's: the lab writes it
+    # the lab's result is not the build's: it is in the lab's own run
     for kind, checks in promotion.CHECKS.items():
         assert set(checks) <= set(results.JOBS), kind
-    assert promotion.LAB not in results.JOBS
+    assert lab_gate.LAB not in results.JOBS
 
 
 @pytest.mark.parametrize("word", ["failure", "cancelled", "skipped"])
@@ -307,7 +307,7 @@ def test_by_hand_only_the_mark_goes_away(tmp_path):
 
 
 def test_every_check_has_its_place_in_what_was_tested():
-    checks = {results.LINT, promotion.LAB}.union(*promotion.CHECKS.values())
+    checks = {results.LINT, lab_gate.LAB}.union(*promotion.CHECKS.values())
     assert set(results.LEVELS) == checks
     assert {level for level, _ in results.LEVELS.values()} == set(release_notes.LEVELS)
     text = results.tested([{"check": check, "result": "passed", "run": RUN_URL}

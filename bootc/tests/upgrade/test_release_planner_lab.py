@@ -115,6 +115,8 @@ def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
                   hop_seconds=1500, workloads="ceph-vm", golden=golden, checks=[
                       {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK, 3 OSDs"},
                       {"node": "cluster", "name": "guest", "result": "PASS", "text": "migrated live"},
+                      {"node": "cluster", "name": "component", "result": "PASS", "text": "headlamp v1 -> v2: installed"},
+                      {"node": "cluster", "name": "component", "result": "WARN", "text": "velero v1 -> v2: not installed"},
                       {"node": "control", "name": "pods", "result": "PASS", "text": "all"}])
     asked = {"name": "hop", "version": "v2.7.7", "start": "v2.7.6", "workloads": "ceph-vm"}
     proc, output = report(tmp_path, [job(name="hop")], result, **asked)
@@ -123,6 +125,8 @@ def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
         in proc.stdout
     assert "never all Ready" not in proc.stdout
     assert "ceph: PASS HEALTH_OK, 3 OSDs" in proc.stdout and "guest: PASS migrated live" in proc.stdout
+    # a green hop says nothing about what its cluster does not have
+    assert "- NOT TESTED: velero v1 -> v2: not installed\n" in proc.stdout and "headlamp" not in proc.stdout
     assert "WARN" not in proc.stdout and "No golden disks" not in proc.stdout
 
 
