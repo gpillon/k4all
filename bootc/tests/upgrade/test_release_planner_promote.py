@@ -860,6 +860,16 @@ def test_a_component_that_the_minor_did_not_move_needs_nobody(world):
     assert code == PROMOTE and decision["person"] == [] and "It moves cilium from 1.0.0 to 1.0.1" in report
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_person_can_look_on_the_first_day(world, complete):
+    moves_cilium(world)
+    next(entry for entry in world.releases if entry["tagName"] == "v2.8.1")["publishedAt"] = "2026-12-31T01:00:00Z"
+    if not complete:        # a check did not end yet
+        world.results["v2.8.1"].popitem()
+    code, decision, report = world.ask()
+    assert code == NOTHING and len(decision["person"]) == 1 and "less than 24 hours ago" in report
+
+
 def test_what_is_red_or_missing_comes_before_the_look(world):
     moves_cilium(world)
     world.results["v2.8.1"].popitem()

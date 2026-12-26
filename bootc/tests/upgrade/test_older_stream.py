@@ -205,6 +205,29 @@ def test_the_class_is_the_one_that_main_says_now(after_a_cluster_patch):
     assert "1 change of `class: minor`" in reason and repo.big[:12] in reason
 
 
+def test_or_the_one_that_the_cluster_patch_says_when_main_has_none(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    # main corrected the class of #440 before it tagged v2.8.3
+    repo.start().commit("chore: correct the class of #440", fragment(440, "node"))
+    repo.git("tag", "-f", "v2.8.3")
+    repo.git("checkout", "-q", "main")
+    repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
+    repo.commit("release: x", {})
+    repo.push("main", "v2.8.3")
+    repo.start().pick(repo.fix).release()
+    assert reasons(repo.path) == []
+
+
+def test_a_pull_request_that_collects_others_has_the_latest_class_of_them(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    branch = facts_of(repo.start().pick(repo.fix).release().path)
+    change, other = branch["unshipped"][:2]
+    for order in (1, -1):
+        collects = dict(change, fragments=(change["fragments"] + other["fragments"])[::order])
+        found = older_stream.problems("v2.8.4", "v2.8.3", LISTED, dict(branch, unshipped=[collects, other]))
+        assert ["1 change of `class: minor`" in problem.what for problem in found] == [True]
+
+
 @pytest.mark.parametrize("text", ["class: big\npreReboot: true\n", "{", None])
 def test_a_change_with_no_class_is_named(after_a_cluster_patch, text):
     repo = after_a_cluster_patch
@@ -228,6 +251,28 @@ def test_a_release_with_an_image_of_its_own_has_nothing_unshipped(repo):
     assert (branch["image"], branch["unshipped"]) == (None, [])
 
 
+# --- what the given-up minor moved -------------------------------------------------------------------
+def test_a_minor_moved_what_it_has_since_its_line_left_the_one_of_latest(repo):
+    # v2.8.4 has a newer Traefik than v2.9.0, which never touched it
+    repo.git("checkout", "-q", "main")
+    move = repo.commit("fix(traefik): 43.3.2", {}, traefik="43.3.2")
+    repo.push("main")
+    repo.start()
+    repo.commit("fix(traefik): 43.3.2\n\n(cherry picked from commit %s)" % move, {}, traefik="43.3.2")
+    repo.release()
+    pins = facts_of(repo.path, "refs/tags/v2.8.4", latest="v2.8.4")["gaveUp"]["v2.9.0"]
+    assert pins["before"]["traefik"] == pins["own"]["traefik"] == "43.3.1"
+    assert (pins["before"]["cilium"], pins["own"]["cilium"]) == ("1.20.6", "1.21.0")
+
+
+def test_a_given_up_release_without_a_tag_can_have_moved_everything(repo):
+    repo.git("push", "-q", "origin", ":refs/tags/v2.9.0")
+    repo.start().pick("-m", "1", repo.git("rev-parse", "main~4"))
+    branch = facts_of(repo.path)
+    assert branch["gaveUp"] == {}
+    assert "v2.9.0 moved it too" in older_stream.compare_by_hand("v2.8.4", LISTED, branch)[0]
+
+
 # --- what the next minor would lose ----------------------------------------------------------------
 def test_a_fix_is_on_main_first(repo):
     repo.start()
@@ -235,6 +280,11 @@ def test_a_fix_is_on_main_first(repo):
     fix = repo.commit("fix: only here", {FIX: "other\n"})
     repo.start().pick(fix)
     assert "whose source is not on main: `fix: only here`" in one(repo.path)
+
+
+def test_a_source_that_nobody_has_is_not_on_main(repo):
+    repo.start().commit("fix: x\n\n(cherry picked from commit %s)" % ("0" * 39 + "1"), {FIX: "other\n"})
+    assert "whose source is not on main: `fix: x`" in one(repo.path)
 
 
 def test_no_component_is_newer_than_on_main(repo):
