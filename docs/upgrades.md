@@ -2472,8 +2472,8 @@ primary with a ready replica on another node.
 A single-node cluster is not drained, and is not checked.
 
 **The k4all-operator's verdict (from v2.7.2).** From k4all-operator v0.7.0
-the operator checks each node for more than budgets: VMs that cannot move,
-Ceph not healthy (which holds every node), budgets with too little room for
+the operator checks each node for more than budgets: VMs that must move live
+and cannot, Ceph not healthy (which holds every node), budgets with too little room for
 the node's pods. It writes its verdict on each Node, in the annotation
 `k4all.magesgate.com/drain-readiness`, at each of its checks: at most 30
 minutes apart while a release is available or an upgrade runs. From v2.7.2
