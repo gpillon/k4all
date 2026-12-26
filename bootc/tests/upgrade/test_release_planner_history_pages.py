@@ -689,6 +689,18 @@ def test_its_events_are_in_the_order_of_time(page):
     assert "State Withdrawn" in text
 
 
+def test_the_page_of_a_given_up_release_says_why(page):
+    page.graph["releases"] = [row for row in page.graph["releases"] if row["version"] != "v2.7.7"]
+    page.graph["givenUp"] = [{"version": "v2.7.7", "date": "2026-12-24", "reason": "It loses routes.",
+                              "wasLatest": True}]
+    page.add(an_event("release-given-up", "releases/v2.7.7/given-up-1", release="v2.7.7",
+                      by="maintainer", reason="It loses routes.", replacedBy="v2.7.8"))
+    page.make()
+    text = page.release("v2.7.7")
+    assert "v2.7.7 withdrawn for good Reason: It loses routes. Replaced by v2.7.8 Process: Manual" in text
+    assert "State Withdrawn" in text and page.state["history"] and "in the record only" not in text
+
+
 def test_a_release_that_only_the_record_knows_has_a_page(page):
     page.add(published("v2.7.6", "2026-12-18T17:44:28Z"))
     page.make()

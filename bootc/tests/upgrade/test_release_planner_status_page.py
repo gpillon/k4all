@@ -2460,6 +2460,39 @@ def test_a_change_that_was_taken_back_does_not_wait(page):
     assert page.item("merged")["data"]["since"] == "2026-12-20"
 
 
+def test_no_component_release_is_announced_while_a_given_up_minor_has_no_successor(page):
+    orange_merged_for_two_weeks(page)
+    a_given_up_minor(page)
+    page.make()
+    text = text_of(page)
+    assert page.kinds() == ["merged-long"] and page.item("merged-long")["data"]["minor"] == "v2.10.0"
+    assert "The next minor release, v2.10.0. It includes all merged updates." in text
+    assert "Merged , next minor release" in text and "component release" not in text
+    # a patch of the older stream changes nothing: it comes from a branch
+    page.graph["releases"].append({"version": "v2.8.4", "kind": "patch"})
+    page.make()
+    assert page.item("merged-long")["data"]["minor"] == "v2.10.0"
+
+
+@pytest.mark.parametrize("version", ["v2.7.9", "v2.8.4"])
+def test_a_given_up_patch_or_an_old_one_keeps_no_component_release_back(page, version):
+    orange_merged_for_two_weeks(page)
+    page.graph["givenUp"] = [given_up_entry(version)]
+    page.make()
+    assert page.item("merged-long")["data"]["minor"] is None
+
+
+def given_up_entry(version, **more):
+    return {"version": version, "date": "2026-12-25", "reason": "It loses routes.", "wasLatest": False, **more}
+
+
+def a_given_up_minor(page):
+    """v2.9.0 is published and was given up."""
+    page.tags.append("v2.9.0")
+    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    page.graph["givenUp"] = [given_up_entry("v2.9.0")]
+
+
 def test_the_system_release_is_still_due_when_the_change_is_merged(page):
     orange_system_is_due(page)
     page.merge("2026-12-24", kubernetes="1.36.9")
@@ -3133,8 +3166,8 @@ def test_a_tag_behind_a_release_that_failed_waits_for_no_promotion(page, fail):
 
 
 @pytest.mark.parametrize("later, said", [
-    ("v2.9.1", "the next release is v2.10.0, not v2.9.1."),
-    ("v2.10.0", "v2.10.0 replaces it and needs a new tag.")])
+    ("v2.9.1", "If v2.9.0 is withdrawn, the next release is v2.10.0, not v2.9.1."),
+    ("v2.10.0", "If v2.9.0 stays unused, v2.10.0 replaces it and needs a new tag.")])
 def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
     # what the build of the later one says (candidates.py)
     page.tags += ["v2.9.0", later]
@@ -3145,7 +3178,7 @@ def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
     assert page.kinds() == ["candidate-next", "stopped"]
     assert page.item("stopped")["data"]["version"] == "v2.9.0"
     text = text_of(page)
-    assert "The next step of v2.9.0 first. If v2.9.0 stays unused, " + said in text
+    assert "The next step of v2.9.0 first. " + said in text
     # while it goes on, both wait for its promotion
     page.builds["v2.9.0"] = page.a_build(None, vm=None)
     page.make()
@@ -3161,10 +3194,29 @@ def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
     assert page.state["candidate"]["version"] == "v2.8.2"
 
 
+def test_a_minor_that_was_given_up_is_no_release_on_its_way(page):
+    a_given_up_minor(page)
+    page.make()
+    assert page.kinds() == [] and page.state["candidate"]["version"] is None
+    # it is in the list as a withdrawn one, and never the current one
+    row = page.state["history"][0]
+    assert (row["version"], row["kind"], row["withdrawn"]) == ("v2.9.0", "minor", True)
+    assert "v2.9.0 25 December State Withdrawn Type Minor release" in text_of(page)
+    assert page.state["latest"]["version"] == "v2.8.0"
+
+
+def test_a_patch_of_the_stream_before_a_given_up_minor_is_the_next_release(page):
+    a_given_up_minor(page)
+    page.tags.append("v2.8.1")
+    page.graph["releases"].append({"version": "v2.8.1", "kind": "patch"})
+    page.builds["v2.8.1"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"] and page.state["candidate"]["version"] == "v2.8.1"
+
+
 def test_a_minor_that_was_given_up_is_not_the_next_release(page):
-    # no node can pass a blocked minor, so its entry went away (k4all#255)
-    page.tags += ["v2.9.0", "v2.10.0"]
-    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    a_given_up_minor(page)
+    page.tags.append("v2.10.0")
     page.graph["releases"].append({"version": "v2.10.0", "kind": "minor"})
     page.builds["v2.10.0"] = page.a_build(None, vm=None)
     page.make()

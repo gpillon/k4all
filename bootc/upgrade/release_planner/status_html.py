@@ -155,6 +155,8 @@ class Words:
         if "changes" in data:
             names = ["%s %s" % (name, to) for name, _, to in _changes(data["changes"], self)]
             words.update(changes=listed(texts, names), count=len(names))
+        if item["kind"] == "merged-long":
+            words["mergedDo"] = fill(texts["mergedDo"]["minor" if data["minor"] else "component"], words)
         if "entries" in data:
             words["lists"] = listed(texts, [texts["listOf"][name] for name in sorted(
                 {entry["name"] for entry in data["entries"]})])
@@ -630,7 +632,8 @@ def _updates(state, words):
             found += [(item, each, texts["parts"]["ready" if merged else "system"])
                       for each, merged in system_updates(data)]
         elif "changes" in data:
-            found += [(item, each, texts["parts"]["merged"]) for each in data["changes"]]
+            part = texts["parts"]["merged-minor" if item["data"].get("minor") else "merged"]
+            found += [(item, each, part) for each in data["changes"]]
     return found
 
 

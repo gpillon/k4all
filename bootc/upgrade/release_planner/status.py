@@ -26,8 +26,8 @@ import re
 
 import yaml
 
-from release_planner import (bumps, candidates, cluster_patches, highlights, last_runs, site,
-                             versions)
+from release_planner import (bumps, candidates, cluster_patches, given_up, highlights, last_runs,
+                             site, versions)
 from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -504,13 +504,15 @@ class State:
         return next((each for each in self.releases or [] if each["latest"]), None)
 
     def _graph(self):
-        """{version: (kind, whether it is blocked)} of releases.yaml."""
+        """{version: (kind, whether it is blocked or given up)} of releases.yaml."""
         doc = cluster_patches.load(self.facts.repo_path(cluster_patches.RELEASES))
         found = {row["version"]: ("minor" if row.get("kind") == "minor" else "node",
                                   bool(row.get("blocked")))
                  for row in doc["releases"]}
         patches = cluster_patches.read(doc)[0]
         found.update({patch.version: ("cluster", bool(patch.withdrawn())) for patch in patches})
+        found.update({version: ("minor" if given_up.is_minor(version) else "node", True)
+                      for version in given_up.read(doc)})
         self.images = {patch.version: patch.image_release for patch in patches}
         self.listed = candidates.entries(doc)[0]
         return found
@@ -866,7 +868,18 @@ class State:
         since = min(day for _, day in waiting)
         asks = datetime.date.fromisoformat(since) + datetime.timedelta(days=MERGED_DAYS)
         self._item("merged-long" if asks <= self.today else "merged", "merged", STEPS_OF["cluster"],
-                   changes=[change for change, _ in waiting], since=since, asks=_iso(asks))
+                   changes=[change for change, _ in waiting], since=since, asks=_iso(asks),
+                   minor=self._ships_in_a_minor())
+
+    def _ships_in_a_minor(self):
+        """The next minor, when main has the content of one that was given up: no patch
+        brings the merged updates then. None otherwise."""
+        newest = max(self.listed, key=versions.release_key, default=None)
+        latest = versions.release_key(self._latest()["tag"])
+        if newest and versions.release_key(newest) > latest \
+                and candidates.of_given_up_minor(newest, self.listed):
+            return candidates.minor_after(newest)
+        return None
 
     # --- the system image ---
     def _system_updates(self):
