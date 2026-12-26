@@ -29,8 +29,9 @@
 # a worker that fails at each boot; the hop must end, and a node check fail.
 # ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and only the
 # check of Ceph or of the guest fail. old-image (with ceph-vm) = the new virt-handler cannot
-# start on the worker that hops last until that one has the new image: the hop must end, and only
-# "old-image" fail. It needs a START and a VERSION with another KubeVirt.
+# start on the worker that hops last until that one has the new image: the hop must end, and
+# "old-image" fail. KubeVirt moves the guest only then, so "pods" can meet a launcher that just
+# starts. It needs a START and a VERSION with another KubeVirt.
 #
 # From the sync of the bootstrap node on, the other nodes run the new components on the old
 # image, each until its own reboot. lab-old-image.sh looks at them during the hop, and
