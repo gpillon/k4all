@@ -17,7 +17,7 @@ import yaml
 
 import planner      # finds release_planner
 from release_planner.commands import status_page
-from release_planner.status_html import PAGES
+from release_planner.status_texts import EN
 
 assert planner.UPGRADE in sys.path
 NOW = "2026-12-25T17:00:00Z"        # a Friday
@@ -25,6 +25,7 @@ WEB = "https://github.com/gpillon/k4all"
 OLD = "2026-10-01"
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 HOLDS = "bootc/upgrade/holds.yaml"
+INTERNAL_REASON = "a note among colleagues: look again when #213 is in"
 RELEASES = "bootc/upgrade/releases.yaml"
 
 POLICY = {
@@ -68,11 +69,11 @@ def a_run(day, conclusion="success", event="schedule", number=1001):
 
 
 def a_lab_run(day, conclusion="success", version="v2.8.1", scenario="sync", fault=None,
-              graph=False, number=1777, reached=True):
+              graph=False, number=1777, reached=True, cni="calico"):
     """A run of the lab whose name says what it tested. reached: whether a lab
     took it; None: not known."""
     run = dict(a_run(day, conclusion, "workflow_dispatch", number), test={
-        "scenario": scenario, "version": version, "fault": fault, "graph": graph})
+        "scenario": scenario, "version": version, "fault": fault, "graph": graph, "cni": cni})
     return run if reached is None else dict(run, reached=reached)
 
 
@@ -139,6 +140,8 @@ class Status:
         self.dockerfile = []    # more lines of it
         self.merged = []        # [(day, pins)]: how main changed since Latest, newest first
         self.missing = []       # facts that could not be fetched
+        # what history-read.sh fetched: whether the branch is there, its files, the tags
+        self.branch, self.events, self.commits = None, {}, {}
 
     # --- what a test says about the world --------------------------------------
     def a_patch(self, version="v2.8.1"):
@@ -188,9 +191,10 @@ class Status:
                 row["appVersion"] = app
             self.sources.setdefault(source, {"versions": []})["versions"].append(row)
 
-    def hold(self, component, version, expires, reason="after the next big release"):
+    def hold(self, component, version, expires, public="after the next big release"):
+        """public: the sentence for the page, or None. The reason is not for the page."""
         self.holds.append({"component": component, "version": version, "expires": expires,
-                           "reason": reason})
+                           "reason": INTERNAL_REASON, **({"public": public} if public else {})})
 
     def a_pull(self, title="chore(pins): cert-manager v1.21.4", merges=False,
                committed="2026-12-25T15:20:00Z", done="2026-12-25T16:00:00Z", state="clean",
@@ -282,11 +286,16 @@ class Status:
                 write_pins(self.facts / "tags" / tag, pins, self.dockerfile)
         for at, (_, pins) in enumerate(self.merged):
             write_pins(self.facts / "merged" / str(at), pins, self.dockerfile)
+        if self.branch is not None:
+            write(self.facts / "history/known.json", json.dumps({"branch": self.branch}))
+            write(self.facts / "history/tags.json", json.dumps(self.commits))
+        for path, text in self.events.items():
+            write(self.facts / "history/known" / path, text)
         self.facts.mkdir(exist_ok=True)
 
     def make(self, output=None):
-        """Makes the site; afterwards state is what it says, files its pages, and
-        html all of them."""
+        """Makes the site; afterwards state is what it says, files the pages that the
+        others lead to, html all of them, and more the pages under them."""
         self.write()
         output = output or self.path / "page"
         parser, said = argparse.ArgumentParser(), io.StringIO()
@@ -300,10 +309,15 @@ class Status:
         with open(os.path.join(output, "status.json"), encoding="utf-8") as fh:
             self.state = json.load(fh)
         self.files = {}
-        for name in PAGES:
+        for name in EN["pages"]:
             with open(os.path.join(output, name), encoding="utf-8") as fh:
                 self.files[name] = fh.read()
         self.html = "".join(self.files.values())
+        self.more = {}
+        for name in sorted(set(os.listdir(output)) - set(self.files)):
+            with open(os.path.join(output, name), encoding="utf-8") as fh:
+                if name.endswith(".html"):
+                    self.more[name] = fh.read()
         return self
 
     # --- what the page says ----------------------------------------------------------

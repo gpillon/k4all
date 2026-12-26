@@ -23,8 +23,8 @@ SECTIONS = (
 GROUPS = ("new", "fixed", "changed")
 SHOWN = 8                       # points of one release, of all groups together
 POINT, SUMMARY = 150, 220       # characters
-
-COMMENT = re.compile(r"<!--.*?-->", re.S)
+LONG = 4000                     # nobody writes a point or a line like that, and the
+                                # expressions below would take long for it
 LEAD = re.compile(r"- \*\*(.+?)\*\*(.*)")
 PART = re.compile(r"\*\*([^*]* v?\d+(?:\.\d+)+)\*\*")
 # at the start of a point of a part: what it fixes
@@ -48,6 +48,14 @@ NAME = re.compile(r"\S*|(?:\S+ ){1,3}v?\d+(?:\.\d+)+")
 TYPE = re.compile(r"[-* ]*a node patch\b", re.I)
 
 
+def _without_comments(text):
+    found, at = [], 0
+    while (start := text.find("<!--", at)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+        found.append(text[at:start])
+        at = end + 3
+    return "".join(found) + text[at:]
+
+
 def _plain(text):
     text = REFERENCE.sub("", LINK.sub(r"\1", text))
     return EMPHASIS.sub(r"\1", text.replace("**", "").replace("`", ""))
@@ -62,7 +70,7 @@ def _sure(text):
 def _lines(text):
     """The lines that are no part of a block of code."""
     code = None
-    for line in COMMENT.sub("", text).splitlines():
+    for line in _without_comments(text).splitlines():
         fence = re.match(r"\s*(```|~~~)", line)
         if fence and code in (None, fence[1]):
             code = None if code else fence[1]
@@ -72,7 +80,7 @@ def _lines(text):
 
 def _point(text):
     """The words that say what a point is about, or None."""
-    match = LEAD.match(text)
+    match = LEAD.match(text) if len(text) <= LONG else None
     if not match or TYPE.match(text):
         return None
     lead, rest = _plain(match[1]).strip(), _plain(match[2])
@@ -102,6 +110,8 @@ def _checked(found):
 
 def _of_a_part(name, text):
     """(group, the first sentence of a part of the release, with its name)."""
+    if len(text) > LONG:
+        return None, None
     text = " ".join(_plain(text[2:]).split())
     fixed, text = ADVISORY.match(text), ADVISORY.sub("", text, count=1)
     end = SENTENCE.search(text)
@@ -129,14 +139,15 @@ def _parts(lines):
     for line in filter(None, lines):
         if part and line.startswith("- "):
             found.append(_of_a_part(part[1], line))
-        part = PART.fullmatch(line)
+        part = PART.fullmatch(line) if len(line) <= LONG else None
     return [(name, words) for name, words in found if words]
 
 
 def _summary(lines, version):
     """The first sentences, when the notes start with a paragraph about the release."""
     lines = itertools.dropwhile(lambda line: not line or line.startswith("#"), lines)
-    text = " ".join(_plain(" ".join(itertools.takewhile(bool, lines))).split())
+    text = " ".join(itertools.takewhile(bool, lines))
+    text = " ".join(_plain(text).split()) if len(text) <= LONG else ""
     if not text.startswith(version + " "):
         return None
     end = 0

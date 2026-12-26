@@ -860,6 +860,8 @@ def test_a_wrong_sha256_is_refused_by_the_tool_and_ends_red(world):
     [failure] = got["failures"]
     assert "refused: " in failure and "has the sha256" in failure and "not applied" in failure
     assert got["fault"] == "wrong-sha256" and got["manifest_sha256"] == 64 * "0" and len(runs(world)) == 1
+    # the graph that it was given, and not the one that the nodes read
+    assert got["graph_sha256"] == hashlib.sha256((world / "graph.json").read_bytes()).hexdigest()
 
 
 def test_a_sync_whose_fault_broke_nothing_is_red(world):
@@ -955,7 +957,11 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
 def test_the_workflow_finds_what_to_install(tmp_path, start, want, fault):
     proc, output = graph_step(tmp_path, start=start, fault=fault)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert output == ["version=" + PATCH, 'hops=[{"name":"sync","start":"%s"}]' % want]
+    given = hashlib.sha256((tmp_path / "graph" / "upgrade-graph.json").read_bytes()).hexdigest()
+    assert output[:2] == ["version=" + PATCH, 'hops=[{"name":"sync","start":"%s"}]' % want]
+    # as it is published, and the lab gets it as it is
+    assert [json.loads(line.removeprefix("files=")) for line in output[2:]] == [
+        {"graph": given, "given": given, "manifest": hashlib.sha256(MANIFEST).hexdigest()}]
     # whole: the lab plans again from it
     assert json.loads((tmp_path / "graph" / "upgrade-graph.json").read_text()) == graph()
 
@@ -975,6 +981,21 @@ def test_only_a_sync_has_the_fault_of_the_manifest(tmp_path, scenario):
     proc, output, _ = workflow.graph_step(tmp_path, scenario=scenario, fault="wrong-sha256",
                                           assets={workflow.OWN: "v2.7.7"})
     assert proc.returncode != 0 and output == [] and "wrong-sha256" in proc.stdout
+
+
+def test_a_fault_in_the_manifest_is_judged_as_one(tmp_path):
+    # the lab then says another sha256 than the run gave it, on purpose
+    write(tmp_path, {"result.json": {
+        "scenario": "sync", "version": PATCH, "start": IMAGE, "fault": "wrong-sha256", "via": "command",
+        "size": "lab-2node", "passed": False, "seconds": 1, "failures": ["x"], "workloads": "none",
+        "graph_sha256": "1" * 64, "manifest_sha256": "0" * 64}, "jobs.json": {"jobs": [
+            {"name": "sync", "conclusion": "failure", "runner_name": "x"}]}})
+    args = ["lab", "--jobs", tmp_path / "jobs.json", "--scenario", "sync", "--job", "sync", "--result",
+            tmp_path / "result.json", "--version", PATCH, "--start", IMAGE, "--size", "lab-2node",
+            "--workloads", "none", "--files", json.dumps(dict.fromkeys(("graph", "given", "manifest"), "2" * 64))]
+    proc = planner(*args, "--fault", "wrong-sha256")
+    assert "## Lab test: failed" in proc.stdout and "Broken on purpose" in proc.stdout
+    assert "## Lab test: error" in planner(*args, "--fault", "none").stdout
 
 
 def report(tmp_path, start=START, via="command", **fields):
