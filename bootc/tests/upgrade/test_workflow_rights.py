@@ -1,0 +1,286 @@
+"""What every workflow says itself: the rights of its token, the exact code of the actions
+that it runs, and when a new run may cancel an old one.
+
+An action runs with the token of its job. A tag like v3 can be moved to other code, a
+commit cannot. To check a new pin, its commit is the one of its tag (the line with ^{}
+when there is one):
+    git ls-remote --tags https://github.com/OWNER/REPOSITORY
+"""
+
+import re
+
+import pytest
+import yaml
+
+from test_lab_workflow import WORKFLOWS, triggers
+
+DOCS = {name: yaml.safe_load(text) for name, text in WORKFLOWS.items()}
+USES = re.compile(r"""^[ \t]*(?:-[ \t]+)?["']?uses["']?[ \t]*:[ \t]*(.*?)[ \t]*$""", re.M)
+PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}|docker://\S+@sha256:[0-9a-f]{64}")
+VERSION = re.compile(r"  # v\d+(\.\d+)+")
+
+
+# --- the rights of the token -------------------------------------------------------
+def without_rights(texts):
+    """[workflow or (workflow, job)] that leaves the rights to a setting of the
+    repository, or takes all of them at once (write-all, read-all)."""
+    wrong = []
+    for name, text in texts.items():
+        doc = yaml.safe_load(text)
+        if not isinstance(doc.get("permissions"), dict):
+            wrong.append(name)
+        wrong += [(name, job_name) for job_name, job in doc["jobs"].items()
+                  if not isinstance(job.get("permissions", {}), dict)]
+    return wrong
+
+
+def test_every_workflow_says_which_rights_its_token_has():
+    assert without_rights(WORKFLOWS) == []
+
+
+@pytest.mark.parametrize("top, job, wrong", [
+    ("", "", ["new.yaml"]),
+    ("", "permissions: {contents: read}", ["new.yaml"]),    # the next job would have none
+    ("permissions:", "", ["new.yaml"]),
+    ("permissions: write-all", "", ["new.yaml"]),
+    ("permissions: read-all", "", ["new.yaml"]),
+    ("permissions: {}", "permissions: write-all", [("new.yaml", "x")]),
+    ("permissions: {}", "", []),
+    ("permissions: {contents: read}", "permissions: {contents: write}", []),
+])
+def test_a_workflow_without_rights_is_found(top, job, wrong):
+    text = "%s\njobs:\n  x:\n    runs-on: ubuntu-latest\n    %s\n" % (top, job)
+    assert without_rights({"new.yaml": text}) == wrong
+
+
+LEVELS = {"none": 0, "read": 1, "write": 2}
+
+
+def refused_calls(texts):
+    """[(workflow, job, job of the called workflow, right)] that the called job asks for and
+    the job that calls it does not give. GitHub does not start such a run at all."""
+    docs = {name: yaml.safe_load(text) for name, text in texts.items()}
+
+    def rights(name, job):
+        return job.get("permissions", docs[name].get("permissions")) or {}
+    return [(name, job_name, their_name, right)
+            for name, doc in docs.items() for job_name, job in doc["jobs"].items()
+            if job.get("uses", "").startswith("./")
+            for called in [job["uses"].rpartition("/")[2]]
+            for their_name, theirs in docs[called]["jobs"].items()
+            for right, level in rights(called, theirs).items()
+            if LEVELS[level] > LEVELS[rights(name, job).get(right, "none")]]
+
+
+def test_a_job_gives_the_workflow_that_it_calls_what_that_one_asks_for():
+    assert refused_calls(WORKFLOWS) == []
+
+
+@pytest.mark.parametrize("ours, theirs, wrong", [
+    ("{contents: read}", "{contents: read, actions: read}", ["actions"]),
+    ("{contents: read}", "{contents: write}", ["contents"]),
+    ("{}", "{contents: read}", ["contents"]),
+    ("{contents: write, actions: read}", "{contents: read, actions: read}", []),
+])
+@pytest.mark.parametrize("at_the_job", [True, False])
+def test_a_call_with_too_few_rights_is_found(ours, theirs, wrong, at_the_job):
+    text = "jobs:\n  x:\n    %s\n    permissions: %s\n" if at_the_job else \
+        "jobs:\n  x:\n    %s\npermissions: %s\n"
+    texts = {"build.yaml": text % ("uses: ./.github/workflows/tests.yaml", ours),
+             "tests.yaml": text % ("runs-on: x", theirs)}
+    assert refused_calls(texts) == [("build.yaml", "x", "x", right) for right in wrong]
+
+
+# --- the actions -------------------------------------------------------------------
+def moving_actions(texts):
+    """[(workflow, what it uses)] of each action or workflow from elsewhere that is not
+    named by its full commit with its version beside it, or an image by its digest."""
+    wrong = []
+    for name, text in texts.items():
+        lines = USES.findall(text)
+        for job in yaml.safe_load(text)["jobs"].values():
+            for used in [one["uses"] for one in [job, *job.get("steps", ())] if "uses" in one]:
+                if used.startswith("./"):
+                    continue
+                said = [line[len(used):] for line in lines if line.startswith(used)]
+                if not PINNED.fullmatch(used) or not said or not all(map(VERSION.fullmatch, said)):
+                    wrong.append((name, used))
+    return wrong
+
+
+def test_every_action_is_pinned_by_its_commit():
+    # test_artifact_pins.py knows more about this one
+    assert [one for one in moving_actions(WORKFLOWS)
+            if not one[1].startswith("actions/download-artifact@")] == []
+
+
+COMMIT = "c94ce9fb468520275223c153574b00df6fe4bcc9"
+
+
+@pytest.mark.parametrize("uses", [
+    "docker/login-action@v3", "docker/login-action@v3.7.0", "docker/login-action@main",
+    "docker/login-action@" + COMMIT[:12] + "  # v3.7.0",
+    "docker/login-action@" + COMMIT, "docker/login-action@" + COMMIT + "  # v3",
+    "docker/login-action", "actions/checkout@v4", "docker://alpine:3.22  # v3.22",
+])
+@pytest.mark.parametrize("job", ["steps: [{uses: %s}]", "steps:\n      - uses: %s",
+                                 "steps:\n      - name: x\n        uses: %s"])
+def test_an_action_that_can_move_is_found(uses, job):
+    if job.endswith("}]"):
+        uses = uses.partition("  #")[0]     # no comment inside of the braces
+    text = "jobs:\n  x:\n    %s\n" % (job % uses)
+    assert moving_actions({"new.yaml": text}) == [("new.yaml", uses.partition("  #")[0])]
+
+
+def test_a_workflow_of_another_repository_is_found_too():
+    text = "jobs:\n  x:\n    uses: %s\n"
+    theirs = "somebody/ci/.github/workflows/x.yaml@"
+    assert moving_actions({"new.yaml": text % (theirs + "main")}) == [("new.yaml", theirs + "main")]
+    assert moving_actions({"new.yaml": text % (theirs + COMMIT + "  # v1.2")}) == []
+
+
+def test_the_version_is_beside_each_of_them():
+    text = "jobs:\n  x:\n    steps:\n      - uses: %s  # v3.7.0\n      - uses: %s\n"
+    assert moving_actions({"new.yaml": text % (("docker/login-action@" + COMMIT,) * 2)})
+
+
+@pytest.mark.parametrize("uses", ["docker/login-action@" + COMMIT + "  # v3.7.0",
+                                  "./.github/workflows/checks.yaml",
+                                  "docker://alpine@sha256:" + "0" * 64 + "  # v3.22"])
+def test_one_that_cannot_move_is_not(uses):
+    assert moving_actions({"new.yaml": "jobs:\n  x:\n    steps:\n      - uses: %s\n" % uses}) == []
+
+
+# --- what a new run cancels ---------------------------------------------------------
+class Context(dict):
+    """A context of GitHub: what is not there is false, and no text."""
+    def __getattr__(self, name):
+        found = self.get(name, "")
+        return Context(found) if found == "" or isinstance(found, dict) else found
+
+    def __str__(self):
+        return ""
+
+
+WORDS = {"__builtins__": {}, "true": True, "false": False,
+         "startsWith": str.startswith, "endsWith": str.endswith}
+
+
+def value(text, contexts):
+    """What GitHub makes of a text with ${{ }}, or of a text that is one."""
+    def evaluate(expression):
+        expression = re.sub(r"!(?!=)", " not ", expression).replace("&&", " and ").replace("||", " or ")
+        return eval(expression.strip(), WORDS, contexts)      # our own files
+    if not isinstance(text, str):
+        return text
+    whole = re.fullmatch(r"\$\{\{(((?!\}\}).)*)\}\}", text)
+    if whole:
+        return evaluate(whole[1])
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda found: str(evaluate(found[1])), text)
+
+
+MAIN = {"ref": "refs/heads/main", "ref_type": "branch"}
+TAG = {"ref": "refs/tags/v2.8.1", "ref_type": "tag"}
+# What GitHub says about a run, for each way to start one.
+STARTS = {"pull_request": [{"ref": "refs/pull/7/merge", "event": {"pull_request": {"number": 7}}}],
+          "push": [MAIN, TAG], "workflow_dispatch": [MAIN, TAG]}
+
+
+def runs(doc):
+    """[(trigger, contexts)] of every kind of run of a workflow. A called one has the
+    event of its caller, and inputs."""
+    for trigger in sorted(triggers(doc)):
+        for event in ["push", "schedule", "workflow_dispatch"] if trigger == "workflow_call" else [trigger]:
+            inputs = {}
+            if trigger == "workflow_call":
+                on = doc.get("on", doc.get(True))
+                call = on[trigger] if isinstance(on, dict) else None
+                inputs = dict.fromkeys((call or {}).get("inputs") or {}, "x")
+            for facts in STARTS.get(event, [MAIN]):
+                yield trigger, {"github": Context(facts, event_name=event, run_id=1), "inputs": Context(inputs)}
+
+
+def blocks(doc):
+    """Each concurrency of a workflow, its own and those of its jobs."""
+    for one in [doc, *doc["jobs"].values()]:
+        if "concurrency" in one:
+            block = one["concurrency"]
+            yield block if isinstance(block, dict) else {"group": block}
+
+
+def meets(block, contexts, **changed):
+    """Is the next run of the same kind in the group of this one?"""
+    after = dict(contexts, github=Context(contexts["github"], **dict({"run_id": 2}, **changed)))
+    return value(block["group"], contexts) == value(block["group"], after)
+
+
+def cancels(block, contexts, **changed):
+    """Does the next run of the same kind cancel this one while it runs?"""
+    return (value(block.get("cancel-in-progress", False), contexts) is not False
+            and meets(block, contexts, **changed))
+
+
+def cancelled(texts):
+    """[(workflow, trigger)] of the runs that a later one cancels, but for pull requests."""
+    docs = {name: yaml.safe_load(text) for name, text in texts.items()}
+    return sorted({(name, trigger) for name, doc in docs.items() for block in blocks(doc)
+                   for trigger, contexts in runs(doc)
+                   if trigger != "pull_request" and cancels(block, contexts)})
+
+
+def test_only_the_checks_of_a_pull_request_are_cancelled():
+    # Two that are so on purpose. The build of a branch makes an image that the next push
+    # replaces (test_release_path.py), and whoever starts the kind e2e by hand again, for
+    # the same version, wants the new one.
+    assert cancelled(WORKFLOWS) == [("build.yaml", "push"), ("kind-e2e.yaml", "workflow_dispatch")]
+
+
+CHECKS = {name: doc for name, doc in DOCS.items() if "pull_request" in triggers(doc)}
+
+
+def test_a_push_to_a_pull_request_cancels_the_checks_of_the_push_before_it():
+    assert {"checks.yaml", "chart-pins.yaml", "coupled-pins.yaml", "kind-e2e.yaml"} <= set(CHECKS)
+    groups = set()
+    for name, doc in CHECKS.items():
+        [block] = blocks(doc)
+        contexts = dict(runs(doc))["pull_request"]
+        assert cancels(block, contexts), name
+        another = {"ref": "refs/pull/8/merge", "event": {"pull_request": {"number": 8}}}
+        assert not meets(block, contexts, **another), name
+        groups.add(value(block["group"], contexts))
+    # none meets another workflow of the same pull request
+    assert len(groups) == len(CHECKS)
+
+
+def test_every_other_run_of_these_workflows_has_a_group_of_its_own():
+    # GitHub keeps one waiting run of a group and cancels it for the next one, also
+    # when that one cancels nothing that runs
+    assert {(name, trigger) for name, doc in CHECKS.items() for block in blocks(doc)
+            for trigger, contexts in runs(doc) if trigger != "pull_request" and meets(block, contexts)
+            } == {("kind-e2e.yaml", "workflow_dispatch")}
+
+
+OF_A_PULL_REQUEST = "github.event_name == 'pull_request'"
+
+
+@pytest.mark.parametrize("on, group, cancel, wrong", [
+    ("push", "x", "true", ["push"]),
+    ("push", "x-${{ github.ref }}", "true", ["push"]),
+    ("push", "x-${{ github.run_id }}", "true", []),
+    ("push", "x", "false", []),
+    ("schedule", "x", "true", ["schedule"]),
+    ("workflow_call", "x-${{ github.workflow }}", "true", ["workflow_call"]),
+    ("[pull_request, push]", "x-${{ github.event.pull_request.number }}", "true", ["push"]),
+    ("[pull_request, push]", "x-${{ github.event.pull_request.number || github.run_id }}", "true", []),
+    ("[pull_request, workflow_call]", "x", "${{ %s }}" % OF_A_PULL_REQUEST, []),
+    ("[pull_request, workflow_call]", "x", "${{ github.event_name != 'push' }}", ["workflow_call"]),
+    ("pull_request", "x", "true", []),
+    ("release", "x", "true", ["release"]),
+])
+@pytest.mark.parametrize("where", ["top", "job"])
+def test_a_run_that_must_not_be_cancelled_is_found(on, group, cancel, wrong, where):
+    block = "concurrency: {group: \"%s\", cancel-in-progress: %s}" % (
+        group, '"%s"' % cancel if "$" in cancel else cancel)
+    top, job = (block, "runs-on: x") if where == "top" else ("", block)
+    text = "on: %s\n%s\njobs:\n  x:\n    %s\n" % (on, top, job)
+    assert cancelled({"new.yaml": text}) == [("new.yaml", one) for one in wrong]
