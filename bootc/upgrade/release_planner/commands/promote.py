@@ -27,6 +27,15 @@ writes one JSON object:
            tests: each test by itself, in the order in which they run, [{cni, state,
            run}]. cni is calico, or cilium for the second one of a release that
            changes something about Cilium
+  approval the request for the maintainer's yes, or null when the schedule would not
+           wait for one: {state, run, since, why, request}. state is one of
+             not-yet     a check is red or missing, or it is not a day old
+             due         the next run of approval.yaml asks
+             waiting     run is the page where somebody can approve it, since a day
+             rejected    and nobody asks again for the same files. It is red
+             not-set-up  nobody can be asked. It is red
+           why is the reason in red, or null. request is what a click stands for
+           (release_planner/approval.py), null for not-yet
   red      why it stays a prerelease
   lines    what else there is to say
 
@@ -41,12 +50,16 @@ refused, and is not passed over in silence.
 
 What else holds depends on --kind, what started the run:
 
-  schedule  no minor: it waits for the maintainer. Nothing before 24 hours after
-            its publication. Neither is red, also when a result is missing.
+  schedule  no minor: it waits for the maintainer, and `approval` says for what.
+            Nothing before 24 hours after its publication. Neither is red, also
+            when a result is missing.
             No release that was promoted before and taken back, and nothing on
             another day than Thursday (UTC). With --candidate too
   dispatch  the maintainer asks for --candidate: none of these four rules
             holds, and every other one does
+  approved  the job of approval.yaml, after the click: --candidate is promoted on
+            any day when all of the above holds and it is what the request
+            showed. Not one that was promoted before and taken back
   dry-run   nothing will change: as a dispatch, but the 24 hours count. Without
             --candidate, what the schedule would do on Thursday
 

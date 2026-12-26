@@ -8,14 +8,17 @@
 # build of its tag left, and the lab runs since its publication with their
 # results; for the Latest release its assets, its manifest and the records of
 # its promotions; and GitHub's comparison of the k4all-operator of the two, when
-# they have not the same one, and of their images, when the prerelease has one. A
-# file is there only when its fetch succeeded: the
-# planner turns a gap into a red reason, or into a lab test with Cilium too. Exit 1
-# when something is missing.
+# they have not the same one, and of their images, when the prerelease has one. For
+# the maintainer's yes to a minor (release_planner/approval.py): the commit of the
+# prerelease's tag, the protection of the environment, and the requests that runs of
+# approval.yaml left, with their reviews. A file is there only when its fetch
+# succeeded: the planner turns a gap into a red reason, or into a lab test with
+# Cilium too. Exit 1 when something is missing.
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
-# Environment: GITHUB_REPOSITORY (default gpillon/k4all).
+# Environment: GITHUB_REPOSITORY (default gpillon/k4all), and GITHUB_RUN_ID, the run
+# it is in, or nothing.
 set -uo pipefail
 
 mkdir -p "$1" && OUT="$(cd "$1" && pwd)" || exit 1
@@ -139,6 +142,52 @@ image_of() {
     "$2" 2> /dev/null | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+'
 }
 
+commit() {
+  gh api "repos/$REPOSITORY/commits/refs/tags/$1" --jq '{sha}'
+}
+
+# environment: how the environment is protected in which a job waits for the
+# maintainer's yes, without the names of people. null when GitHub does not have it.
+environment() {
+  if gh api "repos/$REPOSITORY/environments/release-approval" \
+      > "$WORK/environment" 2> "$WORK/error"; then
+    jq '{name, can_admins_bypass, protection_rules: [.protection_rules[] |
+      {type} + if .type == "required_reviewers" then {reviewers: [.reviewers[].type]} else {} end]}' \
+      "$WORK/environment"
+  elif grep -q 'HTTP 404' "$WORK/error"; then
+    echo null
+  else
+    cat "$WORK/error" >&2
+    return 1
+  fi
+}
+
+# requests DIR: the runs of approval.yaml on main that asked for a yes, as
+# DIR/runs.json, with what each asked for, DIR/ID-request.json, and its reviews,
+# DIR/ID-reviews.json. An artifact can have any name, in a fork too: the run says
+# which workflow it is.
+requests() {
+  local run
+  gh api --paginate "repos/$REPOSITORY/actions/artifacts?name=release-request&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | .workflow_run | select(.head_branch == "main") | .id' \
+    > "$WORK/asked" || return 1
+  : > "$WORK/runs"
+  for run in $(sort -u "$WORK/asked"); do
+    gh api "repos/$REPOSITORY/actions/runs/$run" > "$WORK/run" || return 1
+    jq -e '.path == ".github/workflows/approval.yaml" and .head_branch == "main" and
+      (.event | IN("schedule", "workflow_dispatch"))' "$WORK/run" > /dev/null || continue
+    jq -c --arg own "${GITHUB_RUN_ID:-}" '{id, path, event, head_branch, status, created_at, html_url,
+      own: ("\(.id)" == $own)}' "$WORK/run" >> "$WORK/runs" || return 1
+    gh api "repos/$REPOSITORY/actions/runs/$run/approvals" \
+      --jq '[.[] | {state, environments: [.environments[].name]}]' > "$1/$run-reviews.json" || return 1
+    rm -rf "$WORK/artifacts"
+    gh run download "$run" --repo "$REPOSITORY" --name release-request \
+      --dir "$WORK/artifacts" || return 1
+    cp "$WORK/artifacts/request.json" "$1/$run-request.json" || return 1
+  done
+  jq -s . "$WORK/runs" > "$1/runs.json"
+}
+
 assets() {
   gh api "repos/$REPOSITORY/releases/tags/$1" \
     --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
@@ -167,6 +216,7 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
+    keep "$tag/commit.json" commit "$tag"
     from="$(operator_of "$latest")"
     to="$(operator_of "$tag")"
     [ "$from" = "$to" ] || keep "$tag/operator.json" compared gpillon/k4all-operator "$from" "$to"
@@ -181,4 +231,6 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
       'first(.[] | select(.tagName == $tag and (.isDraft | not))) | .publishedAt' "$OUT/releases.json")"
   done
 fi
+keep approval/environment.json environment
+all_or_nothing approval/requests "requests for approval" requests
 exit "$status"

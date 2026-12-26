@@ -22,10 +22,11 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
         "released", "since", "sinceReady", "skipped", "until")
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-          "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
+          "candidate-rejected", "candidate-no-review", "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
 # The release is published, so it has a page with its notes.
 PUBLISHED = ("candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-             "candidate-person", "candidate-lab-waits", "candidate-lab-again")
+             "candidate-rejected", "candidate-no-review", "candidate-person",
+             "candidate-lab-waits", "candidate-lab-again")
 # The colours whose things wait for the project, and so have a filled button.
 OPEN = ("red", "orange")
 # The step of the release line at which a candidate is, by its place in STEPS.

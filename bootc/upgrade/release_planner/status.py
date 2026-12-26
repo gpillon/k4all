@@ -64,6 +64,8 @@ KINDS = {
     "candidate-person": "orange",   # it moves a part that no automatic test runs
     "candidate-ready": "orange",    # tested, and nothing promotes it by itself yet
     "candidate-big": "orange",      # tested, and a minor always waits for the maintainer
+    "candidate-rejected": "orange",     # the maintainer said no to it
+    "candidate-no-review": "orange",    # nobody can be asked: approval.py, NOT_SET_UP
     "pull": "orange",               # the bot's pull request, green, not merged by itself
     "pull-held": "orange",          # a person stopped it
     "pull-stuck": "orange",         # nothing happens in it
@@ -110,7 +112,7 @@ NOT_KNOWN = ("not-known", "candidate-not-known", "updates-not-known")
 # The release on its way has one of these.
 CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person", "candidate-ready",
              "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-lab-again",
-             "candidate-early",
+             "candidate-early", "candidate-rejected", "candidate-no-review",
              "candidate-runs", "candidate-overtaken")
 HOLD_ENDS_DAYS = 14
 # The updates of the system image wait for a release that a person makes about
@@ -167,6 +169,8 @@ REASONS = (
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
+    ("approval", r"(?P<version>v[\d.]+)( was rejected \(|: it was rejected|: nobody approved it|"
+                 r" is green, and nobody can be asked| is not what was approved)"),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
 )
@@ -234,6 +238,8 @@ STEPS_OF = {"cluster": DOCS + "#cutting-a-cluster-patch"}
 STEPS_OF_ANY = DOCS + "#how-releases-are-cut"
 ACKNOWLEDGE = site.OURS + "/blob/main/docs/security-advisories.md#acknowledgements"
 PROMOTION = site.OURS + "/actions/workflows/promotion.yaml"
+APPROVAL = site.OURS + "/actions/workflows/approval.yaml"
+STEPS_OF_APPROVAL = DOCS + "#approving-a-minor"
 LAB_RUNS = site.OURS + "/actions/workflows/lab.yaml"
 STEPS_OF_PROMOTION = DOCS + "#promoting-a-candidate"
 
@@ -249,7 +255,8 @@ BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexErr
 Run = collections.namedtuple("Run", "time good number test")
 # What the promotion decided. version: None for no release. red: why not, lab:
 # decision["lab"], or None. changed: whether somebody changed the files of Latest.
-Decision = collections.namedtuple("Decision", "action version red lab changed")
+# approval: decision["approval"], or {}.
+Decision = collections.namedtuple("Decision", "action version red lab changed approval")
 # What it says of the test in the lab. result: a value of LAB_STATES, or stuck: it
 # waits, and nobody starts another one. run: the page of that run, or None.
 # untested: the parts that a person has to test, person: only that is missing now.
@@ -1129,8 +1136,12 @@ class State:
         elif item == "candidate-person":
             self._item(item, name, PROMOTION, tests=tests, since=self._published(version),
                        untested=untested, command=said.command, **data)
-        elif item == "candidate-big":
-            self._item(item, name, PROMOTION, tests=tests, **data)
+        elif item in ("candidate-big", "candidate-rejected", "candidate-no-review"):
+            asked = self._optional(self._promotion)
+            asked = asked and asked.approval.get("state") == "waiting" and asked.approval or {}
+            self._item(item, name, self.links.safe(asked.get("run")) or (
+                STEPS_OF_APPROVAL if item == "candidate-no-review" else APPROVAL),
+                tests=tests, since=asked.get("since"), **data)
         else:
             self._item(item, name, steps, tests=tests, lab=lab, **data)
         return candidate
@@ -1183,7 +1194,8 @@ class State:
         if kind is None:
             return "waiting", None, "candidate-not-known"
         if kind == "minor":
-            return "waiting", None, "candidate-big"
+            return "waiting", None, {"rejected": "candidate-rejected", "not-set-up":
+                                     "candidate-no-review"}.get(self.decision, "candidate-big")
         if self.decision == "promote":
             return "waiting", None, "candidate-runs"
         if self.decision == "nothing" and self._is_early(version):
@@ -1197,12 +1209,16 @@ class State:
     def _decided(self, version):
         """What the promotion does with ``version`` on its next day: promote;
         nothing, as it was published less than 24 hours before, or is a minor;
-        refuse; or lab: only the result of the lab is missing."""
-        action, about, red = self._promotion()[:3]
+        refuse; or lab: only the result of the lab is missing. rejected and
+        not-set-up: everything else is green (approval.py)."""
+        found = self._promotion()
+        action, about, red = found[:3]
         if about is None and red:
             return "refuse"     # more than one waits, and it takes none
         if about != version:
             raise FactError("no decision about %s" % version)
+        if found.approval.get("state") in ("rejected", "not-set-up"):
+            return found.approval["state"]
         if action != "stay":
             return action
         # the lab is all that it waits for, only when no other check is missing or red
@@ -1237,7 +1253,7 @@ class State:
             raise FactError("no decision")
         red = [reason for reason in doc["red"] if reason_kind(reason)[0] != "changed-files"]
         return Decision(doc["action"], doc["version"], red, doc.get("lab"),
-                        len(red) < len(doc["red"]))
+                        len(red) < len(doc["red"]), doc.get("approval") or {})
 
     def _users_files(self):
         """Whether the files that users read are the ones that were tested: the
@@ -1249,7 +1265,8 @@ class State:
         self.files_known = found is not None
         # one of these says so
         told = self._of("stopped", "candidate-not-known", "candidate-lab", "candidate-ready",
-                        "candidate-person", "candidate-big")
+                        "candidate-person", "candidate-big", "candidate-rejected",
+                        "candidate-no-review")
         if not told and (found is None or _not_of_the_lab(found.red)):
             self.missing.append("promotion")
         if found and found.changed:
@@ -1394,7 +1411,7 @@ class State:
                 item["link"] = link
             if held:
                 return held
-        if kind == "waits-for-lab":
+        if kind in ("waits-for-lab", "approval"):
             return self._about_release(found["version"])
         if kind == "for-a-person":
             items = self._about_release(found["version"])

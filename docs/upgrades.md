@@ -216,8 +216,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    ```
 
 7. When the lab run and the whole run of the tag are green, the promotion makes it
-   Latest on Thursday. It leaves a minor to you: step 7 of the next section, with this
-   version. A release that changes something about Cilium gets
+   Latest on Thursday. A minor waits for a click: see
+   ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
    [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
    `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
 
@@ -301,7 +301,8 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    ```
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
-   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you. A release
+   the release Latest on Thursday, at 07:37 UTC. A minor waits for a click:
+   ["Approving a minor"](#approving-a-minor). A release
    that changes something about Cilium, also with a new k4all-operator or image only, gets
    [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by
    itself, with `-f cni=cilium`, and needs both. The
@@ -472,9 +473,10 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | The published files are tested again on GitHub's runners, and leave results | the same run |
 | A lab tests them on three nodes, and leaves a result. A release that changes something about Cilium is tested once more, on a cluster with Cilium | `lab.yaml`, which `lab-candidate.yaml` starts |
 | The candidate becomes Latest on Thursday | `promotion.yaml` |
+| A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
-**Nobody has to do anything for a release that is green.** Only a minor waits for the
-maintainer. When the promotion is red it opens its `ready-for-human` issue. The first run
+**Nobody has to do anything for a release that is green.** Only a minor waits for a
+click: ["Approving a minor"](#approving-a-minor). When the promotion is red it opens its `ready-for-human` issue. The first run
 with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
@@ -502,7 +504,8 @@ not:
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
-  for that;
+  for that. It is when the minor was rejected, or when nobody can be asked:
+  ["Approving a minor"](#approving-a-minor);
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -568,6 +571,61 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 Until it is blocked, the promotion is red every Thursday. It does not promote
 the release again: the record says that it was promoted before. Do not delete
 the record.
+
+### Approving a minor
+
+A green minor waits for a yes. `approval.yaml` asks for it every day at 15:47 UTC, once
+for each candidate, when every check is green and the release is a day old. GitHub tells
+the reviewers, and the status page leads to the run.
+
+The page of the run shows what the release is, what was tested and in which run, what was
+not tested, the text of the release, and its files with their sha256. Then: **Review
+deployments**, tick `release-approval`, and one of the two:
+
+| Button | What happens |
+|---|---|
+| **Approve and deploy** | The run asks every question of the promotion again, with facts fetched now. When all is green and nothing changed, the minor becomes Latest, on any day. Anything else stops it, and the issue of the promotion says why |
+| **Reject** | The minor stays a prerelease. The issue of the promotion says so until the minor is blocked, promoted or approved after all. Nobody is asked again for the same files, for the 90 days that GitHub keeps the request |
+
+One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturday 16:30
+UTC: somewhere clusters update by themselves then. Nothing checks that. The click is for what the page shows: the version, the
+commit of its tag, the sha256 of its files, the results of its tests, and the Latest release
+that it follows. When one of them changed, the click does nothing, and the next run asks
+again. The text of the release can change without that.
+
+- **To ask now, or once more after a rejection:** `gh workflow run approval.yaml`.
+- **To see a request that can change nothing:** `gh workflow run approval.yaml -f trial=true`.
+  It asks for the release that is Latest already. The next daily run closes it.
+- **A request that nobody answers** ends after 30 days, GitHub's limit. The next daily run
+  asks again. The same goes for a run that somebody cancels: that is no rejection.
+- **"Re-run"** asks nobody and promotes nothing.
+- **A request that can promote nothing any more** is cancelled by the next daily run: the
+  minor is blocked, has another result, or is Latest.
+- **By hand**, without a click: a dispatch of `promotion.yaml` with the name of the minor, as
+  above.
+
+A run that waits holds nothing up: no patch, no lab and no build waits for it.
+
+**The setup**, once for a repository. The run asks nobody while the environment
+`release-approval` is not there, has no required reviewer, or lets an administrator go on
+without a review: a job in it would run without a yes. The issue of the promotion then says
+so. GitHub takes up to six reviewers, users or teams. Each needs read access to the
+repository. An administrator makes it, with the ids that `gh api users/NAME --jq .id` gives:
+
+```bash
+gh api --method PUT repos/OWNER/REPOSITORY/environments/release-approval --input - <<'EOF'
+{"wait_timer": 0, "prevent_self_review": false, "can_admins_bypass": false,
+ "reviewers": [{"type": "User", "id": 1}, {"type": "User", "id": 2}],
+ "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+EOF
+gh api --method POST repos/OWNER/REPOSITORY/environments/release-approval/deployment-branch-policies \
+  -f name=main -f type=branch
+gh api repos/OWNER/REPOSITORY/environments/release-approval     # read it back
+```
+
+`prevent_self_review` stays off: GitHub counts who last changed the schedule as the one who
+started a daily run, and that person could not approve it. After a move of the repository to
+an organization, look at the environment again.
 
 ### Rehearsing a release
 

@@ -189,7 +189,8 @@ promotion() {
   env -u GITHUB_ACTIONS \
     python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
     --now "$(date -u -d "@${at}" +%FT%TZ)" --output "${work}/decision.json" >&2
-  jq -e '{action, version, red, lab}' "${work}/decision.json"
+  jq -e '{action, version, red, lab} + {approval: (.approval // {} | {state, run, since})}' \
+    "${work}/decision.json"
 }
 
 # The changes of the pins on main since the release $1, each with its files.

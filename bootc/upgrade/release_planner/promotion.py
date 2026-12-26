@@ -21,6 +21,9 @@ prerelease with a final name, LATEST the Latest release:
   LATEST/records/          the records of its promotions, when it has any
   TAG/lab/, and the manifests of TAG and LATEST
                            for the lab test: release_planner/lab_gate.py
+  approval/, TAG/commit.json
+                           for the maintainer's yes to a minor:
+                           release_planner/approval.py
 
 The check result
 ----------------
@@ -77,13 +80,14 @@ import hashlib
 import os
 import re
 
-from release_planner import cluster_patches, lab_gate, versions
+from release_planner import approval, cluster_patches, lab_gate, versions
 from release_planner.facts import FactError
 
 TITLE = "Promotion"
 
-# What starts a run. Only a dispatch that is no dry run is `dispatch`.
-SCHEDULE, DISPATCH, DRY_RUN = KINDS = ("schedule", "dispatch", "dry-run")
+# What starts a run. Only a dispatch that is no dry run is `dispatch`. `approved`: the
+# job of approval.yaml, after somebody approved the release that it names.
+SCHEDULE, DISPATCH, DRY_RUN, APPROVED = KINDS = ("schedule", "dispatch", "dry-run", "approved")
 # From the publication to the first promotion that nobody asked for by hand.
 WAIT = datetime.timedelta(hours=24)
 # The day of the schedule, in UTC. A run can start late, and "Re-run" keeps the
@@ -392,13 +396,21 @@ def _not_blocked_in(version, graph, blocked):
             % (version, names, "were" if len(late) > 1 else "was", names, version))
 
 
+def _request(facts, decision, published, known, lab):
+    """What a click stands for. ``known``: what else a person should read."""
+    return approval.request_of(facts, decision["version"], decision["latest"], str(published.date()),
+                               decision, known,
+                               [line for line in lab.lines if line.startswith("NOT TESTED")])
+
+
 def _decide(facts, name, kind, now, decision):
     """Fills ``decision``. True for a candidate that nothing but a red reason
     keeps from its promotion."""
     red, lines = decision["red"], decision["lines"]
-    # A person who names a release has decided what the schedule must not.
-    asked = bool(name) and kind != SCHEDULE
-    if kind == DISPATCH and not name:
+    # A person who names a release has decided what the schedule must not. A click
+    # approves a minor, and decides nothing else.
+    asked = bool(name) and kind not in (SCHEDULE, APPROVED)
+    if kind in (DISPATCH, APPROVED) and not name:
         red.append("name the release to promote, by its tag")
         return False
     releases = read_releases(facts)
@@ -475,15 +487,22 @@ def _decide(facts, name, kind, now, decision):
         lab.missing[:] = [text + later for text in lab.missing]
         lab.state["why"] += later
     missing += lab.missing
+    known = [line for line in lines if not line.startswith("The candidate is ")]
     lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green] + lab.lines
     # For "What was tested" in the text of the release: the build's and the lab's.
     decision["results"], waits = green + lab.green, []
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
-    if entries[version].minor and not asked:
-        waits.append("%s is a minor, and a minor waits for the maintainer: start the promotion by "
-                     "hand" % version)
-    if kind != DISPATCH and now < published + WAIT:
+    early = kind != DISPATCH and now < published + WAIT
+    if entries[version].minor and not asked and kind != APPROVED:
+        decision["approval"], why = approval.state(approval.NOT_YET), (
+            "approval.yaml asks when every check is green and the release is a day old")
+        if not (red or missing or early):
+            decision["approval"], why = approval.look(facts, _request(
+                facts, decision, published, known, lab))
+            red += filter(None, [decision["approval"]["why"]])
+        waits.append("%s is a minor, and a minor waits for the maintainer: %s" % (version, why))
+    if early:
         waits.append("%s was published less than %d hours ago: it may be promoted from %s UTC on. "
                      "A dispatch with dry_run=false does not wait"
                      % (version, WAIT.total_seconds() / 3600,
@@ -492,6 +511,9 @@ def _decide(facts, name, kind, now, decision):
         lines += waits + missing
         return False
     red += missing
+    if kind == APPROVED:
+        red += filter(None, [approval.not_approved(facts, _request(
+            facts, decision, published, known, lab))])
     if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
         red.append("%s is green, but this run is not on a Thursday (UTC), and the schedule "
                    "promotes on no other day: start the promotion by hand, or wait for Thursday. "
@@ -524,7 +546,7 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "lab": None, "red": [], "lines": []}
+                "assets": {}, "results": [], "lab": None, "approval": None, "red": [], "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)

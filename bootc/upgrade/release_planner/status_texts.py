@@ -103,11 +103,13 @@ EN = {
     # --- the links, by what they open: the first part of an address that fits ---
     "links": (("/issues/", "Ticket"), ("/pull/", "Pull request"), ("/actions/runs/", "Run details"),
               ("/workflows/lab.yaml", "Lab runs"), ("/workflows/promotion.yaml", "Promotion runs"),
+              ("/workflows/approval.yaml", "Approval runs"),
               ("/workflows/status-page.yaml", "Status page runs"),
               ("/workflows/build.yaml", "Build runs"), ("/workflows/", "Workflow"),
               ("/releases/tag/", "Release notes"), ("holds.yaml", "Updates on hold"),
               ("bump-policy.yaml", "Update policy"), ("#acknowledgements", "Exception procedure"),
-              ("#promoting", "Promotion procedure"), ("/docs/", "Release procedure")),
+              ("#promoting", "Promotion procedure"), ("#approving", "Approval procedure"),
+              ("/docs/", "Release procedure")),
     "otherLink": "Details",
     "news": "Upstream release notes",
     "notes": "Release notes",
@@ -259,7 +261,18 @@ EN = {
             "title": "{version} awaits approval",
             "text": "Published, not yet the current release. A minor release always has a manual "
                     "approval.",
-            "next": "Start of the promotion workflow with version {version} and without dry run."},
+            "facts": (("Approval request", "open since {since}"),),
+            "next": "Approval or rejection of the request on GitHub."},
+        "candidate-rejected": {
+            "title": "{version} rejected",
+            "text": ("Published, and not approved as the current release.",
+                     "{current} remains the current release."),
+            "next": "A new release, or a new approval request."},
+        "candidate-no-review": {
+            "title": "{version}: approval not possible",
+            "text": "Published, not yet the current release. A minor release always has a manual "
+                    "approval, and GitHub has no reviewer for it.",
+            "next": "Setup of the reviewers in the repository settings."},
         "decision": {
             "title": "{short}: decision open",
             "state": ("Decision open", (", overdue since {overdueFrom}", ", due {askUntil}")),

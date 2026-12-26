@@ -7,7 +7,9 @@
 # on facts fetched now: a tag, a block or a red result may be newer than the
 # decision that started this job. Afterwards "release-planner.py promoted"
 # compares the Latest release and the graph that nodes download with what was
-# tested. KIND: what started the run, schedule or dispatch.
+# tested. KIND: what started the run: schedule, dispatch, or approved for the job of
+# approval.yaml after the click. For that one the planner looks for the review of this
+# run too, and compares what was approved with what is there now.
 #
 # The same command changes the text of the release: "In test" goes away, and it
 # says what was tested ("release-planner.py release-text promoted"). A text that
@@ -30,7 +32,7 @@
 # (default: the workflow run it runs in), K4ALL_REPO, the tree with
 # releases.yaml (default: this one), PROMOTED_WAIT, the seconds between two looks
 # at the result (default 20), and PROMOTED_LIMIT, the seconds until the last one
-# (default 600).
+# (default 600). DECISION: a file that gets a copy of the decision.
 set -euo pipefail
 
 VERSION="$1"
@@ -49,7 +51,7 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 case "$KIND" in
-  schedule | dispatch) ;;
+  schedule | dispatch | approved) ;;
   *)
     echo "promote-release: a run of the kind '$KIND' changes nothing" >&2
     exit 1
@@ -63,6 +65,7 @@ NOW="$(date -u +%FT%TZ)"
 planner promote --facts "$WORK/facts" --candidate="$VERSION" --kind "$KIND" --now "$NOW" \
   ${K4ALL_REPO:+--repo "$K4ALL_REPO"} \
   --output "$WORK/decision.json" --verdict "$WORK/verdict.json" || status=$?
+if [ -n "${DECISION:-}" ]; then cp "$WORK/decision.json" "$DECISION"; fi
 if [ "$status" != 0 ]; then
   if [ -f "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
   # 3: nothing to do any more, as when somebody made it Latest since the plan

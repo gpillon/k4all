@@ -597,8 +597,8 @@ A release that changes something about Cilium needs a second one, with
 do then.
 
 **Then nothing: promotion.yaml makes it Latest on Thursday, at 07:37 UTC,** when
-both are green. It leaves a minor to you. This says what it would do, and changes
-nothing. With `-f dry_run=false` it promotes the release now, with the same
+both are green. A minor waits for a click: docs/upgrades.md, "Approving a minor".
+This says what it would do, and changes nothing. With `-f dry_run=false` it promotes the release now, with the same
 checks: for a minor, or for a release that cannot wait.
 
 ```bash

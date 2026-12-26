@@ -22,7 +22,7 @@ on:
   workflow_run:
     # their names; bootc/tests/upgrade/test_release_planner_status_page.py checks them.
     # "Promotion" comes with k4all#254.
-    workflows: [Watch, Cluster track, Promotion, VM test (weekly), Lab, Build K4All]
+    workflows: [Watch, Cluster track, Promotion, Approval, VM test (weekly), Lab, Build K4All]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"

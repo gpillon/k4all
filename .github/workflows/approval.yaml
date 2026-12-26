@@ -1,0 +1,268 @@
+name: Approval
+# In the list of the runs and in GitHub's mail to the reviewers.
+run-name: ${{ inputs.trial == true && 'A trial of the approval, nothing is published' || 'Approval' }}
+
+# The maintainer's yes to a release that waits for it, today always a minor
+# (k4all#434). When every check of the candidate is green, a run of this workflow
+# shows what it is, and waits. "Review deployments" on its page has two buttons:
+# Approve makes the release the Latest one, when everything is still as it was
+# shown and green. Reject leaves it a prerelease, and nobody is asked again for the
+# same files.
+#
+# The rules are in the release planner, not here (release_planner/approval.py). A
+# patch never comes here: promotion.yaml promotes it on Thursday by itself. The way
+# by hand stays, "Promotion" with the name of the release.
+#
+# By hand, `gh workflow run approval.yaml`: ask now, also after a rejection. With
+# trial=true it asks for the Latest release, to see a request that can change
+# nothing. On another branch than main it only says whom it would ask.
+#
+# Five jobs:
+#   ask      fetches the facts and decides. It can only read. What it writes to the
+#            summary of the run is all that the maintainer has to read
+#   close    cancels the requests of older runs that can promote nothing any more
+#   approve  waits in the environment release-approval for one of its reviewers. It
+#            does nothing itself and may do nothing
+#   promote  the only job that may write to a release. It fetches and decides again,
+#            and looks whether somebody approved this run (promote-release.sh). So a
+#            job `approve` that ran without a review promotes nothing
+#   report   the issue of the promotion. After a trial it only says what the answer was
+#
+# A run waits up to 30 days, and holds nothing up: it has no concurrency group while
+# it waits, and no runner. The job `promote` alone takes the group of promotion.yaml.
+#
+# A re-run promotes nothing and asks nobody: GitHub shows the reviews of all attempts
+# of a run together, and an old yes must not count for a new question.
+
+on:
+  schedule:
+    # In the afternoon in Europe, and before the status page of 16:23 UTC. Not on the
+    # full hour, when GitHub starts scheduled runs late.
+    - cron: "47 15 * * *"
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: "A trial: ask for the Latest release, which changes nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    name: ask
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # the check results, the older requests and the environment
+    # Two at the same time would both ask. Not for the workflow: it would hold the
+    # next run up while this one waits.
+    concurrency:
+      group: approval-ask-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      ask: ${{ steps.decide.outputs.ask }}               # true, or nothing
+      version: ${{ steps.decide.outputs.version }}       # that is asked for
+      candidate: ${{ steps.decide.outputs.candidate }}   # the minor that waits, also a red one
+      trial: ${{ steps.decide.outputs.trial }}           # true, or nothing
+      close: ${{ steps.decide.outputs.close }}           # the ids of older runs
+    steps:
+      - name: Say that a re-run asks nobody
+        if: ${{ github.run_attempt != 1 }}
+        run: echo "A re-run asks nobody and promotes nothing. A new request, \`gh workflow run approval.yaml\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out the repository
+        if: ${{ github.run_attempt == 1 }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Decide
+        id: decide
+        if: ${{ github.run_attempt == 1 }}
+        # A robot is not the maintainer: what it starts is like the schedule. But a trial
+        # is one whoever starts it: the name of the run says so. The text of the release
+        # goes to the summary and not to the log.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOW: ${{ inputs.trial == true && '--trial' || github.event_name == 'workflow_dispatch' && !endsWith(github.triggering_actor, '[bot]') && '--again' || '' }}
+          MAIN: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          if [ "$MAIN" != true ]; then
+            echo "**Not on main:** nobody is asked, whatever stands here." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          status=0
+          bash bootc/upgrade/approval-ask.sh asked ${HOW:+"$HOW"} > report.md || status=$?
+          cat report.md
+          if [ -f asked/verdict.json ]; then mv asked/verdict.json verdict-ask.json; fi
+          if [ -f asked/summary.md ]; then
+            cat asked/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$status" != 0 ]; then exit "$status"; fi
+          jq -r '"ask=\(if .ask then true else "" end)",
+            "version=\(.request.version // "")",
+            "candidate=\(.candidate // "")",
+            "trial=\(if .request.trial then true else "" end)",
+            "close=\(.close | map(tostring) | join(" "))"' asked/decision.json >> "$GITHUB_OUTPUT"
+
+      - name: Keep what is asked for
+        # The job `promote` compares it with what is there after the click, and the
+        # next runs see that somebody was asked, for as long as GitHub keeps it.
+        if: ${{ steps.decide.outputs.ask == 'true' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release-request
+          path: asked/request.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload the verdict
+        if: ${{ !cancelled() && github.run_attempt == 1 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ask
+          path: verdict-ask.json
+          if-no-files-found: ignore
+
+  close:
+    name: close
+    needs: ask
+    if: ${{ needs.ask.outputs.close != '' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write   # to cancel a run
+    steps:
+      - name: Cancel the requests that can promote nothing any more
+        # One that stays open is no danger: a click there finds that something changed.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOSE: ${{ needs.ask.outputs.close }}
+        run: |
+          for run in $CLOSE; do
+            gh run cancel "$run" --repo "$GITHUB_REPOSITORY" ||
+              echo "::warning::the request of the run $run is still open. It can promote nothing"
+          done
+
+  approve:
+    name: approve
+    needs: ask
+    # Without the protection of its environment this job runs at once. `ask` looked at
+    # the protection right before, and `promote` looks for the review.
+    if: ${{ needs.ask.outputs.ask == 'true' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5   # after the click
+    permissions: {}
+    environment: release-approval
+    steps:
+      - name: Go on
+        run: echo "The next job looks at the review, and at every check again."
+
+  promote:
+    name: promote
+    needs: [ask, approve]
+    if: ${{ needs.approve.result == 'success' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25   # as in promotion.yaml
+    permissions:
+      contents: write   # the release
+      actions: read     # the check results, the request and its review
+    # One change of the Latest release at a time: the group of promotion.yaml.
+    concurrency:
+      group: promotion
+      cancel-in-progress: false
+    outputs:
+      candidate: ${{ steps.promote.outputs.candidate }}   # nothing: it is no candidate any more
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Make the approved release the Latest release
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.ask.outputs.version }}
+          DECISION: decision.json
+        run: |
+          set -o pipefail
+          status=0
+          bash bootc/upgrade/promote-release.sh "$VERSION" approved verdict-promote.json |
+            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          # A script that stopped before it decided owes the issue a verdict.
+          candidate="$VERSION"
+          if [ -s decision.json ]; then candidate="$(jq -r '.version // empty' decision.json)"; fi
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Upload the verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: promote
+          path: verdict-promote.json
+          if-no-files-found: ignore
+
+  report:
+    name: report
+    needs: [ask, approve, promote]
+    # The issue is about the minor that waits: not after a click for a release that is no
+    # candidate any more. A rejection is a failure of `approve`.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (needs.ask.outputs.trial == 'true' || needs.ask.outputs.candidate != '' && (needs.approve.result != 'success' || needs.promote.outputs.candidate != '')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Say what the answer to a trial was
+        # As the planner reads it for a real request.
+        if: ${{ needs.ask.outputs.trial == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash bootc/upgrade/promote-facts.sh facts || echo "::warning::a fact is missing"
+          answer="$(jq -r 'map(.state) | join(", ")' "facts/approval/requests/$GITHUB_RUN_ID-reviews.json")"
+          echo "**The trial is over.** The answer was: ${answer:-none}. Nothing changed." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download the verdicts
+        if: ${{ needs.ask.outputs.trial != 'true' }}
+        # A verdict that is not there is a red reason of its own.
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          path: verdicts
+          merge-multiple: true
+
+      - name: Open, update or close the issue of the promotion
+        if: ${{ needs.ask.outputs.trial != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVE: ${{ needs.approve.result }}
+        run: |
+          set -o pipefail
+          case "$APPROVE" in
+            skipped) VERDICT=verdicts/verdict-ask.json ;;
+            success) VERDICT=verdicts/verdict-promote.json ;;
+            *)
+              # Rejected. Look again: it can be days ago that this run asked.
+              bash bootc/upgrade/approval-ask.sh now | tee -a "$GITHUB_STEP_SUMMARY"
+              if ! jq -e .candidate now/decision.json > /dev/null; then exit 0; fi
+              VERDICT=now/verdict.json
+              ;;
+          esac
+          bash bootc/upgrade/track-issue.sh promotion "$VERDICT"
