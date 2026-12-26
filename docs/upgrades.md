@@ -272,8 +272,8 @@ its entry in `releases.yaml`, on main. A pull request that does only this
 passes the unit tests, so it does not have to wait for the fix. Then ship the
 fix as v2.8.2, added after it as in step 1. Its `notes` name the operator that
 main pins (`k4all-operator v0.8.1`): the unit tests ask that of the newest
-release that syncs. Only while that release is withdrawn, and nothing has
-followed it, the pin may be the one that the withdrawn release names.
+release that syncs. Only while that release is blocked, and nothing has
+followed it, the pin may be the one that the blocked release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
