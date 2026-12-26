@@ -204,17 +204,23 @@ sudo rpm-ostree kargs                                                # the kerne
 
 ## `bootc rollback` after a change of the kernel arguments
 
-Kernel arguments belong to the deployment of the operating system, and so does `/etc/k4all/node-settings.json`. A new
-kernel argument makes a new deployment of the same release. So `bootc rollback` boots the **same release** with the
-previous kernel arguments, and the release before it cannot be reached by a rollback any more. The next hop keeps the
-kernel arguments.
+Kernel arguments belong to the deployment of the operating system. A new kernel argument makes a new deployment of the
+same release. So `bootc rollback` boots the **same release** with the previous kernel arguments, and the release before
+it cannot be reached by a rollback any more. The next hop keeps the kernel arguments.
 
-**k4all does not notice such a rollback.** The node still counts as `Done`, although it runs without the new arguments.
-A later change that needs no drain, such as `maxPods`, stops at this node with `NodeRefused`. What to do:
+**k4all does not notice such a rollback.** The node still counts as `Done`, although it runs with the previous
+arguments. A later change that needs no drain, such as `maxPods`, stops at this node with `NodeRefused` when it lacks an
+argument. What to do:
 
-- you want the arguments back: `sudo bootc rollback` once more, then reboot the node. The two deployments change places
-  again;
-- you do not want them: take the setting out of `spec.nodes`. That goes for every node.
+1. Bring the node back in step first: drain it, run `sudo bootc rollback` once more, and reboot. The two deployments
+   change places again. This works only while the node got no new deployment since, by a hop or by another change of the
+   arguments.
+2. If you do not want the arguments on any node, take the setting out of `spec.nodes` after that.
+
+When the node must not boot with the new arguments again, leave out the first step and change `spec.nodes`. The node can
+then refuse with "set by hand", although k4all set the arguments. It is drained by then and stays cordoned. Remove the
+arguments that the message names, with `sudo rpm-ostree kargs --delete=...` on the node: it does the rest itself at its
+next look.
 
 ## How the operator and a node talk
 
