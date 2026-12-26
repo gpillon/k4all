@@ -1,7 +1,7 @@
 #!/bin/bash
-# Facts of the watch and of the cluster track: when each of the two
-# last ran on main, as last-runs-{watch,cluster}.json in the directory $1
-# (release_planner/last_runs.py). A file is there only when its fetch
+# Facts of the watch and of the cluster track: when each of the two, and the
+# promotion, last ran on main, as last-runs-{watch,cluster,promotion}.json in the
+# directory $1 (release_planner/last_runs.py). A file is there only when its fetch
 # succeeded. Needs the history of main, and GH_TOKEN with actions: read.
 set -uo pipefail
 
@@ -28,4 +28,5 @@ fetch() {
 
 fetch watch release-watch.yaml
 fetch cluster cluster-track.yaml
+fetch promotion promotion.yaml
 exit "${status}"

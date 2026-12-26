@@ -1388,17 +1388,19 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     # what the page calls these is what they are tested with
     for name, tested in gate.NEEDS_PERSON.items():
         assert (EN["testedAs"].get(name) or EN["components"][name][0]) == tested, name
-    # the operator sets the values of Cilium
-    assert EN["testedAs"][gate.OPERATOR] == "Cilium"
+    # the operator sets the values of Cilium, and the image has the firewall's rules for it
+    assert EN["testedAs"][gate.OPERATOR] == EN["testedAs"][gate.IMAGE] == "Cilium"
 
 
 NEW_OPERATOR = ("v2.8.1 has an operator that changes something about Cilium (k4all-operator v0.8.0 -> "
                 "v0.8.1: internal/cilium.go), and no automatic test runs Cilium: test it on a "
                 "cluster with Cilium, then promote it by hand: " + BY_COMMAND)
+NEW_IMAGE = NEW_OPERATOR.replace("an operator", "an image").replace("k4all-operator v0.8.0 -> v0.8.1: internal/", (
+    "k4all v2.8.0 -> v2.8.1: bootc/overlay/"))
 
 
 @pytest.mark.parametrize("untested, why", [
-    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR),
+    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR), (["image"], NEW_IMAGE),
     (["cilium", "k4all-operator"], NEW_OPERATOR.replace("v2.8.1 has", "v2.8.1 moves Cilium and has"))])
 def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page, untested, why):
     # the run of the promotion is green, and it opens its issue all the same (k4all#259)
