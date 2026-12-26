@@ -4,3 +4,6 @@ paths:
   .github/workflows/lab.yaml:
     ignore:
       - '^unexpected key "cache-mode" for "workflow" section'
+  .github/workflows/status-page.yaml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section'

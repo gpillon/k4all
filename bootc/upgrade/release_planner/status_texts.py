@@ -99,7 +99,9 @@ EN = {
     "next": "Next step",
     "command": "Command",
     "validation": "Validation",
-    "ai": "AI-generated summary, not verified:",
+    # who wrote the text beside it (ai_texts.py) and from what, which is a link
+    "ai": {"notes": ("Not checked. Written by an AI model from", "upstream's release notes"),
+           "log": ("Not checked. First guess of an AI model at the cause, from", "the log of the run")},
     "notTested": "Not run. The tests run on the pull request of the update.",
     "choices": {"accept": "Accept the update", "later": "Postpone", "no": "Decline"},
     "buttons": "Each choice opens a prepared form or pull request on GitHub and takes effect after "
