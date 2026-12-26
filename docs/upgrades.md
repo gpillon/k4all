@@ -874,7 +874,7 @@ than v2.9.0 had, which can be the repair. Two things are different:
   v2.10.0, so a cluster that was installed from v2.9.0 has to be installed again. The text of the
   release says it: the command above writes it. Only a node with `mode: auto` and
   `autoAllow: minor` starts that hop by itself, everywhere else a person asks for it. The upgrade
-  tool of v2.9.0 and later refuses it in its preflight: the hop is on HOLD with this reason, and
+  tool of v2.8.3 and later refuses it in its preflight: the hop is on HOLD with this reason, and
   the tool has downloaded, drained and changed nothing. In the mode `managed`, on a cluster with
   several nodes, the k4all-operator has drained the first node by then, and that node stays
   cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
@@ -1386,7 +1386,7 @@ Don't unmask it.
    stops in HOLD when a PodDisruptionBudget would keep its drain from ever
    ending, and from v2.7.2 on the k4all-operator's verdict too (see
    [Drains that never end](#drains-that-never-end)).
-   From v2.9.0, a hop to an older Kubernetes minor stops in HOLD: only a
+   From v2.8.3, a hop to an older Kubernetes minor stops in HOLD: only a
    [given-up minor](#giving-up-a-minor) can meet one.
 2. **Backup.** The tool runs `k4all-backup.sh` (etcd snapshot, PKI, configs)
    and copies the kubelet config to

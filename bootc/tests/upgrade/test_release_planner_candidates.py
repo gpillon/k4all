@@ -691,6 +691,16 @@ def test_an_entry_that_is_only_taken_out_gives_nothing_up(main):
     assert main.give_up("v2.9.0").build("v2.10.0") == (True, "")
 
 
+def test_an_entry_in_the_list_is_never_taken_out(tmp_path):
+    # somebody deleted the tag: its number must not be free again
+    main = Main(tmp_path).minor("v2.9.0").give_up("v2.9.0").minor("v2.10.0")
+    green, said = main.pull()
+    assert not green and "v2.9.0 is in `givenUp` and has no tag. An entry there stays for good" in said
+    assert "merge this after the tag v2.9.0 is back on the commit that it was built from" in said
+    assert "take the entry of v2.9.0 out" not in said
+    assert main.tag("v2.9.0").pull()[0]
+
+
 def test_the_build_of_a_given_up_release_does_not_go_on(main):
     # its tag is there: somebody runs its build again, and its commit can have the list
     goes_on, said = main.tag("v2.9.0", published=False).give_up("v2.9.0").build("v2.9.0")

@@ -293,6 +293,11 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
             # The graph of ``version`` would offer it. One with a tag: _higher().
             found.append(Problem("releases.yaml lists %s, which is newer than %s and is not published"
                                  % (old, version), "%s, %s" % (_without(old), NOTES)))
+        elif old not in tagged and old in listed and listed[old].given_up:
+            found.append(Problem(
+                "%s is in `%s` and has no tag. An entry there stays for good, and so does the tag of its "
+                "release" % (old, given_up.LIST),
+                wait="the tag %s is back on the commit that it was built from" % old))
         elif old not in tagged:
             # Its own tag is no way out any more when ``version`` has one.
             found.append(Problem(
