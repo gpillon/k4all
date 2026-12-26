@@ -333,18 +333,17 @@ run_sync() {
 
 # --- the cluster settles -------------------------------------------------
 wait_settled() {
-    local deadline tmp msg last=""
+    local deadline tmp msg rc last=""
     tmp=$(mktemp -d)
     deadline=$(( $(date +%s) + SETTLE_TIMEOUT ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
         cluster "$KC" get releasemanifest k4all -o json >"$tmp/releasemanifest.json" 2>/dev/null || true
         cluster "$KC" get pods -A -o json >"$tmp/pods.json" 2>/dev/null || true
-        if msg=$(python3 "$HERE/node-checks.py" settled "$tmp"); then
-            say "settled: every component final, every pod ready"
-            rm -rf "$tmp"
-            return 0
-        fi
+        rc=0; msg=$(python3 "$HERE/node-checks.py" settled "$tmp") || rc=$?
+        [ "$rc" != 0 ] || msg="settled: every component final, every pod ready"
         [ "$msg" != "$last" ] && say "$msg"
+        # 3: what is left can never come. The check of the pods is red, and says why.
+        case "$rc" in 0 | 3) rm -rf "$tmp"; return 0 ;; esac
         last=$msg
         sleep 20
     done
