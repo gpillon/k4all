@@ -588,7 +588,7 @@ fi
 phase "PHASE E: K4ALL OPERATOR VERIFICATION (timeout ${OPERATOR_TIMEOUT}s)"
 
 # cilium-operator has two pods that never share a node: on a cluster of one node the second
-# one is always Pending. The look at the pods leaves out a pod of that name and says so, and
+# one is always Pending, before k4all-operator v0.8.1. The look at the pods leaves out a pod of that name and says so, and
 # then node-checks.py asks whether it is that one alone. Without Cilium there is none.
 second_cilium_operator_waits() {
     SSH "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get nodes,pods -A -o json" 2>/dev/null \

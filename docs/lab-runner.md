@@ -858,8 +858,9 @@ of kube-proxy, which still runs beside it. An address of a Service or of the ing
 work too, and MetalLB is not there. When an agent restarts, traffic that is not Envoy's goes on:
 the kernel has it. A new pod on that node waits.
 
-cilium-operator has two pods that never share a node. While the first node is alone, one of them is
-Pending, and the test of the install lets that one go by. Once the others have joined, both must run.
+cilium-operator has two pods that never share a node. In v2.8.0 and before, one of them is Pending
+while the first node is alone, and the test of the install lets that one go by. From k4all-operator
+v0.8.1 on there is only one until a second node joins. After that, both must run.
 
 Before the hop or the sync, `cni-probes.yaml` puts one pod on each node, which asks once a second
 for as long as the test takes. These checks come from there, and from the cluster at the end

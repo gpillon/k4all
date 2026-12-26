@@ -54,7 +54,7 @@ gone() { # UID HOST: once for each agent
 while echo alive; do
     # UID=HOST=TIME of its deletion. Without an answer nobody knows, and nothing is gone.
     now=$(kubectl -n kube-system get pods -l k8s-app=cilium -o \
-        'jsonpath={range .items[*]}{.metadata.uid}={.spec.nodeName}={.metadata.deletionTimestamp} {end}') || now=
+        'jsonpath={range .items[*]}{.metadata.uid}={.spec.nodeName}={.metadata.deletionTimestamp} {end}')
     for agent in ${now:+$known}; do
         case " $now" in *" ${agent%%=*}="*) ;; *) host=${agent#*=}; gone "${agent%%=*}" "${host%%=*}" ;; esac
     done
