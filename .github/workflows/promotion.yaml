@@ -1,0 +1,192 @@
+name: Promotion
+
+# The promotion of the release automation (k4all#254): on Thursday the candidate
+# whose checks are all green stops being a prerelease and becomes the Latest
+# release, and from then on every node and every operator reads its upgrade
+# graph. With no candidate it does nothing. A red run means that a candidate
+# stays a prerelease and a human is needed: read the run's summary, or the one
+# open ready-for-human issue of the promotion.
+#
+# The rules are in the release planner, not here (release-planner.py promote;
+# release_planner/promotion.py has the checks and the format of a result).
+# Until build.yaml tests the published artifacts and leaves results, no
+# candidate can be green: this workflow then promotes nothing, on Thursday or by
+# hand.
+#
+# By hand, for an urgent release, a minor, or a release that was taken back: the
+# same checks on any day, without the 24 hours that Thursday waits after a
+# publication. A dispatch is a dry run unless dry_run is turned off, and on
+# another branch than main it always is. "Re-run" on another day than Thursday
+# promotes nothing: a run keeps its event, and the schedule has its day.
+#
+# Three jobs:
+#   plan     fetches the facts and decides. It can only read.
+#   promote  the only job that may write to a release, and it starts only when
+#            there is something to promote. It fetches and decides again, and
+#            then makes the change (promote-release.sh).
+#   report   the issue of the promotion. A dispatch writes it only when it named
+#            the real candidate: a wrong name is a red run and nothing else.
+# A re-run has the commit of its first run. So each job checks out the tip of
+# the branch: a release that was blocked since must not be promoted.
+
+on:
+  schedule:
+    # Thursdays, 07:37 UTC. The default maintenance window opens on Saturday at
+    # 02:30 local time: first of all in UTC+14, on Friday at 12:30 UTC, about 29
+    # hours later. A morning in Europe leaves the maintainer a working day to
+    # take a bad promotion back before that. Not on the full hour, when GitHub
+    # starts scheduled runs late.
+    - cron: "37 7 * * 4"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The candidate to promote, by its tag: vX.Y.Z"
+        type: string
+        required: true
+      dry_run:
+        description: "Dry run: say what would happen, and change nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Two real runs wait for each other. GitHub keeps one waiting run of a group and
+  # cancels the one before, so a dry run has a group of its own.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'promotion' || 'promotion-dry-run' }}
+  cancel-in-progress: false
+
+env:
+  # What started the run, for the planner. Only a dispatch on main that is no
+  # dry run is one.
+  KIND: ${{ github.event_name == 'schedule' && 'schedule' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run == false && 'dispatch' || 'dry-run' }}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # the check results
+    outputs:
+      version: ${{ steps.decide.outputs.version }}       # to promote
+      candidate: ${{ steps.decide.outputs.candidate }}   # that waits, also a red one
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Say when this is a dry run
+        if: ${{ env.KIND == 'dry-run' }}
+        run: echo "**Dry run:** nothing is changed, whatever the report says." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch the facts
+        # A fetch that fails leaves its file out: the planner turns the gap
+        # into a red reason.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bootc/upgrade/promote-facts.sh facts || echo "::warning::a fact is missing"
+
+      - name: Decide
+        id: decide
+        env:
+          CANDIDATE: ${{ inputs.version }}
+        run: |
+          set -o pipefail
+          status=0
+          python3 bootc/upgrade/release-planner.py promote --facts facts \
+            --candidate="$CANDIDATE" --kind "$KIND" --now "$(date -u +%FT%TZ)" \
+            --output decision.json --verdict verdict-plan.json |
+            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "candidate=$(jq -r '.version // empty' decision.json)" >> "$GITHUB_OUTPUT"
+          case "$status" in
+            0) echo "version=$(jq -r .version decision.json)" >> "$GITHUB_OUTPUT" ;;
+            3) ;;   # nothing to promote
+            *) exit "$status" ;;
+          esac
+
+      - name: Upload the verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: plan
+          path: verdict-plan.json
+          if-no-files-found: ignore
+          overwrite: true
+
+  promote:
+    name: promote
+    needs: plan
+    # An event that is neither of the two has no input either, and for GitHub
+    # that is equal to false.
+    if: ${{ needs.plan.outputs.version != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25   # GitHub gets ten to show the new release everywhere
+    permissions:
+      contents: write   # the release
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Make the candidate the Latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -o pipefail
+          bash bootc/upgrade/promote-release.sh "$VERSION" "$KIND" verdict-promote.json |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: promote
+          path: verdict-promote.json
+          if-no-files-found: ignore
+          overwrite: true
+
+  report:
+    name: report
+    needs: [plan, promote]
+    # Not after a dry run: it changes nothing, and that includes the issue. Not
+    # after a wrong name: the issue is about the candidate that really waits.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.plan.outputs.candidate != '')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Download the verdicts
+        # A verdict that is not there is a red reason of its own.
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          path: verdicts
+          merge-multiple: true
+
+      - name: Open, update or close the issue of the promotion
+        # The promote job is skipped when there was nothing to promote. One that
+        # started owes a verdict.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE: ${{ needs.promote.result }}
+        run: |
+          VERDICTS=(verdicts/verdict-plan.json)
+          if [ "$PROMOTE" != skipped ]; then VERDICTS+=(verdicts/verdict-promote.json); fi
+          bash bootc/upgrade/track-issue.sh promotion "${VERDICTS[@]}"
