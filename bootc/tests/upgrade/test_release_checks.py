@@ -411,6 +411,32 @@ def test_only_the_highest_release_becomes_latest(version, tags, latest):
     assert proc.stdout.strip() == latest
 
 
+@pytest.mark.parametrize("version, given_up, latest", [
+    ("v2.6.2", ["v2.7.0"], "true"),             # the stream before is open again (k4all#413)
+    ("v2.6.2", ["v2.7.0", "v2.7.1"], "true"),
+    ("v2.6.2", [], "false"),
+    ("v2.6.2", ["v2.7.1"], "false"),            # v2.7.0 is a good one
+    ("v2.7.0", ["v2.7.0", "v2.7.1"], "false"),  # it never is Latest itself
+    ("v2.7.1", ["v2.7.0"], "true"),             # releases.yaml refuses this one
+])
+def test_a_minor_that_was_given_up_is_no_higher_release(tmp_path, version, given_up, latest):
+    (tmp_path / "releases.yaml").write_text(yaml.safe_dump({"releases": [], "givenUp": [
+        {"version": tag, "date": "2027-01-08", "reason": "It loses routes.", "wasLatest": False}
+        for tag in given_up]}))
+    tags = TAGS + ["v2.6.2", "v2.7.0"] + ["v2.7.1"] * ("v2.7.1" in (version, *given_up))
+    proc = run("latest", version, "--releases", str(tmp_path / "releases.yaml"), stdin=ls_remote(tags))
+    assert (proc.returncode, proc.stdout.strip()) == (0, latest), proc.stderr
+
+
+@pytest.mark.parametrize("text", ["givenUp: [v2.7.0]\n", "7\n", None])
+def test_a_list_of_given_up_releases_that_cannot_be_read_says_nothing(tmp_path, text):
+    if text:
+        (tmp_path / "releases.yaml").write_text(text)
+    proc = run("latest", "v2.6.1", "--releases", str(tmp_path / "releases.yaml"), stdin=ls_remote(TAGS))
+    assert (proc.returncode, proc.stdout) == (1, "") and "cannot read which releases" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 @pytest.mark.parametrize("version,tags", [
     ("v2.8.1", []),             # git ls-remote failed: its error is all there is
     ("v2.8.1", TAGS),           # another repository, or a fork without the tag
@@ -582,9 +608,11 @@ def test_every_notes_file_is_named_after_a_release_of_the_graph():
 
 def stray_notes(names, graph):
     """The files of docs/release-notes that no release of ``graph`` owns: a
-    release with an image, or a cluster patch (k4all#300)."""
+    release with an image, a cluster patch (k4all#300), or one that was given
+    up (k4all#413), whose GitHub release stays."""
     versions = {rel["version"] for rel in graph["releases"]}
     versions |= {patch["version"] for patch in graph.get("clusterPatches") or []}
+    versions |= {release["version"] for release in graph.get("givenUp") or []}
     return [name for name in names
             if name != "README.md" and (not name.endswith(".md")
                                         or name[:-len(".md")] not in versions)]
@@ -597,6 +625,7 @@ def test_a_cluster_patch_has_notes_too():
     assert stray_notes(names, graph) == ["v2.8.2.md", "v2.8.1.txt"]
     assert stray_notes(names, {"releases": graph["releases"]}) == [
         "v2.8.1.md", "v2.8.2.md", "v2.8.1.txt"]
+    assert stray_notes(names, dict(graph, givenUp=[{"version": "v2.8.2"}])) == ["v2.8.1.txt"]
 
 
 def workflow():

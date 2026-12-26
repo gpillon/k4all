@@ -102,6 +102,35 @@ def test_a_release_that_is_not_in_the_history_is_an_error(repo, tag):
         load().fetch(repo[0], tag, lambda commit: [])
 
 
+def in_git(path, *args):
+    return subprocess.run(("git", "-C", path) + args, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def test_after_a_release_from_a_branch_the_changes_start_where_it_left_main(repo):
+    # v1.0.1: v1.0.0 with the squashed change picked from main (k4all#413)
+    path, commits = repo
+    in_git(path, "update-ref", "refs/remotes/origin/main", "main")
+    in_git(path, "checkout", "-q", "-b", "release/v1.0.1", "v1.0.0")
+    in_git(path, "cherry-pick", "-x", commits["squash"])
+    in_git(path, "tag", "v1.0.1")
+    in_git(path, "checkout", "-q", "main")
+    doc = load().fetch(path, "v1.0.1", lambda commit: [])
+    assert doc["since"] == "v1.0.1"
+    assert [change["commit"] for change in doc["changes"]] == list(commits.values())
+
+
+@pytest.mark.parametrize("main_is_there", [False, True])
+def test_a_checkout_that_is_older_than_the_release_is_an_error(repo, main_is_there):
+    path, commits = repo
+    in_git(path, "tag", "v1.0.1", "main")
+    if main_is_there:
+        in_git(path, "update-ref", "refs/remotes/origin/main", "main")
+    in_git(path, "checkout", "-q", commits["merge"])
+    with pytest.raises((subprocess.CalledProcessError, ValueError)):
+        load().fetch(path, "v1.0.1", lambda commit: [])
+
+
 def test_nothing_since_the_release_is_an_empty_list(repo):
     path, _ = repo
     subprocess.run(["git", "-C", path, "tag", "v1.0.1"], check=True)

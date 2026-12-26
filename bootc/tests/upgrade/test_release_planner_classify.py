@@ -62,11 +62,11 @@ class Main:
         proc = run("classify", "--track", track, "--today", "2026-12-22", "--facts", self.facts,
                    "--repo", self.repo, "--verdict", verdict)
         doc = json.loads(proc.stdout)
-        waits = track == "cluster" and doc["waitsFor"]
+        waits = track == "cluster" and (doc["waitsFor"] or doc["gaveUp"])
         assert proc.returncode == (1 if doc["red"] else 3 if waits else 0), proc.stderr
         if track == "cluster":
             assert doc["mayCut"] == (proc.returncode == 0)
-            assert proc.stderr.count("error: no cluster patch may be cut: #") == len(waits)
+            assert proc.stderr.count("error: no cluster patch may be cut: #") == len(doc["waitsFor"])
         left = json.loads(verdict.read_text())
         assert (left["track"], left["red"]) == (track, doc["red"])
         return doc
@@ -97,9 +97,37 @@ def test_a_manifest_change_of_class_cluster_ships_with_the_cluster_track(main):
     cluster, node = repo.classify("cluster"), repo.classify("node")
     assert cluster == {"track": "cluster", "since": "v2.7.6", "class": "cluster",
                        "preReboot": False, "preRebootWhy": [], "included": [290],
-                       "later": [], "waitsFor": [], "mayCut": True, "red": []}
+                       "later": [], "waitsFor": [], "gaveUp": None, "mayCut": True, "red": []}
     # a node that skipped the cluster patches gets it with the node patch
     assert node["included"] == [290] and node["class"] == "node" and node["red"] == []
+
+
+@pytest.mark.parametrize("given_up, waits", [
+    ([], None), (["v2.8.0"], "v2.8.0"), (["v2.8.0", "v2.8.1"], "v2.8.0"), (["v2.8.0", "v2.9.0"], "v2.9.0"),
+    (["v2.7.0"], None),             # its replacement is out
+    (["v2.7.7"], None)])            # a patch: the next one comes from main
+def test_after_a_minor_is_given_up_main_ships_only_in_the_next_minor(main, given_up, waits):
+    # its release commit deleted the fragments, or nobody wrote `class: minor`
+    repo = main([change(290, MANIFEST)], {290: fragment("cluster")})
+    (repo.repo / "bootc/upgrade/releases.yaml").write_text(json.dumps({"releases": [
+        {"version": "v2.7.6"}], "givenUp": [
+            {"version": version, "date": "2027-01-08", "reason": "It loses routes.", "wasLatest": False}
+            for version in given_up]}))
+    cluster, node = repo.classify("cluster"), repo.classify("node")
+    assert cluster["gaveUp"] == node["gaveUp"] == waits and cluster["red"] == node["red"] == []
+    assert cluster["mayCut"] is (waits is None)
+    assert node["class"] == ("minor" if waits else "node")
+    said = repo.watch()
+    assert ("waits, no patch is cut from main: %s was given up" % waits
+            in said.stdout) is bool(waits)
+
+
+def test_a_list_of_given_up_releases_that_cannot_be_read_stops_both_tracks(main):
+    repo = main([change(290, MANIFEST)], {290: fragment("cluster")})
+    (repo.repo / "bootc/upgrade/releases.yaml").write_text("releases: []\ngivenUp: 7\n")
+    for track in ("cluster", "node"):
+        [reason] = repo.classify(track)["red"]
+        assert "could not check" in reason and "`givenUp` is not a list" in reason
 
 
 @pytest.mark.parametrize("paths", [[MANIFEST], [MANIFEST, HOST]])

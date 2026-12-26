@@ -78,7 +78,7 @@ def published(proc):
 
 def test_build_graph_publishes_an_empty_list(tmp_path):
     doc = published(build(tmp_path, []))
-    assert list(doc) == ["schema", "image", "releases", "clusterPatches"]
+    assert list(doc) == ["schema", "image", "releases", "clusterPatches", "givenUp"]
     assert doc["schema"] == 1 and doc["clusterPatches"] == []
     assert [r["version"] for r in doc["releases"]] == ["v2.7.8", "v2.8.0", "v2.8.3"]
 

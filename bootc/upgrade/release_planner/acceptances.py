@@ -10,22 +10,30 @@ ships. When it adds a release, that alone decides, not the fragment.
 After the merge the entry waits on main, and the pull request that lists its
 release removes it; when that one moved the pin too, the next one does. What
 tells these apart is the base branch: an entry it has too was checked when it
-came."""
+came.
+
+A minor that was given up shipped nothing (k4all#413), and its release commit had removed
+its entries. The pull request that gives it up puts them back, for the next minor: that is
+the only one where an entry comes without its move."""
 
 import collections
 import os
 import re
 import textwrap
 
-from release_planner import fragments
+from release_planner import fragments, given_up
 from release_planner.chart_pins_plan import VERSION, numbers
 from release_planner.entries import PUBLIC, EntryError, load_entries, public_of
 from release_planner.versions import release_key
 
 ACCEPTANCES = "bootc/upgrade/acceptances.yaml"
 RELEASES = "bootc/upgrade/releases.yaml"
+NOTES = "docs/release-notes/%s.md"
 FIELDS = ("component", "version", "release", "crdChanges", "reason", "decidedBy")
 MINOR = re.compile(r"v\d+\.\d+\.0")
+# The section that notes() writes, and in it the name() of each entry.
+SECTION = "### Changed CRDs"
+IN_NOTES = re.compile(r"^- \*\*(\S+) (\S+)\*\*: ", re.M)
 # What a printed entry has where a human has to write.
 WHY, WHO = "WHY", "WHO"
 
@@ -66,7 +74,7 @@ def notes(entries):
     """The Markdown section of the release notes for ``entries``."""
     if not entries:
         return ""
-    parts = ["### Changed CRDs\n\nThese updates change CRDs in a way that existing objects or "
+    parts = [SECTION + "\n\nThese updates change CRDs in a way that existing objects or "
              "manifests may notice. If you set one of these fields yourself, change that "
              "before the upgrade.\n"]
     for entry in entries:
@@ -75,10 +83,21 @@ def notes(entries):
     return "\n".join(parts) + "\n"
 
 
+def _accepted_in(tree, release):
+    """{(component, version)} of the entries in the notes of ``release``."""
+    try:
+        with open(os.path.join(tree, NOTES % release), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return set()
+    section = text.partition(SECTION + "\n")[2]
+    return set(IN_NOTES.findall(re.split(r"^#{1,3} ", section, maxsplit=1, flags=re.M)[0]))
+
+
 def _releases(tree):
-    """(the newest final release of releases.yaml in ``tree``, the minors it
-    lists). The newest may be a cluster patch: they have a list of their own
-    (ADR-0012). EntryError."""
+    """(the newest final release that releases.yaml in ``tree`` lists, the minors it
+    lists, those it gave up). The newest may be a cluster patch: they have a list of
+    their own (ADR-0012). EntryError."""
     import yaml
     path = os.path.join(tree, RELEASES)
     try:
@@ -88,7 +107,8 @@ def _releases(tree):
         tags = [entry["version"] for entry in releases + (doc.get("clusterPatches") or [])]
         minors = {entry["version"] for entry in releases
                   if entry.get("kind") == "minor" and MINOR.fullmatch(entry["version"])}
-        return max((tag for tag in tags if release_key(tag)), key=release_key), minors
+        return (max((tag for tag in tags if release_key(tag)), key=release_key), minors,
+                {tag for tag in given_up.read(doc) if MINOR.fullmatch(tag)})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
         raise EntryError("cannot read the releases of %s: %s"
                          % (path, " ".join(str(exc).split()))) from None
@@ -139,11 +159,18 @@ class Acceptances:
     def __init__(self, repo, base, number, moved, pinned):
         entries = load_acceptances(os.path.join(repo, ACCEPTANCES))
         self._base = load_acceptances(os.path.join(base, ACCEPTANCES))
-        self._released, _ = _releases(base)
-        newest, minors = _releases(repo)
+        released, _, gone_before = _releases(base)
+        # The number of a minor that was given up is not used again. Below it only a patch
+        # from a branch is listed, which ships nothing of main.
+        self._released = max({released} | gone_before, key=release_key)
+        newest, minors, gone = _releases(repo)
         # the release that this pull request lists, or None
         self._listed = newest if release_key(newest) > release_key(self._released) else None
         self._following = _next_minors(self._released)
+        # What the minors that this pull request gives up had accepted, and what the notes
+        # of the release that it lists have.
+        self._back = set().union(*(_accepted_in(repo, tag) for tag in gone - gone_before))
+        self._in_new_notes = _accepted_in(repo, self._listed) if self._listed else set()
         self._not_minor = (_listed_not_minor(self._listed, minors, self._following)
                            if self._listed else _not_minor(repo, number))
         self._pinned = pinned
@@ -229,6 +256,11 @@ class Acceptances:
         request, and of those it removes."""
         red, lines = [], []
         for entry in self._without_move:
+            if entry[:2] in self._back and entry.release in self._following \
+                    and self._is_pinned(entry):
+                lines.append("the acceptance of %s is back, and waits for %s"
+                             % (name(entry), entry.release))
+                continue
             red.append("the acceptance of %s is new or changed here, and this pull request does "
                        "not move %s to %s: an entry comes with its move"
                        % (name(entry), entry.component, entry.version))
@@ -248,6 +280,13 @@ class Acceptances:
                            % name(entry))
             else:
                 lines.append("the acceptance of %s waits for %s" % (name(entry), entry.release))
+        has = {entry[:2] for entry in (*self._new.values(), *self._waiting)} | self._in_new_notes
+        for move in sorted(self._back - has):
+            if any(numbers(version) >= numbers(move[1]) for version in self._pinned.get(move[0], [])):
+                red.append("the minor that is given up here had the acceptance of %s %s, and the "
+                           "release manifest still has it: %s" % (
+                               *move, "copy it into %s" % NOTES % self._listed if self._listed else
+                               "put the entry back, with `release: %s`" % self._following[0]))
         newest = release_key(self._listed or self._released)
         for entry in self._base:
             # a new entry for the same move is judged as one

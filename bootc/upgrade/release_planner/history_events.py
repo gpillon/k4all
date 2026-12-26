@@ -17,7 +17,7 @@ import re
 
 import yaml
 
-from release_planner import cluster_patches, history, last_runs, site, status, versions
+from release_planner import cluster_patches, given_up, history, last_runs, site, status, versions
 from release_planner.entries import PUBLIC
 from release_planner.facts import FactError
 from release_planner.history import make, order, slug
@@ -137,6 +137,8 @@ class Events:
                       for row in doc["releases"]}
         for patch in cluster_patches.read(doc)[0]:
             self.graph[patch.version] = "cluster"
+        self.graph.update({version: "minor" if given_up.is_minor(version) else "node"
+                           for version in given_up.read(doc)})
 
     def _tags(self):
         self.commits = dict(self.facts.json("tags.json"))
@@ -304,7 +306,14 @@ class Events:
             identity = "advisories/%s/accepted-%s" % (slug(advisory), key)
             self._add("advisory-accepted", identity, advisory=advisory,
                       reason=self._sentence(identity, ACKNOWLEDGEMENTS, ["advisory"], [row]), **more)
-        self._blocks(blocked_in(before), blocked_in(after), key, more)
+        old, new = _given_up_in(before), _given_up_in(after)
+        gone = {tag: entry for tag, entry in new.items() if tag not in old}
+        blocked = blocked_in(before)
+        self._blocks({tag: blocked[tag] for tag in blocked if tag not in gone}, blocked_in(after), key,
+                     more)
+        for tag in filter(self._counts, gone):
+            self._add("release-given-up", "releases/%s/given-up-%s" % (tag, key), release=tag,
+                      reason=history.cleaned(gone[tag].reason), replacedBy=gone[tag].replaced_by, **more)
 
     def _sentence(self, identity, path, fields, rows):
         """What everybody can read of the reason of the entries ``rows``: their own
@@ -534,6 +543,15 @@ def _added(before, after, path, *key):
     """The entries of the file ``path`` that only ``after`` has."""
     there = {_texts(row, *key) for row in _rows(os.path.join(before, path))}
     return [row for row in _rows(os.path.join(after, path)) if _texts(row, *key) not in there]
+
+
+def _given_up_in(root):
+    """{version: its GivenUp} of releases.yaml in the tree ``root``."""
+    path = os.path.join(root, cluster_patches.RELEASES)
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return given_up.read(yaml.safe_load(fh))
 
 
 def blocked_in(root):

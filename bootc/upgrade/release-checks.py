@@ -5,7 +5,7 @@
     release-checks.py new-version VERSION < tags
     release-checks.py published VERSION < releases
     release-checks.py graph upgrade-graph.json [--manifest VERSION=FILE]
-    release-checks.py latest VERSION < tags
+    release-checks.py latest VERSION [--releases FILE] < tags
     release-checks.py body VERSION --repository OWNER/REPO [--notes-dir DIR]
     release-checks.py cephcsi [RELEASE_MANIFEST]
     release-checks.py pins [RELEASE_MANIFEST] [--final] [--report]
@@ -37,9 +37,10 @@ graph        Fails when an entry of the upgrade graph has `digest`, or has
 latest       Prints true when VERSION is a release (not a prerelease) and
              no release tag is higher, false otherwise. Fails when VERSION
              is not one of the tags: the list is empty or not this
-             repository's, and says nothing. The steps that make a release
-             Latest by hand ask it (release-path.py make-latest). No build
-             does that.
+             repository's, and says nothing. The tag of a minor that
+             releases.yaml (or FILE) gives up does not count, nor one of its
+             patches (k4all#413). The steps that make a release Latest by
+             hand ask it (release-path.py make-latest). No build does that.
 body         Prints the GitHub release body of VERSION: release-body.md
              (next to this script) for VERSION and REPO, then
              docs/release-notes/VERSION.md (or DIR/VERSION.md). With
@@ -173,6 +174,20 @@ def is_latest(version, tags, parse_version):
     if key is None:
         return False
     return all(other is None or other <= key for other in map(release_key, tags))
+
+
+def read_given_up(path):
+    """The versions that releases.yaml gives up and that close no stream: a minor, and
+    the patches that were given up with it. OSError, ValueError."""
+    sys.path.insert(0, HERE)
+    import yaml
+    from release_planner import given_up
+    try:
+        with open(path, encoding="utf-8") as fh:
+            gone = given_up.read(yaml.safe_load(fh))
+    except (yaml.YAMLError, AttributeError) as exc:
+        raise ValueError(exc) from None
+    return {version for version in gone if given_up.minor_of(version) in gone}
 
 
 def registry_index(image, version):
@@ -1096,6 +1111,8 @@ def main(argv=None, lookup=None):
     latest = sub.add_parser("latest",
                             help="print whether VERSION is the highest release")
     latest.add_argument("version")
+    latest.add_argument("--releases", metavar="FILE", default=os.path.join(HERE, "releases.yaml"),
+                        help="which releases are given up (default: %(default)s)")
     body = sub.add_parser("body",
                           help="print the GitHub release body of VERSION")
     body.add_argument("version")
@@ -1180,7 +1197,13 @@ def main(argv=None, lookup=None):
             error("%s is not in the list of tags (%d tags): cannot tell "
                   "whether it is the highest release" % (args.version, len(tags)))
             return 1
-        latest = is_latest(args.version, tags, load_tool().parse_version)
+        try:
+            gone = read_given_up(args.releases)
+        except (ImportError, OSError, ValueError) as exc:
+            error("cannot read which releases %s gives up: %s" % (args.releases, exc))
+            return 1
+        latest = args.version not in gone and is_latest(
+            args.version, tags - gone, load_tool().parse_version)
         print("true" if latest else "false")
     elif args.command == "body":
         try:

@@ -25,6 +25,9 @@ Prints one JSON object:
                   manifest, each {pullRequest, class, since, reason}. A cluster
                   patch ships main's whole manifest, so none is cut while one
                   waits (k4all#300, R-11). since: when it was merged
+  gaveUp          the newest minor after `since` that releases.yaml gives up, or
+                  null (k4all#413). main has its content, so no patch is cut from
+                  main before the next minor is Latest
   mayCut          cluster track only: whether a cluster patch may be cut from
                   this tree. false when red and when it waits, so true exactly
                   when the exit code is 0; with nothing to ship `class` is null
@@ -79,7 +82,9 @@ def run(args):
                       [("What main would ship", result["red"], classifier.lines(result))])
     for reason in result["red"]:
         error(reason)
-    waits = result.get("waitsFor", [])
-    for held in waits:
-        error("no cluster patch may be cut: " + held["reason"])
+    waits = [held["reason"] for held in result.get("waitsFor", [])]
+    if args.track == "cluster" and result["gaveUp"]:
+        waits.append(classifier.waits_for_a_minor(result))
+    for why in waits:
+        error("no cluster patch may be cut: " + why)
     return 1 if result["red"] else WAITS if waits else 0

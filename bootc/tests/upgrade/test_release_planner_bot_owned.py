@@ -1128,6 +1128,9 @@ class Run:
                 mine["log"] += text
                 if code and not step.get("continue-on-error"):
                     mine["result"] = "failure"
+                    # a script can end without a word: -13 or 141 is a pipe that broke
+                    mine.setdefault("failed", []).append(
+                        '"%s" ended with %d' % (step.get("name", step.get("id")), code))
                 continue
             action = step["uses"].partition("@")[0]
             if action == "actions/create-github-app-token":

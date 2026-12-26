@@ -55,12 +55,14 @@ use it for a better message.
 
 ## The older stream opens again
 
-A minor closes the stream before it when it is Latest and not blocked, not when
-its tag exists. So a v2.8.4 can follow the tag v2.9.0 when v2.9.0 is given up, or
-is blocked after its promotion was taken back.
+A minor closes the stream before it as soon as it has its tag, because only one
+release at a time waits for its promotion. It does not close the stream when it is
+given up, or blocked after its promotion was taken back: then a v2.8.4 can follow
+the tag v2.9.0.
 
-v2.8.4 is then built in the way of an exit patch (ADR-0010): from the tag of the
-release before it, with the fix picked from main. Three rules hold for it:
+v2.8.4 is then built from a branch, like an exit patch (ADR-0010). The branch starts
+at the tag of the Latest release and has the fix picked from main. Four rules hold for
+it:
 
 - **The fix is on main first.** The replacement is built from main later, so it
   has the fix too.
@@ -71,11 +73,27 @@ release before it, with the fix picked from main. Three rules hold for it:
 - **Its own `releases.yaml` has the minor in `givenUp`, or blocked,** as main has
   it. A release publishes the graph of its own commit. Main lists v2.8.4 before
   the replacement is tagged.
+- **It ships no change of the host with `class: minor`.** Nobody can pick one from
+  main, and the tag that the branch starts at can have some too. When the Latest
+  release is a cluster patch, its tag is on main, and its tree can have changes of
+  the host that no image has shipped. An exit patch starts at the image release
+  for that reason. v2.8.4 starts at the cluster patch all the same, because a
+  branch is judged with the code of its own tree, and an old image release can
+  lack these rules. So the check reads what came to main between the image release
+  and the cluster patch. It refuses a change of the host with `class: minor` until
+  the branch takes it back with `git revert`, and it names the other ones to a
+  person. What main took back itself before the tag does not count.
+
+Git cannot know why v2.9.0 was given up. So the check names what a person has to
+look at: a component that both releases move, a change of the host that no image
+of the stream has, a commit that is not the same change as its source on main, and
+a single commit out of a pull request of `class: minor`. The schedule does not
+promote a release that has one of these. A person does.
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and
-that stays so. This lasts until the replacement is Latest: then the 2.8 stream is
-frozen again.
+that stays so. The older stream stays open until the next minor is tagged, and opens
+again when that one is given up too.
 
 ## What the replacement must hold
 
@@ -117,9 +135,14 @@ Nobody has run it.
 Kubernetes itself cannot go back a minor version. If v2.9.0 with 1.37 was never
 Latest and v2.10.0 comes with 1.36 again, a cluster that somebody installed by hand
 from v2.9.0 has to be installed again. To wait for a v2.11.0 with 1.37 does not
-help, because v2.10.0 is a mandatory stop before it. The published tools do not
-know this: they plan the hop to v2.10.0 when a person asks for it. So the text of
-the given-up release says it. The person who makes such a replacement writes
+help, because v2.10.0 is a mandatory stop before it. The upgrade graph does not say
+this. The tools of v2.8.2 and older plan the hop to v2.10.0 when a person asks for
+it, and with `mode: auto` and `autoAllow: minor` they start it by themselves. The
+tool of v2.8.3 and later refuses a hop to an older Kubernetes minor in its
+preflight, before it drains the node, and every node that runs a given-up minor has
+such a tool. In the mode `managed` the operator has drained the first node by then
+([k4all-operator#227](https://github.com/gpillon/k4all-operator/issues/227)). The
+text of the given-up release says it too. The person who makes such a replacement writes
 `kubernetesGoesBack: true` into the entry of the given-up minor. Without it the
 unit tests refuse a later release with an older Kubernetes minor. It goes only with
 `wasLatest: false`: a minor that was Latest gets a replacement with its Kubernetes
@@ -194,8 +217,8 @@ branch.
   somebody runs the old build of its tag once more. That build has the
   `releases.yaml` of its own commit and does not know. So the promotion and the
   start of the lab, which run main's code, read main's `givenUp`.
-- A check holds the rules for v2.8.4: its fix is on main, and no pin is newer than
-  main's.
+- A check holds the rules for v2.8.4: its fix is on main, no pin is newer than
+  main's, and no change of `class: minor` goes out in it.
 - The pull request check that compares pins asks for the pins of a given-up
   release only with `wasLatest: true`, and always for the operator's.
 - The rules "no release below the highest tag" and "Latest goes to the highest

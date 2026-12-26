@@ -326,6 +326,94 @@ def test_a_patch_from_another_branch_is_listed_with_the_minor(pr):
     assert red(pr.check()) == []
 
 
+# --- a minor that is given up (k4all#413) ------------------------------------------
+
+BACK = dict(ENTRY, release="v2.9.0")
+
+
+def give_up(tree, *versions):
+    path = tree / RELEASES
+    doc = yaml.safe_load(path.read_text())
+    doc["releases"] = [entry for entry in doc["releases"] if entry["version"] not in versions]
+    doc["givenUp"] = [{"version": version, "date": "2027-01-08", "reason": "It loses routes.",
+                       "wasLatest": False} for version in versions]
+    path.write_text(yaml.safe_dump(doc))
+
+
+@pytest.fixture
+def gives_up(pr):
+    """Pull request 300 gives v2.8.0 up, whose notes have the entry of widgets."""
+    pr.merged()
+    for tree in (pr.repo, pr.base):
+        pr.releases(tree, "v2.7.7", "v2.7.8", "v2.8.0")
+    give_up(pr.repo, "v2.8.0")
+    notes = pr.repo / "docs/release-notes/v2.8.0.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("Text.\n\n### Changed CRDs\n\nThese updates.\n\n- **widgets 1.4.1**: nothing reads "
+                     "the color\n  - `%s`\n\n### More\n\n- **gadgets 1.0.0**: a sentence\n" % COLOR)
+    return pr
+
+
+def test_a_minor_that_is_given_up_gives_its_entries_back(gives_up):
+    [reason] = red(gives_up.check())
+    assert "had the acceptance of widgets 1.4.1" in reason
+    assert "put the entry back, with `release: v2.9.0`" in reason
+    gives_up.entries(gives_up.repo, BACK)
+    proc = gives_up.check()
+    assert red(proc) == []
+    assert "the acceptance of widgets 1.4.1 is back, and waits for v2.9.0" in proc.stdout
+
+
+@pytest.mark.parametrize("fields", [{"release": "v2.8.0"}, {"release": "v2.10.0"}, {"version": "1.4.3"},
+                                    {"component": "gadgets"}])
+def test_nothing_else_comes_without_its_move(gives_up, fields):
+    gives_up.entries(gives_up.repo, BACK, *([dict(BACK, **fields)] if "release" not in fields else []))
+    if "release" in fields:
+        gives_up.entries(gives_up.repo, dict(BACK, **fields))
+    assert any("an entry comes with its move" in reason for reason in red(gives_up.check()))
+
+
+def test_an_entry_of_a_move_that_goes_back_too_does_not_come_back(gives_up):
+    edit_manifest(gives_up.case, "new.yaml", lambda c: c["widgets"].update(version="1.4.0", upgradePath=[]))
+    for new in ("widgets-old-1.4.1", "widgets-new-1.4.0"):
+        shutil.copytree(gives_up.case / "facts" / NEW, gives_up.case / "facts" / new)
+    assert red(gives_up.check()) == []
+
+
+def test_after_it_the_entry_waits_for_the_next_number(gives_up):
+    shutil.copytree(gives_up.repo / "docs", gives_up.base / "docs")
+    for tree in (gives_up.repo, gives_up.base):
+        give_up(tree, "v2.8.0")
+        gives_up.entries(tree, BACK)
+    assert red(gives_up.check()) == []
+    # a patch of the stream before comes from a branch, and does not ship it
+    gives_up.releases(gives_up.repo, "v2.7.7", "v2.7.8", "v2.7.9")
+    give_up(gives_up.repo, "v2.8.0")
+    assert red(gives_up.check()) == []
+    gives_up.releases(gives_up.repo, "v2.7.7", "v2.7.8", "v2.9.0")
+    give_up(gives_up.repo, "v2.8.0")
+    [reason] = red(gives_up.check())
+    assert "this pull request releases v2.9.0" in reason and "remove the acceptance" in reason
+
+
+def test_a_minor_that_is_given_up_with_its_replacement_puts_them_into_the_new_notes(gives_up):
+    gives_up.releases(gives_up.repo, "v2.7.7", "v2.7.8", "v2.9.0")
+    give_up(gives_up.repo, "v2.8.0")
+    [reason] = red(gives_up.check())
+    assert "copy it into docs/release-notes/v2.9.0.md" in reason
+    notes = gives_up.repo / "docs/release-notes"
+    shutil.copy(notes / "v2.8.0.md", notes / "v2.9.0.md")
+    assert red(gives_up.check()) == []
+
+
+def test_on_the_branch_of_an_older_patch_nothing_can_be_accepted(pr):
+    pr.drop_color()
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", "v2.7.9")
+    give_up(pr.repo, "v2.8.0")
+    pr.entries(pr.repo, ENTRY)
+    assert any("this pull request releases v2.7.9, a patch" in reason for reason in red(pr.check()))
+
+
 # Its release commit deletes the fragments of what it ships, so the release
 # pull request of v2.8.0 (#358) had none of its own. The release it adds to
 # releases.yaml says what it is.

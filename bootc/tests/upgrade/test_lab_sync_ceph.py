@@ -197,7 +197,14 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
     assert "rook-ceph 2" in checks["no-drain"]["text"] and "never moved" in checks["guest"]["text"]
     assert len([c for c in cluster.calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
     assert (world / "out" / "evidence" / "cluster" / "samples.jsonl").stat().st_size
-    assert cluster.alive(world) == []
+    assert cluster.alive(world) == [] and "guest-log" not in checks
+
+
+def test_a_sync_says_what_held_the_log_and_is_red_for_nothing_of_it(world):  # noqa: F811
+    assert ceph_sync(write(ceph_world(world), {"console": hop.held_console()})).returncode == 0
+    checks = said(world)
+    assert (checks["guest"]["result"], checks["guest-log"]["result"]) == ("PASS", "WARN")
+    assert "nobody read" in checks["guest-log"]["text"]
 
 
 def test_a_sync_tells_a_crash_that_ceph_does_not_know_yet(world):  # noqa: F811
@@ -343,8 +350,10 @@ def test_the_report_has_ceph_and_the_guest_of_a_sync(tmp_path):
               "size": "lab-2node", "nodes": 3, "passed": True, "seconds": 60, "failures": [], "download_seconds": 60,
               "install_seconds": 600, "sync_seconds": 300, "workloads": "ceph-vm", "checks": [
                   {"node": "cluster", "name": "ceph-settled", "result": "PASS", "text": "at most 90 s after"},
+                  {"node": "cluster", "name": "guest-log", "result": "WARN", "text": "late or silent for 63 s"},
                   {"node": "cluster", "name": "ceph-sync", "result": "WARN", "text": "SLOW_OPS at 17:37:37"}]}
     assert base.report_of(tmp_path, result).returncode == 1      # none was asked for
     proc = base.report_of(tmp_path, result, workloads="ceph-vm")
     assert proc.returncode == 0 and "ceph-sync: WARN SLOW_OPS at 17:37:37" in proc.stdout, proc.stdout
     assert "ceph-settled: PASS at most 90 s after" in proc.stdout
+    assert "guest-log: WARN late or silent for 63 s" in proc.stdout

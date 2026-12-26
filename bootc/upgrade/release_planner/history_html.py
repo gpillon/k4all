@@ -26,7 +26,8 @@ OPEN_RELEASES = 3
 BUILT_WITHIN = datetime.timedelta(hours=24)     # of the publication: the same run
 # What happened is no state of today, so its sign is a ring, never a colour.
 SIGNS = {"release-published": "ring", "release-current": "check", "release-taken-back": "dash",
-         "release-blocked": "cross", "release-unblocked": "check", "updates-merged": "check",
+         "release-blocked": "cross", "release-unblocked": "check", "release-given-up": "cross",
+         "updates-merged": "check",
          "updates-declined": "cross", "update-held": "hold", "hold-ended": "ring",
          "change-accepted": "check", "advisory-accepted": "check", "problem-opened": "cross",
          "problem-closed": "check"}

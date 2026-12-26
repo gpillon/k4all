@@ -412,6 +412,18 @@ def orange_a_request_waits(page):
     a_minor(page, "waiting", run=WEB + "/actions/runs/901", since="2026-12-24")
 
 
+LOOK = ("v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium "
+        "from 1.20.6 to 1.20.7, and v2.9.0 moved it too: check by hand that this is not why v2.9.0 was "
+        "given up. When all of it is right: gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false")
+
+
+def orange_a_person_looks_at_an_urgent_patch(page):
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.thursday_will("nothing", lab="green")
+    page.promotion["look"] = {"command": "x"}
+
+
 REJECTED = ("v2.9.0 was rejected on 2026-12-24 (https://github.com/gpillon/k4all/actions/runs/901), "
             "and stays a prerelease")
 NO_REVIEWER = "v2.9.0 is green, and nobody can be asked to approve it: the environment"
@@ -545,6 +557,7 @@ COLOUR_RULES = [
     ("orange", "system-due", orange_a_system_update_is_merged_for_two_weeks),
     ("orange", "merged-long", orange_merged_for_two_weeks),
     ("orange", "candidate-person", orange_no_automatic_test_runs_a_part_of_it),
+    ("orange", "candidate-look", orange_a_person_looks_at_an_urgent_patch),
     ("orange", "candidate-no-lab", orange_waits_three_days_for_the_lab),
     ("orange", "candidate-no-lab", orange_no_other_test_starts_by_itself),
     ("orange", "by-hands", orange_only_the_issue_knows_what_is_by_hand),
@@ -576,7 +589,7 @@ def test_the_colour_of_each_thing(page, colour, kind, change):
 def test_every_kind_has_a_colour_a_rule_and_its_sentences():
     from_the_issue = {kind for kind, _ in status.REASONS} - {
         "decision", "late", "by-hand", "end-of-life", "waits-for-lab", "for-a-person",
-        "required-check", "release-hangs", "approval"}
+        "required-check", "release-hangs", "approval", "look"}
     tested = {kind for _, kind, _ in COLOUR_RULES} | from_the_issue | {
         "decisions", "asked", "together"}
     # these have other sentences in a special case
@@ -1495,6 +1508,7 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
                      "v0.8.0 -> v0.8.1: GitHub's comparison of the two cannot be used), and no "
                      "automatic test runs Cilium: test it on a cluster with Cilium, then promote it "
                      "by hand: " + BY_COMMAND),
+    ("look", LOOK),
     ("asked", "v2.8.1 has no result of the check kind-e2e (the operator's end-to-end test)"),
     ("required-check", "the required check kind-e2e is red (failure)"),
     ("required-check", "the required check kind-e2e did not end in time"),
@@ -1574,6 +1588,20 @@ def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, rea
     a_minor(page, "waiting", run=WEB + "/actions/runs/902", since="2026-12-25")
     page.make()
     assert page.kinds() == ["candidate-big"]
+
+
+def test_an_urgent_patch_that_a_person_looks_at_is_no_fault(page):
+    orange_a_person_looks_at_an_urgent_patch(page)
+    page.issues = [an_issue("promotion", LOOK)]
+    page.runs["promotion"] = [a_run("2026-12-24", "success")]
+    page.make()
+    assert page.kinds() == ["candidate-look"] and page.machine("promotion")["colour"] == "green"
+    assert "v2.8.1 awaits a manual check" in overview(page)
+    assert "cilium" not in overview(page)       # what to look at is in the issue
+    # a check that turned red since comes first
+    page.promotion.update(action="stay", red=["the check vm-test is not green: failed"], look=None)
+    page.make()
+    assert "candidate-look" not in page.kinds() and page.kinds("red") != []
 
 
 def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):
@@ -2490,6 +2518,39 @@ def test_a_change_that_was_taken_back_does_not_wait(page):
     assert page.item("merged")["data"]["since"] == "2026-12-20"
 
 
+def test_no_component_release_is_announced_while_a_given_up_minor_has_no_successor(page):
+    orange_merged_for_two_weeks(page)
+    a_given_up_minor(page)
+    page.make()
+    text = text_of(page)
+    assert page.kinds() == ["merged-long"] and page.item("merged-long")["data"]["minor"] == "v2.10.0"
+    assert "The next minor release, v2.10.0. It includes all merged updates." in text
+    assert "Merged , next minor release" in text and "component release" not in text
+    # a patch of the older stream changes nothing: it comes from a branch
+    page.graph["releases"].append({"version": "v2.8.4", "kind": "patch"})
+    page.make()
+    assert page.item("merged-long")["data"]["minor"] == "v2.10.0"
+
+
+@pytest.mark.parametrize("version", ["v2.7.9", "v2.8.4"])
+def test_a_given_up_patch_or_an_old_one_keeps_no_component_release_back(page, version):
+    orange_merged_for_two_weeks(page)
+    page.graph["givenUp"] = [given_up_entry(version)]
+    page.make()
+    assert page.item("merged-long")["data"]["minor"] is None
+
+
+def given_up_entry(version, **more):
+    return {"version": version, "date": "2026-12-25", "reason": "It loses routes.", "wasLatest": False, **more}
+
+
+def a_given_up_minor(page):
+    """v2.9.0 is published and was given up."""
+    page.tags.append("v2.9.0")
+    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    page.graph["givenUp"] = [given_up_entry("v2.9.0")]
+
+
 def test_the_system_release_is_still_due_when_the_change_is_merged(page):
     orange_system_is_due(page)
     page.merge("2026-12-24", kubernetes="1.36.9")
@@ -3163,8 +3224,8 @@ def test_a_tag_behind_a_release_that_failed_waits_for_no_promotion(page, fail):
 
 
 @pytest.mark.parametrize("later, said", [
-    ("v2.9.1", "the next release is v2.10.0, not v2.9.1."),
-    ("v2.10.0", "v2.10.0 replaces it and needs a new tag.")])
+    ("v2.9.1", "If v2.9.0 is withdrawn, the next release is v2.10.0, not v2.9.1."),
+    ("v2.10.0", "If v2.9.0 stays unused, v2.10.0 replaces it and needs a new tag.")])
 def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
     # what the build of the later one says (candidates.py)
     page.tags += ["v2.9.0", later]
@@ -3175,7 +3236,7 @@ def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
     assert page.kinds() == ["candidate-next", "stopped"]
     assert page.item("stopped")["data"]["version"] == "v2.9.0"
     text = text_of(page)
-    assert "The next step of v2.9.0 first. If v2.9.0 stays unused, " + said in text
+    assert "The next step of v2.9.0 first. " + said in text
     # while it goes on, both wait for its promotion
     page.builds["v2.9.0"] = page.a_build(None, vm=None)
     page.make()
@@ -3191,10 +3252,29 @@ def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
     assert page.state["candidate"]["version"] == "v2.8.2"
 
 
+def test_a_minor_that_was_given_up_is_no_release_on_its_way(page):
+    a_given_up_minor(page)
+    page.make()
+    assert page.kinds() == [] and page.state["candidate"]["version"] is None
+    # it is in the list as a withdrawn one, and never the current one
+    row = page.state["history"][0]
+    assert (row["version"], row["kind"], row["withdrawn"]) == ("v2.9.0", "minor", True)
+    assert "v2.9.0 25 December State Withdrawn Type Minor release" in text_of(page)
+    assert page.state["latest"]["version"] == "v2.8.0"
+
+
+def test_a_patch_of_the_stream_before_a_given_up_minor_is_the_next_release(page):
+    a_given_up_minor(page)
+    page.tags.append("v2.8.1")
+    page.graph["releases"].append({"version": "v2.8.1", "kind": "patch"})
+    page.builds["v2.8.1"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"] and page.state["candidate"]["version"] == "v2.8.1"
+
+
 def test_a_minor_that_was_given_up_is_not_the_next_release(page):
-    # no node can pass a blocked minor, so its entry went away (k4all#255)
-    page.tags += ["v2.9.0", "v2.10.0"]
-    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    a_given_up_minor(page)
+    page.tags.append("v2.10.0")
     page.graph["releases"].append({"version": "v2.10.0", "kind": "minor"})
     page.builds["v2.10.0"] = page.a_build(None, vm=None)
     page.make()

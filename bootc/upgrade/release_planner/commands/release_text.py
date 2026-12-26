@@ -12,25 +12,41 @@
   failed     reads the same text, and prints it with a warning in the place of the
              notice, that the release failed its tests. Without that place, the
              warning comes after the title. A second time changes nothing
+  given-up   the same for a release that was given up, --version. The warning has the
+             reason of its entry in `givenUp` of releases.yaml, what a cluster on it
+             does, and which release takes its place
 
 The text comes on stdin and goes to stdout. A warning when one of the two comments
 around the notice is gone, because then it stays: the notice, or the warning that
-the release failed. Exit 1, and nothing printed, when the text is empty, or when the
-decision has no results: a release never loses its text.
+the release failed. Exit 1, and nothing printed, when the text is empty, when the
+decision has no results, or when nobody gave the release up: a release never loses its
+text.
 """
 
+import os
 import sys
 
-from release_planner import error, release_text, warning
+from release_planner import REPO, cluster_patches, error, given_up, release_text, warning
 from release_planner.facts import read_file
 
-HELP = "print the text of a release for a candidate, for the promoted one, or for one that failed"
+HELP = "print the text of a release: a candidate, promoted, failed its tests, or given up"
 
 
 def add_arguments(parser):
-    parser.add_argument("stage", choices=("candidate", "promoted", "failed"))
+    parser.add_argument("stage", choices=("candidate", "promoted", "failed", "given-up"))
+    parser.add_argument("--version", help="given-up: the release")
+    parser.add_argument("--repo", default=REPO, metavar="DIR",
+                        help="given-up: the checkout with releases.yaml (default: this one)")
     parser.add_argument("--decision", metavar="FILE",
                         help="promoted: the decision that `promote --output` wrote")
+
+
+def the_entry(args):
+    """The GivenUp of --version. ValueError."""
+    listed = given_up.read(cluster_patches.load(os.path.join(args.repo, cluster_patches.RELEASES)))
+    if args.version not in listed:
+        raise ValueError("`%s` of releases.yaml has no %s" % (given_up.LIST, args.version))
+    return listed[args.version]
 
 
 def run(args):
@@ -39,8 +55,10 @@ def run(args):
     try:
         if args.stage == "candidate":
             text = release_text.candidate(body)
-        elif args.stage == "failed":
-            text = release_text.failed(body.removesuffix("\n"))
+        elif args.stage in ("failed", "given-up"):
+            body = body.removesuffix("\n")
+            text = release_text.failed(body) if args.stage == "failed" else \
+                release_text.given_up(body, the_entry(args))
             if release_text.SAID in text:
                 warning("Text of the release", "it still says that it is in test, because one of "
                         "the two comments around that was gone. Take it out by hand")

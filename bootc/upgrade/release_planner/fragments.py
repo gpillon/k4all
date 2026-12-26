@@ -35,14 +35,23 @@ def number_of(path):
 def load(repo, number):
     """The Fragment of pull request ``number`` in the tree ``repo``, or None
     when it has none."""
-    import yaml
     path = path_of(number)
     try:
         with open(os.path.join(repo, path), encoding="utf-8") as fh:
-            doc = yaml.safe_load(fh)
+            text = fh.read()
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError):
+        raise FragmentError("`%s` is not a readable YAML file" % path) from None
+    return parse(text, path)
+
+
+def parse(text, path):
+    """The Fragment that ``text``, the file ``path``, is."""
+    import yaml
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
         raise FragmentError("`%s` is not a readable YAML file" % path) from None
     if not isinstance(doc, dict) or set(doc) != {"class", "preReboot"}:
         raise FragmentError("`%s` must have the keys `class` and `preReboot`, and no other"
