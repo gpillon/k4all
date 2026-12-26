@@ -58,7 +58,8 @@ def test_a_workflow_without_rights_is_found(top, job, wrong):
 
 # Every job that may write something, in any workflow, and every job that runs for a release
 # and does not simply read the repository: a right that is missing there shows only when a
-# release is on its way.
+# release is on its way. This is GitHub's own token. The one of the release bot has its rights
+# in the step that makes it.
 RIGHTS = {
     ("approval.yaml", "close"): "actions: write",
     ("approval.yaml", "promote"): "contents: write, actions: read",
@@ -186,11 +187,13 @@ def test_every_action_is_pinned_by_its_commit():
     assert moving_actions(WORKFLOWS) == []
 
 
-def test_a_version_of_an_action_is_one_commit():
+def test_a_version_is_one_commit_or_one_digest():
     # only a person can ask GitHub whether it is the right one: see above
-    pins = {(action, commit, version) for text in WORKFLOWS.values() for action, commit, version in
-            re.findall(r"uses: ([\w./-]+)@([0-9a-f]{40})  # (\S+)", text)}
-    assert len(pins) == len({pin[:2] for pin in pins}) == len({(pin[0], pin[2]) for pin in pins}) > 0
+    text = "".join(WORKFLOWS.values())
+    actions = {(action, version, commit) for action, commit, version in
+               re.findall(r"uses: ([\w./-]+)@([0-9a-f]{40})  # (\S+)", text)}
+    for pins in (actions, set(PINNED_IMAGE.findall(text))):
+        assert len(pins) == len({pin[:2] for pin in pins}) == len({pin[::2] for pin in pins}) > 0
 
 
 COMMIT = "c94ce9fb468520275223c153574b00df6fe4bcc9"
@@ -241,26 +244,43 @@ def named_image(step):
             }.get(step.get("uses", "").partition("@")[0])
 
 
+PINNED_IMAGE = re.compile(r"([\w./-]+):([\w.-]+)@(sha256:[0-9a-f]{64})")
+RUNS_AN_IMAGE = re.compile(r"\b(?:docker|podman) (?:run|pull|create)\b|\bbuildx create\b")
+
+
 def moving_programs(texts):
     """[(workflow, job, what it is)] of each image of named_image() without its version and
-    its digest, and of each download that nothing compares with a sha256. Our own releases
-    are not among them: their tests compare the files themselves."""
+    its digest, and of each download that nothing compares with a sha256 after it. Our own
+    releases are not among them: their tests compare the files themselves. In a job that can
+    write the repository or its packages also every other image without a digest, and a
+    download whose address cannot be read here."""
     wrong = []
     for name, text in texts.items():
-        for job_name, job in yaml.safe_load(text)["jobs"].items():
+        doc = yaml.safe_load(text)
+        for job_name, job in doc["jobs"].items():
+            rights = job.get("permissions", doc.get("permissions")) or {}
+            publishes = "write" in (rights.get("contents"), rights.get("packages"))
+            images = [one["image"] if isinstance(one, dict) else one for one in
+                      [job.get("container"), *job.get("services", {}).values()] if one and publishes]
             for step in job.get("steps", ()):
-                image = named_image(step)
-                if image is not None and not re.fullmatch(r"\S+:[\w.-]+@sha256:[0-9a-f]{64}", image):
-                    wrong.append((name, job_name, image))
+                if named_image(step) is not None:
+                    images.append(named_image(step))
                 script = step.get("run", "").replace("\\\n", " ")
-                for line in re.findall(r".*\b(?:curl|wget)\b.*", script):
-                    [url] = re.findall(r"https://[^\s\"']+", line) or [""]
+                for line in script.splitlines():
+                    if publishes and RUNS_AN_IMAGE.search(line) and not PINNED_IMAGE.search(line):
+                        wrong.append((name, job_name, line.strip()))
+                    if not re.search(r"\b(?:curl|wget)\b", line):
+                        continue
+                    urls = re.findall(r"https://[^\s\"']+", line)
                     [file] = re.findall(r" -\w*[oO] *\"?([^\s\"]+)", line) or [""]
-                    checked = file and re.search(
-                        r"  %s\" \| sha256sum --check$" % re.escape(file), script, re.M)
-                    if url and not url.startswith("https://github.com/${GITHUB_REPOSITORY}/") \
-                            and ("/latest/" in url or not checked):
-                        wrong.append((name, job_name, url))
+                    checked = file and re.search(r"  %s\" \| sha256sum --check$" % re.escape(file),
+                                                 script[script.index(line):], re.M)
+                    wrong += [(name, job_name, url) for url in urls
+                              if not url.startswith("https://github.com/${GITHUB_REPOSITORY}/")
+                              and ("/latest/" in url or not checked)]
+                    if publishes and not urls:
+                        wrong.append((name, job_name, line.strip()))
+            wrong += [(name, job_name, image) for image in images if not PINNED_IMAGE.fullmatch(image)]
     return wrong
 
 
@@ -298,7 +318,8 @@ CHECK = 'echo "${SUM}  $RUNNER_TEMP/tool" | sha256sum --check'
     (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
     (['curl -fsSL -o "$RUNNER_TEMP/tool" \\', '  "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
     (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION, CHECK], None),
-    # another file, a check that ends nothing, and a sum that no name can keep
+    # too early, another file, a check that ends nothing, and a sum that no name can keep
+    ([CHECK, 'curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
     (['curl -fsSL -o "$RUNNER_TEMP/tools" "%s"' % OF_ITS_VERSION, CHECK], OF_ITS_VERSION),
     (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION, CHECK + " || true"], OF_ITS_VERSION),
     (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % THE_NEWEST, CHECK], THE_NEWEST),
@@ -308,6 +329,31 @@ CHECK = 'echo "${SUM}  $RUNNER_TEMP/tool" | sha256sum --check'
 def test_a_download_that_nobody_checks_is_found(lines, wrong):
     text = "jobs:\n  x:\n    steps:\n      - run: |\n" + "".join("          %s\n" % line for line in lines)
     assert moving_programs({"new.yaml": text}) == [("new.yaml", "x", wrong)] * (wrong is not None)
+
+
+@pytest.mark.parametrize("job", [
+    "steps: [{run: docker run --privileged %s}]", "steps: [{run: sudo podman pull %s}]",
+    "steps: [{run: 'docker buildx create --use --driver-opt image=%s'}]",
+    "{container: '%s', steps: []}", "{container: {image: '%s'}, steps: []}",
+    "{services: {db: {image: '%s'}}, steps: []}",
+])
+@pytest.mark.parametrize("rights", ["packages: write", "contents: write", "contents: read"])
+def test_a_job_that_can_publish_runs_no_image_that_can_move(job, rights):
+    def found(image):
+        text = "permissions: {%s}\njobs:\n  x: %s\n" % (
+            rights, job % image if job.startswith("{") else "{%s}" % (job % image))
+        return moving_programs({"new.yaml": text})
+    assert found(AN_IMAGE + A_DIGEST) == []
+    assert len(found(AN_IMAGE)) == ("write" in rights)
+
+
+@pytest.mark.parametrize("line, wrong", [
+    ('curl -fsSL -o tool "$URL"', True), ("wget http://example.org/tool", True),
+    ("docker manifest create a:v1 a:v1-amd64", False)])
+def test_a_job_that_can_publish_downloads_nothing_from_an_unknown_address(line, wrong):
+    text = "permissions: {packages: %s}\njobs:\n  x:\n    steps:\n      - run: |\n          %s\n"
+    assert moving_programs({"new.yaml": text % ("write", line)}) == [("new.yaml", "x", line)] * wrong
+    assert moving_programs({"new.yaml": text % ("read", line)}) == []
 
 
 def test_yq_is_the_one_of_the_node_image():
