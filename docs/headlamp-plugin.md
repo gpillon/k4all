@@ -283,7 +283,9 @@ to it):
   its ServiceAccount with `k4all.magesgate.com/service-account`. The VM needs
   a pod-network (masquerade) interface, and namespaces that enforce
   PodSecurity `baseline` or `restricted` are skipped: their VMs keep a
-  cloud-init disk.
+  cloud-init disk. The server runs in the VM's own pod, and an update does not
+  restart it: a running VM keeps its server, and gets the new one when it is
+  stopped and started again.
 
 ## Node settings (v2.7.0)
 

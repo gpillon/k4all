@@ -32,8 +32,10 @@ group:
                     one line each; [] when none did
   checks            [{node, name, result, text}]: node is control, worker1,
                     worker2 or cluster; result is PASS, WARN or FAIL. The hop
-                    has the cluster checks "memory", "drain-blocked" and
-                    "approval-wait" (one for each time), and with workloads
+                    has the cluster checks "memory", "drain-blocked",
+                    "approval-wait" (one for each time), and "old-image",
+                    "old-image-unseen" and "old-image-avc" (the new components on
+                    the nodes with the old image), and with workloads
                     "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
                     node checks, never red), "ceph", "ceph-hop" (Ceph during the
                     hop), "ceph-crash", "kubevirt" and "guest"
@@ -83,6 +85,7 @@ MUST_BE_RED = {
     "failed-unit": ("last", "systemd"),
     "ceph-unhealthy": ("cluster", "ceph"),
     "lost-vmi": ("cluster", "guest"),
+    "old-image": ("cluster", "old-image"),
     "hold": ("cluster", "sync"),
     "wrong-sha256": ("cluster", "sync"),
     "cilium-agent": ("cluster", "cni"),

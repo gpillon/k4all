@@ -17,6 +17,7 @@ and none of them. They are for the planner: the published graph has only `blocke
 """
 
 import collections
+import re
 
 from release_planner import cluster_patches, versions
 
@@ -348,3 +349,35 @@ def advice(version, problem, tagged):
         text += " %s %s. Then delete the tag %s, which published nothing, and tag again." % (
             "If %s cannot wait: on main," % version if wait else "On main,", edit, version)
     return text + " See docs/upgrades.md, \"%s\"" % DOCS
+
+
+# --- the operator that it brings --------------------------------------------------------
+def names_operator(notes, operator):
+    """Whether the notes of an entry name ``operator``, a version."""
+    return re.search(r"operator %s(?![\w-])" % re.escape(operator), " ".join(notes.split()))
+
+
+def missing_operator(version, latest, doc, operator):
+    """[Problem]: why no cluster would get ``operator``, the k4all-operator that the
+    release manifest of ``version`` pins, or nobody would hear of it. Clusters get one
+    only through a release that syncs its manifest, and its notes say so. `main` may pin a
+    new one before the release that brings it. doc: releases.yaml of ``version``. An exit
+    patch, which is older than ``latest``, has none: it syncs nothing."""
+    if versions.release_key(version) <= versions.release_key(latest):
+        return []
+    tool = versions.tool()
+    syncs = {release.version: release.notes for release in tool.load_graph(doc)
+             if release.sync_manifest and not release.blocked}
+    syncs.update({patch.version: patch.notes for patch in cluster_patches.read(doc)[0]
+                  if not patch.blocked})
+    before = [each for each in syncs if tool.parse_version(each) <= tool.parse_version(version)]
+    newest = max(before, key=tool.parse_version, default=None)
+    if newest and names_operator(syncs[newest], operator):
+        return []
+    if newest == version:
+        return [Problem("%s brings k4all-operator %s, and its entry does not say so"
+                        % (version, operator),
+                        "name `k4all-operator %s` in its notes in releases.yaml" % operator)]
+    return [Problem("%s pins k4all-operator %s and does not sync its release manifest, so no "
+                    "cluster would get that operator" % (version, operator),
+                    "set `syncManifest: true` in its entry and name the operator in its notes")]
