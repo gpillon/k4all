@@ -12,18 +12,14 @@ import datetime
 import itertools
 import re
 
-from release_planner import classifier, fragments, in_flight, one_line
+from release_planner import bot_branches, classifier, fragments, in_flight, one_line
+from release_planner.bot_branches import EMAIL, WEB_FLOW
 from release_planner.cluster_patches import RELEASES
 from release_planner.cluster_track import DOCS, cell, moves
 from release_planner.manifest_edit import apply, read_move
 from release_planner.policy import MANIFEST, POLICY, PinError
 
-BRANCH = "bot/cluster-track"
-# GitHub links a commit to an account by this address; the number is the id
-# of the App's user (api.github.com/users/k4all-release-bot[bot]).
-EMAIL = "369203270+%s@users.noreply.github.com" % classifier.RELEASE_BOT
-# The committer of the commits that GitHub makes itself, which it signs.
-WEB_FLOW = "noreply@github.com"
+BRANCH = "bot/cluster-track"    # or bot/cluster-track.2 and so on: bot_branches.py
 # It moves pins of the release manifest only, never the upgrade tool.
 FRAGMENT = "class: cluster\npreReboot: false\n"
 
@@ -77,14 +73,14 @@ def read_diff(text):
 
 # --- the reasons -------------------------------------------------------------------
 def wrong_pull(pull, branch=BRANCH):
-    """The pull request itself: whose it is, from where and to where. branch: the bot's
-    branch of this kind of pull request."""
+    """The pull request itself: whose it is, from where and to where. branch: the first name of
+    the bot's branches of this kind of pull request."""
     wrong = []
     if pull["author"] != classifier.RELEASE_BOT:
         wrong.append("it was opened by %s, not by the release bot" % cell(pull["author"]))
     if not pull["headRepo"] or pull["headRepo"] != pull["baseRepo"]:
         wrong.append("it comes from the repository %s" % cell(pull["headRepo"]))
-    if pull["headRef"] != branch:
+    if not bot_branches.is_one_of(branch, pull["headRef"]):
         wrong.append("its branch is %s, not the bot's" % cell(pull["headRef"]))
     if pull["base"] != "main":
         wrong.append("it goes into %s, not into main" % cell(pull["base"]))
@@ -361,7 +357,8 @@ def merge_message(pull, run_url):
     request, whose title anybody who can write may edit: with [skip ci] in the
     message nothing would build main."""
     return ("Merge pull request #%d from %s/%s" % (
-                pull["number"], pull["baseRepo"].partition("/")[0], BRANCH),
+                pull["number"], pull["baseRepo"].partition("/")[0],
+                bot_branches.named(BRANCH, pull["headRef"])),
             "Merged by the release bot itself: it wrote every changed line, and the required\n"
             "checks were green (k4all#256). Nobody has read upstream's changes.\n\n"
             "Verdict: %s\n" % run_url)

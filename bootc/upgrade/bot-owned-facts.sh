@@ -3,7 +3,9 @@
 #
 # Facts of "release-planner.py bot-owned": the open pull request of the release
 # bot as it is on GitHub, in the directory DIR:
-#   pull.json      the pull request into main, or null when none is open
+#   pull.json      the pull request into main, or null when none is open. BOT_BRANCH says
+#                  which kind, by the first name of its branches or any later one: a
+#                  pull request from bot/release.2 is found with bot/release too
 #   checks.json    the check runs of its last commit
 #   comments.json  its comments
 #   commits.json   {base, commits}: from the commit of main that the branch was
@@ -28,10 +30,11 @@
 # reason. It changes nothing on GitHub.
 #
 # Runs in a checkout of the repository with the history of main, with GH_TOKEN
-# (contents, pull-requests and checks: read) and GITHUB_REPOSITORY_OWNER.
+# (contents, pull-requests and checks: read).
 set -uo pipefail
 
 BRANCH="${BOT_BRANCH:-bot/cluster-track}"
+BRANCH="${BRANCH%%.*}"
 MAIN=refs/remotes/origin/main
 MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
 POLICY=bootc/upgrade/bump-policy.yaml
@@ -54,12 +57,16 @@ save() {
   fi
 }
 
+# Anybody can open a pull request from a branch that is there: only an App has a [ in its name.
 pull() {
-  gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER:?}:${BRANCH}" |
-    jq '[.[] | {number, author: .user.login, draft, base: .base.ref, head: .head.sha,
-                created: .created_at,
-                headRef: .head.ref, headRepo: .head.repo.full_name,
-                baseRepo: .base.repo.full_name}] | .[0]'
+  gh api --paginate "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100" |
+    jq -s --arg branch "$BRANCH" '[.[][]
+      | select(.head.repo.full_name == .base.repo.full_name)
+      | select(.head.ref | sub("[.][0-9]+$"; "") == $branch)
+      | select(.user.login // "" | endswith("[bot]"))
+      | {number, author: .user.login, draft, base: .base.ref, head: .head.sha,
+         created: .created_at, headRef: .head.ref, headRepo: .head.repo.full_name,
+         baseRepo: .base.repo.full_name}] | .[0]'
 }
 
 checks() {

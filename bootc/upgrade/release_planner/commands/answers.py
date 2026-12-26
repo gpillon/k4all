@@ -201,16 +201,14 @@ def pull_request(doc, pulls, branches):
     decision = {"action": "none", "number": None, "head": None, "branch": None,
                 "title": doc["title"], "body": doc["body"], "stopAutoMerge": False,
                 "say": [], "red": bot_branches.strangers(pulls)}
-    mine = [pull for pull in pulls if bot_branches.is_the_bots(pull)]
-    if not mine:
+    pull = bot_branches.own(pulls)
+    if pull is None:
         if doc["write"]:
             branch, head, left = bot_branches.free(answers.BRANCH, pulls, branches)
             decision.update(action="create", branch=branch, head=head, say=left)
         return decision, []
-    # there are two only when a person opened a closed one again
-    pull = max(mine, key=lambda pull: len(bot_branches.theirs(pull["commits"])))
     decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
-    theirs = bot_branches.theirs(pull["commits"])
+    theirs = bot_branches.theirs(pull)
     if theirs:
         decision["action"] = "leave"
         work = "#%d has work of a person (%s)" % (pull["number"], ", ".join(theirs))
@@ -278,8 +276,7 @@ def _look(facts, pull, written, numbers, now):
         return found
 
     theirs = _pull_facts(facts)
-    others = ask(bot_owned.wrong_pull, pull, answers.branch_of(pull)) \
-        + bot_owned.wrong_head(pull, written)
+    others = ask(bot_owned.wrong_pull, pull, answers.BRANCH) + bot_owned.wrong_head(pull, written)
     others += ask(merge.read_commits, theirs, pull)
     others += ask(_wrong_file, facts, numbers)
     others += ask(lambda: bot_owned.wrong_rules(theirs.json("rules.json")))
@@ -328,12 +325,8 @@ def judge(facts, written, numbers, now):
 
 def confirm(facts, told, now, attempt, run_url):
     """(the decision, red reasons, lines)."""
-    try:
-        pull = merge.read_pull(_pull_facts(facts))
-    except FactError:
-        pull = None     # look_again() says why
     return merge.look_again(
-        _pull_facts(facts), told, now, attempt, answers.branch_of(pull) if pull else answers.BRANCH,
+        _pull_facts(facts), told, now, attempt, answers.BRANCH,
         lambda pull, told: _look(facts, pull, told["head"], _numbers(told["answers"]), now), _weigh,
         lambda pull, told: answers.merge_message(pull, _numbers(told["answers"]), run_url),
         again=AGAIN)
@@ -352,9 +345,8 @@ def _tell(args, sections):
 def _on_pull_request(args):
     try:
         with open(os.path.join(args.plan, "decision.json"), encoding="utf-8") as fh:
-            github = Facts(args.github, None, None)
-            decision, red = pull_request(json.load(fh), github.json("all-pulls.json"),
-                                         github.json("branches.json"))
+            decision, red = pull_request(json.load(fh), *bot_branches.read(
+                Facts(args.github, None, None)))
     except (FactError, OSError, ValueError, KeyError, TypeError) as exc:
         _tell(args, [(TITLE, ["cannot read the plan or the open pull requests: %r" % exc], [])])
         return 1

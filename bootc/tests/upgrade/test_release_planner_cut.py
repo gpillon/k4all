@@ -21,6 +21,7 @@ from release_planner.releases_edit import put_cluster_patch
 from test_graph import missing_tag, rp
 from test_release_planner_candidates import RECORD, RELEASES
 from test_release_planner_classify import AREAS, BOT, change, fragment
+from test_release_planner_cluster_track import on_github
 
 LADDER, NOTES = "docs/upgrades.md", "docs/release-notes/v2.8.2.md"
 NOW, LATER = "2027-01-04T07:00:00Z", "2027-01-04T07:10:00Z"
@@ -100,10 +101,14 @@ class World:
         return self
 
     def pull(self, number=500, head="fix/x", author="gpillon", same=True, releases=None,
-             created="2027-01-02T00:00:00Z"):
-        """An open pull request. releases: its releases.yaml, when it changes that."""
+             created="2027-01-02T00:00:00Z", permission="admin"):
+        """An open pull request. releases: its releases.yaml, when it changes that. permission:
+        what GitHub says that the author may do; nobody asks for an App or for a fork."""
+        if author == BOT or not same:
+            permission = None
         self.pulls.append(({"number": number, "author": author, "headRef": head, "sameRepo": same,
-                            "created": created, "releases": releases is not None}, releases))
+                            "created": created, "permission": permission,
+                            "releases": releases is not None}, releases))
         return self
 
     # --- the facts ---
@@ -420,6 +425,8 @@ IN_FLIGHT = {
         "#500 is an open release pull request (it changes releases.yaml, and its versions"),
     "somebody else's on the bot's branch": (
         lambda w: w.pull(head="bot/release", releases=with_version(w.files[RELEASES])), "#500 is"),
+    "the bot's on a branch that is none of its own": (lambda w: w.pull(
+        head="bot/release.x", author=BOT, releases=with_version(w.files[RELEASES])), "#500 is"),
     "a branch": (lambda w: w.branches.append("release/v2.8.2"), "the branch `release/v2.8.2` is there"),
     "another branch": (lambda w: w.branches.append("release-v2.9.0"), "the branch `release-v2.9.0`"),
     "a branch of a rehearsal": (lambda w: w.branches.append("release-2.9.0-rc.1"), "the branch `rel"),
@@ -497,6 +504,11 @@ NOT_IN_FLIGHT = {
     "one that changes a comment there": lambda w: w.pull(releases="# x\n" + w.files[RELEASES]),
     "the bot's own": lambda w: w.pull(head="bot/release", author=BOT,
                                       releases=with_version(w.files[RELEASES])),
+    # after a closed one whose branch has the commit of a person
+    "the bot's own from a later branch": lambda w: w.pull(
+        head="bot/release.2", author=BOT, releases=with_version(w.files[RELEASES])),
+    "the branches that closed ones of the bot left": lambda w: w.branches.extend(
+        ["bot/release", "bot/release.2"]),
     "a branch without a version": lambda w: w.branches.extend(
         ["release-next", "release-notes-typo", "release/", "release-v2.9"]),
     "a pull request from one": lambda w: w.pull(head="release-notes-typo", created=OLD),
@@ -517,6 +529,105 @@ def test_what_is_no_release_in_flight(world, name):
     NOT_IN_FLIGHT[name](world)
     assert world.in_flight() == (0, "No release is being made. The Latest release is v2.8.1\n")
     assert world.plan()[0]["go"] == "write"
+
+
+# --- the pull request of a stranger, from a branch of this repository ---------------------------
+def by(permission, name, world, **changes):
+    """One of these pull requests, of somebody who has that right."""
+    world.pull(author="somebody", permission=permission, **dict({
+        "with a version": {"releases": with_version(world.files[RELEASES])},
+        "with a version that is none": {"releases": with_version(world.files[RELEASES], "foo")},
+        "with a broken file": {"releases": "{"},
+        "from a branch of a release": {"head": "release/v2.8.2"},
+        "from the bot's branch": {"head": "bot/release",
+                                  "releases": with_version(world.files[RELEASES])}}[name], **changes))
+
+
+# {pull request: what it would be}
+OF_A_RELEASE = {
+    "with a version": "it lists v2.8.2",
+    "with a version that is none": "it changes releases.yaml, and its versions cannot be read",
+    "with a broken file": "it changes releases.yaml, and its versions cannot be read",
+    "from a branch of a release": "its branch is `release/v2.8.2`",
+    "from the bot's branch": "it lists v2.8.2",
+}
+
+
+@pytest.mark.parametrize("permission", ["read", "none"])
+@pytest.mark.parametrize("name", OF_A_RELEASE)
+def test_the_pull_request_of_a_stranger_holds_nothing_and_the_run_says_so(world, name, permission):
+    by(permission, name, world, created=OLD)
+    line = ("Left out: #500 is an open release pull request (%s), but its author cannot write to "
+            "this repository, so it holds nothing" % OF_A_RELEASE[name])
+    assert world.in_flight() == (
+        0, "- %s\nNo release is being made. The Latest release is v2.8.1\n" % line)
+    decision, said, red = world.plan()
+    assert (decision["action"], decision["go"], decision["waits"], red) == ("write", "write", [], [])
+    assert said.count("#500") == 1 and line in said
+
+
+def test_a_pull_request_of_a_stranger_that_is_no_release_needs_no_line(world):
+    world.pull(author="somebody", permission="read")
+    world.pull(501, author="somebody", permission="read", releases="# x\n" + world.files[RELEASES])
+    assert "#50" not in world.in_flight()[1] and "#50" not in world.plan()[1]
+
+
+@pytest.mark.parametrize("permission", [None, "", "maintain", "READ", 1, True, ["read"], {}])
+@pytest.mark.parametrize("name", OF_A_RELEASE)
+def test_an_author_whose_right_github_does_not_say_holds_the_cut(world, name, permission):
+    by(permission, name, world)
+    why = ("#500 is an open release pull request (%s), and GitHub does not say whether its author can "
+           "write to this repository, so it counts" % OF_A_RELEASE[name])
+    code, text = world.in_flight()
+    assert code == 3 and why in text and "Left out" not in text
+    decision, said, red = world.plan()
+    assert (decision["action"], decision["go"], red) == ("wait", "", [])
+    assert [each["why"] for each in decision["waits"]] == [why] and "Left out" not in said
+    # and it is red when it is there for too long, with the same words
+    assert world.plan(now="2027-01-12T00:00:00Z")[2] == [why + " (since 2027-01-02)"]
+
+
+@pytest.mark.parametrize("permission", ["admin", "write"])
+@pytest.mark.parametrize("name", OF_A_RELEASE)
+def test_one_who_can_write_holds_the_cut(world, name, permission):
+    by(permission, name, world)
+    decision, said, _ = world.plan()
+    assert [each["why"] for each in decision["waits"]] == [
+        "#500 is an open release pull request (%s)" % OF_A_RELEASE[name]]
+    assert "Left out" not in said and world.in_flight()[0] == 3
+
+
+def test_a_stranger_does_not_hide_what_a_person_makes(world):
+    # who pushed that branch can write here, and a pull request from it takes that not away
+    world.branches.append("release/v2.8.2")
+    world.dates["release/v2.8.2"] = "2026-12-10T00:00:00Z"
+    by("read", "from a branch of a release", world)
+    decision, said, _ = world.plan()
+    [found] = decision["waits"]
+    assert "the branch `release/v2.8.2` is there" in found["why"]
+    assert found["since"] == "2026-12-10T00:00:00Z" and "Left out: #500" in said
+    # and of two pull requests the one of the person counts
+    world.pull(501, releases=with_version(world.files[RELEASES]))
+    assert any("#501 is" in each["why"] for each in world.plan()[0]["waits"])
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda w: w.missing.add("classify-cluster.json"),
+    lambda w: setattr(w, "since", "v2.8.0")], ids=["no answer", "another Latest release"])
+def test_a_stranger_is_told_too_when_the_run_is_red(world, break_it):
+    by("read", "with a version", world)
+    break_it(world)
+    decision, said, red = world.plan()
+    assert decision["action"] == "stop" and red and "Left out: #500" in said
+
+
+@pytest.mark.parametrize("name", ["with a version", "from a branch of a release"])
+def test_a_right_that_is_no_fact_at_all_is_red(world, name):
+    by("read", name, world)
+    del world.pulls[0][0]["permission"]
+    decision, _, [why] = world.plan()
+    assert decision["action"] == "stop" and "could not check" in why
+    assert world.in_flight()[0] == 1
 
 
 def for_another_class(world, when, release_class="node"):
@@ -816,22 +927,23 @@ def test_after_the_tag_there_is_nothing_to_cut_until_the_promotion(world):
 
 # --- the release pull request --------------------------------------------------------------------
 def commit(email=bot_owned.EMAIL, committer=bot_owned.WEB_FLOW, parents=1, verified=True):
-    return {"sha": "d" * 40, "email": email, "committer": committer, "parents": parents,
+    return {"sha": HEAD, "email": email, "committer": committer, "parents": parents,
             "verified": verified}
 
 
-def open_pull(*commits, author=BOT, auto=False):
-    return {"number": 300, "author": author, "head": HEAD, "commits": list(commits), "reviews": [],
-            "draft": False, "labels": [], "autoMerge": auto}
+def open_pull(*commits, author=BOT, auto=False, branch="bot/release", number=300):
+    return {"number": number, "branch": branch, "author": author, "head": HEAD,
+            "commits": list(commits), "reviews": [], "draft": False, "labels": [], "autoMerge": auto}
 
 
-def pull_request(world, *pulls, attempt=1, told=None):
+def pull_request(world, *pulls, attempt=1, told=None, branches=()):
     """(the decision, the red reasons, the lines). told: what the plan says besides."""
     world.plan()
     path, verdict = world.path / "out" / "decision.json", world.path / "pr.json"
     path.write_text(json.dumps(dict(json.loads(path.read_text()), **(told or {}))))
     proc = run("cut", "pull-request", "--plan", path.parent, "--verdict", verdict, "--attempt",
-               attempt, "--run-url", RUN_URL, "--repo", world.repo, stdin=json.dumps(pulls))
+               attempt, "--run-url", RUN_URL, "--repo", world.repo, "--github",
+               on_github(world.path / "github", list(pulls), branches))
     [section] = json.loads(verdict.read_text())["sections"]
     assert proc.returncode == (1 if section["red"] else 0)
     return json.loads(proc.stdout), section["red"], section["lines"]
@@ -859,7 +971,10 @@ def test_no_text_of_the_job_with_the_charts_gets_into_the_pull_request(world):
 
 THEIRS = [
     open_pull(commit(), commit(email="me@example.org")), open_pull(commit(committer="me@x.org")),
-    open_pull(commit(verified=False)), open_pull(commit(), author="gpillon")]
+    open_pull(commit(verified=False)),
+    # a conflict that a person solved on GitHub's page, and the bot's address in both places
+    open_pull(commit(), commit(email="me@example.org", parents=2)),
+    open_pull(commit(committer=bot_owned.EMAIL, verified=False))]
 
 
 @pytest.mark.parametrize("pull", THEIRS)
@@ -867,6 +982,48 @@ def test_the_work_of_somebody_else_is_left_alone(world, pull):
     decision, [why], _ = pull_request(world, pull)
     assert decision["action"] == "none" and "#300" in why
     assert "not the release bot's any more" in why and "tag v2.8.2" in why
+    # and when that one is closed, its branch stays: the next one comes from another one
+    theirs = {"branch": "bot/release", "head": HEAD, "commits": pull["commits"]}
+    decision, red, [line] = pull_request(world, branches=[theirs])
+    assert (decision["action"], decision["branch"], decision["head"], red) == (
+        "create", "bot/release.2", "", [])
+    assert "`bot/release` has work of a person (bbbbbbb" in line and "no open pull request" in line
+    # what only the bot wrote is replaced
+    decision, _, lines = pull_request(world, branches=[dict(theirs, commits=[commit()])])
+    assert (decision["branch"], decision["head"], lines) == ("bot/release", HEAD, [])
+
+
+@pytest.mark.parametrize("told", [{}, {"go": "close"}])
+@pytest.mark.parametrize("pulls, branches, said", [
+    ([dict(open_pull(commit()), head=SHA)], [], "does not list the last commit of `bot/release`"),
+    ([], [{"branch": "bot/release", "head": HEAD, "commits": None}],
+     "the branch `bot/release` has no commit in common with main")])
+def test_nothing_is_written_when_nobody_knows_whose_work_is_there(world, pulls, branches, said, told):
+    if told and not pulls:
+        return      # nothing to close, and nobody asks for the branch
+    world.plan()
+    path, verdict = world.path / "out" / "decision.json", world.path / "pr.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **told)))
+    proc = run("cut", "pull-request", "--plan", path.parent, "--verdict", verdict, "--attempt", 1,
+               "--run-url", RUN_URL, "--repo", world.repo, "--github",
+               on_github(world.path / "github", pulls, branches))
+    assert proc.returncode == 1 and proc.stdout == ""
+    [why] = json.loads(verdict.read_text())["red"]
+    assert said in why
+
+
+def test_what_a_stranger_opened_from_the_bots_branch_stops_nothing(world):
+    # with its version in it, it is a release of somebody: in_flight.pulls()
+    stranger = open_pull(commit(), author="somebody", number=666)
+    decision, [why], _ = pull_request(world, stranger)
+    assert (decision["action"], decision["branch"]) == ("create", "bot/release.2")
+    assert "close #666 and delete its branch `bot/release`" in why
+    own = open_pull(commit(), branch="bot/release.2")
+    decision, [why], _ = pull_request(world, stranger, own)
+    assert (decision["action"], decision["number"], decision["branch"]) == (
+        "update", 300, "bot/release.2") and "#666" in why
+    decision, [why], _ = pull_request(world, stranger, own, told={"go": "close"})
+    assert (decision["action"], decision["number"]) == ("close", 300) and "#666" in why
 
 
 @pytest.mark.parametrize("pulls", [[], [open_pull(commit())]])
@@ -881,10 +1038,11 @@ def test_the_switch_and_the_attempt_are_asked_when_it_writes(world, pulls, told)
 
 
 # --- an old release pull request is closed ---
-def test_an_old_release_pull_request_is_closed(world):
+@pytest.mark.parametrize("branch", ["bot/release", "bot/release.2"])
+def test_an_old_release_pull_request_is_closed(world, branch):
     # a release of a person goes first, or nothing is left to ship
-    old = ({"number": 300, "author": BOT, "headRef": "bot/release", "sameRepo": True,
-            "created": OLD, "releases": True}, with_version(world.files[RELEASES]))
+    old = ({"number": 300, "author": BOT, "headRef": branch, "sameRepo": True,
+            "created": OLD, "permission": None, "releases": True}, with_version(world.files[RELEASES]))
     for change_it in (lambda: world.tag("v2.8.2"), lambda: world.changes.clear()):
         change_it()
         world.pulls = []
@@ -893,13 +1051,13 @@ def test_an_old_release_pull_request_is_closed(world):
         decision, said, red = world.plan()
         assert (decision["go"], red) == ("close", []) and "closes its old release" in said
         assert world.plan(dry=True)[0]["go"] == ""
-    decision, red, _ = pull_request(world, open_pull(commit()))
-    assert (decision["action"], decision["number"], decision["head"], red) == (
-        "close", 300, HEAD, [])
+    decision, red, _ = pull_request(world, open_pull(commit(), branch=branch))
+    assert (decision["action"], decision["number"], decision["head"], decision["branch"], red) == (
+        "close", 300, HEAD, branch, [])
     assert "The release bot closes this" in decision["comment"] and RUN_URL in decision["comment"]
     # somebody closed it a moment ago
     assert pull_request(world)[:2] == (dict(decision, action="none", number=None, head=None,
-                                            comment=None), [])
+                                            branch=None, comment=None), [])
     world.files[POLICY] = with_switch(world.files[POLICY], "report-only")
     assert world.plan()[0]["go"] == ""
 
@@ -911,15 +1069,15 @@ def test_what_a_person_did_to_the_old_one_stays(world, pull):
     assert (decision["action"], red) == ("none", []) and "#300 stays open" in line
 
 
-@pytest.mark.parametrize("stdin", ["", "{}", "[{}]", "[1]", "null1"])
+@pytest.mark.parametrize("text", ["", "{}", "[{}]", "[1]", "null1"])
 @pytest.mark.parametrize("told", [{}, {"go": "close"}, {"go": "tag"}, {"commit": "main"}, {"version": "x"}])
-def test_an_unreadable_list_or_plan_opens_nothing(world, stdin, told):
+def test_an_unreadable_list_or_plan_opens_nothing(world, text, told):
     world.plan()
     path = world.path / "out" / "decision.json"
     path.write_text(json.dumps(dict(json.loads(path.read_text()), **told)))
-    for pulls in (stdin, "[]")[:2 if told and told != {"go": "close"} else 1]:
+    for pulls in (text, "[]")[:2 if told and told != {"go": "close"} else 1]:
         proc = run("cut", "pull-request", "--plan", path.parent, "--attempt", 1, "--run-url", RUN_URL,
-                   "--repo", world.repo, stdin=pulls)
+                   "--repo", world.repo, "--github", on_github(world.path / "github", pulls))
         assert proc.returncode == 1 and proc.stdout == ""
 
 
@@ -993,14 +1151,16 @@ def judged(tmp_path):
     return Judged(tmp_path)
 
 
-def test_the_bots_release_pull_request_is_merged(judged):
+@pytest.mark.parametrize("branch", ["bot/release", "bot/release.2"])
+def test_the_bots_release_pull_request_is_merged(judged, branch):
+    judged.doc["pull"]["headRef"] = branch
     decision, red, _ = judged.judge()
     assert red == [] and decision["merge"] is True and decision["text"] is None
     assert (decision["number"], decision["head"], decision["version"], decision["notes"]) == (
         300, HEAD, "v2.8.2", digest(judged.merge[NOTES]))
     decision, red, _ = judged.confirm()
     assert red == [] and decision["merge"] is True and decision["head"] == HEAD
-    assert decision["subject"] == "Merge pull request #300 from gpillon/bot/release"
+    assert decision["subject"] == "Merge pull request #300 from gpillon/" + branch
     assert "v2.8.2" in decision["message"] and RUN_URL in decision["message"]
 
 
@@ -1022,6 +1182,7 @@ NOT_THE_BOTS = {
     "a commit without a signature": lambda w: w.doc["commits"]["commits"][0].update(verified=False),
     "another author": lambda w: w.doc["pull"].update(author="gpillon"),
     "another branch": lambda w: w.doc["pull"].update(headRef="bot/cluster-track"),
+    "a branch that is almost the bot's": lambda w: w.doc["pull"].update(headRef="bot/release.x"),
     "a fork": lambda w: w.doc["pull"].update(headRepo="somebody/k4all"),
     "a check that main does not require": lambda w: w.doc.update(rules=[]),
     # what the notes must have
@@ -1060,7 +1221,7 @@ def test_the_job_with_the_key_finds_it_too(judged, name):
     decision, red, _ = judged.confirm()
     assert decision["merge"] is False and red, name
     # on one that is not the bot's own it writes nothing
-    other = name in ("another author", "another branch", "a fork")
+    other = name in ("another author", "another branch", "a branch that is almost the bot's", "a fork")
     assert (decision["comment"] is None) is other
     assert other or "waits for a human" in decision["comment"]["body"]
 

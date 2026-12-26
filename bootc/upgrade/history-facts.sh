@@ -176,6 +176,24 @@ tickets() {
   jq . <<< "${rows}"
 }
 
+# closed_pulls: the last pull requests of the bot from its branches of the cluster track that
+# were closed and not merged, one a line. It uses the next name only when the one before it has
+# a pull request (release_planner/bot_branches.py). Anybody can open one from such a branch.
+closed_pulls() {
+  local branch=bot/cluster-track name page nth=1
+  name="${branch}"
+  while page="$(get "pulls?state=all&base=main&head=${GITHUB_REPOSITORY%%/*}:${name}&per_page=50")"; do
+    [ "$(jq length <<< "${page}")" != 0 ] || return 0
+    jq -c --arg since "${since}" '.[]
+      | select(.merged_at == null and .state == "closed" and .closed_at >= $since)
+      | select(.user.login // "" | endswith("[bot]"))
+      | {number, closed: .closed_at, title}' <<< "${page}" || return 1
+    nth=$((nth + 1))
+    name="${branch}.${nth}"
+  done
+  return 1
+}
+
 # The pull requests of the bot that were closed and not merged, and who did that.
 declined() {
   local row by rows='[]'
@@ -185,9 +203,7 @@ declined() {
     by="$(get "issues/$(jq .number <<< "${row}")" | jq '.closed_by | '"${who}")" || return 1
     rows="$(jq --argjson row "${row}" --argjson by "${by:-null}" '. + [$row + {by: $by}]' \
       <<< "${rows}")" || return 1
-  done < <(get "pulls?state=closed&base=main&head=${GITHUB_REPOSITORY%%/*}:bot/cluster-track&per_page=50" |
-    jq -c --arg since "${since}" '.[] | select(.merged_at == null and .closed_at >= $since)
-      | {number, closed: .closed_at, title}' || echo null)
+  done < <(closed_pulls || echo null)
   jq . <<< "${rows}"
 }
 
