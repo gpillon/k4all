@@ -30,11 +30,7 @@ on:
     - cron: "41 4 * * *"
     - cron: "41 7 * * *"
   push:
-    branches: [main]
-    paths:
-      - bootc/upgrade/holds.yaml
-      - bootc/upgrade/bump-policy.yaml
-      - bootc/overlay/usr/local/share/k4all-release.yaml
+    branches: [main, ra/396-ready-updates]   # TEMP(#396)
   workflow_dispatch:
     inputs:
       dry_run:

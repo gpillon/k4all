@@ -33,6 +33,8 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != fals
 #   reply         comments on the issues and closes them.
 
 on:
+  push:   # TEMP(#396)
+    branches: [ra/396-ready-updates]
   issues:
     types: [opened]
   schedule:
@@ -100,6 +102,15 @@ jobs:
             echo "write=$(jq '.write or .close' answers/decision.json)"
             echo "reply=$(jq .reply answers/decision.json)"
           } >> "$GITHUB_OUTPUT"
+
+      - name: TEMP(#396) may this token ask who can write, and are the filters of the issues right
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat facts/issues.json facts/permissions.json facts/answers-pull.json facts/release-pull.json
+          gh api "repos/{owner}/{repo}/collaborators/${GITHUB_REPOSITORY_OWNER}/permission" --jq .permission
+          gh api "repos/{owner}/{repo}/collaborators/octocat/permission" --jq .permission
+          mkdir pulls && bash bootc/upgrade/answer-facts.sh pulls pull; ls -R pulls | head -30
 
   pull-request:
     name: pull request
