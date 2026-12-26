@@ -33,7 +33,7 @@ wait_build() {
     grep -q "$1: exit 0" "$2" || { tail -50 "$2"; return 1; }
 }
 
-snapshot() { # NAME PVC LABEL
+snapshot() { # NAME PVC LABEL [SETS]
     k create -f - <<YAML
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
@@ -41,6 +41,7 @@ metadata:
   name: $1
   labels:
     app.kubernetes.io/name: $3
+${4:+  annotations: {k4all.magesgate.com/lab-golden-sets: "$4"\}}
 spec:
   volumeSnapshotClassName: ${LAB_SNAPSHOT_CLASS:-topolvm-provisioner-snapshot}
   source:

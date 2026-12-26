@@ -26,7 +26,8 @@ import re
 
 import yaml
 
-from release_planner import bumps, cluster_patches, highlights, last_runs, site, versions
+from release_planner import (bumps, candidates, cluster_patches, highlights, last_runs, site,
+                             versions)
 from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -83,6 +84,7 @@ KINDS = {
     "candidate-lab-again": "yellow",    # it passed there, and a person started a second one
     "candidate-early": "yellow",    # not a day old on the next Thursday: one later
     "candidate-overtaken": "yellow",    # a newer one is on its way
+    "candidate-next": "yellow",     # a tag whose build waits for the release before it
     "updates-not-known": "yellow",
     "pull-waits": "yellow",         # the bot does not merge while a release is on its way
     "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, a high security problem, or an
@@ -112,7 +114,7 @@ NOT_KNOWN = ("not-known", "candidate-not-known", "updates-not-known")
 CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person", "candidate-ready",
              "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-lab-again",
              "candidate-early",
-             "candidate-runs", "candidate-overtaken")
+             "candidate-runs", "candidate-overtaken", "candidate-next")
 HOLD_ENDS_DAYS = 14
 # The updates of the system image wait for a release that a person makes about
 # every three months. The days count from the oldest version that was skipped.
@@ -166,7 +168,7 @@ REASONS = (
     ("refused", r".* is left to a human, it does not pass the chart pin check: "),
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
-    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab is not green: "),
+    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
@@ -179,7 +181,7 @@ LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green"
 COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\d+\.\d+\.\d+) "
                      r"-f dry_run=false$")
 # Its start, when a test passed and another one did not end yet.
-AGAIN = re.compile(r"v\S+ is waiting for a lab since \S+: it has a green test \(")
+AGAIN = re.compile(r"v\S+ is waiting for a lab( with Cilium)? since \S+: it has a green test \(")
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # A line of the weekly check about a security problem that it does not call red
 # (watch_checks/advisories.py), of the system image or, with its name in the bump
@@ -201,11 +203,15 @@ WHY = {"component major": "major", "component minor": "feature", "chart major": 
 
 # The jobs of build.yaml that test a release, and what a release of each kind
 # must have.
-TESTS = (("code", r"test( / |$)"), ("install", r"vm-test / fresh$"),
+TESTS = (("code", r"test( / lint-and-test)?$"), ("install", r"vm-test / fresh$"),
          ("upgrade", r"vm-test / hop from (?P<from>v[\d.]+)$"),
          ("sync", r"vm-sync / sync from (?P<from>v[\d.]+)$"))
 # The ones of the files that it published (k4all#254): each may be many jobs.
 PUBLISHED = ("published-kind-e2e", "published-vm-sync", "published-vm-test")
+# What the promotion says of such a test when nothing else made it red (k4all#398):
+# promotion.why_not_green(), with the reason of bootc/tests/refused.py.
+REFUSED = re.compile(r"the check (?P<check>\S+) is not green: failure: "
+                     r"`refused download: (?P<what>[A-Za-z0-9._:/(), -]{1,300})` \(")
 EXPECTED = {"minor": ("code", "install", "upgrade"), "node": ("code", "install", "upgrade"),
             "cluster": ("code", "sync")}
 # The first release whose build had the tests in VMs. Before it a person did them,
@@ -220,6 +226,10 @@ RESULTS = {"success": "passed", "failure": "failed", "timed_out": "failed", "can
 REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 ACTIONS = "github-actions"
 HOLD = "hold"           # the label with which a person stops the merge
+# The unit tests run in parts (checks.yaml). GitHub lists their last job, which
+# has the word for all, only when the jobs before it have ended.
+UNIT_TESTS = "lint-and-test"
+BEFORE_IT = re.compile(r"(test / )?(tests \d+|lint)$")
 
 # The test in the lab that a release of each kind needs. It is the one of the
 # published files, on several computers.
@@ -331,11 +341,12 @@ def _time(time):
 
 
 def _lab_test(given):
-    """What a run of the lab tested, {scenario, version, fault, graph}, or None:
+    """What a run of the lab tested, {scenario, version, fault, graph, cni}, or None:
     its name does not say it. version: "latest" is the one of that day."""
     if not isinstance(given, dict) or given.get("scenario") not in SCENARIOS \
             or not isinstance(given.get("version"), str) \
             or not isinstance(given.get("graph"), bool) \
+            or given.get("cni") not in ("calico", "cilium") \
             or not isinstance(given.get("fault", 0), (str, type(None))):
         return None
     if given["version"] != "latest" and not versions.tool().is_version(given["version"]):
@@ -362,6 +373,7 @@ class State:
         self.packages = {entry.name for entry in self.policy if entry.line == "chart"}
 
         self.releases = self._read("releases", self._releases)
+        self.listed = {}                # what candidates.py reads in releases.yaml
         self.graph = self._read("graph", self._graph) or {}
         self.issues = self._read("issues", self._issues)
         self.workflows = self._read("workflows", self._workflows) or {}
@@ -492,6 +504,7 @@ class State:
         patches = cluster_patches.read(doc)[0]
         found.update({patch.version: ("cluster", bool(patch.withdrawn())) for patch in patches})
         self.images = {patch.version: patch.image_release for patch in patches}
+        self.listed = candidates.entries(doc)[0]
         return found
 
     def _image_of(self, tag):
@@ -653,21 +666,21 @@ class State:
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag and run.time >= release["time"]:
-                newest.setdefault(run.test["scenario"], run)
+                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
         if not all(run.good for run in newest.values()):
             return "failed"
         needed = LAB_TEST.get(kind)
         if any(self._tested(run) == tag and run.test["scenario"] == needed
                for run in self.lab_now):
             return "running"
-        return "passed" if needed in newest else None
+        return "passed" if (needed, "calico") in newest else None    # each release needs that one
 
     def _failed_in_the_lab(self, tag):
         """The newest test of a release that failed, and was not good since."""
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag:
-                newest.setdefault(run.test["scenario"], run)
+                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
         return next((run for run in newest.values() if not run.good), None)
 
     def _lab(self):
@@ -1020,6 +1033,9 @@ class State:
             tests = [{"name": _name(name), "from": None,
                       "result": _check(newest[name]) if name in newest else "not-run"}
                      for name in names]
+            if UNIT_TESTS not in newest and any(
+                    BEFORE_IT.match(name) and check["app"] == ACTIONS for name, check in newest.items()):
+                tests[REQUIRED.index(UNIT_TESTS)]["result"] = "running"
             held = {"label": any(label.lower() == HOLD for label in pull["labels"]),
                     "draft": pull["draft"] is not False,
                     "changes": pull["changesAsked"] is not False}
@@ -1061,8 +1077,10 @@ class State:
             rows = [row for row in rows if row["result"] != "not-needed"]
             if not rows and name in EXPECTED.get(self.graph.get(tag, (None,))[0], ()):
                 by_hand = versions.release_key(tag) < versions.release_key(VM_TESTS_FROM)
-                rows = [{"name": name, "from": None,
-                         "result": "not-known" if by_hand else "not-run"}]
+                runs = name == "code" and build["status"] != "completed" \
+                    and any(BEFORE_IT.match(job["name"]) for job in build["jobs"])
+                rows = [{"name": name, "from": None, "result":
+                         "running" if runs else "not-known" if by_hand else "not-run"}]
             found += rows
         for name in PUBLISHED:
             results = {_result(job["conclusion"] if job["status"] == "completed" else None)
@@ -1110,6 +1128,12 @@ class State:
         for older in self._overtaken(version):
             self._item("candidate-overtaken", "candidate:" + older, "%s/releases/tag/%s"
                        % (site.OURS, older), version=older, newer=version)
+        for later in self._behind(version):
+            why = "waits" if not stopped else "minor" if candidates.is_minor(version) \
+                and not candidates.is_minor(later) else "stopped"
+            self._item("candidate-next", "candidate:" + later, "%s/actions/workflows/build.yaml"
+                       % site.OURS, version=later, older=version, why=why,
+                       minor=candidates.minor_after(version))
         by_itself = works and kind in ("cluster", "node") \
             and item not in ("candidate-ready", "candidate-person")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
@@ -1129,6 +1153,8 @@ class State:
         if tests is not None or lab != "not-known":
             tests = (tests or []) + [{"name": "lab", "from": None, "result": lab}]
         data = {"version": version, "step": step}
+        if found.get("refused"):
+            data["refused"] = found["refused"]
         steps = STEPS_OF.get(kind, STEPS_OF_ANY)
         if stopped:
             self._item("stopped", name, self.links.safe(run)
@@ -1168,6 +1194,11 @@ class State:
         return [tag for tag in self._optional(self._newer) or []
                 if tag != version and self._published(tag)
                 and versions.release_key(tag) < versions.release_key(version)]
+
+    def _behind(self, version):
+        """The tags whose build does not go on before ``version`` is Latest."""
+        return [tag for tag in self._optional(self._newer) or []
+                if versions.release_key(tag) > versions.release_key(version)]
 
     def _waits_for_the_lab(self, version, stuck):
         """The kind of a release that waits for its test in the lab, or has it
@@ -1244,13 +1275,15 @@ class State:
             raise FactError("it does not say it")
         said, needed = LAB_STATES[found.lab["state"]], found.lab.get("needsPerson") is not False
         why = str(found.lab.get("why"))
+        # The second one of a test, or the test of the other network?
+        others = [one for one in found.lab.get("tests") or [] if one["state"] in ("waiting", "running")][1:]
         command = COMMAND.search(why)
         return Said("stuck" if said == "waits" and needed else said,
                     self.links.safe(found.lab.get("run")),
                     [name for name in found.lab.get("untested") or [] if PART.fullmatch(name)],
                     said in ("passed", "not-needed") and needed,
                     command.group() if command and command["version"] == version else None,
-                    said in ("waits", "running") and bool(AGAIN.match(why)))
+                    said in ("waits", "running") and not others and bool(AGAIN.match(why)))
 
     def _promotion(self):
         """The Decision of promotion.json; red is without the reason for
@@ -1296,22 +1329,21 @@ class State:
                 "lab": lab if isinstance(lab, bool) else None, "run": doc.get("run")}
 
     def _newer(self):
-        """The final versions above Latest that are not blocked, the newest last."""
+        """The final versions above Latest that nobody gave up, the newest last."""
         tags, latest = self.facts.json("tags.json"), self._latest()
         if not isinstance(tags, list) or latest["tag"] not in tags:
             raise FactError("not the tags of this repository")
-        newer = {tag: versions.release_key(tag) for tag in tags if versions.release_key(tag)}
-        newer.update({each["tag"]: each["key"] for each in self.releases})
-        return sorted((tag for tag, key in newer.items()
-                       if key > latest["key"] and not self._withdrawn(tag)), key=newer.get)
+        return candidates.on_its_way(
+            latest["tag"], {*tags, *(each["tag"] for each in self.releases)}, self.listed)
 
     def _found_candidate(self):
         """What the tags and the builds say, while nothing writes candidate.json:
-        the newest version above Latest that is not blocked."""
+        the newest one that is published, or the oldest tag when none is. The build
+        of a tag does not go on while a release before it is on its way (k4all#255)."""
         newer = self._newer()
         if not newer:
             return {"version": None}
-        version = newer[-1]
+        version = ([tag for tag in newer if self._published(tag)] or newer[:1])[-1]
         build, found = self._build(version), {"version": version, "step": None, "stopped": None,
                                               "lab": None, "run": None}
         if build is None:
@@ -1327,12 +1359,29 @@ class State:
             published = any(each["tag"] == version for each in self.releases)
             return dict(found, step="waiting", stopped=None if published else "publish")
         if any(name.split(" / ")[0] in PUBLISHED for name in failed):
-            return dict(found, step="waiting", stopped="published-tests")
+            refused = self._refused(version, failed)
+            return dict(found, step="waiting", refused=refused,
+                        stopped="refused-download" if refused else "published-tests")
         if any(re.match(r"vm-|test\b", name) for name in failed):
             return dict(found, step="testing", stopped="tests")
         if any(name.startswith("release") and name != "release-pins" for name in failed):
             return dict(found, step="waiting", stopped="publish")
         return dict(found, step="building", stopped="build")
+
+    def _refused(self, version, failed):
+        """What refused a download, when that is all that made the jobs ``failed`` red;
+        else None."""
+        decision = self._optional(self._promotion)
+        if decision is None or decision.version != version:
+            return None
+        told = {found["check"]: found["what"] for found in map(REFUSED.match, decision.red)
+                if found}
+        jobs = {name.split(" / ")[0] for name in failed if name != "check-results"}
+        checks = {job.removeprefix("published-") for job in jobs}
+        # `vm-sync` is the test before the publishing: no reason is about it
+        if not jobs <= set(PUBLISHED) or not checks <= set(told):
+            return None
+        return ", ".join(sorted({told[check] for check in checks}))
 
     # --- the issues of the tracks ---
     def _questions(self):

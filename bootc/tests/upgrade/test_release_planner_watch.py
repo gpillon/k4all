@@ -168,6 +168,8 @@ def test_every_reason_is_one_line_wherever_it_comes_from(tmp_path, monkeypatch, 
     assert "- **RED** one ::error::two\n- three four\n" in verdict.markdown(sections)
     path.write_text(json.dumps({"track": "watch", "red": ["one\ntwo"]}))
     assert verdict.read_red(path, "watch") == ["one two"]
+    # the runner takes this for a command wherever it is in a line of the log
+    assert "x ## [error]y" in verdict.markdown([("T", [], ["x ##[error]y"])])
     error("one\ntwo")
     warning("T", "one\ntwo")
     assert capsys.readouterr().err == "::error::one two\n::warning title=T::one two\n"
