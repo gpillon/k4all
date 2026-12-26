@@ -15,6 +15,8 @@ import time
 
 import pytest
 
+from parts import pytest_addoption, pytest_collection_modifyitems  # noqa: F401 (the hooks of --part)
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TOOL = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin", "k4all-upgrade")
 # Seconds. Only so that a script that hangs ends the test: no test may need it.

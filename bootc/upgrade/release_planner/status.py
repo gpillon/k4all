@@ -198,7 +198,7 @@ WHY = {"component major": "major", "component minor": "feature", "chart major": 
 
 # The jobs of build.yaml that test a release, and what a release of each kind
 # must have.
-TESTS = (("code", r"test( / |$)"), ("install", r"vm-test / fresh$"),
+TESTS = (("code", r"test( / lint-and-test)?$"), ("install", r"vm-test / fresh$"),
          ("upgrade", r"vm-test / hop from (?P<from>v[\d.]+)$"),
          ("sync", r"vm-sync / sync from (?P<from>v[\d.]+)$"))
 # The ones of the files that it published (k4all#254): each may be many jobs.

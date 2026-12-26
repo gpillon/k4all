@@ -981,7 +981,9 @@ def test_each_check_of_a_pull_request_has_words():
         if "pull_request" in triggers(workflow):
             for key, job in workflow["jobs"].items():
                 if "refs/tags/" not in job.get("if", ""):       # not for a pull request
-                    assert job.get("name", key) in EN["tests"]
+                    for part in job.get("strategy", {}).get("matrix", {}).get("part", [""]):
+                        name = job.get("name", key).replace("${{ matrix.part }}", str(part))
+                        assert name in EN["tests"]
 
 
 # --- a text of an AI ---------------------------------------------------------------------
@@ -2800,6 +2802,18 @@ def test_a_cluster_patch_restarts_nothing(page):
     assert newest["kind"] == "cluster" and newest["changes"] == []
     assert [test["name"] for test in newest["tests"]] == ["code", "sync"]
     assert "Type Component update, no restart" in text_of(page)
+
+
+def test_the_unit_tests_of_a_release_are_one_test(page):
+    # checks.yaml runs them in parts, and its last job has the word for all
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(jobs=(
+        "test / tests 1", "test / tests 2", "test / lint", "test / lint-and-test",
+        "vm-sync / sync from v2.8.0"))
+    page.make()
+    assert [test["name"] for test in page.state["history"][0]["tests"]] == ["code", "sync"]
 
 
 def test_a_cluster_patch_without_its_own_test_says_so(page):

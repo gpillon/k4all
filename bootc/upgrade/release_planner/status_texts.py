@@ -599,6 +599,9 @@ EN = {
         "published-kind-e2e": "End-to-end test of the published files",
         "published-vm-sync": "Cluster update with the published files",
         "published-vm-test": "Installation and upgrade with the published files",
+        "tests 1": "Unit tests, part 1", "tests 2": "Unit tests, part 2",
+        "tests 3": "Unit tests, part 3", "tests 4": "Unit tests, part 4",
+        "lint": "Linters, and the unit tests of the installer",
         "test": "Unit tests of the web console", "helm-template": "Chart of the web console",
     },
     # (its sign, a word of STATES), the worst first
