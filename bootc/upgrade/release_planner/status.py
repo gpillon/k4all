@@ -1316,9 +1316,10 @@ class State:
             return None
         told = {found["check"]: found["what"] for found in map(REFUSED.match, decision.red)
                 if found}
-        checks = {name.split(" / ")[0].removeprefix("published-") for name in failed
-                  if name != "check-results"}       # it writes the results
-        if not checks <= set(told):
+        jobs = {name.split(" / ")[0] for name in failed if name != "check-results"}
+        checks = {job.removeprefix("published-") for job in jobs}
+        # `vm-sync` is the test before the publishing: no reason is about it
+        if not jobs <= set(PUBLISHED) or not checks <= set(told):
             return None
         return ", ".join(sorted({told[check] for check in checks}))
 

@@ -2406,6 +2406,8 @@ def test_two_tests_that_are_red_for_refused_downloads(page):
     (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS, "vm-sync": None}),
     (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS}),
     (["kind-e2e"], ["another job"], {"kind-e2e": REDIS}),
+    # the test from before the publishing has no reason of its own
+    (["vm-sync"], ["vm-sync / sync from v2.8.0"], {"vm-sync": REDIS}),
 ])
 def test_one_test_that_is_red_for_another_reason_needs_a_look(page, jobs, more, reasons):
     item = published_tests_fail(page, *jobs, more=more, reasons=reasons)
