@@ -13,6 +13,10 @@ Before=NetworkManager.service
 Before=fck8s-set-hostname.service
 After=fck8s-first-boot.service
 After=local-fs.target
+# The restore asks for D-Bus: hostnamectl, and podman where it gives a container
+# a cgroup. On the first boot of a new system it comes seconds after the local
+# file systems, because the CA certificates are made first.
+After=dbus.socket
 ConditionPathExists=!/opt/k4all/restore.done
 
 [Service]

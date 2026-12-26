@@ -409,6 +409,16 @@ def test_a_multi_node_cluster_is_told_to_drain_and_to_set_the_mode(node):
     assert "'mode: manual'" in out and "/etc/k4all-upgrade.yaml" in out
 
 
+def test_a_drained_node_goes_on_without_force(node):
+    # The script itself asks for the drain (#496).
+    setup, run = node
+    setup(nodes="a Ready,SchedulingDisabled control-plane 1d v1\nb Ready <none> 1d v1\n")
+    proc, calls = run("--now")
+    assert proc.returncode == 0, proc.stderr
+    assert "not Ready" not in proc.stderr
+    assert any(call.startswith("bootc switch ") for call in calls)
+
+
 def test_no_release_manifest_is_not_an_error(node):
     setup, run = node
     setup(node_type="bootstrap", release_manifest="none")
@@ -515,7 +525,9 @@ def test_beta_releases_are_accepted(node):
 @pytest.mark.parametrize("kwargs,message", [
     ({"staged": "ghcr.io/gpillon/k4all-bootc:v2.2.3"}, "already staged"),
     ({"free_kib": 1024}, "GiB free"),
-    ({"nodes": "a Ready x 1d v1\nb NotReady x 1d v1\n"}, "nodes not Ready"),
+    ({"nodes": "a Ready x 1d v1\nb NotReady x 1d v1\n"}, "nodes not Ready: b "),
+    ({"nodes": "a Ready x 1d v1\nb NotReady,SchedulingDisabled x 1d v1\n"}, "nodes not Ready: b "),
+    ({"nodes": "a Ready,SchedulingDisabled x 1d v1\nb Unknown x 1d v1\n"}, "nodes not Ready: b "),
     ({"booted": "quay.io/fedora/fedora-bootc:43"}, "not a k4all bootc image"),
 ])
 def test_preflight_failures_stop_before_any_change(node, kwargs, message):
