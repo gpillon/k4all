@@ -200,6 +200,7 @@ class FakeHost(ku.Host):
         self.booted = {"version": version, "kubernetes": kubernetes}
         # {"version", "kubernetes", "image" (the ref), "digest" (imageDigest)}
         self.staged = None
+        self.cleanup_fails = False          # rpm-ostree cleanup --pending
         self.rollback_target = None
         self.apiserver = kubernetes
         self.cluster_version = kubernetes
@@ -419,6 +420,11 @@ class FakeHost(ku.Host):
         cmd = argv[0]
         if cmd == "bootc":
             return self._bootc(argv[1:])
+        if argv == ["rpm-ostree", "cleanup", "--pending"]:
+            if self.cleanup_fails:
+                return Proc(returncode=1, stderr="error: Transaction in progress")
+            self.staged = None
+            return Proc()
         if cmd == "kubelet":
             return Proc("Kubernetes v%s\n" % self.booted["kubernetes"])
         if cmd == "systemctl":
@@ -530,6 +536,8 @@ class FakeHost(ku.Host):
                            "image": args[2], "digest": manifest_digest(version)}
             return Proc()
         if args[:3] == ["upgrade", "--from-downloaded", "--apply"]:
+            if not self.staged:
+                return Proc(returncode=1, stderr="No staged deployment found")
             self.reboot_now()
             return Proc()
         if args[:1] == ["rollback"]:

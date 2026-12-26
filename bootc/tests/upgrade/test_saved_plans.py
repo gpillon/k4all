@@ -305,7 +305,7 @@ def test_a_hop_past_its_reboot_finishes_on_the_old_plan(make_host):
     assert [(h["to"], h["result"]) for h in st["history"]] == [("v2.7.0", "ok")]
 
 
-def test_the_graph_is_read_once_per_hop(make_host):
+def test_the_graph_is_read_before_a_hop_and_once_its_image_is_there(make_host):
     host = plan_waits(make_host, "v2.6.1")
     loads = []
     upgrader = ku.Upgrader(host, ku.load_config(host),
@@ -313,7 +313,7 @@ def test_the_graph_is_read_once_per_hop(make_host):
                            ku.Graph(ku.load_graph({"releases": GRAPH})))
     host.clock = NEXT_SATURDAY
     upgrader.drive(state(host))
-    assert len(loads) == 1
+    assert len(loads) == 2
 
 
 # --- the rules, without a node -------------------------------------------------
