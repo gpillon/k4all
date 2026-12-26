@@ -81,7 +81,7 @@ def theirs(branch):
         raise FactError("GitHub does not list the last commit of `%s`, so nobody knows whose work "
                         "is there, and the release bot writes nothing: start the workflow again. "
                         "When it stays like that, the branch has too many commits: merge its pull "
-                        "request, or close it and delete the branch" % branch["branch"])
+                        "request, or close it" % branch["branch"])
     return _names(branch["commits"])
 
 

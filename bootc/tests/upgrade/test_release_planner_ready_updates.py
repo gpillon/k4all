@@ -15,7 +15,7 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
-from test_release_planner_cluster_track import (BOT_EMAIL, LOOK_ALIKES, MOMENTS, GitHub, changed,
+from test_release_planner_cluster_track import (BETWEEN, BOT_EMAIL, LOOK_ALIKES, MOMENTS, GitHub, changed,
                                                 look_alike, race, refused)
 from test_release_planner_holds import HOLDS
 from release_planner import answers, bot_branches, bot_owned, ready
@@ -1060,6 +1060,13 @@ def test_what_only_looks_like_the_bots_is_never_lost(hub, name, closed):
     assert [pull["ref"] for pull in hub.pulls()] == [BRANCH] + [BRANCH + ".2"] * closed
     assert proc.returncode == ("not list" in name and not closed), proc.stderr
     assert "does not list" in proc.stderr or theirs[:7] in proc.stdout
+
+
+def test_a_push_of_a_person_between_the_two_of_the_bot_is_not_lost(hub):
+    theirs = race(hub, BRANCH, moment=BETWEEN)
+    proc = hub.run_plan()
+    assert proc.returncode == 1 and hub.red == [refused(BRANCH)], proc.stderr
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs and len(hub.pulls()) == 1
 
 
 def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(hub):
