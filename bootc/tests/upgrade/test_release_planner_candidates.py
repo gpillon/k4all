@@ -266,7 +266,8 @@ def test_and_the_two_lines_do_not_let_it(main, taker, field, green):
     main.node("v2.8.2").tag("v2.8.2").cluster(taker).edit("v2.8.2", field, taker)
     goes_on, said = tagged(main, taker)
     assert goes_on is green
-    assert green or "v2.8.3 cannot take over v2.8.2: a cluster patch has no image" in said
+    assert green or ("v2.8.3 cannot take over v2.8.2: a cluster patch has no image" in said
+                     and "syncManifest" not in said)
 
 
 @pytest.mark.parametrize("waits", [lambda main: main.cluster("v2.8.2"),
@@ -438,6 +439,15 @@ def test_the_repair_of_one_that_had_taken_another_over_can_lose_a_fix(main):
     assert green and "by hand" not in said
 
 
+def test_the_release_that_failed_first_is_the_one_that_is_named(main):
+    # v2.8.3 had v2.8.2 in it, and v2.8.4 has only its repair
+    for version, field, by in (("v2.8.2", "takenOverBy", "v2.8.3"), ("v2.8.3", "fixedBy", "v2.8.4"),
+                               ("v2.8.4", "fixedBy", "v2.8.5")):
+        main.cluster(version).tag(version).edit(version, field, by)
+    (said,) = tagged(main.node("v2.8.5"), "v2.8.5")[1].splitlines()
+    assert said.startswith("warning: v2.8.2 went out in v2.8.3, which failed, and no test")
+
+
 def test_every_one_that_went_out_in_a_release_that_failed_is_named(main):
     for version, field, by in (("v2.8.2", "takenOverBy", "v2.8.3"), ("v2.8.3", "takenOverBy", "v2.8.4"),
                                ("v2.8.4", "fixedBy", "v2.8.5")):
@@ -460,7 +470,7 @@ def test_what_a_minor_took_over_before_it_was_given_up_is_taken_over_again(main,
     green, said = main.pull()
     # else nobody asks whether clusters get what is in it: see the next test
     assert not green and "v2.8.2 names v2.9.0 as the release that follows it, and not v2.10.0" in said
-    assert "set `takenOverBy: v2.10.0` on v2.8.2" in said
+    assert "set `takenOverBy: v2.10.0` on v2.8.2" in said and "syncManifest" not in said
     # the bot does not correct what a person wrote
     before = main.text
     code, said = main.take_over("v2.10.0")
