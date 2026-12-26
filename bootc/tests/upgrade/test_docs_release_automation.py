@@ -9,8 +9,9 @@ import pytest
 import yaml
 
 from conftest import REPO
-from planner import UPGRADE  # noqa: F401 (planner.py puts bootc/upgrade on the path)
+from planner import UPGRADE
 from test_lab_workflow import WORKFLOWS
+from test_workflow_rights import RIGHTS
 
 from release_planner import bot_owned
 
@@ -61,3 +62,17 @@ def test_the_page_names_each_environment_and_what_the_bot_needs():
             environment = job.get("environment")
             needs.add(environment["name"] if isinstance(environment, dict) else environment)
     assert len(needs) == 6 and [name for name in needs - {None} if "`%s`" % name not in PAGE] == []
+
+
+def test_the_page_has_each_switch():
+    with open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8") as fh:
+        switches = {key for key, value in yaml.safe_load(fh).items() if isinstance(value, str)}
+    table = PAGE.split("| Switch in `bump-policy.yaml` |")[1].split("\n\n")[0]
+    assert switches and {name for line in table.splitlines() if line.startswith("| `")
+                         for name in re.findall(r"`(\w+)`", line.rsplit("|", 2)[1])} == switches
+
+
+def test_the_page_has_each_job_that_may_write():
+    table = PAGE.split("## Who may write")[1].split("\n## ")[0].splitlines()
+    assert [where for where, rights in RIGHTS.items() if "write" in rights
+            and not any(all("`%s`" % name in line for name in where) for line in table)] == []
