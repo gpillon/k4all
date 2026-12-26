@@ -459,7 +459,7 @@ What v2.8.0 does with what is left of keepalived:
 
 From v2.8.0 a Service of type LoadBalancer without a class is MetalLB's, while
 k4all runs MetalLB: see
-[Ingress: Traefik](upgrades.md#ingress-traefik-v240).
+[Ingress: Traefik](networking.md#ingress-traefik).
 
 - **Before the upgrade, look for Services without a class that use a
   CiliumLoadBalancerIPPool.** They end with no address
