@@ -11,6 +11,8 @@ kind-manifests of bootc/upgrade/release-planner.py).
                         --config CLUSTER_CONFIG --out DIR
     kind-e2e.py settled --manifest TO.yaml --release STATUS.json --pods PODS.json
     kind-e2e.py second-address < PODS.json
+    kind-e2e.py refused --release STATUS.json --pods PODS.json
+                        (--report GINKGO.json | --manifest TO.yaml)
 
 operator  Prints version= and install=: the k4all-operator the manifest
           pins, and the URL of its install.yaml.
@@ -31,6 +33,11 @@ second-address
           (429 or 5xx) and that is at a second address too: SOURCE is that
           address, with the sha256 that the registry named. An image that
           does not exist is not among them. second-address.sh pulls them.
+refused   After a red test: tells whether refused downloads are the only reason
+          (see refused.py). They are when each component that is not at its
+          state, and each pod that is a problem, waits for one. With --report the
+          red step is the operator's suite: then its only failure has to be
+          the wait for the components.
 """
 
 import argparse
@@ -38,6 +45,9 @@ import json
 import os
 import re
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import refused  # noqa: E402  pylint: disable=wrong-import-position
 
 OPERATOR = "k4all-operator"
 
@@ -83,6 +93,17 @@ SECOND_ADDRESS = {
     "public.ecr.aws/docker/library/": "docker.io/library/",
 }
 TAGGED = re.compile(r"[a-z0-9._/-]+:[A-Za-z0-9._-]+")
+# The operator, about a component: what it could not fetch itself, and what its
+# rollout waits for, in the first 10 minutes and later. Of the workloads that are
+# late it names the first.
+FETCH = re.compile(r"(?:fetch|pull chart)\b")
+ROLLOUT = re.compile(
+    r"(?:applied, rollout not complete|rollout not complete after \d+ minutes): \w+ ([a-z0-9-]+)/\S+: [^;]*; pod (\S+): "
+    r"container \S+: (?:ErrImagePull|ImagePullBackOff) \(image \S+\)"
+    r"(?: \(and (\d+) more not rolled out\))?")
+# How the suite says that it waited for the components, and for nothing else.
+WAITED = re.compile(r"Timed out after [\d.]+s\.\n"
+                    r"(?:ReleaseManifest never reached Ready=True|components not at their target state)\n")
 # How containerd says it, after the registry told it the tag's sha256.
 REFUSED = re.compile(r"/manifests/(sha256:[0-9a-f]{64})(?:\?\S*)?: (?:429|5\d\d) ")
 
@@ -242,6 +263,70 @@ def second_addresses(pods):
     return sorted(found)
 
 
+def refused_images(pod):
+    """The refusal of each image that the pod waits for. None in it, or nothing,
+    when something else is wrong with the pod too."""
+    found, status = [], pod.get("status") or {}
+    for container in ((status.get("initContainerStatuses") or [])
+                      + (status.get("containerStatuses") or [])):
+        state = container.get("state") or {}
+        waiting = state.get("waiting") or {}
+        if (container.get("ready") or waiting.get("reason") == "PodInitializing"
+                or (state.get("terminated") or {}).get("exitCode") == 0):
+            continue
+        found.append(refused.refusal(container.get("image") or "", waiting.get("message") or "")
+                     if waiting.get("reason") in IMAGE_ERRORS else None)
+    return found
+
+
+def refused_component(message, waiting):
+    """The refusal that keeps a component from its state, "" when it is one of the
+    pods ``waiting`` {(namespace, pod): its workload} for a refused image, or None."""
+    if FETCH.match(message):
+        return refused.of_url(message)
+    late = ROLLOUT.fullmatch(message)
+    if not late or late.group(1, 2) not in waiting:
+        return None
+    # each workload that is late has a pod of its own that waits
+    late_ones = {of for (namespace, _), of in waiting.items() if namespace == late.group(1)}
+    return "" if len(late_ones) > int(late.group(3) or 0) else None
+
+
+def workload(meta):
+    """The name of the workload of a pod: of a Deployment's pod it is without the hash of
+    its ReplicaSet, as the old and the new pods are of one Deployment."""
+    owner = next((owner.get("name") for owner in meta.get("ownerReferences") or []), None)
+    template = (meta.get("labels") or {}).get("pod-template-hash")
+    return owner.removesuffix("-" + template) if owner and template else owner
+
+
+def only_refused(manifest, release, pods):
+    """The reason (refused.py) when refused downloads explain all that unsettled()
+    finds, or "". Without a ``manifest`` the components are those of the cluster, and
+    one of them has to be a problem: the suite waited for them."""
+    status = (release.get("status") or {}).get("components") or {}
+    bad = [pod for pod in pods.get("items") or [] if pod_problem(pod)]
+    images = [image for pod in bad for image in refused_images(pod) or [None]]
+    waiting = {(pod["metadata"]["namespace"], pod["metadata"]["name"]): workload(pod["metadata"])
+               for pod in bad}
+    names = [name for name, spec in components_of(manifest or release).items()
+             if component_problems({name: spec}, status)]
+    fetches = [refused_component((status.get(name) or {}).get("message") or "", waiting)
+               for name in names]
+    if not pods.get("items") or None in fetches or not (names or manifest):
+        return ""
+    return refused.reason(images + [fetch for fetch in fetches if fetch])
+
+
+def waited_only(report):
+    """Is the only failure of the operator's suite that the components did not come?"""
+    failed = [spec for suite in report for spec in suite.get("SpecReports") or []
+              if spec.get("State") not in ("passed", "skipped", "pending")]
+    return (len(failed) == 1 and failed[0].get("State") == "failed"
+            and not failed[0].get("AdditionalFailures")
+            and bool(WAITED.match((failed[0].get("Failure") or {}).get("Message") or "")))
+
+
 def prepare(old, new, config, out):
     import yaml
     for name, data in (("from.yaml", filtered(old)), ("to.yaml", filtered(new)),
@@ -265,6 +350,12 @@ def main(argv=None):
     cmd.add_argument("--release", required=True)
     cmd.add_argument("--pods", required=True)
     sub.add_parser("second-address")
+    cmd = sub.add_parser("refused")
+    cmd.add_argument("--release", required=True)
+    cmd.add_argument("--pods", required=True)
+    of = cmd.add_mutually_exclusive_group(required=True)
+    of.add_argument("--report")
+    of.add_argument("--manifest")
     args = parser.parse_args(argv)
 
     try:
@@ -274,6 +365,11 @@ def main(argv=None):
             pods = json.loads(sys.stdin.read() or "{}")     # nothing: no answer of kubectl
             for pair in second_addresses(pods if isinstance(pods, dict) else {}):
                 print("%s %s" % pair)
+        elif args.command == "refused":
+            other = args.report and not waited_only(load_json(args.report))
+            refused.tell("" if other else only_refused(
+                args.manifest and load_yaml(args.manifest), load_json(args.release),
+                load_json(args.pods)))
         elif args.command == "settled":
             problems = unsettled(load_yaml(args.manifest), load_json(args.release),
                                  load_json(args.pods))

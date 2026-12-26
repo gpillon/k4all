@@ -23,9 +23,11 @@ from planner import UPGRADE, run
 from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
+import test_release_planner_feed_text as feed_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
-from release_planner import modules_of, site, status, status_html, status_texts, watch_checks
+from release_planner import (modules_of, promotion, site, status, status_html, status_texts,
+                             watch_checks)
 from release_planner.commands import watch
 from release_planner.facts import Facts
 from release_planner.policy import POLICY, load_policy
@@ -97,6 +99,9 @@ UNSURE = ("Kubernetes 1.36.8 (v2.8.0) may be affected by CVE-2025-14269 (high), 
           "https://github.com/kubernetes/kubernetes/issues/135798")
 HIGH = ("Kubernetes 1.36.8 (v2.8.0) is affected by CVE-2026-7 (high), fixed in 1.36.9: "
         "https://www.cve.org/CVERecord?id=CVE-2026-7")
+# of a component in the release manifest (feed_text.py)
+PART = ("metrics-server 0.9.1 (v2.8.0) is affected by CVE-2026-9 (high), fixed in 0.9.2: "
+        "https://github.com/kubernetes/kubernetes/issues/9")
 
 
 # --- the four colours: one rule each ------------------------------------------------
@@ -189,6 +194,10 @@ def yellow_nobody_can_tell_whether_a_problem_is_ours(page):
     page.advisories["lines"].append(UNSURE)
 
 
+def yellow_high_security_problem_in_a_part_of_the_cluster(page):
+    page.advisories["lines"].append(PART)
+
+
 def yellow_merged_and_in_no_release(page):
     page.merge("2026-12-15", traefik="42.4.4")
 
@@ -221,10 +230,28 @@ def yellow_a_person_started_a_second_test(page):
 
 def yellow_an_older_release_waits_too(page):
     page.a_published_patch()
+    a_second_patch(page, conclusion="success", jobs=("test / lint-and-test", "vm-sync / sync from "
+                                                     "v2.8.0", "release"))
+    page.releases.append(page.a_release("v2.8.2", "2026-12-25", prerelease=True))
+    page.the_lab_starts_by_itself()
+    page.thursday_will("promote", version="v2.8.2", lab="green")
+
+
+def a_second_patch(page, **build):
+    """v2.8.2 is tagged. By default its build stopped in the first job, because
+    v2.8.1 waits for its promotion (k4all#255)."""
     page.graph["clusterPatches"].append({"version": "v2.8.2", "imageRelease": "v2.8.0",
                                          "notes": "x"})
     page.tags.append("v2.8.2")
-    page.builds["v2.8.2"] = page.a_build(None, vm=None)
+    page.builds["v2.8.2"] = page.a_build(**build or {
+        "conclusion": "failure", "jobs": ("version", "test / lint-and-test"), "version": "failure"})
+
+
+def yellow_a_newer_tag_waits_for_the_release_before_it(page):
+    page.the_lab_starts_by_itself()
+    page.a_published_patch()
+    page.thursday_will("promote", lab="green")
+    a_second_patch(page)
 
 
 def yellow_a_release_holds_the_pull_request(page):
@@ -489,11 +516,13 @@ COLOUR_RULES = [
     ("yellow", "system-soon", yellow_high_security_problem_in_the_system),
     ("yellow", "system-soon", yellow_a_system_update_is_merged),
     ("yellow", "security-unsure", yellow_nobody_can_tell_whether_a_problem_is_ours),
+    ("yellow", "security-part", yellow_high_security_problem_in_a_part_of_the_cluster),
     ("yellow", "merged", yellow_merged_and_in_no_release),
     ("yellow", "candidate-lab-waits", yellow_waits_more_than_a_day_for_the_lab),
     ("yellow", "candidate-lab-again", yellow_a_person_started_a_second_test),
     ("yellow", "candidate-early", yellow_misses_the_next_thursday),
     ("yellow", "candidate-overtaken", yellow_an_older_release_waits_too),
+    ("yellow", "candidate-next", yellow_a_newer_tag_waits_for_the_release_before_it),
     ("yellow", "pull-waits", yellow_a_release_holds_the_pull_request),
     ("yellow", "lab-extra", yellow_a_test_that_does_not_count_failed),
     ("yellow", "candidate-not-known", yellow_candidate_not_known),
@@ -1103,6 +1132,44 @@ def test_a_machine_that_never_ran_has_the_time_of_one_run(page):
     page.since["watch"] = "2026-12-02T10:00:00+01:00"
     page.make()
     assert page.item("late")["data"]["last"] is None
+
+
+def last_run(page, key):
+    """The cell "Last run" of a job."""
+    text = page.files["automation.html"]
+    row = text[text.index("<b>%s</b>" % EN["machines"][key][0]):].partition("</tr>")[0]
+    return re.search(r'class="c-last".*?<div>(.*?)</div>', row)[1]
+
+
+def test_a_job_says_never_only_when_it_never_ran(page):
+    page.runs["watch"], page.since["watch"] = [], "2026-12-02T10:00:00+01:00"
+    page.make()
+    assert last_run(page, "watch") == "Never" and "Last run Never" in overview(page)
+    # it ran, and had no result
+    page.runs["watch"] = [a_run("2026-12-22", "cancelled")]
+    page.make()
+    assert last_run(page, "watch") == "22 December" and "Never" not in text_of(page)
+    # nobody looked
+    page.missing.append("runs-watch")
+    page.make()
+    assert last_run(page, "watch") == "Not available" and "Never" not in text_of(page)
+
+
+def test_the_last_run_of_a_job_that_is_off_is_not_known(page):
+    red_off(page)
+    page.make()
+    assert last_run(page, "cluster") == "Not available"
+
+
+def test_a_repeat_of_the_lab_test_needs_a_first_one(page):
+    orange_waits_three_days_for_the_lab(page)
+    page.make()
+    text = overview(page)
+    assert page.kinds() == ["candidate-no-lab"] and EN["labDo"]["waits"] in text
+    assert "repeat" not in text.lower() and "The last run" not in text
+    orange_no_other_test_starts_by_itself(page)
+    page.make()
+    assert page.kinds() == ["candidate-no-lab"] and EN["labDo"]["stuck"] in overview(page)
 
 
 def test_a_run_that_nobody_scheduled_or_that_was_cancelled_is_no_run(page):
@@ -2125,6 +2192,85 @@ def test_the_title_of_a_security_problem_is_a_text_from_outside(page, line, titl
         assert link in Parsed(page.html).links and "example.com" not in page.html
 
 
+def test_a_security_problem_in_a_part_of_the_cluster_is_a_notice_of_its_own(page):
+    page.advisories["lines"].append(PART)
+    page.make()
+    # no system release brings its fix
+    assert page.kinds() == ["security-part"]
+    item, text = page.item("security-part"), overview(page)
+    assert item["data"]["parts"] == [{"name": "metrics-server", "from": "0.9.1", "to": "0.9.2",
+                                      "link": "https://github.com/kubernetes/kubernetes/issues/9"}]
+    assert "1 security advisory for metrics-server" in text and "1 notice" in text
+    assert "Advisory metrics-server 0.9.1, fixed in 0.9.2" in text
+    assert "Next step A component release with the fixed version" in text
+    assert "system image" not in text
+    links = Parsed(page.files["index.html"]).links
+    assert "https://github.com/kubernetes/kubernetes/issues/9" in links
+    assert item["link"] == WEB + "/actions/runs/900" and item["link"] in links
+    assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in links
+    # next to the ones of the system, and two of one component are two
+    page.advisories["lines"] += [HIGH, PART.replace("-9 ", "-10 ").replace("0.9.2", "0.9.3")]
+    page.make()
+    assert page.kinds() == ["security-part", "system-soon"]
+    assert page.item("system-soon")["data"]["high"] == {"Kubernetes": 1}
+    text = overview(page)
+    assert "2 security advisories for metrics-server" in text
+    assert "Advisories metrics-server 0.9.1, fixed in 0.9.2 metrics-server 0.9.1, fixed in 0.9.3" in text
+
+
+@pytest.mark.parametrize("line", [
+    PART.replace("(high)", "(medium)"), PART + ". Acknowledged by a person: not used",
+    PART.replace("metrics-server", "crun"),         # those are red in the ticket
+    PART.replace("metrics-server", "kubernetes"),   # a policy entry, but of the system
+    PART.replace("is affected", "is not affected"),
+    PART.replace("is affected by CVE-2026-9 (high), fixed in 0.9.2", "is not affected by CVE-2026-9 "
+                 "(high), fixed in 0.9.0 by the text of the Kubernetes CVE feed"),
+    "without versions in a CVE record in the Kubernetes CVE feed, but about projects that are not in "
+    "the image: CVE-2026-3865 (CSI Driver for SMB, high)"])
+def test_what_is_no_security_problem_of_a_part(page, line):
+    page.advisories["lines"].append(line)
+    page.make()
+    assert page.state["answer"] == "nothing"
+
+
+@pytest.mark.parametrize("line, pin, there", [
+    (PART, "v0.9.1", True), (PART, "v0.9.2", False), (PART, "v0.10.0", False),
+    # it moved, and not as far as the fix
+    (PART.replace("0.9.2", "0.9.3"), "v0.9.2", True), (PART, "v0.9.0", True),
+    (PART.replace(", fixed in 0.9.2", ""), "v0.9.2", True),
+    # nobody can compare them: the line has the number of the application, the pin that of its chart
+    (PART.replace("0.9.1", "0.7.1").replace("0.9.2", "0.7.2"), "v0.9.2", True),
+    (PART, "v0.9.2-rc.1", True), (PART, None, True)])
+def test_a_problem_of_a_part_goes_when_a_newer_release_has_its_fix(page, line, pin, there):
+    # the weekly check saw v2.8.0, and users have the cluster patch v2.8.1 since then
+    page.the_patch_is_the_newest()
+    for pins in (page.tag_pins["v2.8.1"], page.pins):
+        pins["metrics-server"] = pin
+        if pin is None:
+            del pins["metrics-server"]
+    page.advisories["lines"].append(line)
+    page.make()
+    assert bool([kind for kind in page.kinds() if kind == "security-part"]) is there
+    # what nobody can compare stays
+    page.missing.append("tags/v2.8.0")
+    page.make()
+    assert "security-part" in page.kinds()
+
+
+def test_a_problem_of_a_part_without_a_fix_is_shown_too(page):
+    page.advisories["lines"].append(PART.replace(", fixed in 0.9.2", ""))
+    page.make()
+    assert page.item("security-part")["data"]["parts"][0]["to"] is None
+    assert "Advisory metrics-server 0.9.1" in overview(page) and "fixed in" not in text_of(page)
+
+
+def test_a_part_of_the_newest_cluster_patch(page):
+    page.the_patch_is_the_newest()
+    page.advisories["lines"].append(PART.replace("(v2.8.0)", "(v2.8.1)"))
+    page.make()
+    assert "security-part" in page.kinds()
+
+
 def test_one_that_a_person_wrote_down_is_gone(page):
     page.advisories["lines"].append(UNSURE + ". Acknowledged by a person: about Headlamp up to 0.38.0")
     page.make()
@@ -2179,6 +2325,18 @@ def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
                if match and match["maybe"]]
     assert (found["id"], found["title"], found["link"]) == (
         "CVE-2026-3865", "A 'title'", advisories_tests.ISSUE)
+
+
+def test_a_component_of_the_manifest_is_read(tmp_path):
+    shutil.copytree(advisories_tests.FIXTURES, tmp_path / "facts")
+    world = feed_tests.Feed(tmp_path / "facts", tmp_path / "repo")
+    world.feed(feed_tests.entry(), feed_tests.entry(feed_tests.SMB))
+    assert not [line for line in world.check()[1] if status.ADVISORY.match(line)]
+    world.headlamp("0.38.0")
+    [found] = filter(None, map(status.ADVISORY.match, world.check()[1]))
+    assert (found["name"], found["version"], found["release"], found["fixed"], found["maybe"]) == (
+        "headlamp", "0.38.0", "v2.7.6", "0.39.0", None)
+    assert found["link"] == advisories_tests.ISSUE
 
 
 def test_the_weekly_check_writes_its_lines_as_the_page_reads_them(tmp_path):
@@ -2478,6 +2636,78 @@ def test_published_files_that_fail_a_test_are_not_a_build_that_failed(page, job)
     assert rows[job.partition(" ")[0]] == "failed"
 
 
+REDIS = "refused download: ecr-public.aws.com/docker/library/redis:8.6.4-alpine (HTTP 429)"
+
+
+def published_tests_fail(page, *jobs, more=(), reasons=None):
+    """The build of v2.8.1 is red for ``jobs``, and the promotion gives ``reasons``
+    {check: why}."""
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    build = page.builds["v2.8.1"]
+    build["conclusion"] = "failure"
+    build["jobs"] += [{"name": name, "status": "completed", "conclusion": "failure"}
+                      for name in (*("published-%s / x" % check for check in jobs), *more)]
+    page.thursday_will("stay", *(promotion.why_not_green(check, "v2.8.1", {
+        "check": check, "version": "v2.8.1", "result": "failure", "assets": {},
+        "run": WEB + "/actions/runs/9", **({"reason": why} if why else {})}, {})
+        for check, why in (reasons or {}).items()))
+    page.make()
+    return page.item("stopped")
+
+
+def test_a_test_that_is_red_only_for_a_refused_download_says_so(page):
+    item = published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    assert (item["colour"], item["data"]["why"]) == ("red", "refused-download")
+    text = text_of(page)
+    assert "v2.8.1: download refused during a test" in text
+    assert ("The only cause of the failure is a refused download: ecr-public.aws.com/docker/"
+            "library/redis:8.6.4-alpine (HTTP 429).") in text
+    assert "A repeat of the failed jobs." in text
+    # nothing is wrong with the release, so no other release has to follow
+    assert "a fix in the next release" not in text and "files failed a test" not in text
+
+
+def test_a_refused_download_is_named_while_a_newer_tag_waits(page):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    data = page.item("stopped")["data"]
+    assert (data["version"], data["why"]) == ("v2.8.1", "refused-download")
+
+
+def test_two_tests_that_are_red_for_refused_downloads(page):
+    item = published_tests_fail(page, "kind-e2e", "vm-sync", more=["check-results"], reasons={
+        "kind-e2e": REDIS, "vm-sync": "refused download: github.com (timeout)"})
+    assert item["data"]["refused"] == REDIS.partition(": ")[2] + ", github.com (timeout)"
+
+
+@pytest.mark.parametrize("jobs, more, reasons", [
+    (["kind-e2e"], [], {"kind-e2e": None}),
+    (["kind-e2e"], [], {"kind-e2e": "something else"}),
+    (["kind-e2e"], [], {"kind-e2e": "refused download: <b>x</b> (HTTP 429)"}),
+    (["kind-e2e"], [], {"vm-sync": REDIS}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS, "vm-sync": None}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS}),
+    (["kind-e2e"], ["another job"], {"kind-e2e": REDIS}),
+    # the test from before the publishing has no reason of its own
+    (["vm-sync"], ["vm-sync / sync from v2.8.0"], {"vm-sync": REDIS}),
+])
+def test_one_test_that_is_red_for_another_reason_needs_a_look(page, jobs, more, reasons):
+    item = published_tests_fail(page, *jobs, more=more, reasons=reasons)
+    assert item["data"]["why"] == "published-tests" and "refused" not in item["data"]
+    assert "refused" not in text_of(page)
+
+
+@pytest.mark.parametrize("change", [{"version": "v2.8.2"}, None])
+def test_the_reason_of_another_release_does_not_count(page, change):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    page.promotion = change and dict(page.promotion, **change)
+    page.make()
+    assert page.item("stopped")["data"]["why"] == "published-tests"
+
+
 def test_the_published_files_are_in_the_list_of_tests_once(page):
     page.builds["v2.8.0"]["jobs"] += [
         {"name": name, "status": "completed", "conclusion": "success"} for name in (
@@ -2508,7 +2738,7 @@ def test_how_long_a_release_may_wait_for_the_lab(page, published, kind, state):
     assert lab == {"step": "lab", "mark": "now" if state == "in_progress" else "waits" if
                    kind == "candidate-no-lab" else "waits-by-itself"}
     # nobody starts a second one while one runs
-    assert ("A repeat of the lab test with an available lab." in text) is (
+    assert ("Activation of a lab. The test then starts automatically." in text) is (
         kind == "candidate-no-lab" and state != "in_progress")
 
 
@@ -2816,6 +3046,97 @@ def test_two_releases_on_their_way_are_both_on_the_page(page):
     assert page.kinds() == ["candidate-runs"]
 
 
+def test_a_tag_that_waits_for_the_release_before_it_did_not_fail(page):
+    yellow_a_newer_tag_waits_for_the_release_before_it(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and PROMISE + " 31 December" in text
+    assert "build failed" not in text and "superseded" not in text
+    # and when v2.8.1 is Latest, a repeat of the failed jobs is what v2.8.2 needs
+    for each in page.releases:
+        each.update(isLatest=each["tagName"] == "v2.8.1", isPrerelease=False)
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["data"]["version"] == "v2.8.2"
+    assert "One repeat of the failed jobs" in text_of(page)
+
+
+def test_of_two_tags_that_are_not_published_the_older_one_is_the_next_release(page):
+    # only that one can be built: the build of v2.8.2 stopped for it
+    page.a_patch()
+    page.builds["v2.8.1"] = page.a_build(None, vm=None)
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and "failed" not in text
+    assert "After the promotion of v2.8.1, a repeat of the stopped build." in text
+    # and when its build really failed, that is what the page says
+    page.builds["v2.8.1"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    data = page.item("stopped")["data"]
+    assert (data["version"], data["why"]) == ("v2.8.1", "tests")
+    text = text_of(page)
+    assert "v2.8.1: tests failed" in text and "v2.8.2: build failed" not in text
+
+
+@pytest.mark.parametrize("fail", [
+    lambda page: published_tests_fail(page, "kind-e2e"), lambda page: red_the_lab_failed(page),
+    lambda page: red_the_promotion_refuses(page)])
+def test_a_tag_behind_a_release_that_failed_waits_for_no_promotion(page, fail):
+    fail(page)
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and "After the promotion of v2.8.1" not in text
+    assert ("The next step of v2.8.1 first. If v2.8.1 stays unused, v2.8.2 replaces it and needs a "
+            "new tag.") in text
+
+
+@pytest.mark.parametrize("later, said", [
+    ("v2.9.1", "the next release is v2.10.0, not v2.9.1."),
+    ("v2.10.0", "v2.10.0 replaces it and needs a new tag.")])
+def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
+    # what the build of the later one says (candidates.py)
+    page.tags += ["v2.9.0", later]
+    page.graph["releases"] += [{"version": "v2.9.0", "kind": "minor"},
+                               {"version": later, "kind": "patch" if later == "v2.9.1" else "minor"}]
+    page.builds["v2.9.0"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    assert page.item("stopped")["data"]["version"] == "v2.9.0"
+    text = text_of(page)
+    assert "The next step of v2.9.0 first. If v2.9.0 stays unused, " + said in text
+    # while it goes on, both wait for its promotion
+    page.builds["v2.9.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert "After the promotion of v2.9.0, a repeat of the stopped build." in text_of(page)
+
+
+def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
+    page.a_published_patch()
+    page.graph["clusterPatches"][0].update(blocked=True, takenOverBy="v2.8.2")
+    a_second_patch(page, conclusion=None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.2"
+
+
+def test_a_minor_that_was_given_up_is_not_the_next_release(page):
+    # no node can pass a blocked minor, so its entry went away (k4all#255)
+    page.tags += ["v2.9.0", "v2.10.0"]
+    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    page.graph["releases"].append({"version": "v2.10.0", "kind": "minor"})
+    page.builds["v2.10.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.10.0"
+
+
 # --- the releases -------------------------------------------------------------------------
 def test_the_last_releases(page):
     page.builds["v2.7.8"] = page.a_build(bot=True)
@@ -3051,7 +3372,7 @@ def test_a_lab_result_that_nobody_can_assign_is_not_denied(page):
 @pytest.mark.parametrize("why, word", [
     ("build", "Failed"), ("tests", "Failed"), ("lab", "Failed"), ("slow", "Overdue"),
     ("no-lab", "Blocked"), ("held", "Blocked"), ("publish", "Blocked"),
-    ("published-tests", "Blocked"), ("unknown", "Blocked")])
+    ("published-tests", "Blocked"), ("refused-download", "Blocked"), ("unknown", "Blocked")])
 def test_a_step_failed_only_when_it_was_done(page, why, word):
     page.a_patch()
     page.candidate = {"version": "v2.8.1", "step": "building", "lab": True, "stopped": "build"}

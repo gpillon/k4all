@@ -350,8 +350,12 @@ and then for those with Cilium.
 
 - It works only while the lab is idle: no VM in the namespace, no job, not
   [paused](#keep-it-going). It waits up to 11 hours for that, for both builds together.
-- The two sets with Calico, of v2.7.8 and v2.8.0, hold 84 GB of the thin disk. How much the two
-  with Cilium add, and how long their build takes, is not measured yet.
+- The four sets of v2.7.8 and v2.8.0 hold about 160 GiB of the thin disk, 40 GiB a set. The two
+  with Calico alone had 84. While a build works, the old snapshot is there too, so keep room for
+  twice as much.
+- To add the two with Cilium took 3 hours and 22 minutes, on 26 December 2026: 36 minutes to copy
+  the two with Calico, then 70 and 89 minutes to make one each. Of these about 27 are the packing of
+  the disks, and 42 to 60 the install with Ceph and KubeVirt.
 - A job that comes during a build goes first: the build is stopped, its VM and its disks go,
   and it begins again when the lab is idle. The sets of a build that ended stay.
 - It is a thing of the lab: GitHub does not know of it and gives it no credential, and it
@@ -898,20 +902,21 @@ count. Without it, the first two hops had 28 to 58 s. That time may be 600 s at 
 reboot alone: before the node's Cilium agent is back no pod starts there, and so no probe. In the
 first two hops it was 147 to 209 s. How long a new pod waited is only told there.
 
-The first two good syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the
-control plane, the first worker and the second one:
+The first three good syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the
+control plane, the first worker and the second one. The third one started from golden disks. The
+limits were set after the second:
 
-| | [First run](https://github.com/gpillon/k4all/actions/runs/51877290798) | [Second run](https://github.com/gpillon/k4all/actions/runs/51884264761) | Limit |
-|---|---|---|---|
-| `cni-policy`, through Envoy | 37, 103, 55 s | 28, 136, 48 s | 300 s |
-| `cni-new-pod` | 106, 107, 97 s | 114, 140, 88 s | 300 s |
-| `cni-service` | 0, 0, 0 s | 2, 1, 1 s | 30 s |
-| `cni-ingress`, control plane only | 0 s | 3 s | 30 s |
-| `cni-guest` | 0, 0, 0 s | 0, 3, 3 s | 30 s |
+| | [First run](https://github.com/gpillon/k4all/actions/runs/51877290798) | [Second run](https://github.com/gpillon/k4all/actions/runs/51884264761) | [Third run](https://github.com/gpillon/k4all/actions/runs/51958997066) | Limit |
+|---|---|---|---|---|
+| `cni-policy`, through Envoy | 37, 103, 55 s | 28, 136, 48 s | 34, 62, 104 s | 300 s |
+| `cni-new-pod` | 106, 107, 97 s | 114, 140, 88 s | 102, 113, 117 s | 300 s |
+| `cni-service` | 0, 0, 0 s | 2, 1, 1 s | 0, 0, 0 s | 30 s |
+| `cni-ingress`, control plane only | 0 s | 3 s | 0 s | 30 s |
+| `cni-guest` | 0, 0, 0 s | 0, 3, 3 s | 0, 1, 0 s | 30 s |
 
 Nearly all of the long times is the download of the new images. An Envoy is stopped before the
-image of the next one is there, and a node downloads one image after the other: the 103 and the
-136 seconds are Envoy's image behind the agent's, and in the second run behind the operator's too.
+image of the next one is there, and a node downloads one image after the other: the 103, the 136 and
+the 104 seconds are Envoy's image behind the agent's, and in the last two behind the operator's too.
 So these limits are about the line of the lab as much as about Cilium. A run that is red for them
 alone says in the journal of the node (`evidence/NAME`, `Pulling image`) which of the two it was.
 
@@ -933,15 +938,17 @@ What a cluster with Cilium does not have in these tests:
   ([networking.md](networking.md#the-cni-on-a-node-k4all-cni-switch-from-v280)): every lab cluster
   keeps the one that it was installed with.
 
-How long a run with Cilium takes, on three nodes. Each of these downloaded the ISOs (10 minutes) and
-installed its cluster (12 to 15 minutes). With Ceph and a guest it waited 17 minutes more until both
-ran: there were no golden disks with Cilium yet.
+How long a run with Cilium takes, on three nodes. From golden disks the three nodes ran after
+2 minutes and 25 seconds. All the other runs here are from before there were golden disks with
+Cilium: each downloaded the ISOs (10 minutes) and installed its cluster (12 to 15 minutes), and with
+Ceph and a guest it waited 17 minutes more until both ran.
 
 | Run | Time |
 |---|---|
 | [Install](https://github.com/gpillon/k4all/actions/runs/51920644154) of v2.8.0, without Ceph and a guest | 28 minutes |
-| Sync from v2.8.0 to v2.8.1, with Ceph and a guest | [61](https://github.com/gpillon/k4all/actions/runs/51877290798) and [63](https://github.com/gpillon/k4all/actions/runs/51884264761) minutes, of which the sync 8 and 9 |
-| [The same sync](https://github.com/gpillon/k4all/actions/runs/51909320564), broken with `cilium-agent` | 106 minutes: the operator gives up after 48 |
+| [Sync](https://github.com/gpillon/k4all/actions/runs/51958997066) from v2.8.0 to v2.8.1, with Ceph and a guest, from golden disks | 28 minutes, of which the sync 6 |
+| The same sync, without golden disks | [61](https://github.com/gpillon/k4all/actions/runs/51877290798) and [63](https://github.com/gpillon/k4all/actions/runs/51884264761) minutes, of which the sync 8 and 9 |
+| [The same sync](https://github.com/gpillon/k4all/actions/runs/51909320564), without golden disks, broken with `cilium-agent` | 106 minutes: the operator gives up after 48 |
 | [Hop](https://github.com/gpillon/k4all/actions/runs/51924805907) from v2.7.8 to v2.8.0, with Ceph and a guest | 82 minutes, of which the hop 32 |
 
 When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.

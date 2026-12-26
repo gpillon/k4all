@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The security advisories of the kernel, the container runtimes, CRI-O and
-Kubernetes against the versions the Latest release ships.
+Kubernetes against the versions the Latest release ships. The Kubernetes feed can
+be about a component of the release manifest too (release_planner/feed_text.py).
 
 Red for a critical advisory that affects one of them, and for a high one of
 crun, runc or CRI-O; the others that affect one are only listed.
@@ -11,9 +12,10 @@ watch-facts/advisories.sh. What cannot be told counts as affected, so that a
 gap in a feed never looks like "nothing to report".
 """
 
+import functools
 import re
 
-from release_planner import one_line
+from release_planner import feed_text, one_line
 from release_planner.acknowledgements import ACKNOWLEDGEMENTS, load_acknowledgements
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -54,9 +56,12 @@ CVE = re.compile(r"CVE-\d{4}-\d+")
 class Advisory:
     """One advisory that affects a shipped version. red: its rating needs a
     human. note: why it is not sure that it affects it, if it is not. ids:
-    its identifiers, the first one for an acknowledgement (default: name)."""
+    its identifiers, the first one for an acknowledgement (default: name).
+    component: (name, version, release) of a component of the release manifest,
+    when it affects that one and not what was asked for."""
 
-    def __init__(self, name, rating, link, red=False, fixed=None, note=None, ids=None):
+    def __init__(self, name, rating, link, red=False, fixed=None, note=None, ids=None,
+                 component=None):
         self.name = name
         self.ids = ids or (name,)
         self.rating = rating
@@ -64,6 +69,7 @@ class Advisory:
         self.red = red
         self.fixed = fixed
         self.note = note
+        self.component = component
 
 
 def version_key(text):
@@ -206,6 +212,15 @@ def record_fix(record, products, shipped):
     return None, None
 
 
+def names_versions(record):
+    """Whether a CVE record has a version of anything, which can be compared."""
+    return bool(record) and any(
+        version_key(str(entry.get(key) or ""))
+        for product in record["containers"]["cna"].get("affected") or []
+        for entry in product.get("versions") or [] if entry.get("versionType") != "git"
+        for key in ("version", "lessThan", "lessThanOrEqual"))
+
+
 def record_scores(record):
     return [metric["baseScore"] for entry in record["containers"]["cna"].get("metrics") or []
             for metric in entry.values() if isinstance(metric, dict) and "baseScore" in metric]
@@ -246,13 +261,44 @@ def feed_link(item, cve):
     return link if FEED_ISSUE.fullmatch(link) else record_link(cve)
 
 
-def kubernetes_advisories(facts, shipped, exploited):
+def kubernetes_advisories(facts, shipped, packages, exploited):
     """(advisories, other lines of the report)"""
     items = facts.json("advisories-kubernetes.json")["items"]
     if not items:
         raise FactError("the feed is empty")
     records = facts.json("advisories-records.json")
-    found, elsewhere = [], []
+    found, elsewhere, not_ours, lines = [], [], [], []
+
+    @functools.lru_cache(maxsize=None)
+    def manifest():
+        """What k4all ships besides the image, or None and a line that says why."""
+        try:
+            return feed_text.Shipped(facts, KUBERNETES, packages)
+        except FactError as exc:
+            lines.append("could not compare the entries of the Kubernetes CVE feed that have no "
+                         "CVE record with the release manifest: %s" % exc)
+            return None
+
+    def by_its_text(item, cve, rating, red, products):
+        """Whether the entry's own text says enough about a component of the
+        manifest, or about a project that k4all does not ship."""
+        title = item.get("summary")
+        answer = manifest() and manifest().answer(
+            title if isinstance(title, str) else "", item["content_text"], products)
+        if not answer:
+            return False
+        if answer.version is None:
+            not_ours.append("%s (%s, %s)" % (cve, answer.name, rating))
+        elif answer.affected:
+            found.append(Advisory(cve, rating, feed_link(item, cve), red, answer.fixed,
+                                  component=(answer.name, answer.version, answer.release)))
+        else:
+            lines.append("%s %s (%s) is not affected by %s (%s), fixed in %s by the text of the "
+                         "Kubernetes CVE feed: %s" % (
+                             answer.name, answer.version, answer.release, cve, rating, answer.fixed,
+                             feed_link(item, cve)))
+        return True
+
     for item in items:
         cve = CVE.fullmatch(item["id"]).group(0)
         if too_old(cve):
@@ -260,6 +306,8 @@ def kubernetes_advisories(facts, shipped, exploited):
         record = record_of(records, cve)
         if record is None:
             rating, red = rate(cve, feed_rating(item["content_text"]), [], exploited)
+            if by_its_text(item, cve, rating, red, ()):
+                continue
             found.append(Advisory(cve, rating, feed_link(item, cve), red,
                                   note="no CVE record says which versions" + feed_title(item)))
             continue
@@ -268,6 +316,8 @@ def kubernetes_advisories(facts, shipped, exploited):
         rating, red = rate(cve, None, record_scores(record), exploited)
         products = {(entry.get("product") or "").lower()
                     for entry in record["containers"]["cna"].get("affected") or []} - NOT_NAMED
+        if not names_versions(record) and by_its_text(item, cve, rating, red, products):
+            continue
         if products and not KUBERNETES & products:
             if red:
                 elsewhere.append("%s (%s)" % (cve, ", ".join(sorted(products))))
@@ -277,8 +327,12 @@ def kubernetes_advisories(facts, shipped, exploited):
             found.append(Advisory(cve, rating, record_link(cve), red, fixed,
                                   "its record names no version" + feed_title(item)
                                   if affected is None else None))
-    lines = ["critical or not rated in the Kubernetes CVE feed, but about projects that are not in the image: "
-             + "; ".join(elsewhere)] if elsewhere else []
+    # only its text says so, so it is listed with any rating
+    for what, which in (("without versions in a CVE record", not_ours),
+                        ("critical or not rated", elsewhere)):
+        if which:
+            lines.insert(0, "%s in the Kubernetes CVE feed, but about projects that are not in the "
+                            "image: %s" % (what, "; ".join(which)))
     return found, lines
 
 
@@ -373,11 +427,11 @@ def check(facts):
             red.append("could not check %s against %s: it is not in the known format"
                        % (name, feed))
             return
-        version = build.split("-")[0]
+        asked = (name, build.split("-")[0], release)
         for advisory in found:
-            text = "%s %s (%s) %s %s (%s)" % (
-                name, version, release, "may be affected by" if advisory.note else verb,
-                advisory.name, advisory.rating)
+            text = "%s %s (%s) " % (advisory.component or asked)
+            text += "%s %s (%s)" % ("may be affected by" if advisory.note else verb,
+                                    advisory.name, advisory.rating)
             if advisory.note:
                 text += ", " + advisory.note
             if advisory.fixed:
@@ -395,8 +449,8 @@ def check(facts):
                                text, ACKNOWLEDGEMENTS, advisory.ids[0]))
             else:
                 lines.append(text)
-        if not found:
-            lines.append("%s %s (%s): nothing in %s" % (name, version, release, feed))
+        if all(advisory.component for advisory in found):
+            lines.append("%s %s (%s): nothing in %s" % (*asked, feed))
 
     try:
         exploited = {entry["cveID"] for entry in facts.json("advisories-kev.json")["vulnerabilities"]}
@@ -413,7 +467,8 @@ def check(facts):
                    facts, repository, version_key(build.split("-")[0]), exploited))
 
     def kubernetes(build):
-        found, others = kubernetes_advisories(facts, version_key(build.split("-")[0]), exploited)
+        found, others = kubernetes_advisories(
+            facts, version_key(build.split("-")[0]), packages, exploited)
         lines.extend(others)
         return found
     report("Kubernetes", r"kubelet", "the Kubernetes CVE feed", kubernetes)

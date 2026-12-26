@@ -20,7 +20,7 @@ Exit 1 otherwise.
 
 import hashlib
 
-from release_planner import error, promotion, verdict
+from release_planner import candidates, error, promotion, verdict
 from release_planner.facts import FactError, read_file
 
 HELP = "tell whether the Latest release is what was promoted"
@@ -41,9 +41,9 @@ def add_arguments(parser):
 
 def go_back(decision):
     """In this order: with the mark first, GitHub chooses the next Latest."""
-    return ("gh release edit %s --latest, then gh release edit %s --prerelease, then set "
-            "`blocked: true` for %s in releases.yaml on main"
-            % (decision["latest"], decision["version"], decision["version"]))
+    return ("gh release edit %s --latest, then gh release edit %s --prerelease, then %s"
+            % (decision["latest"], decision["version"],
+               candidates.after_taking_back(decision["version"])))
 
 
 def problems(decision, latest, graph):
