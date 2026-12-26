@@ -1277,6 +1277,13 @@ def test_a_green_sync_with_cilium_is_the_second_test(tmp_path, world):
     assert (report.code, report.outcome) == (1, "outcome=error"), report.said
 
 
+def test_the_real_green_sync_with_cilium_has_what_a_release_needs():
+    result = real("lab-sync-cilium-result-51877290798.json")
+    assert result["passed"] and lab_gate.missing_checks(result, "cilium") == []
+    # k4all-metadata has no pod in the lab, with either network
+    assert [text.split()[0] for text in lab_gate.not_compared(result)] == ["k4all-metadata"]
+
+
 def green_runs():
     """The checks of five green lab runs with Ceph, all of 25 December 2026."""
     return {run: dict(result, checks=[
