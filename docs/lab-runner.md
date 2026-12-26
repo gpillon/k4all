@@ -629,7 +629,8 @@ hardest to upgrade:
   KubeVirt and CDI get 20 minutes to finish an update of their own (`kubevirt`), which
   migrates every guest once more. Then the guest must have been
   migrated live, and its last migration must be a good one; `guest` lists them with
-  their causes, a drain or KubeVirt's update. One that failed before is a WARN. It must be the same
+  their causes, a drain or KubeVirt's update. One that failed before is a WARN,
+  unless a node [refused](#what-a-warn-means-for-a-release) it. It must be the same
   VirtualMachineInstance, with the same boot id, which the guest writes on its
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
@@ -914,6 +915,8 @@ What a cluster with Cilium does not have in these tests:
   ([networking.md](networking.md#the-cni-on-a-node-k4all-cni-switch-from-v280)): every lab cluster
   keeps the one that it was installed with.
 
+When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
+
 To see it red, use `scenario` = `sync` and `fault` = `cilium-agent`: before the sync, the last
 worker gets a setting for its agent that Cilium refuses (a `CiliumNodeConfig`). The agent that runs
 goes on, and the next one cannot start. So a sync that moves Cilium leaves that node without an
@@ -1048,7 +1051,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 |---|---|---|
 | `ceph-rollout`: a daemon without the new Rook or Ceph after 30 minutes | yes | the update did not finish, and Ceph can be healthy all the same |
 | `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
-| `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for |
+| `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for. In a hop, a migration for a drain that a node refused is not one of these: see `pods` below |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
 | `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
 | `component`: not on this cluster | no, but for Cilium on a cluster with Cilium | the promotion lists it as NOT TESTED |
@@ -1070,7 +1073,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
 | `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
 | `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
-| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name. `guest` has the verdict on the migration that failed. Any other failed pod is red |
+| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
 

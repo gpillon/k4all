@@ -152,8 +152,8 @@ def component_waits(rm):
 
 
 def refused_launchers(pods):
-    """[NAMESPACE/NAME] of the pods for a live migration that their node refused before they
-    ran, while the guest runs in another pod. KubeVirt tries again with a new pod, and the
+    """{NAMESPACE/NAME: uid of the migration} of the pods that their node refused before they
+    ran, each made for a live migration, while the guest runs in another pod. KubeVirt tries again with a new pod, and the
     refused one stays as it is, Failed, until the guest goes. A node refuses one while
     KubeVirt replaces its virt-handler there (lab run 51893845161): k4all-operator #205,
     after which this can go."""
@@ -168,8 +168,9 @@ def refused_launchers(pods):
             guests.add(guest)
         elif (status.get("phase"), status.get("reason")) == ("Failed", "UnexpectedAdmissionError") \
                 and not statuses and labels.get("kubevirt.io/migrationJobUID"):
-            refused["%s/%s" % (meta.get("namespace"), meta.get("name"))] = guest
-    return [name for name, guest in refused.items() if guest in guests]
+            refused["%s/%s" % (meta.get("namespace"), meta.get("name"))] = (
+                guest, labels["kubevirt.io/migrationJobUID"])
+    return {name: migration for name, (guest, migration) in refused.items() if guest in guests}
 
 
 def pod_problems(pods):

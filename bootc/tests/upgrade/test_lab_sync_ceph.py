@@ -44,6 +44,8 @@ SAME = with_rook(PATCH, "1.21.4", "v20.2.5", **{"cert-manager": "v1.22.0"})
     ([vmi()], [vmim()], console(), 0, "WARN", "a drain"),
     ([vmi()], [vmim("")], console(), 0, "WARN", "cause unknown"),
     ([vmi()], [vmim(None, phase="Failed")], console(), 0, "WARN", "a migration failed"),
+    # nor does the operator drain one too early (k4all-operator #205)
+    ([vmi()], [vmim(phase="Failed", uid="refused"), vmim(None)], console(), 0, "WARN", "a migration failed"),
     ([vmi()], [vmim(None, phase="Running")], console(), LATER, "WARN", "has not ended"),
     # how long Ceph may hold a write in a sync is not known yet
     ([vmi()], [], console(times=[300, 290, 200, *range(190, -1, -10)]), 0, "WARN", "silent for 90 s"),
@@ -58,7 +60,7 @@ SAME = with_rook(PATCH, "1.21.4", "v20.2.5", **{"cert-manager": "v1.22.0"})
 ])
 def test_the_guest_of_a_sync_need_not_move_and_must_not_stop(now, moved, said, code, level, want):
     got = WORKLOADS.judge_guest(vmi(), WORKLOADS.newest(WORKLOADS.spoken(console())), {"items": now},
-                                {"items": moved}, WORKLOADS.spoken(said), NOW, sync=True)
+                                {"items": moved}, WORKLOADS.spoken(said), NOW, sync=True, refused={"refused"})
     assert got[:2] == (code, level) and want in got[2], got
     assert BOOT not in got[2]
 

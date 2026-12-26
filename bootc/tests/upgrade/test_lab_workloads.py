@@ -134,11 +134,11 @@ def vmi(uid="u1", phase="Running", migrates="True"):
                        "conditions": [{"type": "LiveMigratable", "status": migrates}]}}
 
 
-def vmim(drained="b", phase="Succeeded", name="guest", target="w"):
+def vmim(drained="b", phase="Succeeded", name="guest", target="w", uid="m1"):
     """DRAINED: the node, None: KubeVirt's own update, "": who knows."""
     marks = {"kubevirt.io/evacuationMigration": drained} if drained else {
         "kubevirt.io/workloadUpdateMigration": ""} if drained is None else {}
-    return {"metadata": {"annotations": marks, "creationTimestamp": SINCE}, "spec": {"vmiName": name},
+    return {"metadata": {"annotations": marks, "creationTimestamp": SINCE, "uid": uid}, "spec": {"vmiName": name},
             "status": {"phase": phase, "migrationState": {
                 "sourceNode": "b", "targetNode": target, "failureReason": "no" if phase == "Failed" else "", "startTimestamp": SINCE,
                 "endTimestamp": "2026-12-24T01:00:42Z"}}}
@@ -179,6 +179,15 @@ LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
     # KubeVirt's roll-out ended one, and the next one worked: the guest never stopped
     ([vmi()], [vmim(phase="Failed"), vmim()], console(), "WARN",
      "b -> w (a drain); before that a migration failed: b -> w (a drain): no; up"),
+    # a node refused the new pod, and KubeVirt tried another one: k4all-operator #205
+    ([vmi()], [vmim(phase="Failed", uid="refused"), vmim()], console(), 0,
+     "b -> w (a drain); before that a node refused a migration (k4all-operator #205): b -> w (a drain): no; up"),
+    # one more, for another reason
+    ([vmi()], [vmim(phase="Failed", uid="refused"), vmim(phase="Failed"), vmim()], console(), "WARN",
+     "before that a migration failed: b -> w (a drain): no, b -> w (a drain): no; up"),
+    # no drain began it
+    ([vmi()], [vmim(None, phase="Failed", uid="refused"), vmim()], console(), "WARN", "a migration failed"),
+    ([vmi()], [vmim(), vmim(phase="Failed", uid="refused")], console(), LATER, "the last migration of the guest failed"),
     ([vmi()], [vmim(), vmim(None, phase="Failed")], console(), LATER,
      "the last migration of the guest failed: b -> w (KubeVirt's update): no"),
     ([vmi()], [vmim(phase="Failed")], console(), LATER, "the last migration of the guest failed"),
@@ -209,7 +218,7 @@ def test_a_migrated_guest_is_told_from_one_that_was_started_again(now, moved, sa
     got, level, text = WORKLOADS.judge_guest(
         vmi(), WORKLOADS.newest(WORKLOADS.spoken(console(times=range(300, 250, -10)))),
         {} if now is None else {"items": now},
-        {} if moved is None else {"items": moved}, WORKLOADS.spoken(said), NOW)
+        {} if moved is None else {"items": moved}, WORKLOADS.spoken(said), NOW, refused={"refused"})
     assert want in text and (got, level) == (
         (0, code) if code == "WARN" else (code, "FAIL" if code else "PASS")), text
 
@@ -854,6 +863,7 @@ true) [ ! -e "$C/golden-broken" ] ;;
 *"get kubevirt"*) [ -e "$C/hopped" ] && cat "$C/kubevirt-after" || cat "$C/kubevirt" ;;
 *"get cdi"*) cat "$C/cdi" ;;
 *"get vmim"*) cat "$C/vmims" ;;
+*"-n k4all-lab-guest get pods "*) cat "$C/guest-pods" ;;
 *"get vmi "*)
     # KubeVirt's own update saves a guest that can migrate, before its node's drain
     stays() { grep -q '^  accessModes: \["ReadWriteOnce"\]' "$C/applied"; }
@@ -949,7 +959,7 @@ def world(lab, monkeypatch):  # noqa: F811
                         ("daemons", daemons()), ("release", RELEASE), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
                         ("vmis-stays", {"items": [vmi(migrates="False")]}),
-                        ("vmims", {"items": [vmim()]}), ("kubevirt", rollout("v1.9.1")),
+                        ("vmims", {"items": [vmim()]}), ("guest-pods", {"items": []}), ("kubevirt", rollout("v1.9.1")),
                         ("kubevirt-after", rollout("v1.10.0")), ("cdi", rollout("v1.67.0", "CDI"))):
         (lab / name).write_text(json.dumps(facts))
     (lab / "console").write_text(fresh_console())
@@ -1030,6 +1040,21 @@ def test_a_hop_tells_a_crash_of_ceph(world, health):
     assert ("Ceph says RECENT_CRASH (why)" in row["text"]) is health
     # and what the operator would let go is still what `ceph` says
     assert cluster_checks(result(world))["ceph"] == ("WARN" if health else "PASS")
+
+
+@pytest.mark.parametrize("name, guest", [("refused", "PASS"), ("another", "WARN")])
+def test_a_hop_asks_whether_a_node_refused_the_migration_that_failed(world, name, guest):
+    def launcher(name, **status):
+        return {"metadata": {"namespace": "k4all-lab-guest", "name": name, "labels": {
+            "kubevirt.io": "virt-launcher", "vm.kubevirt.io/name": "guest",
+            "kubevirt.io/migrationJobUID": "refused"}}, "status": status}
+    (world / "vmims").write_text(json.dumps({"items": [vmim(phase="Failed", uid=name), vmim()]}))
+    (world / "guest-pods").write_text(json.dumps({"items": [
+        launcher("a", phase="Failed", reason="UnexpectedAdmissionError"),
+        launcher("b", phase="Running", containerStatuses=[{"ready": True}])]}))
+    proc = ceph_hop(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert cluster_checks(result(world))["guest"] == guest
 
 
 def test_a_blocked_drain_is_one_line_of_a_hop_with_ceph_and_a_guest(world):

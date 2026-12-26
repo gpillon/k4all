@@ -1277,12 +1277,75 @@ def test_a_green_sync_with_cilium_is_the_second_test(tmp_path, world):
     assert (report.code, report.outcome) == (1, "outcome=error"), report.said
 
 
+def told_to(world, tag, report, **fields):
+    """The promotion of TAG, after the run whose job `report` left this."""
+    world.lab_run(tag, title=report.run["display_title"], conclusion="success" if report.code == 0 else "failure", **fields)
+    entry, usual = world.lab[tag][-1]
+    world.lab[tag][-1] = (entry, dict(report.left, run=entry["html_url"], assets=usual["assets"]))
+    return world.ask()
+
+
+def test_an_ingress_that_waited_for_traefiks_image_stops_no_release(tmp_path, world):
+    moving(world, cilium=MOVED).lab_run("v2.8.1")
+    asked = dict(SYNC, version="v2.8.1", cni="cilium")
+    slow = {"node": "cluster", "name": "cni-traefik", "result": "WARN", "text": "the ingress stood still for 45 s"}
+    result = with_cilium(real_sync())
+    result["checks"].append(slow)
+    report = Report(tmp_path, asked, result)
+    assert (report.code, report.left["result"], report.left["missing"]) == (0, "passed", []), report.said
+    assert "cni-traefik: WARN the ingress stood still for 45 s" in report.said
+    assert told_to(world, "v2.8.1", report, after=90)[0] == PROMOTE
+    # for too long, it is red
+    (tmp_path / "2").mkdir()
+    red = turned(without(result, "cluster", "cni-traefik"), "cluster", "cni-ingress", "FAIL")
+    report = Report(tmp_path / "2", asked, dict(red, passed=False, failures=["cluster: FAIL cni-ingress 301 s"]))
+    assert (report.code, report.left["result"]) == (1, "failed")
+    world.lab["v2.8.1"].pop()
+    code, decision, _ = told_to(world, "v2.8.1", report, after=90)
+    assert code != PROMOTE and "lab" in decision["red"][0]
+
+
+REFUSED = "a node refused a live migration (k4all-operator #205), and the guest runs elsewhere: k4all-lab-guest/x"
+
+
+def hops(**fields):
+    """The two hops to v2.8.1, on which the node refused a migration in the second."""
+    first, second = (dict(real_hop(start=start), version="v2.8.1", path=["v2.8.1"]) for start in ("v2.8.0", "v2.7.2"))
+    second["checks"] = second["checks"] + [
+        {"node": node, "name": "pods", "result": "WARN", "text": REFUSED} for node in ("control", "worker1", "worker2")]
+    return {("hop-from-v2.8.0", "v2.8.0"): first, ("hop-from-v2.7.2", "v2.7.2"): dict(second, **fields)}
+
+
+def test_a_hop_in_which_a_node_refused_a_migration_is_a_lab_test(tmp_path, world):
+    world.node("v2.8.1", checks=OTHERS["node"])
+    asked = dict(HOP, version="v2.8.1")
+    report = Report(tmp_path, asked, hops())
+    assert (report.code, report.left["result"], report.left["missing"]) == (0, "passed", []), report.said
+    # and it is there to read, once
+    assert report.said.count("pods: WARN " + REFUSED) == 1
+    assert told_to(world, "v2.8.1", report)[0] == PROMOTE
+
+
+@pytest.mark.parametrize("name, level, word", [
+    ("pods", "FAIL", "failed"),                     # any other pod that does not run
+    ("guest", "WARN", "incomplete"),                # a migration that failed for another reason
+    ("guest", "FAIL", "failed")])
+def test_a_hop_with_more_than_that_is_none(tmp_path, world, name, level, word):
+    world.node("v2.8.1", checks=OTHERS["node"])
+    results = hops()
+    key, node = ("hop-from-v2.7.2", "v2.7.2"), "control" if name == "pods" else "cluster"
+    checks = [check for check in results[key]["checks"] if check["result"] != "WARN" or check["name"] != "pods"]
+    results[key] = turned(dict(results[key], checks=checks), node, name, level)
+    if level == "FAIL":
+        results[key].update(passed=False, failures=["%s: FAIL %s x" % (node, name)])
+    report = Report(tmp_path, dict(HOP, version="v2.8.1"), results)
+    assert (report.code, report.left["result"]) == (1, word), report.said
+    assert told_to(world, "v2.8.1", report)[0] != PROMOTE
+
+
 def test_the_real_green_sync_with_cilium_has_what_a_release_needs():
     result = real("lab-sync-cilium-result-51877290798.json")
     assert result["passed"] and lab_gate.missing_checks(result, "cilium") == []
-    # an ingress that waited for Traefik's new image stops no release
-    slow = {"node": "cluster", "name": "cni-traefik", "result": "WARN", "text": "for 45 s"}
-    assert lab_gate.missing_checks(dict(result, checks=result["checks"] + [slow]), "cilium") == []
     # k4all-metadata has no pod in the lab, with either network
     assert [text.split()[0] for text in lab_gate.not_compared(result)] == ["k4all-metadata"]
 

@@ -82,9 +82,9 @@ ceph_state() {
 }
 guest_facts() {
     # Nothing old: a guest that is gone must not be seen in the last answer.
-    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json"
+    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json" "$FACTS/guest-pods.json"
     # shellcheck disable=SC2086 # GUEST is an option and its value
-    { save vmis $GUEST get vmi && save vmims $GUEST get vmim; } || true
+    { save vmis $GUEST get vmi && save vmims $GUEST get vmim && save guest-pods $GUEST get pods; } || true
 }
 kubevirt_state() {
     rm -f "$FACTS/kubevirt.json" "$FACTS/cdi.json"

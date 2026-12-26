@@ -73,6 +73,8 @@ line is the check, as node-checks.py prints them: PASS, WARN or FAIL, name, text
 
 import argparse
 import datetime
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -289,8 +291,18 @@ def cmd_guest_ready(args):
     return 0
 
 
-def moves(vmims, vmi_name):
-    """[{cause, phase, text}] of the guest's migrations, oldest first."""
+def refused_migrations(pods):
+    """The uids of the migrations whose new pod a node refused, by the rule of node-checks.py."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vm", "node-checks.py")
+    loader = importlib.machinery.SourceFileLoader("node_checks", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("node_checks", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return set(module.refused_launchers(pods).values())
+
+
+def moves(vmims, vmi_name, refused=()):
+    """[{cause, phase, text, refused}] of the guest's migrations, oldest first."""
     found = []
     for item in sorted(vmims.get("items") or [], key=lambda i: i["metadata"].get("creationTimestamp") or ""):
         if (item.get("spec") or {}).get("vmiName") != vmi_name:
@@ -302,7 +314,8 @@ def moves(vmims, vmi_name):
             "drain": "a drain", "update": "KubeVirt's update", "unknown": "cause unknown"}[cause])
         if status.get("phase") == "Failed" and state.get("failureReason"):
             text += ": " + state["failureReason"]
-        found.append({"cause": cause, "phase": status.get("phase"), "text": text})
+        found.append({"cause": cause, "phase": status.get("phase"), "text": text,
+                      "refused": item["metadata"].get("uid") in refused})
     return found
 
 
@@ -349,9 +362,11 @@ def cmd_kubevirt(args):
     return code
 
 
-def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
+def judge_guest(before, words_before, vmis, vmims, said, until, sync=False, refused=()):
     """(exit code, level, text). SAID: spoken(), all of it. SYNC: after the sync of a
-    cluster patch, which drains no node: the guest need not move."""
+    cluster patch, which drains no node: the guest need not move. REFUSED: refused_migrations().
+    In a hop such a one is no news of the release: the operator drained a node while KubeVirt
+    still replaced its own pods on another (k4all-operator #205), and KubeVirt tried again."""
     if "items" not in vmis:
         return LATER, "FAIL", "the guest could not be read"
     vmi = the_guest(vmis)
@@ -377,8 +392,10 @@ def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
     longest, start = max(quiet, default=(0, None))
     if not sync and quiet and longest > SILENCE and quiet[-1][0] != longest:
         return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
-    moved = moves(vmims, vmi["metadata"]["name"])
+    moved = moves(vmims, vmi["metadata"]["name"], refused)
     failed = [move["text"] for move in moved if move["phase"] == "Failed"]
+    known = [move["text"] for move in moved
+             if (move["phase"], move["cause"], move["refused"]) == ("Failed", "drain", True)]
     problems = []
     if sync:
         return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims)
@@ -400,9 +417,11 @@ def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
     path, causes = ", ".join(move["text"] for move in good), {move["cause"] for move in good}
     if "drain" not in causes:
         path += "; no drain had to move it"
-    if failed:
+    if len(failed) > len(known):
         path += "; before that a migration failed: " + ", ".join(failed)
-    level = "WARN" if failed or "unknown" in causes or "drain" not in causes else "PASS"
+    elif known:
+        path += "; before that a node refused a migration (k4all-operator #205): " + ", ".join(known)
+    level = "WARN" if len(failed) > len(known) or "unknown" in causes or "drain" not in causes else "PASS"
     return 0, level, ("migrated live and never stopped: %s; up for %s s, wrote and read back %d "
                        "times, silent for %d s at most (%d lines not saved)"
                        % (path, said[-1]["up"], said[-1]["n"], longest,
@@ -433,7 +452,8 @@ def cmd_guest(args):
     code, level, text = judge_guest(
         load(args.dir, "guest-before.json"), newest(spoken(load(args.dir, "console-before.txt"))),
         load(args.dir, "vmis.json"), load(args.dir, "vmims.json"),
-        spoken(load(args.dir, "console.log")), now(), args.sync)
+        spoken(load(args.dir, "console.log")), now(), args.sync,
+        refused_migrations(load(args.dir, "guest-pods.json")))
     line(level, "guest", text)
     return code
 
