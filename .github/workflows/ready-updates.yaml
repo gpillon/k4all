@@ -31,11 +31,7 @@ on:
     - cron: "41 4 * * *"
     - cron: "41 7 * * *"
   push:
-    branches: [main]
-    paths:
-      - bootc/upgrade/holds.yaml
-      - bootc/upgrade/bump-policy.yaml
-      - bootc/overlay/usr/local/share/k4all-release.yaml
+    branches: [main, ra/396-ready-updates]   # TEMP(#396)
   workflow_dispatch:
     inputs:
       dry_run:
@@ -71,6 +67,13 @@ jobs:
         with:
           fetch-depth: 0   # with the tags: what came to main since the last releases
           persist-credentials: false
+
+      - name: TEMP(#396) three holds end, in this work tree only
+        run: |
+          for name in topolvm gateway-api ceph; do
+            sed -i "/component: ${name}\$/,/expires:/s/expires: .*/expires: 2026-12-20/" bootc/upgrade/holds.yaml
+          done
+          git diff --stat
 
       - name: Which Helm the image ships
         id: helm
