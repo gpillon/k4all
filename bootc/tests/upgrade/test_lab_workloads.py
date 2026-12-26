@@ -108,6 +108,12 @@ def console(boot=BOOT, disk="ok", bad=0, times=range(300, -1, -10), first=1):
 LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
 
 
+def steady(value):
+    """The id of a parameter. The console has the time in it, and every process and
+    every machine that runs these tests must give a test the same name."""
+    return "console" if isinstance(value, str) and "\n" in value else None
+
+
 @pytest.mark.parametrize("now,moved,said,code,want", [
     ([vmi()], [vmim()], console(), 0, "migrated live and never stopped: b -> w (a drain); up for 310 s, wrote and "
      "read back 31 times, silent for 10 s at most (0 lines not saved)"),
@@ -151,7 +157,7 @@ LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
     ([vmi()], [vmim()], console(times=range(100, -1, -10), first=21), NEVER, "not known from before the first drain"),
     (None, [vmim()], console(), LATER, "could not be read"),
     ([vmi()], None, console(), LATER, "migrations could not be read"),
-])
+], ids=steady)
 def test_a_migrated_guest_is_told_from_one_that_was_started_again(now, moved, said, code, want):
     got, level, text = WORKLOADS.judge_guest(
         vmi(), WORKLOADS.newest(WORKLOADS.spoken(console(times=range(300, 250, -10)))),
