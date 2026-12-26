@@ -961,7 +961,7 @@ spec:
         # components are the same releases' cluster objects: bump their
         # version with these tags.
         # cellar-plugin is gated only by k4all-operator v0.7.3 and later:
-        # v0.7.2 and older do not know its name and give it to Headlamp on
+        # older ones do not know its name and give it to Headlamp on
         # every cluster. Release it only with that operator (the manifest
         # sync applies the operator first, ADR-0005).
         # cloister-plugin likewise: only k4all-operator v0.7.4 and later gate
