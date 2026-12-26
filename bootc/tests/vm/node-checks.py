@@ -4,6 +4,7 @@
 
     node-checks.py settled DIR
     node-checks.py units FILE --version V < failed-units
+    node-checks.py one-node < nodes-and-pods.json
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
                    [--known-units FILE] [--boot-before BOOT_ID]
@@ -13,13 +14,17 @@
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state, every pod Running and ready,
-or Succeeded, and none that goes on with an address of CRI-O's bridge. Else
+or Succeeded, and none that goes on with an address of CRI-O's bridge. A pod
+of a live migration that a node refused does not count (refused_launchers). Else
 exit 1 and say what it waits for.
 
 units: the failed units of `systemctl --failed --plain --no-legend` on
 stdin, as test-iso-install.sh sees them right after the install: print the
 ones FILE (known-failed-units.txt) does not know for release V on stdout,
 the known ones on stderr. Exit 0.
+
+one-node: exit 0 when the cluster (`kubectl get nodes,pods -A -o json`) has one node and
+every pod runs but the second one of cilium-operator, which has no place there. Else 1.
 
 check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
@@ -146,11 +151,37 @@ def component_waits(rm):
     return waits
 
 
-def pod_problems(pods):
-    """The pods that are not Running and ready, nor Succeeded."""
-    problems = []
+def refused_launchers(pods):
+    """{NAMESPACE/NAME: uid of the migration} of the pods that their node refused before they
+    ran, each made for a live migration, while the guest runs in another pod. KubeVirt tries
+    again with a new pod, and the refused one stays as it is, Failed, until the guest goes. A
+    node refuses one while KubeVirt replaces its virt-handler there (lab run 51893845161):
+    k4all-operator #205, after which this can go."""
+    guests, refused = set(), {}
     for pod in (pods or {}).get("items") or []:
         meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        labels, statuses = meta.get("labels") or {}, status.get("containerStatuses") or []
+        # The uid of the VirtualMachineInstance: vm.kubevirt.io/name is its host name, and two
+        # of them can have the same one.
+        guest = meta.get("namespace"), labels.get("kubevirt.io/created-by")
+        if labels.get("kubevirt.io") != "virt-launcher" or not all(guest):
+            continue
+        if status.get("phase") == "Running" and statuses and all(c.get("ready") for c in statuses):
+            guests.add(guest)
+        elif (status.get("phase"), status.get("reason")) == ("Failed", "UnexpectedAdmissionError") \
+                and not statuses and labels.get("kubevirt.io/migrationJobUID"):
+            refused["%s/%s" % (meta.get("namespace"), meta.get("name"))] = (
+                guest, labels["kubevirt.io/migrationJobUID"])
+    return {name: migration for name, (guest, migration) in refused.items() if guest in guests}
+
+
+def pod_problems(pods):
+    """The pods that are not Running and ready, nor Succeeded, nor of refused_launchers()."""
+    problems, refused = [], refused_launchers(pods)
+    for pod in (pods or {}).get("items") or []:
+        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        if "%s/%s" % (meta.get("namespace"), meta.get("name")) in refused:
+            continue
         phase = status.get("phase")
         if phase == "Succeeded":
             continue
@@ -182,6 +213,33 @@ def pods_on_bridge(pods):
                                        status.get("phase"), ip)
                 (finished if status.get("phase") == "Succeeded" else on_bridge).append(row)
     return on_bridge, finished
+
+
+def second_cilium_operator_waits(items):
+    """Whether the only pod that does not run is the second one of cilium-operator on a cluster
+    of one node. They never share a node, so it runs as soon as there is another one. Both are
+    of the same template, else it is a roll-out that stands still. The scheduler's message is
+    not looked at: it names the port that both want, or their affinity."""
+    pods = [item for item in items if item.get("kind") == "Pod"]
+    waiting = [pod for pod in pods if pod_problems({"items": [pod]})]
+    operators = [pod for pod in pods if pod["metadata"].get("namespace") == "kube-system"
+                 and (pod["metadata"].get("labels") or {}).get("io.cilium/app") == "operator"]
+    if (len(items) - len(pods), len(operators), len(waiting)) != (1, 2, 1) or waiting[0] not in operators:
+        return False
+    first, second = (pod["metadata"]["labels"].get("pod-template-hash") for pod in operators)
+    if not first or first != second:
+        return False
+    return any((c.get("type"), c.get("status"), c.get("reason")) == ("PodScheduled", "False", "Unschedulable")
+               for c in (waiting[0].get("status") or {}).get("conditions") or [])
+
+
+def cmd_one_node():
+    """`kubectl get nodes,pods -A -o json` on stdin"""
+    try:
+        items = json.load(sys.stdin)["items"]
+    except (ValueError, KeyError, TypeError):
+        return 1
+    return 0 if second_cilium_operator_waits(items) else 1
 
 
 def cmd_settled(args):
@@ -531,13 +589,16 @@ def check_pods(rep, d):
     if pods is None:
         rep.fail("pods", "no pods")
         return
-    problems = pod_problems(pods)
+    problems, refused = pod_problems(pods), refused_launchers(pods)
     on_bridge, finished = pods_on_bridge(pods)
     if problems:
         rep.fail("pods", "not Running and ready: %s" % ", ".join(problems))
     else:
-        rep.ok("pods", "%d pods, each Running and ready, or Succeeded"
-               % len(pods.get("items") or []))
+        rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s"
+               % (len(pods.get("items") or []), ", but for the next line" if refused else ""))
+    if refused:
+        rep.warn("pods", "a node refused a live migration (k4all-operator #205), and the guest runs "
+                 "elsewhere: %s" % ", ".join(refused))
     if on_bridge:
         rep.fail("crio-bridge", "pods on CRI-O's bridge %s: %s"
                  % (CRIO_BRIDGE, ", ".join(on_bridge)))
@@ -885,6 +946,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("settled")
     p.add_argument("dir")
+    sub.add_parser("one-node")
     p = sub.add_parser("units")
     p.add_argument("file")
     p.add_argument("--version", default="")
@@ -904,6 +966,8 @@ def main(argv=None):
     p = sub.add_parser("sync-state")
     p.add_argument("patch")
     args = parser.parse_args(argv)
+    if args.command == "one-node":
+        return cmd_one_node()
     if args.command == "units":
         return cmd_units(args)
     if args.command == "sync-state":

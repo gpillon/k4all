@@ -9,8 +9,11 @@ resources:
   - namespace.yaml
   - rbac.yaml
   - networkpolicy.yaml
+  - golden-refresh.yaml
 configMapGenerator:
   - name: k4all-lab-launcher
     files: [launcher.sh, vm.yaml, golden-disk.yaml]
+  - name: k4all-lab-golden
+    files: [refresh-golden.sh, build-golden.sh, build.sh, template-vm.yaml]
 generatorOptions:
-  disableNameSuffixHash: true       # arc-runners.yaml names it
+  disableNameSuffixHash: true       # arc-runners.yaml and golden-refresh.yaml name them

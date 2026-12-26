@@ -128,6 +128,7 @@ hop() {
         return 1
     fi
     verdict PASS start "$NODES nodes, each on $INSTALLED_RELEASE"
+    cp "$FACTS/releasemanifest.json" "$FACTS/releasemanifest-before.json"
     readiness before --target "$VERSION" || return 1
     while read -r name; do
         on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$CLUSTER_DIR/$name/boot-before"
@@ -173,10 +174,11 @@ check() {
     local rc=0
     readiness after || rc=1
     # Nothing old: what cannot be read now is a failure.
-    rm -f "$FACTS/clusterupgrade.json" "$FACTS/nodes.json"
+    rm -f "$FACTS/clusterupgrade.json" "$FACTS/nodes.json" "$FACTS/releasemanifest.json"
     save clusterupgrade get clusterupgrade k4all || true
     save nodes get nodes || true
     save pdbs get poddisruptionbudgets -A || true
+    save releasemanifest get releasemanifest k4all || true
     checks cluster "$FACTS" --target "$VERSION" --nodes "$NODES" | tee -a "$FACTS/checks.txt" || rc=1
     return "$rc"
 }

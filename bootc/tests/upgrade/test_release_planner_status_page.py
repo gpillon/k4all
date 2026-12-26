@@ -1,6 +1,6 @@
-"""release-planner.py status-page: the page that says in plain words what the
-release automation does and whether it needs the maintainer (k4all#394). Facts
-in, status.json and index.html out."""
+"""release-planner.py status-page: the public pages that say what the
+state of k4all's releases is (k4all#394). Facts in, status.json and the pages
+out."""
 
 import base64
 import datetime
@@ -9,7 +9,6 @@ import html
 import html.parser
 import importlib
 import importlib.util
-import inspect
 import json
 import os
 import re
@@ -24,14 +23,17 @@ from planner import UPGRADE, run
 from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
+import test_release_planner_feed_text as feed_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
-from release_planner import modules_of, site, status, status_texts, watch_checks
+from release_planner import (modules_of, promotion, site, status, status_html, status_texts,
+                             watch_checks)
 from release_planner.commands import watch
 from release_planner.facts import Facts
 from release_planner.policy import POLICY, load_policy
 
 EN = status_texts.EN
+PROMISE = "becomes the current release on"
 DECIDE = " (component minor) needs a decision: the first newer version of its line is from x"
 BY_HAND = "k4all-operator v0.8.0 → v0.8.1 is left to a human: a release that names it"
 END_OF_LIFE = "Kubernetes 1.36 reaches end of life on %s, within 4 months or past: plan the next minor"
@@ -66,7 +68,13 @@ class Parsed(html.parser.HTMLParser):
 
 
 def text_of(page):
+    """The words of all pages."""
     return Parsed(page.html).text
+
+
+def overview(page):
+    """The words of the first page: what is open, and the notices."""
+    return Parsed(page.files["index.html"]).text
 
 
 # what the promotion says of a release that waits for the lab, since k4all#259
@@ -91,6 +99,9 @@ UNSURE = ("Kubernetes 1.36.8 (v2.8.0) may be affected by CVE-2025-14269 (high), 
           "https://github.com/kubernetes/kubernetes/issues/135798")
 HIGH = ("Kubernetes 1.36.8 (v2.8.0) is affected by CVE-2026-7 (high), fixed in 1.36.9: "
         "https://www.cve.org/CVERecord?id=CVE-2026-7")
+# of a component in the release manifest (feed_text.py)
+PART = ("metrics-server 0.9.1 (v2.8.0) is affected by CVE-2026-9 (high), fixed in 0.9.2: "
+        "https://github.com/kubernetes/kubernetes/issues/9")
 
 
 # --- the four colours: one rule each ------------------------------------------------
@@ -183,6 +194,10 @@ def yellow_nobody_can_tell_whether_a_problem_is_ours(page):
     page.advisories["lines"].append(UNSURE)
 
 
+def yellow_high_security_problem_in_a_part_of_the_cluster(page):
+    page.advisories["lines"].append(PART)
+
+
 def yellow_merged_and_in_no_release(page):
     page.merge("2026-12-15", traefik="42.4.4")
 
@@ -215,10 +230,28 @@ def yellow_a_person_started_a_second_test(page):
 
 def yellow_an_older_release_waits_too(page):
     page.a_published_patch()
+    a_second_patch(page, conclusion="success", jobs=("test / lint-and-test", "vm-sync / sync from "
+                                                     "v2.8.0", "release"))
+    page.releases.append(page.a_release("v2.8.2", "2026-12-25", prerelease=True))
+    page.the_lab_starts_by_itself()
+    page.thursday_will("promote", version="v2.8.2", lab="green")
+
+
+def a_second_patch(page, **build):
+    """v2.8.2 is tagged. By default its build stopped in the first job, because
+    v2.8.1 waits for its promotion (k4all#255)."""
     page.graph["clusterPatches"].append({"version": "v2.8.2", "imageRelease": "v2.8.0",
                                          "notes": "x"})
     page.tags.append("v2.8.2")
-    page.builds["v2.8.2"] = page.a_build(None, vm=None)
+    page.builds["v2.8.2"] = page.a_build(**build or {
+        "conclusion": "failure", "jobs": ("version", "test / lint-and-test"), "version": "failure"})
+
+
+def yellow_a_newer_tag_waits_for_the_release_before_it(page):
+    page.the_lab_starts_by_itself()
+    page.a_published_patch()
+    page.thursday_will("promote", lab="green")
+    a_second_patch(page)
 
 
 def yellow_a_release_holds_the_pull_request(page):
@@ -368,6 +401,30 @@ def orange_a_minor_waits_for_a_person(page):
     page.candidate = {"version": "v2.9.0", "step": "waiting", "lab": True, "stopped": None}
 
 
+def a_minor(page, state, red=(), **fields):
+    """v2.9.0 is green, and the promotion says what its request is."""
+    orange_a_minor_waits_for_a_person(page)
+    page.promotion = {"action": "stay" if red else "nothing", "version": "v2.9.0", "red": list(red),
+                      "approval": dict({"state": state, "run": None, "since": None}, **fields)}
+
+
+def orange_a_request_waits(page):
+    a_minor(page, "waiting", run=WEB + "/actions/runs/901", since="2026-12-24")
+
+
+REJECTED = ("v2.9.0 was rejected on 2026-12-24 (https://github.com/gpillon/k4all/actions/runs/901), "
+            "and stays a prerelease")
+NO_REVIEWER = "v2.9.0 is green, and nobody can be asked to approve it: the environment"
+
+
+def orange_the_maintainer_said_no(page):
+    a_minor(page, "rejected", run=WEB + "/actions/runs/901", since="2026-12-24")
+
+
+def orange_nobody_can_say_yes(page):
+    a_minor(page, "not-set-up", [NO_REVIEWER])
+
+
 def orange_only_the_issue_knows(page):
     page.missing.append("upstream")
     page.runs["watch"] = [a_run("2026-12-20", "failure")]
@@ -459,11 +516,13 @@ COLOUR_RULES = [
     ("yellow", "system-soon", yellow_high_security_problem_in_the_system),
     ("yellow", "system-soon", yellow_a_system_update_is_merged),
     ("yellow", "security-unsure", yellow_nobody_can_tell_whether_a_problem_is_ours),
+    ("yellow", "security-part", yellow_high_security_problem_in_a_part_of_the_cluster),
     ("yellow", "merged", yellow_merged_and_in_no_release),
     ("yellow", "candidate-lab-waits", yellow_waits_more_than_a_day_for_the_lab),
     ("yellow", "candidate-lab-again", yellow_a_person_started_a_second_test),
     ("yellow", "candidate-early", yellow_misses_the_next_thursday),
     ("yellow", "candidate-overtaken", yellow_an_older_release_waits_too),
+    ("yellow", "candidate-next", yellow_a_newer_tag_waits_for_the_release_before_it),
     ("yellow", "pull-waits", yellow_a_release_holds_the_pull_request),
     ("yellow", "lab-extra", yellow_a_test_that_does_not_count_failed),
     ("yellow", "candidate-not-known", yellow_candidate_not_known),
@@ -479,6 +538,9 @@ COLOUR_RULES = [
     ("orange", "candidate-lab", orange_the_promotion_waits_for_the_lab),
     ("orange", "candidate-ready", orange_candidate_ready),
     ("orange", "candidate-big", orange_a_minor_waits_for_a_person),
+    ("orange", "candidate-big", orange_a_request_waits),
+    ("orange", "candidate-rejected", orange_the_maintainer_said_no),
+    ("orange", "candidate-no-review", orange_nobody_can_say_yes),
     ("orange", "by-hand", orange_by_hand), ("orange", "system-due", orange_system_is_due),
     ("orange", "system-due", orange_a_system_update_is_merged_for_two_weeks),
     ("orange", "merged-long", orange_merged_for_two_weeks),
@@ -514,7 +576,7 @@ def test_the_colour_of_each_thing(page, colour, kind, change):
 def test_every_kind_has_a_colour_a_rule_and_its_sentences():
     from_the_issue = {kind for kind, _ in status.REASONS} - {
         "decision", "late", "by-hand", "end-of-life", "waits-for-lab", "for-a-person",
-        "required-check", "release-hangs"}
+        "required-check", "release-hangs", "approval"}
     tested = {kind for _, kind, _ in COLOUR_RULES} | from_the_issue | {
         "decisions", "asked", "together"}
     # these have other sentences in a special case
@@ -534,31 +596,44 @@ def test_the_page_has_the_worst_colour_of_its_things(page):
     assert order == sorted(order, reverse=True)
 
 
-# --- the first question: does it need me? ---------------------------------------------
-def test_all_well_needs_nobody(page):
+# --- the condition of k4all ---------------------------------------------------------------
+def test_all_well_has_nothing_open(page):
     page.make()
     assert (page.state["colour"], page.state["answer"]) == ("green", "nothing")
-    assert "Does it need you? No. Everything goes on by itself." in text_of(page)
+    assert "Normal: No open problems or actions" in text_of(page)
+    assert page.said.endswith("Status: Normal. No open problems or actions.\n")
 
 
 @pytest.mark.parametrize("change, answer, said", [
-    (orange_decision, "needs-you", "Yes: 1 thing waits for you."),
-    (red_late, "needs-you", "Yes: 1 thing is stopped."),
-    (yellow_needs_the_lab, "look", "No. 1 thing is worth a look."),
-    (yellow_fact_missing, "not-known", "Not known: some facts could not be read."),
+    (orange_decision, "needs-you", "Action pending: Traefik 3.8.0: decision open"),
+    (red_late, "needs-you", "Problem: Weekly check overdue"),
+    (yellow_needs_the_lab, "look", "Notice: No open problems or actions"),
+    (yellow_fact_missing, "not-known", "Notice: Status incomplete: some data is not available"),
 ])
 def test_the_answer(page, change, answer, said):
     change(page)
     page.make()
     assert page.state["answer"] == answer
-    assert "Does it need you? " + said in text_of(page)
-    assert said in page.said
+    assert said in overview(page)
+    assert "Status: %s. %s." % tuple(said.split(": ", 1)) in page.said
 
 
-def test_the_answer_counts(page):
+def test_the_overview_counts_what_is_open(page):
     four_colours(page)
     page.make()
-    assert "Yes: 1 thing is stopped, 2 things wait for you." in text_of(page)
+    text = overview(page)
+    assert "Problem: 1 security advisory affects the current release 1 problem 2 pending actions " \
+        "2 notices 7 component updates" in text
+    # what is counted is there: the seven are on their own page
+    links = Parsed(page.files["index.html"]).links
+    assert {"#red", "#orange", "#yellow", "components.html"} <= set(links)
+    assert Parsed(page.files["components.html"]).tags.count("tr") == 8
+
+
+def test_the_condition_is_the_one_of_the_upcoming_release_when_nothing_is_open(page):
+    green_candidate_waits_for_thursday(page)
+    page.make()
+    assert "Normal: v2.8.1 becomes the current release on 31 December" in overview(page)
 
 
 FACTS = ["releases", "tags", "issues", "pulls", "upstream", "workflows", "runs-watch",
@@ -573,7 +648,7 @@ def test_a_missing_fact_is_never_good(page, fact):
     # without the tags nobody knows which release has an update of main either
     assert page.item("not-known")["data"]["facts"] == ["merged"] * (fact == "tags") + [fact]
     assert EN["facts"][fact] in text_of(page)
-    assert "Everything goes on by itself" not in page.html
+    assert EN["conditions"]["nothing"] not in page.html
 
 
 @pytest.mark.parametrize("fact", FACTS)
@@ -599,7 +674,7 @@ def test_a_build_that_cannot_be_read_is_not_known(page, build):
     page.make()
     release = page.state["history"][0]
     assert release["tests"] is None and release["by"] is None
-    assert "Tests: not known." in text_of(page)
+    assert "Validation Not available" in text_of(page)
 
 
 def test_with_no_fact_at_all_there_is_still_a_page(page):
@@ -608,7 +683,7 @@ def test_with_no_fact_at_all_there_is_still_a_page(page):
     page.make()
     assert page.state["answer"] == "not-known"
     assert page.state["latest"] is None and page.state["history"] is None
-    assert "What users have now Not known" in text_of(page)
+    assert "Current release Not available" in text_of(page)
 
 
 def test_a_missing_fact_does_not_hide_what_is_known(page):
@@ -630,7 +705,7 @@ def test_what_cannot_be_read_says_since_when_and_what_to_do(page):
     page.make()
     assert page.kinds("red") == ["not-known-long"] and "not-known" not in page.kinds()
     text = text_of(page)
-    assert "since 24 December: " + EN["facts"]["upstream"] in text and "What to do" in text
+    assert "not available since 24 December" in text and EN["facts"]["upstream"] in text and "Next step" in text
 
 
 def test_a_source_that_cannot_be_read_says_since_when(page):
@@ -682,12 +757,11 @@ def test_an_update_that_waits_says_what_it_is_since_when_and_what_to_do(page):
     item = page.item("decision")
     assert item["id"] == "update:topolvm:17.4.0"
     assert item["data"]["since"] == "2026-12-02" and item["data"]["overdue"] is True
-    text = text_of(page)
-    assert "TopoLVM 0.43.0 (package 17.4.0)" in text
-    assert "You have 0.42.1 (package 17.3.1) now." in text
-    assert "out since 2 December" in text
-    assert EN["components"]["topolvm"][1] in text
-    assert "weekly check is red" in text and "What to do" in text
+    text = overview(page)
+    assert "TopoLVM 0.43.0: decision open" in text and "Next step Approval" in text
+    assert "Current version 0.42.1 (chart 17.3.1) New version 0.43.0 (chart 17.4.0)" in text
+    assert "Released 2 December" in text and "Decision overdue since 17 December" in text
+    assert "TopoLVM %s" % EN["components"]["topolvm"][1] in text_of(page)
 
 
 def test_the_lines_of_one_component_are_one_thing(page):
@@ -699,8 +773,8 @@ def test_the_lines_of_one_component_are_one_thing(page):
     assert data["to"] == "v1.23.1" and data["also"] == ["v1.22.4"]
     assert data["since"] == "2026-10-10"        # the oldest question decides when it is late
     text = text_of(page)
-    assert "1.22.4" in text
-    assert "out since 10 December" in text and "10 October" not in text
+    assert "Also available 1.22.4" in text
+    assert "Released 10 December" in text and "10 October" not in text
 
 
 @pytest.mark.parametrize("held", [None, "2027-06-30", "2027-01-05"])
@@ -713,15 +787,14 @@ def test_a_date_next_to_a_version_is_the_one_of_that_version(page, held):
     [item] = page.state["items"]
     assert (item["data"]["released"], item["data"]["first"]) == ("2026-12-10", "2026-08-10")
     text = text_of(page)
-    assert "out since 10 December" in text
-    assert "The first version of this line is out since 10 August." in text
+    assert "10 December" in text and "First of its line 10 August" in text
 
 
 def test_the_first_version_of_a_line_is_not_told_twice(page):
     orange_decision(page)
     page.make()
     assert page.item("decision")["data"]["first"] is None
-    assert "first version of this line" not in text_of(page)
+    assert "First of its line" not in text_of(page)
 
 
 def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
@@ -735,12 +808,25 @@ def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
     assert "waits for the summer" in text_of(page) and "30 June 2027" in text_of(page)
 
 
+@pytest.mark.parametrize("public", ["The new version is not tested yet.", None])
+def test_only_the_public_sentence_of_a_hold_is_on_the_page(page, public):
+    green_on_hold(page)
+    page.holds.clear()
+    page.hold("topolvm", "17.4.0", "2027-02-15", public)
+    page.make()
+    assert page.item("on-hold")["data"]["reason"] == public
+    assert ("Reason The new version is not tested yet." in text_of(page)) is bool(public)
+    assert "On hold until 15 February 2027" in text_of(page)
+    assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
+    assert "colleagues" not in page.html + json.dumps(page.state)
+
+
 def test_a_new_version_counts_when_seven_days_are_over(page):
     page.upstream("cert-manager", "v1.21.4", "2026-12-23T10:00:00Z")
     page.make()
     # as in bumps.py: seven full days at the start of the day
     assert page.item("too-new")["data"]["counts"] == "2026-12-31"
-    assert "can be used from 31 December" in text_of(page)
+    assert "Pending , available from 31 December" in text_of(page)
     page.now = "2026-12-30T05:00:00Z"
     assert "too-new" in page.make().kinds()
     page.now = "2026-12-31T05:00:00Z"
@@ -759,15 +845,15 @@ def test_two_versions_of_one_part_are_two_things(page):
         "update:cert-manager:" + version for version in ("v1.21.4", "v1.22.0", "v1.23.1")}
 
 
-def test_an_update_on_hold_says_what_it_is_since_when_and_how_to_change_ones_mind(page):
+def test_an_update_on_hold_says_what_it_is_until_when_and_where_that_is_written(page):
     green_on_hold(page)
     page.make()
     data = page.item("on-hold")["data"]
     assert (data["since"], data["until"]) == ("2026-12-02", "2027-02-15")
     text = text_of(page)
-    assert "TopoLVM 0.43.0 (package 17.4.0)" in text
-    assert "out since 2 December, not now until 15 February 2027. " + EN["components"]["topolvm"][1] in text
-    assert EN["kinds"]["on-hold"]["hint"] in text
+    assert "TopoLVM %s Current" % EN["components"]["topolvm"][1] in text
+    assert "0.43.0 (chart 17.4.0) Released 2 December State On hold until 15 February 2027" in text
+    assert EN["holdNote"] in text
     assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
 
 
@@ -775,8 +861,8 @@ def test_the_number_of_a_package_is_called_that(page):
     # traefik 43 is the package of Traefik 3
     page.upstream("traefik", "42.4.4", "2026-12-23", APPS["traefik"])
     page.make()
-    assert "Traefik package 42.4.4" in text_of(page)
-    assert "Changed: TopoLVM package 17.3.1." in text_of(page)
+    assert "New chart 42.4.4" in text_of(page)
+    assert "TopoLVM From chart 17.3.0 To chart 17.3.1" in text_of(page)
 
 
 def test_what_only_a_person_can_bring_says_what_to_do(page):
@@ -784,9 +870,9 @@ def test_what_only_a_person_can_bring_says_what_to_do(page):
     orange_by_hand(page)
     page.make()
     assert page.kinds("orange") == ["by-hand", "system-due"]
-    text = text_of(page)
-    assert "Waits for you" in text and "your yes" not in text.partition("What users have")[0]
-    assert "Make the next system release" in text
+    text = overview(page)
+    assert "manual update required" in text and "A pull request with the new version." in text
+    assert "Next system image due" in text and "A system image release with all of these" in text
     assert is_a_heading(page.item("system-due")["link"])
 
 
@@ -817,22 +903,22 @@ NEW = WEB + "/issues/new?title=Later%3A+traefik&body=x&labels=y"
 
 
 def buttons(page):
-    return [name for name in ("Accept", "Later", "No")
-            if re.search(r'<a class="button[^"]*"[^>]*>%s\b' % name, page.html)]
+    return [name for name, text in EN["choices"].items()
+            if re.search(r'<a [^>]*class="button[^"]*"[^>]*>%s<' % text, page.html)]
 
 
 def test_a_button_is_a_link_to_github_and_needs_its_fact(page):
     orange_decision(page)
     page.make()
     assert buttons(page) == []
-    assert "How to say yes or no today" in text_of(page)    # as it is decided now
+    assert "or an entry in the list of updates on hold" in text_of(page)    # as it is decided now
     page.choices = {"update:traefik:43.3.0": {"accept": WEB + "/pull/402", "later": NEW}}
     page.make()
-    assert buttons(page) == ["Accept", "Later"]
+    assert buttons(page) == ["accept", "later"]
     page.choices["update:traefik:43.3.0"]["no"] = NEW
     page.make()
-    assert buttons(page) == ["Accept", "Later", "No"]
-    assert "How to say yes or no today" not in text_of(page)
+    assert buttons(page) == ["accept", "later", "no"]
+    assert "or an entry in the list of updates on hold" not in text_of(page)
     assert "<button" not in page.html and "<form" not in page.html
     assert set(page.item("decision")["choices"]) == {"accept", "later", "no"}
 
@@ -867,7 +953,7 @@ def test_the_tests_of_a_prepared_update_are_shown(page):
     assert [test["result"] for test in page.item("decision")["tests"]] == [
         "passed", "failed", "running"]
     text = text_of(page)
-    assert EN["tests"]["kind-e2e"] + ": failed" in text and "new-check: running" in text
+    assert "Failed : " + EN["tests"]["kind-e2e"] in text and "Running : new-check" in text
 
 
 def test_the_pull_request_of_the_bot_is_accepted_there(page):
@@ -876,7 +962,7 @@ def test_the_pull_request_of_the_bot_is_accepted_there(page):
     item = page.item("pull")
     assert item["choices"] == {"accept": WEB + "/pull/401"}
     assert {test["result"] for test in item["tests"]} == {"passed"}
-    assert "cert-manager v1.21.4" in text_of(page) and "chore(pins)" not in page.html
+    assert "cert-manager v1.21.4" in overview(page) and "chore(pins)" not in page.html
 
 
 @pytest.mark.parametrize("change, colour, kind", [
@@ -906,7 +992,8 @@ def test_the_pull_request_is_green_only_while_something_happens(page, change, co
     page.make()
     assert [(item["colour"], item["kind"]) for item in page.state["items"]] == [(colour, kind)]
     if change.get("kind_e2e") == "":
-        assert "all passed" not in text_of(page).partition("What users have")[0]
+        assert "Passed : " + EN["tests"]["kind-e2e"] not in overview(page)
+        assert "tests passed" not in overview(page)
 
 
 def test_a_test_that_did_not_start_is_not_passed(page):
@@ -915,7 +1002,27 @@ def test_a_test_that_did_not_start_is_not_passed(page):
     tests = {test["name"]: test["result"] for test in page.item("pull-stuck")["tests"]}
     assert tests == {"lint-and-test": "passed", "chart-pins": "passed", "coupled-pins": "passed",
                      "kind-e2e": "not-run"}
-    assert EN["tests"]["kind-e2e"] + ": not done" in text_of(page)
+    assert "Not run : " + EN["tests"]["kind-e2e"] in text_of(page)
+
+
+@pytest.mark.parametrize("parts, app, colour, kind, result", [
+    # after an hour a check that never started is stuck, and one that runs is not
+    (dict(tests_1="success", tests_2=None), "github-actions", "green", "pull-runs", "running"),
+    (dict(tests_1="success", tests_2="success"), "github-actions", "green", "pull-runs", "running"),
+    (dict(tests_1=None, tests_2="failure"), "github-actions", "red", "pull-failed", "running"),
+    (dict(tests_1=None, tests_2=None), "somebody", "orange", "pull-stuck", "not-run"),
+    ({}, "github-actions", "orange", "pull-stuck", "not-run"),
+])
+def test_the_unit_tests_run_while_their_parts_are_there(page, parts, app, colour, kind, result):
+    # GitHub lists the last job of checks.yaml only when the ones before it have ended
+    page.a_pull(lint_and_test="", committed="2026-12-25T15:00:00Z")
+    page.pulls[0]["checks"] += [
+        {"id": 10 + n, "name": name.replace("_", " "), "app": app, "conclusion": said,
+         "status": "completed" if said else "in_progress", "completed": None}
+        for n, (name, said) in enumerate(parts.items())]
+    page.make()
+    assert [(item["colour"], item["kind"]) for item in page.state["items"]] == [(colour, kind)]
+    assert {test["name"]: test["result"] for test in page.item(kind)["tests"]}["lint-and-test"] == result
 
 
 def test_only_a_check_of_github_actions_counts_and_only_the_newest(page):
@@ -934,13 +1041,13 @@ def test_only_a_check_of_github_actions_counts_and_only_the_newest(page):
 
 
 @pytest.mark.parametrize("change, said", [
-    (dict(labels=["hold"]), "label"), (dict(draft=True), "draft"), (dict(changes=True), "review")])
+    (dict(labels=["hold"]), "Label"), (dict(draft=True), "Draft"), (dict(changes=True), "review")])
 def test_who_stopped_the_pull_request_can_read_how(page, change, said):
     page.a_pull(**change)
     page.make()
     item = page.item("pull-held")
     assert item["link"] == WEB + "/pull/401" and item["choices"] == {}
-    assert said in text_of(page).partition("What users have")[0]
+    assert said in overview(page)
 
 
 def test_the_four_tests_have_one_list():
@@ -962,7 +1069,9 @@ def test_each_check_of_a_pull_request_has_words():
         if "pull_request" in triggers(workflow):
             for key, job in workflow["jobs"].items():
                 if "refs/tags/" not in job.get("if", ""):       # not for a pull request
-                    assert job.get("name", key) in EN["tests"]
+                    for part in job.get("strategy", {}).get("matrix", {}).get("part", [""]):
+                        name = job.get("name", key).replace("${{ matrix.part }}", str(part))
+                        assert name in EN["tests"]
 
 
 # --- a text of an AI ---------------------------------------------------------------------
@@ -971,7 +1080,7 @@ def test_a_text_of_an_ai_says_that_it_is_one(page):
     page.ai = {"update:traefik:43.3.0": "Two old <b>settings</b> are gone.\n\nk4all has neither."}
     page.make()
     assert page.item("decision")["ai"] == "Two old <b>settings</b> are gone. k4all has neither."
-    assert "Written by an AI, may be wrong: Two old <b>settings</b> are gone." in text_of(page)
+    assert EN["ai"] + " Two old <b>settings</b> are gone." in text_of(page)
     assert "&lt;b&gt;settings" in page.html
 
 
@@ -988,7 +1097,7 @@ def test_the_page_is_complete_without_an_ai(page, ai):
     orange_decision(page)
     page.ai = ai
     page.make()
-    assert page.item("decision")["ai"] is None and "Written by an AI" not in page.html
+    assert page.item("decision")["ai"] is None and EN["ai"] not in page.html
     assert page.state["answer"] == "needs-you"
 
 
@@ -1008,12 +1117,12 @@ def test_a_text_of_an_ai_never_changes_a_colour(page):
 # --- the machines ------------------------------------------------------------------------
 def test_who_starts_the_lab(page):
     page.make()
-    assert "It runs when a person starts it." in text_of(page)
+    assert "Next run Started by hand" in text_of(page)
     page.the_lab_starts_by_itself()
     page.make()
     text = text_of(page)
-    assert "It runs when a person starts it." not in text
-    assert "It starts by itself when a release waits for it" in text
+    assert "Next run Started by hand" not in text
+    assert "Next run With the next release, or by hand" in text
 
 
 def test_each_machine_says_its_last_and_its_next_run(page):
@@ -1022,14 +1131,14 @@ def test_each_machine_says_its_last_and_its_next_run(page):
     assert (watch["last"], watch["result"], watch["next"]) == ("2026-12-20", "fine", "2026-12-27")
     assert page.machine("cluster")["next"] == "2027-01-11"
     assert page.machine("lab")["next"] is None and page.machine("lab")["byHand"] is True
-    assert "Next: Sunday 27 December." in text_of(page)
+    assert "Next run Sunday 27 December" in text_of(page)
 
 
 def test_a_machine_that_is_not_built_is_no_machine_that_is_well(page):
     page.make()
     assert page.machine("node")["result"] == page.machine("promotion")["result"] == "not-built"
     assert page.machine("node")["colour"] is None
-    assert EN["results"]["not-built"] in text_of(page)
+    assert "%s %s" % EN["results"]["not-built"] in text_of(page)
 
 
 def test_the_promotion_appears_when_its_workflow_does(page):
@@ -1060,6 +1169,44 @@ def test_a_machine_that_never_ran_has_the_time_of_one_run(page):
     assert page.item("late")["data"]["last"] is None
 
 
+def last_run(page, key):
+    """The cell "Last run" of a job."""
+    text = page.files["automation.html"]
+    row = text[text.index("<b>%s</b>" % EN["machines"][key][0]):].partition("</tr>")[0]
+    return re.search(r'class="c-last".*?<div>(.*?)</div>', row)[1]
+
+
+def test_a_job_says_never_only_when_it_never_ran(page):
+    page.runs["watch"], page.since["watch"] = [], "2026-12-02T10:00:00+01:00"
+    page.make()
+    assert last_run(page, "watch") == "Never" and "Last run Never" in overview(page)
+    # it ran, and had no result
+    page.runs["watch"] = [a_run("2026-12-22", "cancelled")]
+    page.make()
+    assert last_run(page, "watch") == "22 December" and "Never" not in text_of(page)
+    # nobody looked
+    page.missing.append("runs-watch")
+    page.make()
+    assert last_run(page, "watch") == "Not available" and "Never" not in text_of(page)
+
+
+def test_the_last_run_of_a_job_that_is_off_is_not_known(page):
+    red_off(page)
+    page.make()
+    assert last_run(page, "cluster") == "Not available"
+
+
+def test_a_repeat_of_the_lab_test_needs_a_first_one(page):
+    orange_waits_three_days_for_the_lab(page)
+    page.make()
+    text = overview(page)
+    assert page.kinds() == ["candidate-no-lab"] and EN["labDo"]["waits"] in text
+    assert "repeat" not in text.lower() and "The last run" not in text
+    orange_no_other_test_starts_by_itself(page)
+    page.make()
+    assert page.kinds() == ["candidate-no-lab"] and EN["labDo"]["stuck"] in overview(page)
+
+
 def test_a_run_that_nobody_scheduled_or_that_was_cancelled_is_no_run(page):
     page.runs["watch"] = [a_run("2026-12-24", event="pull_request"),
                           a_run("2026-12-23", "cancelled"), a_run("2026-12-20")]
@@ -1079,8 +1226,7 @@ def test_a_run_that_ended_without_a_result_is_told(page, key, conclusion):
     assert item["link"] == WEB + "/actions/runs/1234"
     assert page.machine(key)["colour"] == "yellow"
     text = text_of(page)
-    name = "A test in the lab" if key == "lab" else EN["machines"][key][0]
-    assert name + " of 24 December ended without a result" in text
+    assert EN["machines"][key][0] + " of 24 December without a result" in text
     # a newer one has a result: no news
     page.runs[key].insert(0, a_run("2026-12-25", event=event))
     page.make()
@@ -1116,13 +1262,13 @@ def test_the_weekly_test_of_an_older_release_says_that(page):
     page.make()
     assert page.item("weekly-failed")["data"]["before"] is True
     text = text_of(page)
-    assert "The weekly test of 20 December failed" in text
-    assert "It tested the release before v2.8.0." in text and "to test v2.8.0" in text
-    assert "did not change since" not in text and "probably broken" not in text
+    assert "Weekly test of 20 December failed" in text
+    assert "The run tested the release before v2.8.0." in text and "test with v2.8.0" in text
+    assert "itself is unchanged" not in text and "probably affected" not in text
     page.runs["vm-weekly"] = [a_run("2026-12-25", "failure")]
     page.make()
     text = text_of(page)
-    assert "The newest release failed its weekly test" in text and "probably broken" in text
+    assert "Weekly test of the current release failed" in text and "probably affected" in text
 
 
 def test_a_job_that_broke_is_red_in_the_list_too(page):
@@ -1135,10 +1281,10 @@ def test_a_job_that_broke_is_red_in_the_list_too(page):
 def test_a_job_that_broke_left_no_question_only_when_that_is_known(page):
     page.runs["watch"] = [a_run("2026-12-20", "failure")]
     page.make()
-    assert page.kinds("red") == ["run-failed"] and EN["noQuestion"] in text_of(page)
+    assert page.kinds("red") == ["run-failed"] and EN["noTicket"] in text_of(page)
     page.missing.append("issues")
     page.make()
-    assert page.kinds("red") == ["run-failed"] and EN["noQuestion"] not in text_of(page)
+    assert page.kinds("red") == ["run-failed"] and EN["noTicket"] not in text_of(page)
 
 
 def test_a_run_of_now_is_told(page):
@@ -1146,7 +1292,7 @@ def test_a_run_of_now_is_told(page):
     page.make()
     assert page.machine("watch")["running"] is True
     assert page.machine("watch")["last"] == "2026-12-20"
-    assert EN["results"]["running"] in text_of(page)
+    assert "Passed %s" % EN["runningNow"] in text_of(page)
 
 
 def test_a_red_machine_with_its_issue_asks_and_is_not_broken(page):
@@ -1167,7 +1313,7 @@ def test_a_test_that_was_broken_on_purpose_and_went_red_is_no_news(page):
     assert page.state["answer"] == "nothing" and page.state["items"] == []
     lab = page.machine("lab")
     assert (lab["last"], lab["result"], lab["colour"]) == ("2026-12-25", "on-purpose", "green")
-    assert "broken on purpose" in text_of(page)
+    assert "%s %s" % EN["results"]["on-purpose"] in text_of(page)
     # and it hides no other
     page.runs["lab"].insert(1, a_lab_run("2026-12-24T20:00:00Z", "failure", "v2.8.0"))
     page.make()
@@ -1204,6 +1350,7 @@ def test_a_failed_test_of_something_that_is_no_release_is_worth_a_look(page, cha
 
 @pytest.mark.parametrize("test", [None, 5, {}, {"version": "v2.8.0"}, {
     "scenario": "hop", "version": None, "fault": None, "graph": False}, {
+    "scenario": "hop", "version": "v2.8.0", "fault": None, "graph": False, "cni": "<b>"}, {
     "scenario": "hop", "version": "<b>", "fault": 5, "graph": "x"}])
 def test_a_lab_run_whose_name_says_nothing_is_not_on_purpose(page, test):
     page.runs["lab"].insert(0, dict(a_lab_run("2026-12-25", "failure"), test=test))
@@ -1218,6 +1365,8 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
         "inputs.scenario": lambda given: given["scenario"],
         "inputs.version || 'the newest release'":
             lambda given: given["version"] or "the newest release",
+        "inputs.cni == 'cilium' && ', with Cilium' || ''":
+            lambda given: ", with Cilium" if given["cni"] == "cilium" else "",
         "inputs.graph && ', with another graph' || ''":
             lambda given: ", with another graph" if given["graph"] else "",
         "inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || ''":
@@ -1226,24 +1375,28 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
     found = re.search(r"^lab_test='(.*?)'$", facts_script(), re.M | re.S).group(1)
 
     def read(**given):
-        given = {"scenario": "sync", "version": "", "graph": "", "fault": "none", **given}
+        given = {"scenario": "sync", "version": "", "graph": "", "fault": "none", "cni": "calico", **given}
         title = re.sub(r"\$\{\{ (.*?) \}\}", lambda each: pieces[each.group(1)](given), name)
         proc = subprocess.run(["jq", "-cn", "--arg", "title", title, "$title | " + found],
                               capture_output=True, text=True, check=True)
         return json.loads(proc.stdout)
 
     assert read(version="v2.8.1") == {
-        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": None}
+        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": None, "cni": "calico"}
+    # a test with Cilium is another one
+    assert read(version="v2.8.1", cni="cilium") == dict(read(version="v2.8.1"), cni="cilium")
+    assert read(version="v2.8.1", cni="cilium", graph="https://x/y", fault="hold") == {
+        "scenario": "sync", "version": "v2.8.1", "graph": True, "fault": "hold", "cni": "cilium"}
     assert read(scenario="smoke") == {
-        "scenario": "smoke", "version": "latest", "graph": False, "fault": None}
+        "scenario": "smoke", "version": "latest", "graph": False, "fault": None, "cni": "calico"}
     assert read(version="v2.9.0-rc.1", graph="https://x/y", fault="wrong-sha256") == {
-        "scenario": "sync", "version": "v2.9.0-rc.1", "graph": True, "fault": "wrong-sha256"}
+        "scenario": "sync", "version": "v2.9.0-rc.1", "graph": True, "fault": "wrong-sha256", "cni": "calico"}
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
     for scenario in inputs["scenario"]["options"]:
         for fault in inputs["fault"]["options"]:
             assert read(scenario=scenario, version="v2.8.1", fault=fault) == {
                 "scenario": scenario, "version": "v2.8.1", "graph": False,
-                "fault": None if fault == "none" else fault}
+                "fault": None if fault == "none" else fault, "cni": "calico"}
     # somebody's words are no version
     assert read(version="v2.8.1, or pve1.lan") is None
 
@@ -1341,8 +1494,7 @@ def test_the_texts_of_these_reasons_are_the_ones_of_the_checks():
     # of the promotion (k4all#254), and of the test in the lab that starts by itself (k4all#259)
     ("promotion.py", ("the Latest release %s does not have the assets that were tested before ",
                       "could not check: ", ("is waiting for a lab: it has", "lab_gate"))),
-    ("lab_gate.py", ("%s is waiting for a lab since %s: %s", "the check lab is not green: ",
-                     '"state": ', '"needsPerson": ', '"untested": ', '"run": '))])
+    ("lab_gate.py", ('"state": ', '"needsPerson": ', '"run": '))])
 def test_the_words_of_what_comes_later_are_known(module, words):
     path = os.path.join(UPGRADE, "release_planner", module)
     if not os.path.exists(path):
@@ -1356,31 +1508,92 @@ def test_the_words_of_what_comes_later_are_known(module, words):
             "in release_planner/status.py)" % (module, each))
 
 
+def test_a_request_that_waits_is_where_the_page_leads_to(page):
+    orange_a_request_waits(page)
+    page.make()
+    item = page.item("candidate-big")
+    assert item["link"] == WEB + "/actions/runs/901" and page.state["answer"] == "needs-you"
+    text = overview(page)
+    assert "Approval request open since 24 December" in text
+    assert "Approval or rejection of the request on GitHub." in text
+
+
+def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
+    a_minor(page, "due")
+    page.make()
+    assert page.item("candidate-big")["link"] == WEB + "/actions/workflows/approval.yaml"
+    assert "open since" not in overview(page)
+
+
+@pytest.mark.parametrize("change, reason, run, colour, kind, title, link", [
+    # a rejection is no fault of the run
+    (orange_the_maintainer_said_no, REJECTED, "success", "green", "candidate-rejected",
+     "v2.9.0 rejected", "/actions/workflows/approval.yaml"),
+    (orange_nobody_can_say_yes, NO_REVIEWER, "failure", "orange", "candidate-no-review",
+     "v2.9.0: approval not possible", "/blob/main/docs/upgrades.md#approving-a-minor")])
+def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, reason, run, colour, kind,
+                                                               title, link):
+    change(page)
+    page.issues = [an_issue("promotion", reason)]
+    page.runs["promotion"] = [a_run("2026-12-24", run)]
+    page.make()
+    assert page.kinds() == [kind] and page.item(kind)["link"] == WEB + link
+    assert ("v2.8.0 remains the current release" in overview(page)) is (kind == "candidate-rejected")
+    assert title in overview(page) and page.machine("promotion")["colour"] == colour
+    # somebody was asked again since
+    a_minor(page, "waiting", run=WEB + "/actions/runs/902", since="2026-12-25")
+    page.make()
+    assert page.kinds() == ["candidate-big"]
+
+
+def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):
+    orange_the_maintainer_said_no(page)
+    page.issues = [an_issue("promotion", REJECTED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "success")]
+    page.make()
+    assert page.item("candidate-rejected")["colour"] == "orange" and page.kinds("red") == []
+    assert "Rejected 24 December" in overview(page)
+    assert "no component update and no system image becomes the current release" in overview(page)
+    # also when the lab's result is not there any more
+    page.promotion["lab"] = {"state": "waiting", "needsPerson": False, "run": None, "why": "x"}
+    page.make()
+    assert page.kinds() == ["candidate-rejected"]
+    # a check that turned red since
+    page.promotion.update(action="stay", red=["the check vm-test is not green: failed"], lab=None)
+    page.issues = [an_issue("promotion", *page.promotion["red"], REJECTED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["colour"] == "red"
+    assert page.machine("promotion")["colour"] == "red"
+
+
 def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     if not os.path.exists(os.path.join(UPGRADE, "release_planner", "lab_gate.py")):
         return      # k4all#259 is not merged yet
     gate = importlib.import_module("release_planner.lab_gate")
     assert {gate.WAITING, gate.RUNNING, gate.RED, gate.GREEN, gate.NOT_NEEDED} == \
         set(status.LAB_STATES)
-    # what a person has to test, and how that one promotes it afterwards
-    source = inspect.getsource(gate)
-    for words in ("no automatic test runs", BY_COMMAND.replace("v2.8.1", "%s"),
-                  "%s is waiting for a lab since %s: it has a green test ("):
-        assert words in source, words
-    # what the page calls these is what they are tested with
-    for name, tested in gate.NEEDS_PERSON.items():
-        assert (EN["testedAs"].get(name) or EN["components"][name][0]) == tested, name
-    # the operator sets the values of Cilium
-    assert EN["testedAs"][gate.OPERATOR] == "Cilium"
+    # and what the promotion says of each of its tests is known here
+    began = datetime.datetime(2026, 12, 25, tzinfo=datetime.timezone.utc)
+    old, new = ({"html_url": "%s/actions/runs/%d" % (WEB, number), "began": began + datetime.timedelta(hours=number)}
+                for number in (1, 2))
+    for cni in gate.WITH:
+        for word, again in ((None, None), (gate.FAILED, None), (gate.PASSED, new)):
+            found = gate.Look(word, old, None, word or gate.ERROR, None, again, None, 1)
+            why = gate._say(found, "cluster", "v2.8.1", cni, "2026-12-25", True).why
+            assert status.reason_kind(why)[0] == "waits-for-lab", why
+            assert bool(status.AGAIN.match(why)) is bool(again), why
 
 
 NEW_OPERATOR = ("v2.8.1 has an operator that changes something about Cilium (k4all-operator v0.8.0 -> "
                 "v0.8.1: internal/cilium.go), and no automatic test runs Cilium: test it on a "
                 "cluster with Cilium, then promote it by hand: " + BY_COMMAND)
+NEW_IMAGE = NEW_OPERATOR.replace("an operator", "an image").replace("k4all-operator v0.8.0 -> v0.8.1: internal/", (
+    "k4all v2.8.0 -> v2.8.1: bootc/overlay/"))
 
 
 @pytest.mark.parametrize("untested, why", [
-    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR),
+    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR), (["image"], NEW_IMAGE),
     (["cilium", "k4all-operator"], NEW_OPERATOR.replace("v2.8.1 has", "v2.8.1 moves Cilium and has"))])
 def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page, untested, why):
     # the run of the promotion is green, and it opens its issue all the same (k4all#259)
@@ -1389,10 +1602,9 @@ def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page,
     page.issues = [an_issue("promotion", why)]
     page.make()
     assert page.kinds() == ["candidate-person"]
-    text = text_of(page)
-    assert "it may change something in Cilium, and none of those tests runs Cilium" in text
-    assert "<code>%s</code>" % BY_COMMAND in page.html and "operator" not in text.partition(
-        "What users have")[0]
+    text = overview(page)
+    assert "It may change something in Cilium, which the automatic tests do not cover." in text
+    assert "<code>%s</code>" % BY_COMMAND in page.html and "operator" not in text
     # nobody can read the decision now: the ticket still asks
     page.promotion = None
     page.make()
@@ -1406,27 +1618,27 @@ def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page,
 
 @pytest.mark.parametrize("reason, kind, colour, said", [
     ("runc 1 (v2.8.0) is affected by CVE-1 (high): x. Ship the fix, or, if it does not matter",
-     "security", "red", "1 security problem in the release that users have"),
+     "security", "red", "1 security advisory affects the current release"),
     ("Fedora 45 reaches end of life on 2027-01-20, within 4 months or past: plan the next minor",
-     "end-of-life", "orange", "Fedora 45 gets no more fixes after 20 January 2027"),
+     "end-of-life", "orange", "Fedora 45: end of support on 20 January 2027"),
     ("Fedora 45 reaches end of life on 2026-12-24, within 4 months or past: plan the next minor",
-     "end-of-life-over", "red", "Fedora 45 gets no more fixes since 24 December"),
-    ("could not check the holds: x", "unchecked", "red", "could not check 1 thing"),
+     "end-of-life-over", "red", "Fedora 45 without support since 24 December"),
+    ("could not check the holds: x", "unchecked", "red", "Weekly check incomplete: 1 check without a result"),
     ("v2.8.1, in the graph of v2.8.1: its manifest is missing: x", "published-files", "red",
-     "A published file is not right"),
-    ("a new kind of trouble <script>", "asked", "red", "The weekly check asks for you"),
+     "Published file missing or incorrect"),
+    ("a new kind of trouble <script>", "asked", "red", "Weekly check opened a ticket"),
 ])
-def test_an_issue_of_the_watch_becomes_plain_words(page, reason, kind, colour, said):
+def test_an_issue_of_the_watch_becomes_a_thing_with_a_next_step(page, reason, kind, colour, said):
     page.runs["watch"] = [a_run("2026-12-20", "failure")]
     page.issues = [an_issue("watch", reason)]
     page.make()
     item = page.item(kind)
     assert (item["colour"], item["link"]) == (colour, WEB + "/issues/289")
     text = text_of(page)
-    assert said in text and "What to do" in text
+    assert said in text and "Next step" in text
     assert "trouble" not in text        # never the planner's own words
     # what one repairs is only seen by the next run, unless the page looks itself
-    assert ("Then start the weekly check again: it closes the ticket." in text) is (
+    assert ("A new run of the weekly check then closes the ticket." in text) is (
         kind not in ("end-of-life", "end-of-life-over"))
 
 
@@ -1534,21 +1746,19 @@ def test_the_question_of_the_thursday_release_is_told_once(page):
     page.make()
     # no ticket, and perhaps no run yet: the link says no more than that
     assert page.item("stopped")["link"] == WEB + "/actions/workflows/promotion.yaml"
-    assert "Open the Thursday release on GitHub" in text_of(page)
-    assert "Open the run that failed" not in text_of(page)
+    assert "Promotion runs : v2.8.1" in overview(page)
     page.issues = [an_issue("promotion", *page.promotion["red"])]
     page.make()
     assert page.kinds() == ["stopped"]
     assert page.item("stopped")["link"] == WEB + "/issues/289"
-    assert "Open the ticket on GitHub" in text_of(page)
-    assert "Open the run that failed" not in text_of(page)
+    assert "Ticket : v2.8.1" in overview(page)
 
 
 def test_other_issues_for_a_person_are_only_counted(page):
     page.issues = [{"number": 260, "title": "Go for P2 <b>", "body": "do this", "bot": False}]
     page.make()
     assert page.state["answer"] == "nothing" and page.state["otherIssues"] == 1
-    assert "P2" not in page.html and WEB + "/labels/ready-for-human" in Parsed(page.html).links
+    assert "Go for" not in page.html and WEB + "/labels/ready-for-human" in Parsed(page.html).links
 
 
 # --- the release that is on its way -------------------------------------------------------------
@@ -1583,8 +1793,8 @@ def test_a_stopped_candidate_says_why_and_what_to_do(page, stopped, step, at):
     assert item["colour"] == "red" and item["link"] == WEB + "/actions/runs/1777"
     assert [each["step"] for each in page.state["candidate"]["steps"]
             if each["mark"] == "stopped"] == [at]
-    why, do = EN["stopped"].get(stopped, EN["stopped"]["unknown"])
-    assert why in text_of(page) and do in text_of(page)
+    for text in EN["stopped"].get(stopped, EN["stopped"]["unknown"]):
+        assert text.format(version="v2.8.1") in overview(page)
 
 
 @pytest.mark.parametrize("fact", [False, True])
@@ -1600,11 +1810,12 @@ def test_a_release_that_no_lab_tested_is_never_promised(page, fact):
     assert [each["mark"] for each in page.state["candidate"]["steps"]] == [
         "done", "done", "not-known", "next", "next"]
     assert {"name": "lab", "from": None, "result": "not-known"} in item["tests"]
-    text = text_of(page)
-    assert "Release v2.8.1: was it tested in the lab?" in text
-    assert "users get it on" not in text and "all tests passed" not in text.lower()
-    # first look whether somebody did it, then the steps
-    assert "Look at the last runs of the lab first" in text
+    text = overview(page)
+    assert "v2.8.1: lab result not available" in text and "Lab test Not available" in text
+    assert PROMISE not in text and "all tests passed" not in text.lower()
+    # first whether there is a result, then the steps
+    assert "A passed lab run of the published files is sufficient." in text
+    assert "Lab runs" in text
     assert item["link"] == WEB + "/actions/workflows/lab.yaml"
     assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in Parsed(page.html).links
 
@@ -1612,6 +1823,7 @@ def test_a_release_that_no_lab_tested_is_never_promised(page, fact):
 @pytest.mark.parametrize("run, known", [
     (a_lab_run("2026-12-25T10:00:00Z"), True),
     (a_lab_run("2026-12-25T10:00:00Z", fault="hold"), False),       # it cannot pass
+    (a_lab_run("2026-12-25T10:00:00Z", cni="cilium"), False),       # each release needs the one with Calico
     (a_lab_run("2026-12-25T10:00:00Z", graph=True), False),     # not the published files
     (a_lab_run("2026-12-25T10:00:00Z", scenario="smoke"), False),       # one computer
     (a_lab_run("2026-12-25T10:00:00Z", scenario="install"), False),     # not the update of a cluster
@@ -1697,7 +1909,7 @@ def test_a_changed_file_of_the_release_that_users_have_is_red_at_once(page):
     page.thursday_will("stay", CHANGED, version=None)
     page.make()
     assert page.kinds("red") == page.kinds() == ["changed-files"]
-    assert "The files of the release that users have are not the tested ones" in text_of(page)
+    assert "Files of the current release differ from the tested files" in text_of(page)
     # the ticket says the same: told once, with the link to it
     page.issues = [an_issue("promotion", CHANGED)]
     page.runs["promotion"] = [a_run("2026-12-24", "failure")]
@@ -1755,13 +1967,13 @@ def test_only_the_decision_of_the_thursday_release_makes_a_promise(page, decisio
     page.thursday_will(**decision)
     page.make()
     assert page.kinds() == kinds
-    assert ("users get it on Thursday 31 December" in text_of(page)) is (
+    assert (PROMISE + " 31 December" in text_of(page)) is (
         kinds == ["candidate-runs"])
 
 
 @pytest.mark.parametrize("change, said", [
-    (yellow_candidate_not_known, "What became of its tests could not be read"),
-    (yellow_nobody_knows_what_thursday_does, "Whether the Thursday release takes it is not known")])
+    (yellow_candidate_not_known, "The results of its tests could not be read."),
+    (yellow_nobody_knows_what_thursday_does, "The decision of the next promotion could not be read.")])
 def test_what_is_not_known_of_the_next_release(page, change, said):
     change(page)
     page.make()
@@ -1785,7 +1997,7 @@ def test_no_promise_while_the_thursday_release_has_a_question(page):
     page.runs["promotion"] = [a_run("2026-12-24", "failure")]
     page.issues = [an_issue("promotion", "releases.yaml on main has no entry for v2.8.1")]
     page.make()
-    assert page.kinds() == ["stopped"] and "users get it on" not in text_of(page)
+    assert page.kinds() == ["stopped"] and PROMISE not in text_of(page)
 
 
 @pytest.mark.parametrize("action, kind", [
@@ -1832,14 +2044,15 @@ def test_what_is_no_candidate(page):
     page.graph["releases"].append({"version": "v2.8.2", "kind": "patch", "blocked": True})
     page.make()
     assert page.state["candidate"] == {"version": None}
-    assert "No new release is on its way" in text_of(page)
+    assert "Upcoming release None in progress" in text_of(page)
 
 
 def test_whether_a_release_is_on_its_way_can_be_not_known(page):
     page.missing.append("tags")
     page.make()
     assert page.state["candidate"] is None
-    assert "No new release is on its way" not in page.html
+    assert EN["noCandidate"] not in page.html
+    assert "Upcoming release Not available" in overview(page)
 
 
 @pytest.mark.parametrize("candidate", ["", "[]", "{}", '{"version": "<b>"}',
@@ -1859,9 +2072,9 @@ def test_a_run_that_no_lab_took_is_no_result_of_the_release(page, reached, kinds
     page.make()
     assert page.kinds() == kinds
     text = text_of(page)
-    assert ("no lab took it" in text) is (reached is False)
-    assert ("A test in the lab of 25 December ended without a result" in text) is (reached is False)
-    assert ("make the next release" in text) is (reached is not False)
+    assert ("found no lab" in text) is (reached is False)
+    assert ("Lab test of 25 December without a result" in text) is (reached is False)
+    assert ("a fix in the next release" in text) is (reached is not False)
 
 
 def test_a_release_still_waits_after_a_run_that_no_lab_took(page):
@@ -1882,12 +2095,12 @@ def test_a_run_without_a_version_tests_the_image_release_of_the_newest(page, sce
     page.runs["lab"].insert(0, a_lab_run("2026-12-25", "failure", "latest", scenario))
     page.make()
     text = text_of(page)
-    assert "Release v2.8.1 failed" not in text
+    assert "v2.8.1 failed" not in text and "v2.8.1, the current release, failed" not in text
     if tested:
         item = page.item("lab-release")
         assert (item["data"]["version"], item["data"]["newest"]) == (tested, "v2.8.1")
-        assert "Release v2.8.0 failed a test in the lab" in text
-        assert "Users have v2.8.1, and the system of its computers is the one of v2.8.0" in text
+        assert "v2.8.0 failed a lab test" in text
+        assert "v2.8.1, the current release, has the system image of v2.8.0." in text
     else:
         assert page.kinds() == ["lab-failed"]
 
@@ -1906,7 +2119,7 @@ def test_all_updates_of_the_system_are_one_thing(page):
     assert page.state["answer"] == "nothing" and len(page.state["items"]) == 1
     text = text_of(page)
     assert "Kubernetes 1.36.9 and yq 4.55.2" in text
-    assert "This page asks you on 1 March 2027" in text     # 90 days after the first of them
+    assert "Due 1 March 2027" in text     # 90 days after the first of them
 
 
 @pytest.mark.parametrize("oldest, kind, asks", [
@@ -1924,15 +2137,22 @@ def test_the_days_count_from_the_oldest_version_that_was_skipped(page, oldest, k
     assert [each["to"] for each in item["data"]["updates"]] == ["1.36.10"]
     text = text_of(page)
     assert "Kubernetes 1.36.10" in text
-    assert ("Make the next system release" in text) is (kind == "system-due")
+    assert ("A system image release with all of these updates." in text) is (kind == "system-due")
+
+
+def test_what_the_next_system_image_brings_is_with_the_components(page):
+    green_system(page)
+    page.make()
+    text = Parsed(page.files["components.html"]).text
+    assert "Next system image" in text and EN["starts"]["person"] in text and "Due " in text
 
 
 def test_a_system_release_that_starts_by_itself_asks_nobody(page):
     green_the_system_release_runs_by_itself(page)
     page.make()
     text = text_of(page)
-    assert page.item("system")["data"]["asks"] is None and "This page asks you" not in text
-    assert "The next system release starts by itself" in text and "Make the next system release" not in text
+    assert page.item("system")["data"]["asks"] is None and "Due" not in text
+    assert EN["starts"]["itself"] in text and "Next step" not in text
 
 
 KERNEL = ("the kernel 7.0.4 (v2.8.0) is older than Fedora's security update "
@@ -1940,10 +2160,10 @@ KERNEL = ("the kernel 7.0.4 (v2.8.0) is older than Fedora's security update "
 
 
 @pytest.mark.parametrize("lines, count, said", [
-    ([HIGH], 1, "found 1 security problem in Kubernetes that is"),
-    ([KERNEL], 1, "found 1 security problem in the kernel that is"),
-    ([HIGH, HIGH.replace("-7", "-8"), KERNEL], 3, "3 security problems that are rated \"high\": "
-                                                  "2 in Kubernetes and 1 in the kernel"),
+    ([HIGH], 1, "found 1 security advisory rated \"high\" in Kubernetes."),
+    ([KERNEL], 1, "found 1 security advisory rated \"high\" in the Linux kernel."),
+    ([HIGH, HIGH.replace("-7", "-8"), KERNEL], 3, "3 security advisories rated \"high\": "
+                                                  "2 in Kubernetes and 1 in the Linux kernel"),
     ([HIGH.replace("(high)", "(medium)")], 0, None),
     ([HIGH + ". Acknowledged by a person: not used"], 0, None),
     ([KERNEL.replace("the kernel", "crun")], 0, None)])       # those are red in the ticket
@@ -1961,7 +2181,7 @@ def test_high_security_problems_of_the_system(page, lines, count, said):
     # it makes nothing better than it is
     orange_system_is_due(page)
     page.make()
-    assert said in text_of(page).partition("What users have")[0] and page.kinds() == ["system-due"]
+    assert said in overview(page) and page.kinds() == ["system-due"]
     assert item["link"] in Parsed(page.html).links and is_a_heading(page.item("system-due")["link"])
 
 
@@ -1971,13 +2191,12 @@ def test_a_security_problem_that_nobody_is_sure_of_asks_for_a_look(page):
     # the next system release does not end it, so it is not on that card
     assert page.kinds() == ["security-unsure"]
     item, text = page.item("security-unsure"), text_of(page)
-    assert "2 security problems: does our version have them?" in text
+    assert "2 security advisories: affected versions not stated" in text
     assert "Credential caching in Headlamp with Helm enabled" in text
     assert "More <b>credential caching" in text and "<b>cred" not in page.html
-    assert "cannot tell whether our version has them: a person has to look" in text
-    assert "system release" not in text.partition("What users have")[0]
-    assert text.index("security list of Kubernetes") < text.index("Credential caching") \
-        < text.index("a person has to look")
+    assert EN["kinds"]["security-unsure"]["next"] in text
+    assert "system image" not in overview(page)
+    assert "Advisories Credential caching" in text
     links = Parsed(page.html).links
     assert "https://github.com/kubernetes/kubernetes/issues/135798" in links
     assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in links
@@ -2002,11 +2221,89 @@ def test_the_title_of_a_security_problem_is_a_text_from_outside(page, line, titl
     page.make()
     text = text_of(page)
     assert title in text and "pve1" not in page.html and "10.1.2.3" not in page.html
-    [shown] = re.findall(r"<li><a href=[^>]*>([^<]*)</a></li>", page.html.partition(
-        "What users have")[0])
+    [shown] = re.findall(r"<dd><ul><li><a href=[^>]*>([^<]*)</a></li></ul>", page.html)
     assert len(html.unescape(shown)) <= 120
     if link:
         assert link in Parsed(page.html).links and "example.com" not in page.html
+
+
+def test_a_security_problem_in_a_part_of_the_cluster_is_a_notice_of_its_own(page):
+    page.advisories["lines"].append(PART)
+    page.make()
+    # no system release brings its fix
+    assert page.kinds() == ["security-part"]
+    item, text = page.item("security-part"), overview(page)
+    assert item["data"]["parts"] == [{"name": "metrics-server", "from": "0.9.1", "to": "0.9.2",
+                                      "link": "https://github.com/kubernetes/kubernetes/issues/9"}]
+    assert "1 security advisory for metrics-server" in text and "1 notice" in text
+    assert "Advisory metrics-server 0.9.1, fixed in 0.9.2" in text
+    assert "Next step A component release with the fixed version" in text
+    assert "system image" not in text
+    links = Parsed(page.files["index.html"]).links
+    assert "https://github.com/kubernetes/kubernetes/issues/9" in links
+    assert item["link"] == WEB + "/actions/runs/900" and item["link"] in links
+    assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in links
+    # next to the ones of the system, and two of one component are two
+    page.advisories["lines"] += [HIGH, PART.replace("-9 ", "-10 ").replace("0.9.2", "0.9.3")]
+    page.make()
+    assert page.kinds() == ["security-part", "system-soon"]
+    assert page.item("system-soon")["data"]["high"] == {"Kubernetes": 1}
+    text = overview(page)
+    assert "2 security advisories for metrics-server" in text
+    assert "Advisories metrics-server 0.9.1, fixed in 0.9.2 metrics-server 0.9.1, fixed in 0.9.3" in text
+
+
+@pytest.mark.parametrize("line", [
+    PART.replace("(high)", "(medium)"), PART + ". Acknowledged by a person: not used",
+    PART.replace("metrics-server", "crun"),         # those are red in the ticket
+    PART.replace("metrics-server", "kubernetes"),   # a policy entry, but of the system
+    PART.replace("is affected", "is not affected"),
+    PART.replace("is affected by CVE-2026-9 (high), fixed in 0.9.2", "is not affected by CVE-2026-9 "
+                 "(high), fixed in 0.9.0 by the text of the Kubernetes CVE feed"),
+    "without versions in a CVE record in the Kubernetes CVE feed, but about projects that are not in "
+    "the image: CVE-2026-3865 (CSI Driver for SMB, high)"])
+def test_what_is_no_security_problem_of_a_part(page, line):
+    page.advisories["lines"].append(line)
+    page.make()
+    assert page.state["answer"] == "nothing"
+
+
+@pytest.mark.parametrize("line, pin, there", [
+    (PART, "v0.9.1", True), (PART, "v0.9.2", False), (PART, "v0.10.0", False),
+    # it moved, and not as far as the fix
+    (PART.replace("0.9.2", "0.9.3"), "v0.9.2", True), (PART, "v0.9.0", True),
+    (PART.replace(", fixed in 0.9.2", ""), "v0.9.2", True),
+    # nobody can compare them: the line has the number of the application, the pin that of its chart
+    (PART.replace("0.9.1", "0.7.1").replace("0.9.2", "0.7.2"), "v0.9.2", True),
+    (PART, "v0.9.2-rc.1", True), (PART, None, True)])
+def test_a_problem_of_a_part_goes_when_a_newer_release_has_its_fix(page, line, pin, there):
+    # the weekly check saw v2.8.0, and users have the cluster patch v2.8.1 since then
+    page.the_patch_is_the_newest()
+    for pins in (page.tag_pins["v2.8.1"], page.pins):
+        pins["metrics-server"] = pin
+        if pin is None:
+            del pins["metrics-server"]
+    page.advisories["lines"].append(line)
+    page.make()
+    assert bool([kind for kind in page.kinds() if kind == "security-part"]) is there
+    # what nobody can compare stays
+    page.missing.append("tags/v2.8.0")
+    page.make()
+    assert "security-part" in page.kinds()
+
+
+def test_a_problem_of_a_part_without_a_fix_is_shown_too(page):
+    page.advisories["lines"].append(PART.replace(", fixed in 0.9.2", ""))
+    page.make()
+    assert page.item("security-part")["data"]["parts"][0]["to"] is None
+    assert "Advisory metrics-server 0.9.1" in overview(page) and "fixed in" not in text_of(page)
+
+
+def test_a_part_of_the_newest_cluster_patch(page):
+    page.the_patch_is_the_newest()
+    page.advisories["lines"].append(PART.replace("(v2.8.0)", "(v2.8.1)"))
+    page.make()
+    assert "security-part" in page.kinds()
 
 
 def test_one_that_a_person_wrote_down_is_gone(page):
@@ -2021,8 +2318,8 @@ def test_a_verdict_about_another_system_says_that_nobody_looked_yet(page):
     page.make()
     assert page.kinds() == ["security-later"] and page.state["answer"] == "nothing"
     text = text_of(page)
-    assert "The security problems of v2.8.0 are not looked up yet" in text
-    assert "The weekly check does it on Sunday 27 December" in text
+    assert "Security advisories of v2.8.0 not checked yet" in text
+    assert "Next check 27 December" in text
     # one line about the right release is enough
     page.advisories["lines"].append("Kubernetes 1.36.8 (v2.8.0): nothing in the Kubernetes CVE feed")
     page.make()
@@ -2047,7 +2344,7 @@ def test_security_problems_that_were_not_read_are_not_known(page, advisories):
     page.advisories = advisories
     page.make()
     assert page.item("not-known")["data"]["facts"] == ["advisories"]
-    assert "the security problems of the system" in text_of(page)
+    assert EN["facts"]["advisories"] in text_of(page)
 
 
 def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
@@ -2063,6 +2360,18 @@ def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
                if match and match["maybe"]]
     assert (found["id"], found["title"], found["link"]) == (
         "CVE-2026-3865", "A 'title'", advisories_tests.ISSUE)
+
+
+def test_a_component_of_the_manifest_is_read(tmp_path):
+    shutil.copytree(advisories_tests.FIXTURES, tmp_path / "facts")
+    world = feed_tests.Feed(tmp_path / "facts", tmp_path / "repo")
+    world.feed(feed_tests.entry(), feed_tests.entry(feed_tests.SMB))
+    assert not [line for line in world.check()[1] if status.ADVISORY.match(line)]
+    world.headlamp("0.38.0")
+    [found] = filter(None, map(status.ADVISORY.match, world.check()[1]))
+    assert (found["name"], found["version"], found["release"], found["fixed"], found["maybe"]) == (
+        "headlamp", "0.38.0", "v2.7.6", "0.39.0", None)
+    assert found["link"] == advisories_tests.ISSUE
 
 
 def test_the_weekly_check_writes_its_lines_as_the_page_reads_them(tmp_path):
@@ -2091,11 +2400,11 @@ def test_updates_that_no_release_has_wait_for_a_person(page):
     page.make()
     item, text = page.item("merged"), text_of(page)
     assert page.state["answer"] == "look" and len(page.state["items"]) == 1
-    assert "2 updates are ready and wait for a release" in text
-    assert "cert-manager 1.21.4 and Traefik package 42.4.5" in text
+    assert "2 merged component updates without a release" in text
+    assert "cert-manager 1.21.4 and Traefik chart 42.4.5" in text
     # since the first of them, also when that part moved again
     assert (item["data"]["since"], item["data"]["asks"]) == ("2026-12-15", "2026-12-29")
-    assert "This page asks you for it on 29 December" in text
+    assert "Release due 29 December" in text
     assert is_a_heading(item["link"])
 
 
@@ -2104,7 +2413,7 @@ def test_after_two_weeks_it_is_a_question(page, day, kind):
     page.merge(day, traefik="42.4.4")
     page.make()
     assert page.kinds() == [kind]
-    assert ("What to do: Make the next release" in text_of(page)) is (kind == "merged-long")
+    assert ("A component release with all merged updates." in text_of(page)) is (kind == "merged-long")
 
 
 def test_a_part_with_two_numbers_waits_once(page):
@@ -2119,8 +2428,8 @@ def test_a_part_with_two_numbers_waits_once(page):
     page.make()
     assert len(page.item("merged")["data"]["changes"]) == 2
     text = text_of(page)
-    assert "1 update is ready and waits for a release" in text
-    assert "Velero 1.19.0 (package 12.2.5)." in text
+    assert "1 merged component update without a release" in text
+    assert "Content Velero 1.19.0 (chart 12.2.5)" in text
 
 
 def test_updates_that_the_release_on_its_way_has_do_not_wait(page):
@@ -2158,7 +2467,7 @@ def test_the_system_release_is_still_due_when_the_change_is_merged(page):
     # a merge gives it to nobody: only a release does
     item, text = page.item("system-due"), text_of(page)
     assert page.kinds() == ["system-due"] and item["data"]["since"] == "2026-09-26"
-    assert "Kubernetes 1.36.9 is ready: only the release is missing" in text
+    assert "Merged since 24 December Content Kubernetes 1.36.9" in text
     page.graph["releases"].append({"version": "v2.8.1", "kind": "patch"})
     page.tags.append("v2.8.1")
     page.tag_pins["v2.8.1"] = dict(page.pins)
@@ -2188,11 +2497,10 @@ def test_a_cluster_patch_on_its_way_does_not_bring_a_new_system_either(page):
 def test_a_merged_update_that_is_due_is_not_said_to_be_90_days_old(page):
     orange_a_system_update_is_merged_for_two_weeks(page)
     page.make()
-    assert "They wait since" not in text_of(page) and "It waits since 11 December" in text_of(page)
-    assert "90 days ago" not in text_of(page)
+    assert "Merged since 11 December" in text_of(page) and "Open since" not in text_of(page)
     page.sources["github:kubernetes/kubernetes"]["versions"][-1]["date"] = "2026-09-26T06:00:00Z"
     page.make()
-    assert "is from 26 September: 90 days ago, or more" in text_of(page)
+    assert "Open since 26 September" in text_of(page)
 
 
 def test_a_newer_version_than_the_merged_one_is_the_one_that_is_named(page):
@@ -2203,7 +2511,7 @@ def test_a_newer_version_than_the_merged_one_is_the_one_that_is_named(page):
     item = page.item("system-soon")
     assert item["data"]["updates"] == [{"name": "kubernetes", "from": "1.36.8", "to": "1.36.10"}]
     assert (item["data"]["since"], item["data"]["asks"]) == ("2026-11-10", "2027-01-03")
-    assert "Kubernetes 1.36.9 is ready" in text_of(page)
+    assert "Content Kubernetes 1.36.9" in text_of(page)
 
 
 def test_a_big_step_that_is_merged_waits_too(page):
@@ -2227,9 +2535,9 @@ def test_a_merged_update_of_the_system_does_not_hide_another_one(page):
     item, text = page.item("system-soon"), text_of(page)
     assert [each["name"] for each in item["data"]["updates"]] == ["kubernetes", "yq"]
     # the one that is ready is said once
-    assert "Kubernetes 1.36.9 is ready" in text
-    assert "New for the system of the computers: yq 4.55.2." in text
-    assert "90 days ago" not in text
+    assert "Content Kubernetes 1.36.9 and yq 4.55.2" in text
+    assert "Merged , next system image" in text and "Pending , next system image" in text
+    assert "Open since" not in text
 
 
 def test_a_release_that_is_ahead_of_main_waits_for_nothing(page):
@@ -2267,7 +2575,7 @@ def test_what_waits_for_a_release_is_not_known_without_its_facts(page, gone):
     page.missing.append(gone)
     page.make()
     assert "merged" in page.item("not-known")["data"]["facts"]
-    assert "which updates wait for a release" in text_of(page)
+    assert EN["facts"]["merged"] in text_of(page)
     # nobody knows since when: it is said, and not green
     assert page.state["answer"] != "nothing"
 
@@ -2277,7 +2585,7 @@ def test_a_system_release_that_starts_by_itself_takes_the_merged_ones(page):
     page.merge("2026-12-01", kubernetes="1.36.9")
     page.make()
     assert page.kinds() == ["system"]
-    assert "The next system release brings these Kubernetes 1.36.9" in text_of(page)
+    assert "Content Kubernetes 1.36.9" in text_of(page)
 
 
 def test_without_the_graph_one_thing_is_not_known_and_not_three(page):
@@ -2301,10 +2609,10 @@ def test_the_bot_merges_only_while_its_run_lasts(page, run, release, kind):
     found = [item for item in page.state["items"] if item["kind"].startswith("pull")]
     assert [item["kind"] for item in found] == [kind]
     text = text_of(page)
-    assert ("goes in by itself" in text) is (kind == "pull-runs")
+    assert ("The merge" in text) is (kind == "pull-runs")
     if kind == "pull-waits":
-        assert "wait for release v2.8.1" in text
-        assert "close it" not in text.partition("What users have")[0]
+        assert "Prepared component updates wait for v2.8.1" in text
+        assert "closing" not in overview(page)
 
 
 @pytest.mark.parametrize("done, kind", [("2026-12-25T15:01:00Z", "pull-runs"),
@@ -2358,9 +2666,81 @@ def test_published_files_that_fail_a_test_are_not_a_build_that_failed(page, job)
     item = page.item("stopped")
     assert item["data"]["why"] == "published-tests"
     text = text_of(page)
-    assert "The published files failed a test" in text and "could not be built" not in text
+    assert "v2.8.1: published files failed a test" in text and "build failed" not in text
     rows = {test["name"]: test["result"] for test in item["tests"]}
     assert rows[job.partition(" ")[0]] == "failed"
+
+
+REDIS = "refused download: ecr-public.aws.com/docker/library/redis:8.6.4-alpine (HTTP 429)"
+
+
+def published_tests_fail(page, *jobs, more=(), reasons=None):
+    """The build of v2.8.1 is red for ``jobs``, and the promotion gives ``reasons``
+    {check: why}."""
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    build = page.builds["v2.8.1"]
+    build["conclusion"] = "failure"
+    build["jobs"] += [{"name": name, "status": "completed", "conclusion": "failure"}
+                      for name in (*("published-%s / x" % check for check in jobs), *more)]
+    page.thursday_will("stay", *(promotion.why_not_green(check, "v2.8.1", {
+        "check": check, "version": "v2.8.1", "result": "failure", "assets": {},
+        "run": WEB + "/actions/runs/9", **({"reason": why} if why else {})}, {})
+        for check, why in (reasons or {}).items()))
+    page.make()
+    return page.item("stopped")
+
+
+def test_a_test_that_is_red_only_for_a_refused_download_says_so(page):
+    item = published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    assert (item["colour"], item["data"]["why"]) == ("red", "refused-download")
+    text = text_of(page)
+    assert "v2.8.1: download refused during a test" in text
+    assert ("The only cause of the failure is a refused download: ecr-public.aws.com/docker/"
+            "library/redis:8.6.4-alpine (HTTP 429).") in text
+    assert "A repeat of the failed jobs." in text
+    # nothing is wrong with the release, so no other release has to follow
+    assert "a fix in the next release" not in text and "files failed a test" not in text
+
+
+def test_a_refused_download_is_named_while_a_newer_tag_waits(page):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    data = page.item("stopped")["data"]
+    assert (data["version"], data["why"]) == ("v2.8.1", "refused-download")
+
+
+def test_two_tests_that_are_red_for_refused_downloads(page):
+    item = published_tests_fail(page, "kind-e2e", "vm-sync", more=["check-results"], reasons={
+        "kind-e2e": REDIS, "vm-sync": "refused download: github.com (timeout)"})
+    assert item["data"]["refused"] == REDIS.partition(": ")[2] + ", github.com (timeout)"
+
+
+@pytest.mark.parametrize("jobs, more, reasons", [
+    (["kind-e2e"], [], {"kind-e2e": None}),
+    (["kind-e2e"], [], {"kind-e2e": "something else"}),
+    (["kind-e2e"], [], {"kind-e2e": "refused download: <b>x</b> (HTTP 429)"}),
+    (["kind-e2e"], [], {"vm-sync": REDIS}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS, "vm-sync": None}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS}),
+    (["kind-e2e"], ["another job"], {"kind-e2e": REDIS}),
+    # the test from before the publishing has no reason of its own
+    (["vm-sync"], ["vm-sync / sync from v2.8.0"], {"vm-sync": REDIS}),
+])
+def test_one_test_that_is_red_for_another_reason_needs_a_look(page, jobs, more, reasons):
+    item = published_tests_fail(page, *jobs, more=more, reasons=reasons)
+    assert item["data"]["why"] == "published-tests" and "refused" not in item["data"]
+    assert "refused" not in text_of(page)
+
+
+@pytest.mark.parametrize("change", [{"version": "v2.8.2"}, None])
+def test_the_reason_of_another_release_does_not_count(page, change):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    page.promotion = change and dict(page.promotion, **change)
+    page.make()
+    assert page.item("stopped")["data"]["why"] == "published-tests"
 
 
 def test_the_published_files_are_in_the_list_of_tests_once(page):
@@ -2371,7 +2751,7 @@ def test_the_published_files_are_in_the_list_of_tests_once(page):
     page.make()
     names = [test["name"] for test in page.state["history"][0]["tests"]]
     assert names == ["code", "install", "upgrade", "published-kind-e2e", "published-vm-test"]
-    assert "the published files" in text_of(page)
+    assert "End-to-end test of the published files" in text_of(page)
 
 
 # --- the test in the lab that starts by itself (k4all#259) ------------------------------------------
@@ -2387,13 +2767,13 @@ def test_how_long_a_release_may_wait_for_the_lab(page, published, kind, state):
     page.make()
     assert page.kinds() == [kind]
     text = text_of(page)
-    assert "users get it on" not in text and "is stopped" not in text
-    assert ("One runs right now" in text) is (state == "in_progress" and kind != "candidate-runs")
+    assert PROMISE not in text and "Problem" not in overview(page)
+    assert (EN["runsNow"] in text) is (state == "in_progress" and kind != "candidate-runs")
     lab = page.state["candidate"]["steps"][2]
     assert lab == {"step": "lab", "mark": "now" if state == "in_progress" else "waits" if
                    kind == "candidate-no-lab" else "waits-by-itself"}
     # nobody starts a second one while one runs
-    assert ("start the test again" in text) is (
+    assert ("Activation of a lab. The test then starts automatically." in text) is (
         kind == "candidate-no-lab" and state != "in_progress")
 
 
@@ -2403,7 +2783,7 @@ def test_the_day_before_thursday_it_waits_for_the_lab_too(page):
     page.thursday_will("nothing", lab="waiting")
     page.make()
     assert page.kinds() == ["candidate-runs"]
-    assert "users get it on" not in text_of(page)
+    assert PROMISE not in text_of(page)
 
 
 @pytest.mark.parametrize("kind", ["cluster", "minor"])
@@ -2416,23 +2796,23 @@ def test_a_release_with_a_part_that_no_test_runs_waits_for_a_person(page, kind):
     page.make()
     assert page.kinds() == ["candidate-person"] and page.state["answer"] == "needs-you"
     item, text = page.item("candidate-person"), text_of(page)
-    assert "it may change something in Cilium, and none of those tests runs Cilium" in text
-    assert "Test it on a cluster with Cilium" in text and "It waits since 25 December" in text
-    assert "the bot takes no other updates in" in text and "not known" not in text.partition(
-        "What users have")[0]
+    assert "It may change something in Cilium, which the automatic tests do not cover." in text
+    assert "Manual test on a cluster with Cilium." in text and "Published 25 December" in text
+    assert "Component updates are paused" in text \
+        and "Not available" not in overview(page).partition("Upcoming release")[2]
     assert "<code>%s</code>" % BY_COMMAND in page.html
     assert item["link"] == WEB + "/actions/workflows/promotion.yaml"
     assert {"name": "lab", "from": None, "result": "passed"} in item["tests"]
-    assert "users get it on" not in text and not page.state["candidate"]["byItself"]
+    assert PROMISE not in text and not page.state["candidate"]["byItself"]
     assert page.state["candidate"]["steps"][2]["mark"] == "done"
 
 
 @pytest.mark.parametrize("untested, said", [
-    (["cilium-cli"], "Test it on a cluster with Cilium."),
-    (["cilium", "cilium-cli"], "Test it on a cluster with Cilium."),
-    (["cilium", "multus-cni"], "Test it on a cluster with Cilium and Multus."),
+    (["cilium-cli"], "Manual test on a cluster with Cilium."),
+    (["cilium", "cilium-cli"], "Manual test on a cluster with Cilium."),
+    (["cilium", "multus-cni"], "Manual test on a cluster with Cilium and Multus."),
     # somebody has to do something, and nobody knows what
-    ([], "it says what you have to test"), (None, "it says what you have to test")])
+    ([], EN["untested"]["doNot"]), (None, EN["untested"]["doNot"])])
 def test_what_a_person_has_to_test_has_a_name(page, untested, said):
     green_waits_less_than_a_day_for_the_lab(page)
     page.thursday_will("nothing", lab="green", person=True, untested=untested or ())
@@ -2449,7 +2829,7 @@ def test_only_the_command_for_this_release_is_shown(page, why):
     page.thursday_will("nothing", lab="green", person=True, untested=["cilium"], why=why)
     page.make()
     assert "gh workflow" not in page.html and "<code>" not in page.html
-    assert "write v2.8.1, and switch the dry run off" in text_of(page)
+    assert "with version v2.8.1 and without dry run" in text_of(page)
 
 
 def test_a_decision_that_does_not_say_whether_it_needs_a_person_does(page):
@@ -2474,7 +2854,7 @@ def test_a_person_can_begin_before_the_lab_has_a_result(page, state):
     page.make()
     # it does not go on by itself to the end, so it is not green
     assert page.kinds() == ["candidate-lab-waits"]
-    assert "it needs a test by you too, on a cluster with Cilium: you can begin now" in text_of(page)
+    assert "A manual test on a cluster with Cilium is required too, and can take place now." in text_of(page)
 
 
 @pytest.mark.parametrize("state", ["waiting", "running"])
@@ -2489,11 +2869,44 @@ def test_a_second_test_after_a_green_one_is_no_missing_result(page, state, day, 
     # it ends by itself: GitHub drops a test that no lab takes
     assert page.kinds() == ["candidate-lab-again"] and page.state["answer"] == "look"
     item, text = page.item("candidate-lab-again"), text_of(page)
-    assert "Release v2.8.1 is tested in the lab a second time" in text
-    assert "It passed the first test" in text and "no result" not in text
-    assert ("you can begin now" in text) is bool(untested)
+    assert "v2.8.1: second lab test pending" in text
+    assert "The first lab test passed." in text and "without a lab result" not in text
+    assert ("can take place now" in text) is bool(untested)
     assert {"name": "lab", "from": None, "result": "passed"} in item["tests"]
     assert item["link"] == WEB + "/actions/runs/502"
+
+
+@pytest.mark.parametrize("other", ["waiting", "running"])
+def test_a_second_test_does_not_hide_the_missing_one_with_cilium(page, other):
+    yellow_a_person_started_a_second_test(page)
+    mine = {"cni": "calico", "state": "waiting", "run": WEB + "/actions/runs/502"}
+    for state, kinds in (("green", ["candidate-lab-again"]), (other, ["candidate-no-lab"])):
+        page.promotion["lab"]["tests"] = [mine, {"cni": "cilium", "state": state, "run": None}]
+        page.make()
+        assert page.kinds() == kinds
+        assert ("the first result counts" in text_of(page)) is (state == "green")
+
+
+@pytest.mark.parametrize("red, green", [("cilium", "calico"), ("calico", "cilium")])
+def test_a_red_test_is_not_hidden_by_a_later_green_one_with_the_other_network(page, red, green):
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T10:00:00Z", "failure", "v2.8.0", "hop", number=1801, cni=red))
+    page.make()
+    assert "lab-release" in page.kinds()
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T12:00:00Z", "success", "v2.8.0", "hop", number=1802, cni=green))
+    page.make()
+    assert "lab-release" in page.kinds() and page.item("lab-release")["link"].endswith("/1801")
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T14:00:00Z", "success", "v2.8.0", "hop", number=1803, cni=red))
+    page.make()
+    assert "lab-release" not in page.kinds()
+
+
+def test_a_red_test_with_cilium_stops_the_next_release_too(page):
+    # without the word of the promotion
+    page.a_published_patch()
+    page.runs["lab"][:0] = [a_lab_run("2026-12-25T12:00:00Z", number=1802),
+                            a_lab_run("2026-12-25T10:00:00Z", "failure", number=1801, cni="cilium")]
+    page.make()
+    assert page.kinds() == ["stopped"]
 
 
 def test_a_second_test_does_not_hide_another_red_check(page):
@@ -2511,7 +2924,7 @@ def test_a_lab_that_works_on_it_is_told_by_the_promotion_too(page, own):
         page.runs["lab"].insert(0, dict(a_lab_run("2026-12-25T15:00:00Z", None), status=own))
     page.make()
     assert page.state["candidate"]["steps"][2] == {"step": "lab", "mark": "now"}
-    assert "it is being tested in the lab" in text_of(page)
+    assert "v2.8.1: lab test running" in text_of(page)
 
 
 def test_a_release_that_needs_no_lab_is_not_kept_by_it(page):
@@ -2520,7 +2933,7 @@ def test_a_release_that_needs_no_lab_is_not_kept_by_it(page):
     page.make()
     assert page.kinds() == ["candidate-runs"]
     assert page.state["candidate"]["steps"][2]["mark"] == "not-needed"
-    assert "users get it on Thursday 31 December" in text_of(page)
+    assert PROMISE + " 31 December" in text_of(page)
 
 
 @pytest.mark.parametrize("lab", ["maybe", 1, {"state": "waiting"}])
@@ -2585,8 +2998,8 @@ def test_the_promotion_knows_which_test_in_the_lab_counts(page, action, red, lab
     assert page.kinds() == kinds
     text = text_of(page)
     if action == "promote":
-        assert "users get it on Thursday 31 December" in text
-        assert "it does not hold it" in text
+        assert PROMISE + " 31 December" in text
+        assert "does not depend on this test" in text
     if lab == "red":
         assert page.item("stopped")["data"]["why"] == "lab"
         assert page.item("stopped")["link"] == WEB + "/actions/runs/1888"
@@ -2644,7 +3057,7 @@ def test_a_release_that_misses_the_next_thursday_is_no_missing_fact(page):
     page.make()
     assert page.state["answer"] == "look"
     text = text_of(page)
-    assert "less than a day before the next Thursday release" in text
+    assert "less than a day old at the next promotion" in text
     assert "7 January 2027" in text and "could not be read" not in text
     # older than a day by then: nobody knows why
     page.releases[-1]["publishedAt"] = "2026-12-30T07:00:00Z"
@@ -2668,12 +3081,104 @@ def test_two_releases_on_their_way_are_both_on_the_page(page):
     assert page.kinds() == ["candidate-runs"]
 
 
-# --- the last releases -------------------------------------------------------------------------
+def test_a_tag_that_waits_for_the_release_before_it_did_not_fail(page):
+    yellow_a_newer_tag_waits_for_the_release_before_it(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and PROMISE + " 31 December" in text
+    assert "build failed" not in text and "superseded" not in text
+    # and when v2.8.1 is Latest, a repeat of the failed jobs is what v2.8.2 needs
+    for each in page.releases:
+        each.update(isLatest=each["tagName"] == "v2.8.1", isPrerelease=False)
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["data"]["version"] == "v2.8.2"
+    assert "One repeat of the failed jobs" in text_of(page)
+
+
+def test_of_two_tags_that_are_not_published_the_older_one_is_the_next_release(page):
+    # only that one can be built: the build of v2.8.2 stopped for it
+    page.a_patch()
+    page.builds["v2.8.1"] = page.a_build(None, vm=None)
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and "failed" not in text
+    assert "After the promotion of v2.8.1, a repeat of the stopped build." in text
+    # and when its build really failed, that is what the page says
+    page.builds["v2.8.1"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    data = page.item("stopped")["data"]
+    assert (data["version"], data["why"]) == ("v2.8.1", "tests")
+    text = text_of(page)
+    assert "v2.8.1: tests failed" in text and "v2.8.2: build failed" not in text
+
+
+@pytest.mark.parametrize("fail", [
+    lambda page: published_tests_fail(page, "kind-e2e"), lambda page: red_the_lab_failed(page),
+    lambda page: red_the_promotion_refuses(page)])
+def test_a_tag_behind_a_release_that_failed_waits_for_no_promotion(page, fail):
+    fail(page)
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and "After the promotion of v2.8.1" not in text
+    assert ("The next step of v2.8.1 first. If v2.8.1 stays unused, v2.8.2 replaces it and needs a "
+            "new tag.") in text
+
+
+@pytest.mark.parametrize("later, said", [
+    ("v2.9.1", "the next release is v2.10.0, not v2.9.1."),
+    ("v2.10.0", "v2.10.0 replaces it and needs a new tag.")])
+def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
+    # what the build of the later one says (candidates.py)
+    page.tags += ["v2.9.0", later]
+    page.graph["releases"] += [{"version": "v2.9.0", "kind": "minor"},
+                               {"version": later, "kind": "patch" if later == "v2.9.1" else "minor"}]
+    page.builds["v2.9.0"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    assert page.item("stopped")["data"]["version"] == "v2.9.0"
+    text = text_of(page)
+    assert "The next step of v2.9.0 first. If v2.9.0 stays unused, " + said in text
+    # while it goes on, both wait for its promotion
+    page.builds["v2.9.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert "After the promotion of v2.9.0, a repeat of the stopped build." in text_of(page)
+
+
+def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
+    page.a_published_patch()
+    page.graph["clusterPatches"][0].update(blocked=True, takenOverBy="v2.8.2")
+    a_second_patch(page, conclusion=None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.2"
+
+
+def test_a_minor_that_was_given_up_is_not_the_next_release(page):
+    # no node can pass a blocked minor, so its entry went away (k4all#255)
+    page.tags += ["v2.9.0", "v2.10.0"]
+    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    page.graph["releases"].append({"version": "v2.10.0", "kind": "minor"})
+    page.builds["v2.10.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.10.0"
+
+
+# --- the releases -------------------------------------------------------------------------
 def test_the_last_releases(page):
     page.builds["v2.7.8"] = page.a_build(bot=True)
     page.make()
     assert page.state["latest"] == {"version": "v2.8.0", "date": "2026-12-24"}
-    assert "k4all v2.8.0, published on 24 December." in text_of(page)
+    assert "v2.8.0 24 December Current release" in text_of(page)
+    assert "Current release v2.8.0 Published 24 December" in overview(page)
     minor, patch, first = page.state["history"]
     assert (minor["version"], minor["kind"], minor["by"]) == ("v2.8.0", "minor", "hand")
     assert minor["changes"] == [{"name": "topolvm", "from": "17.3.0", "to": "17.3.1",
@@ -2685,8 +3190,8 @@ def test_the_last_releases(page):
                                  "package": False}]
     assert first["changes"] is None         # nothing to compare it with
     text = text_of(page)
-    assert "Made by the bot." in text and "Made by hand." in text
-    assert "Changed: Kubernetes 1.36.8." in text
+    assert "Process Automatic" in text and "Process Manual" in text
+    assert "1 component change Component From To Component Kubernetes From 1.36.7 To 1.36.8" in text
 
 
 @pytest.mark.parametrize("kind, heading", [
@@ -2703,8 +3208,8 @@ def test_the_steps_are_the_ones_of_this_kind_of_release(page, kind, heading):
     assert link.endswith("#" + heading) and is_a_heading(link)
     # it passed, so nobody is sent to the lab again
     text = text_of(page)
-    assert "The test in the lab passed. Go on in the docs after that step." in text
-    assert "first the test in the lab" not in text
+    assert "The lab test passed." in text and "Approval, which makes v2.8.1 the current" in text
+    assert "Lab runs" not in text
 
 
 def test_a_candidate_that_the_graph_does_not_have_is_not_promised(page):
@@ -2721,7 +3226,7 @@ def test_a_release_that_was_taken_back_is_told(page):
     assert item["data"]["version"] == "v2.8.0" and is_a_heading(item["link"])
     assert page.state["history"][0]["withdrawn"] is True
     text = text_of(page)
-    assert "Withdrawn: no cluster takes it any more." in text and "Make the next" in text
+    assert "Current release v2.8.0 withdrawn" in text and "A new release." in text
 
 
 def test_a_release_that_was_taken_back_before_all_users_got_it_is_told(page):
@@ -2732,7 +3237,7 @@ def test_a_release_that_was_taken_back_before_all_users_got_it_is_told(page):
     newest = page.state["history"][0]
     assert (newest["version"], newest["withdrawn"]) == ("v2.8.1", True)
     assert not page.state["history"][1]["withdrawn"]
-    assert "Withdrawn: no cluster takes it any more." in text_of(page)
+    assert "State Withdrawn" in text_of(page)
 
 
 def test_the_test_in_the_lab_is_with_the_release_when_a_run_names_it(page):
@@ -2752,7 +3257,7 @@ def test_a_part_with_two_numbers_is_named_once(page):
     page.missing.append("upstream")
     page.make()
     text = text_of(page)
-    assert "Velero 1.19.0 (package 12.2.5)" in text
+    assert "Velero From 1.18.0 (chart 12.2.4) To 1.19.0 (chart 12.2.5)" in text
     assert text.count("Velero") == 2        # once in each of the two releases
 
 
@@ -2777,7 +3282,30 @@ def test_a_cluster_patch_restarts_nothing(page):
     newest = page.state["history"][0]
     assert newest["kind"] == "cluster" and newest["changes"] == []
     assert [test["name"] for test in newest["tests"]] == ["code", "sync"]
-    assert EN["releaseKinds"]["cluster"] in text_of(page)
+    assert "Type Component update, no restart" in text_of(page)
+
+
+def test_the_unit_tests_of_a_release_are_one_test(page):
+    # checks.yaml runs them in parts, and its last job has the word for all
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(jobs=(
+        "test / tests 1", "test / tests 2", "test / lint", "test / lint-and-test",
+        "vm-sync / sync from v2.8.0"))
+    page.make()
+    assert [test["name"] for test in page.state["history"][0]["tests"]] == ["code", "sync"]
+
+
+@pytest.mark.parametrize("conclusion, result", [(None, "running"), ("cancelled", "not-run")])
+def test_the_unit_tests_of_a_build_run_until_its_end(page, conclusion, result):
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(conclusion, jobs=("test / tests 1", "test / tests 2"), **{
+        "tests 2": None})
+    page.make()
+    assert {"name": "code", "from": None, "result": result} in page.state["history"][0]["tests"]
 
 
 def test_a_cluster_patch_without_its_own_test_says_so(page):
@@ -2806,15 +3334,169 @@ def test_a_test_that_was_not_done_or_is_not_known_is_never_passed(page):
     assert [test["result"] for test in minor["tests"]] == ["passed", "failed", "not-run"]
     assert minor["changes"] is None and patch["tests"] is None and patch["by"] is None
     text = text_of(page)
-    assert "What changed: not known." in text and "Tests: not known." in text
+    assert EN["changesNotKnown"] in text and "Validation Not available" in text
 
 
-def test_no_more_than_five_releases(page):
-    for number in range(1, 9):
-        page.releases.append(page.a_release("v2.6.%d" % number, "2026-11-01"))
+# --- the page of the releases -------------------------------------------------------------------
+def releases_page(state):
+    return status_html.pages(state, EN)["releases.html"]
+
+
+def article(text, version):
+    [found] = re.findall(r'<li [^>]*id="%s".*?(?=<li [^>]*id="v|</main>)' % re.escape(version),
+                         text, re.S)
+    return found
+
+
+def test_a_release_shows_four_points_of_a_group_and_folds_the_others(page):
     page.make()
-    assert [each["version"] for each in page.state["history"]] == [
-        "v2.8.0", "v2.7.8", "v2.7.7", "v2.6.8", "v2.6.7"]
+    release = page.state["history"][0]
+    release["summary"] = "v2.8.0 is a minor release."
+    release["highlights"] = [{"group": "new", "text": "Thing %d" % n} for n in range(6)] + [
+        {"group": "fixed", "text": "Fault"}]
+    found = article(releases_page(page.state), "v2.8.0")
+    in_sight, _, folded = found.rpartition("<details")
+    assert re.findall("Thing [0-9]", in_sight) == ["Thing %d" % n for n in range(4)]
+    assert re.findall("Thing [0-9]", folded) == ["Thing 4", "Thing 5"]
+    assert "Fault" in in_sight and "v2.8.0 is a minor release." in in_sight
+    assert "1 component change and further points" in folded and EN["selection"] in in_sight
+    assert "TopoLVM" in folded and "17.3.0" in folded and "17.3.1" in folded
+
+
+def test_a_release_without_a_word_in_its_notes_is_there_too(page):
+    page.make()
+    for release in page.state["history"]:
+        release.update(summary=None, highlights=[])
+    text = releases_page(page.state)
+    assert [article(text, each["version"]) for each in page.state["history"]]
+    assert "None" not in text and 'class="highlights"' not in text
+    assert EN["selection"] not in text
+
+
+def test_all_changes_of_the_upcoming_release_are_on_its_page(page):
+    page.a_published_patch()
+    page.make()
+    candidate = page.state["candidate"]
+    candidate.update(summary="v2.8.1 is a patch.", highlights=[
+        {"group": "fixed", "text": "A fault"}], changes=[
+        {"name": "part-%d" % n, "from": "1.%d" % n, "to": "2.%d" % n, "package": False}
+        for n in range(30)])
+    found = article(releases_page(page.state), "v2.8.1")
+    assert "v2.8.1 is a patch." in found and "A fault" in found and "30 component changes" in found
+    for n in range(30):
+        assert ">1.%d<" % n in found and ">2.%d<" % n in found
+
+
+def test_what_the_notes_say_is_a_text_and_nothing_else(page):
+    page.make()
+    bad = '<img src=x onerror=alert(1)> [x](https://example.com) <a href="javascript:x">y</a>'
+    page.state["history"][0].update(summary=bad, highlights=[{"group": "new", "text": bad}],
+                                    changes=[{"name": bad, "from": bad, "to": bad, "package": False}])
+    text = releases_page(page.state)
+    parsed = Parsed(text)
+    assert "img" not in parsed.tags and text.count("&lt;img src=x") == 5
+    assert all(site.is_ours(link) or not re.match(r"\w+:", link) or link == "data:,"
+               for link in parsed.links)
+
+
+# --- what is not known is not said ----------------------------------------------------------------
+@pytest.mark.parametrize("scenario, kind", [
+    (yellow_update_not_checked, "updates-not-known"),
+    (red_update_not_checked_for_long, "updates-not-known-long")])
+@pytest.mark.parametrize("others", [False, True])
+def test_the_components_name_the_ones_that_nobody_could_look_up(page, scenario, kind, others):
+    scenario(page)
+    if others:
+        orange_decision(page)
+    page.make()
+    assert kind in page.kinds()
+    text = Parsed(page.files["components.html"]).text
+    assert "Versions of cert-manager not available" in text and EN["noUpdates"] not in text
+    assert ("Traefik" in text) is others
+
+
+def test_a_lab_result_that_nobody_can_assign_is_not_denied(page):
+    # a run that passed, with a name that says nothing of its release
+    orange_nobody_knows_of_a_lab(page)
+    page.runs["lab"].insert(0, dict(a_lab_run("2026-12-25T15:00:00Z"), test=None))
+    page.make()
+    text = overview(page)
+    assert page.kinds() == ["candidate-lab"]
+    assert "v2.8.1: lab result not available" in text
+    assert "A lab run that names no release cannot be assigned to this version." in text
+    assert "No lab test" not in page.html and "on record" not in page.html
+
+
+@pytest.mark.parametrize("why, word", [
+    ("build", "Failed"), ("tests", "Failed"), ("lab", "Failed"), ("slow", "Overdue"),
+    ("no-lab", "Blocked"), ("held", "Blocked"), ("publish", "Blocked"),
+    ("published-tests", "Blocked"), ("refused-download", "Blocked"), ("unknown", "Blocked")])
+def test_a_step_failed_only_when_it_was_done(page, why, word):
+    page.a_patch()
+    page.candidate = {"version": "v2.8.1", "step": "building", "lab": True, "stopped": "build"}
+    page.make()
+    page.state["candidate"]["stopped"] = why
+    text = status_html.pages(page.state, EN)["index.html"]
+    [here] = re.findall(r'<li class="stop here">.*?<span>([^<]*)</span>', text)
+    assert here == word
+
+
+def test_a_withdrawn_current_release_says_so_in_its_place(page):
+    orange_the_release_of_the_users_is_withdrawn(page)
+    red_late(page)      # and something else comes first
+    page.make()
+    [now] = re.findall(r'<section class="now">.*?</section>', page.files["index.html"], re.S)
+    assert "<b>Withdrawn</b>" in now
+
+
+@pytest.mark.parametrize("result, colour, word", [
+    ("fine", "green", "Passed"), ("fine", "red", "Problem , last run passed"),
+    ("fine", "yellow", "Notice , last run passed"), ("failed", "red", "Failed")])
+def test_the_sign_and_the_word_of_a_job_agree(page, result, colour, word):
+    page.make()
+    machine = page.state["machines"][-1]
+    machine.update(result=result, colour=colour, running=False, unfinished=None)
+    text = status_html.pages(page.state, EN)["automation.html"]
+    row = text[text.index("<b>%s</b>" % EN["machines"][machine["key"]][0]):].partition("</tr>")[0]
+    assert 'class="sign %s"' % colour in row and word in Parsed(row).text
+    assert colour == "green" or "<b>Passed</b>" not in row
+
+
+def test_the_current_release_names_the_lab_when_its_result_is_not_known(page):
+    page.make()
+    assert "Not available : Lab test" in overview(page)
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25", version="v2.8.0", scenario="hop"))
+    page.make()
+    assert "Not available : Lab test" not in overview(page)
+
+
+@pytest.mark.parametrize("scenario", [yellow_needs_the_lab, yellow_asks_soon, yellow_hold_ends])
+def test_a_notice_about_an_update_is_on_the_first_page_too(page, scenario):
+    scenario(page)
+    page.make()
+    text = overview(page)
+    assert "1 notice " in text and "Notices" in text
+
+
+def test_a_lab_that_works_does_not_wait_for_one(page):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.releases[-1]["publishedAt"] = "2026-12-23T06:00:00Z"
+    page.runs["lab"].insert(0, dict(a_lab_run("2026-12-25T15:00:00Z", None), status="in_progress"))
+    page.make()
+    text = overview(page)
+    assert page.kinds() == ["candidate-lab-waits"] and "v2.8.1: lab test running" in text
+    assert EN["noResult"]["waits"] not in text and "waits for a lab" not in text
+
+
+def test_the_releases_say_that_the_next_one_is_not_known(page):
+    page.missing += ["tags"]
+    page.make()
+    assert page.state["candidate"] is None
+    assert EN["upcomingNotKnown"] in Parsed(page.files["releases.html"]).text
+
+
+def test_a_phone_shows_the_label_of_each_fact():
+    assert "dt{position:absolute" not in site.STYLE.replace("\n", "")
 
 
 # --- the page in a browser ----------------------------------------------------------------------
@@ -2830,52 +3512,137 @@ def test_each_example_shows_what_its_name_says(page):
                        "too_old": "green"}
 
 
+# Words that only who works on the release automation knows.
+INTERNAL = re.compile(r"\b(track|planner|candidate|in[- ]line|out[- ]of[- ]line|dark|fragment"
+                      r"|L[1-4]|hop|soak\w*|prerelease|verdict)\b", re.I)
+# The pages speak to nobody, and nobody speaks in them.
+ADDRESS = re.compile(r"\b(you|your|yours|yourself|we|our|ours|us|me|my|I|somebody|nobody|person|"
+                     r"people|users?)\b", re.I)
+
+
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=[each.__name__ for each in SCENARIOS])
-def test_the_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
+def test_each_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
     scenario(page)
     page.make()
-    parsed = Parsed(page.html)
-    assert page.html.startswith("<!doctype html>\n<html lang=\"en\"")
-    assert parsed.tags.count("h1") == 1 and parsed.tags.count("main") == 1
-    assert "viewport" in page.html and len(page.html) < 100_000
-    # nothing is loaded: no source, no import, no font, no picture
-    assert not {name for _, name, _ in parsed.attributes} & {"src", "srcset", "style", "action"}
-    assert not re.search(r"@import|url\(|@font-face", page.html)
-    assert not {"img", "iframe", "object", "embed", "form", "button", "base"} & set(parsed.tags)
-    # no word of our own that nobody else knows
-    assert not re.search(r"\b(track|planner|candidate|in[- ]line|out[- ]of[- ]line|dark|fragment"
-                         r"|L[1-4]|hop|minor|soak\w*|prerelease|verdict)\b", parsed.text, re.I)
-    assert not re.search(r"\b[0-9a-f]{12,}\b", parsed.text)
-    assert not re.search(r"\{\w*\}|\bNone\b|\bTrue\b", parsed.text)     # a template not filled in
+    assert list(page.files) == list(status_html.PAGES) + ["history.html"] == list(EN["pages"])
+    for text in page.files.values():
+        parsed = Parsed(text)
+        assert text.startswith("<!doctype html>\n<html lang=\"en\"")
+        assert parsed.tags.count("h1") == 1 and parsed.tags.count("main") == 1
+        assert "viewport" in text and len(text) < 150_000
+        # nothing is loaded: no source, no import, no picture, and the font is in the page
+        assert not {name for _, name, _ in parsed.attributes} & {"src", "srcset", "style", "action"}
+        assert "@import" not in text
+        assert re.findall(r"url\([^)]{0,22}", text) == ["url(data:font/woff2;base64"]
+        assert not {"img", "iframe", "object", "embed", "form", "button", "base", "use"} & set(
+            parsed.tags)
+        assert not INTERNAL.search(parsed.text) and not re.search(r"\b[0-9a-f]{12,}\b", parsed.text)
+        # a template that is not filled in. "None" is a word of the page, too
+        assert not re.search(r"\{\w*\}|\bTrue\b|\bNone\b(?! in progress)", parsed.text)
+
+
+def test_each_page_leads_to_the_others(page):
+    page.make()
+    for name, text in page.files.items():
+        parsed = Parsed(text)
+        assert [link for link in parsed.links if link in page.files][:5] == list(page.files)
+        [current] = re.findall(r'<a href="([^"]*)" aria-current="page">', text)
+        assert current == name
+
+
+def test_the_licence_of_the_font_is_next_to_it():
+    folder = os.path.dirname(site.FONT)
+    with open(os.path.join(folder, "SofiaSans-OFL.txt"), encoding="utf-8") as fh:
+        text = fh.read()
+    assert "SIL OPEN FONT LICENSE Version 1.1" in text and "Sofia Sans" in text
+    # without the file the pages still have a typeface
+    assert "system-ui" in site.STYLE
 
 
 def test_headings_go_down_one_at_a_time(page):
     four_colours(page)
-    levels = [int(tag[1]) for tag in Parsed(page.make().html).tags if re.fullmatch(r"h[1-6]", tag)]
-    assert levels[0] == 1
-    assert all(below - above <= 1 for above, below in zip(levels, levels[1:]))
+    page.make()
+    for text in page.files.values():
+        levels = [int(tag[1]) for tag in Parsed(text).tags if re.fullmatch(r"h[1-6]", tag)]
+        assert levels[0] == 1
+        assert all(below - above <= 1 for above, below in zip(levels, levels[1:]))
 
 
+# --- the words -----------------------------------------------------------------------------------
+def sentences(value, path=()):
+    """(where it is, a text) of everything in the dictionary that a page can show."""
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict):
+        for key, each in value.items():
+            yield from sentences(each, path + (key,))
+    elif isinstance(value, tuple):
+        for each in value:
+            yield from sentences(each, path)
+
+
+def test_the_texts_speak_to_nobody_and_ask_nothing():
+    found = list(sentences(EN))
+    assert len(found) > 400
+    for path, text in found:
+        words = re.sub(r"\{\w*\}", "", text)
+        assert not ADDRESS.search(words), (path, text)
+        assert "?" not in words and "!" not in words, (path, text)
+        # the address of a link is no text of the page
+        assert path[0] == "links" or not INTERNAL.search(words), (path, text)
+
+
+def test_a_state_is_one_of_the_fixed_words():
+    words = {"colours": list(EN["colours"].values()),
+             "results": [word for word, _ in EN["results"].values()],
+             "marks": [word for _, word in EN["marks"].values()],
+             "testResults": [word for _, word in EN["testResults"].values()],
+             "kinds": [kind["state"][0] for kind in EN["kinds"].values() if "state" in kind],
+             "parts": [word for word, _ in EN["parts"].values()],
+             "others": [EN["notKnown"], EN["withdrawn"]]}
+    for where, given in words.items():
+        assert set(given) <= set(status_texts.STATES), where
+    # and each of them is in use
+    assert set(status_texts.STATES) == {word for given in words.values() for word in given}
+
+
+# --- the signs -----------------------------------------------------------------------------------
 def test_a_colour_is_never_the_only_sign(page):
     four_colours(page)
     page.make()
-    text = text_of(page)
-    for colour in status.COLOURS:
-        symbol, word = EN["colours"][colour]
-        assert "%s %s" % (symbol, word) in text
-    assert len({EN["colours"][colour][0] for colour in status.COLOURS}) == 4
+    for colour in ("red", "orange", "yellow"):
+        # each thing has its sign and, for who hears the page, its word
+        for found in re.findall(r'<h3><svg [^>]*class="sign %s".*?</h3>' % colour, page.html):
+            assert EN["colours"][colour] + ": " in found
+        assert 'class="sign %s"' % colour in page.html
+    outlines = [site.SIGNS[colour][0] for colour in status.COLOURS]
+    assert len(set(outlines)) == len({site.SIGNS[colour][1] for colour in status.COLOURS}) == 4
+    # in a table the word is next to it
+    for sign, words in re.findall(r'class="state"><svg [^>]*class="sign (\w+)".*?</svg><span>(.*?)</span>',
+                                  page.html):
+        assert re.match(r"<b>[A-Z][a-z ]+</b>", words), sign
 
 
-def test_the_green_ones_are_folded_when_they_are_many(page):
-    green_in_line(page)
-    assert '<details class="more">' not in page.make().html
-    for name, version in (("metrics-server", "v0.9.2"), ("traefik", "42.4.4"),
-                          ("topolvm", "17.3.2")):
-        page.upstream(name, version, "2026-12-15", {"traefik": "v3.7.1", "topolvm": "0.42.1"}.get(name))
+def test_a_sign_is_not_read_aloud(page):
+    four_colours(page)
     page.make()
-    assert '<details class="more">' in page.html and "4 things" in text_of(page)
+    signs = re.findall(r"<svg [^>]*>", page.html)
+    assert signs and all('aria-hidden="true"' in each for each in signs)
 
 
+@pytest.mark.parametrize("step, mark, sign", [
+    ("building", "now", "running live"), ("lab", "now", "running live")])
+def test_the_line_shows_where_the_release_is(page, step, mark, sign):
+    page.a_patch()
+    page.candidate = {"version": "v2.8.1", "step": step, "lab": True, "stopped": None}
+    page.make()
+    here = re.findall(r'<li class="stop here"><svg [^>]*class="sign ([^"]*)".*?<b>([^<]*)</b> '
+                      r"<span>([^<]*)</span>", page.files["index.html"])
+    name = {"building": "Build", "lab": "Lab test"}[step]
+    assert here == [(sign, name, EN["marks"][mark][1])]
+
+
+# --- a page that a program cannot change --------------------------------------------------------
 def policy_of(text):
     [content] = [value for tag, name, value in Parsed(text).attributes
                  if tag == "meta" and name == "content" and "default-src" in value]
@@ -2884,16 +3651,20 @@ def policy_of(text):
 
 def test_only_the_pages_own_script_and_style_may_run(page):
     page.make()
-    rules = policy_of(page.html)
-    assert rules["default-src"] == "'none'"
-    assert rules["base-uri"] == rules["form-action"] == "'none'"
-    for name, tag in (("script-src", "script"), ("style-src", "style")):
-        [inside] = re.findall(r"<%s>(.*?)</%s>" % (tag, tag), page.html, re.S)
-        digest = base64.b64encode(hashlib.sha256(inside.encode()).digest()).decode()
-        assert rules[name] == "'sha256-%s'" % digest
-    # the policy is there before anything it is about
-    assert page.html.index("Content-Security-Policy") < page.html.index("<style>")
-    assert not [name for _, name, _ in Parsed(page.html).attributes if name.startswith("on")]
+    for text in page.files.values():
+        rules = policy_of(text)
+        assert rules["default-src"] == "'none'"
+        assert rules["base-uri"] == rules["form-action"] == "'none'"
+        assert rules["font-src"] == rules["img-src"] == "data:"
+        assert set(rules) == {"default-src", "script-src", "style-src", "img-src", "font-src",
+                              "base-uri", "form-action"}
+        for name, tag in (("script-src", "script"), ("style-src", "style")):
+            [inside] = re.findall(r"<%s>(.*?)</%s>" % (tag, tag), text, re.S)
+            digest = base64.b64encode(hashlib.sha256(inside.encode()).digest()).decode()
+            assert rules[name] == "'sha256-%s'" % digest
+        # the policy is there before anything it is about
+        assert text.index("Content-Security-Policy") < text.index("<style>")
+        assert not [name for _, name, _ in Parsed(text).attributes if name.startswith("on")]
 
 
 # --- texts from outside ---------------------------------------------------------------------------
@@ -2924,9 +3695,10 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     parsed = Parsed(page.html)
     assert HOSTILE in parsed.text or "alert(1)" in parsed.text      # shown, as text
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
-    assert parsed.tags.count("script") == 1
+    assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    assert all(site.is_ours(link) or link in ("data:,",) or link.startswith("https://docs.ceph.com/")
+    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
+    assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links
     assert "evil.example" not in " ".join(parsed.links)
@@ -2938,7 +3710,8 @@ def test_a_text_from_outside_is_short_and_goes_in_one_direction(page):
     page.upstream("topolvm", "17.4.0", "2026-12-02", "0.43.0" + "9" * 20_000)
     page.a_pull(title="c" * 20_000)
     page.make()
-    assert len(page.html) < 60_000
+    # without the style, which has the font in it
+    assert len(re.sub(r"<style>.*?</style>", "", page.html, flags=re.S)) < 4 * 30_000
     for made in (page.html, json.dumps(page.state, ensure_ascii=False)):
         assert not re.search("[\u202a-\u202e\u2066-\u2069\x07\x9b]", made)
         for letter in "bc9":
@@ -3037,12 +3810,13 @@ console.log(JSON.stringify({root: root.className, nodes}));
 """
 
 
-def after(page, hours, made=None):
-    """What the script did to the page when it is ``hours`` old."""
-    parsed = Parsed(page.html)
-    [script] = re.findall(r"<script>(.*?)</script>", page.html, re.S)
+def after(page, hours, made=None, file="index.html"):
+    """What the script did to a page when it is ``hours`` old."""
+    text = page.files[file]
+    parsed = Parsed(text)
+    [script] = re.findall(r"<script>(.*?)</script>", text, re.S)
     nodes = {}
-    for found in re.finditer(r'<(\w+)([^>]*) id="([\w-]+)"([^>]*)>', page.html):
+    for found in re.finditer(r'<(\w+)([^>]*) id="([\w-]+)"([^>]*)>', text):
         attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', found.group(2) + found.group(4)))
         nodes[found.group(3)] = {name: html.unescape(value) for name, value in attributes.items()}
     now = status.read_time(page.state["made"]) + datetime.timedelta(hours=hours)
@@ -3063,8 +3837,8 @@ def test_a_page_of_today_is_not_old(page):
     for hours in (0, 13, 26):
         root, nodes = after(page, hours)
         assert root == "" and nodes["old"]["hidden"] is True and nodes["answer"]["textContent"] == ""
-    assert nodes["age"]["textContent"] == "26 hours ago"
-    assert after(page, 0.5)[1]["age"]["textContent"] == "less than 2 hours ago"
+    assert nodes["age"]["textContent"] == "(26 h ago)"
+    assert after(page, 0.5)[1]["age"]["textContent"] == EN["ageNew"]
 
 
 @pytest.mark.parametrize("hours", [26.1, 80, 24 * 400])
@@ -3075,7 +3849,15 @@ def test_a_page_that_is_too_old_says_so_and_no_longer_that_all_is_well(page, hou
     assert nodes["answer"]["textContent"] == EN["oldAnswer"]
     # the tab must not go on saying that all is well
     assert nodes["title"]["textContent"] == EN["site"] + ": " + EN["oldAnswer"]
-    assert after(page, 80)[1]["age"]["textContent"] == "3 days ago"
+    assert after(page, 80)[1]["age"]["textContent"] == "(3 days ago)"
+
+
+def test_each_page_says_that_it_is_too_old(page):
+    page.make()
+    for file in page.files:
+        root, nodes = after(page, 80, file=file)
+        assert root == "old" and nodes["old"]["hidden"] is False
+        assert nodes["title"]["textContent"] == EN["site"] + ": " + EN["oldAnswer"]
 
 
 @pytest.mark.parametrize("hours, wrong", [(-0.5, False), (-1.5, True), (-24 * 365, True)])
@@ -3091,15 +3873,14 @@ def test_a_page_whose_age_cannot_be_read_is_old(page):
 
 def test_without_a_script_the_time_is_still_there(page):
     page.make()
-    text = text_of(page)
-    assert "Made on Friday 25 December 2026 at 17:00 UTC" in text
-    assert EN["madeNote"] in text
-    # and near the top, what a page without a script cannot say by itself
-    [note] = re.findall(r"<noscript>(.*?)</noscript>", page.html)
-    assert EN["madeNote"] in html.unescape(note)
-    assert page.html.index("<noscript>") < page.html.index("<main>")
     assert page.state["made"] == NOW and page.state["oldAfterHours"] == 26
-    assert re.search(r'<div [^>]*id="old"[^>]* hidden', page.html)     # until the script looks
+    for text in page.files.values():
+        assert "Updated 25 December 2026, 17:00 UTC" in Parsed(text).text
+        # near the top, what a page without a script cannot say by itself
+        [note] = re.findall(r"<noscript>(.*?)</noscript>", text)
+        assert EN["madeNote"] in html.unescape(note)
+        assert text.index("<noscript>") < text.index("<main>")
+        assert re.search(r'<div [^>]*id="old"[^>]* hidden', text)     # until the script looks
 
 
 # --- the colours --------------------------------------------------------------------------------------------
@@ -3165,18 +3946,18 @@ def test_the_page_uses_only_the_colours_of_the_palette():
     assert used == {value for colours in site.PALETTE.values() for value in colours.values()}
 
 
-# --- more pages later (k4all#399) --------------------------------------------------------------------------------
-def test_another_page_gets_the_same_shell(page):
+# --- the shell ------------------------------------------------------------------------------------
+def test_another_page_gets_the_same_shell():
     made = status.read_time(NOW)
     pages = (("index.html", "Today"), ("history.html", "History"))
-    text = site.page(EN, made, "History", [site.tag("h1", "<b>")], pages, "history.html")
+    text = site.page(EN, made, "History", [site.tag("h2", "<b>")], pages, "history.html")
     parsed = Parsed(text)
     assert [link for link in parsed.links if link.endswith(".html")] == ["index.html", "history.html"]
     assert ("a", "aria-current", "page") in parsed.attributes
     assert "&lt;b&gt;" in text and policy_of(text)["default-src"] == "'none'"
-    assert 'id="old"' in text and "Made on Friday 25 December 2026" in parsed.text
+    assert 'id="old"' in text and "Updated 25 December 2026" in parsed.text
     # with one page there is nothing to choose
-    assert "<nav" not in page.make().html
+    assert "<nav" not in site.page(EN, made, "History", [], pages[:1], "index.html")
 
 
 # --- the facts ----------------------------------------------------------------------------------------------------------
@@ -3214,7 +3995,7 @@ def a_row(number, day, conclusion="success", event="schedule", branch="main"):
 ANSWERS = {
     "/releases/latest": {"tag_name": "v2.8.0"},
     "/releases?": [{"tag_name": "v2.8.0", "draft": False, "prerelease": False, "body": "long",
-                    "published_at": "2026-12-24T17:49:47Z"},
+                    "published_at": "2026-12-24T17:49:47Z", "updated_at": "2026-12-24T23:16:09Z"},
                    {"tag_name": "v2.7.8", "draft": False, "prerelease": False,
                     "published_at": "2026-12-24T00:41:50Z"}],
     "/git/matching-refs/tags/v": [{"ref": "refs/tags/v2.7.8"}, {"ref": "refs/tags/v2.8.0"}],
@@ -3298,14 +4079,14 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     proc, files, _ = fetch(tmp_path, ANSWERS)
     assert files["releases.json"][0] == {
         "tagName": "v2.8.0", "isDraft": False, "isPrerelease": False, "isLatest": True,
-        "publishedAt": "2026-12-24T17:49:47Z"}
+        "publishedAt": "2026-12-24T17:49:47Z", "updatedAt": "2026-12-24T23:16:09Z"}
     assert files["tags.json"] == ["v2.7.8", "v2.8.0"]
     assert files["runs-watch.json"]["runs"] == [
         {"id": 1, "created_at": "2026-12-20T06:00:00Z", "event": "schedule",
          "status": "completed", "conclusion": "success"}]
     assert "test" not in files["runs-watch.json"]["runs"][0]
     assert files["runs-lab.json"]["runs"][0]["test"] == {
-        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": "wrong-sha256"}
+        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": "wrong-sha256", "cni": "calico"}
     # whether a lab took the ones that failed: yes, no, and not known; nobody asks about the others
     assert [run.get("reached", "-") for run in files["runs-lab.json"]["runs"]] == [
         "-", True, False, None, "-"]
@@ -3400,6 +4181,7 @@ def test_the_decision_about_the_waiting_release_is_a_fact(tmp_path):
     assert "promotion.json" not in files
     # the options that the script gives to the planner are there (k4all#254)
     assert "{action, version, red, lab}" in facts_script()
+    assert "{state, run, since}" in facts_script()      # of the request for a minor (k4all#434)
     if os.path.exists(os.path.join(UPGRADE, "promote-facts.sh")):
         offered = run("promote", "--help").stdout
         for option in ("--facts", "--kind", "--now", "--output"):

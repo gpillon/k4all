@@ -1,0 +1,72 @@
+name: Lab test of the candidate
+
+# Starts the lab test of the release that waits as a candidate (k4all#259):
+# lab.yaml on main, with the inputs of its class. The promotion takes no candidate
+# before that test is green (promotion.yaml).
+#
+# The rules are in the release planner, not here (release-planner.py lab-due;
+# release_planner/lab_gate.py has the table of what each class runs). This starts
+# one run for the files of a candidate and, when that one is green and the release
+# changes something about Cilium, a second one with Cilium. It starts one of them
+# again only when no lab took it in 24 hours, or, once, when the lab gave no clear
+# answer. It never starts one after a test that failed: a human looks first.
+#
+# It runs when the build of a tag has ended, green or not, because then a candidate
+# may be there. And it runs every three hours, so a candidate whose lab was off gets
+# its test when a lab is back. It is red only when it could not look or could
+# not start: a red lab test is the red run of lab.yaml, and of the promotion.
+#
+# Never for a pull request, and with no code of the candidate: this job has the
+# code of main, also after a build, takes nothing from that build, and starts
+# lab.yaml of main. A dispatch is a dry run unless dry_run is turned off, and on
+# another branch than main it always is.
+
+on:
+  workflow_run:
+    workflows: [Build K4All]
+    types: [completed]
+  schedule:
+    # Not on the full hour, when GitHub starts scheduled runs late.
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what would start, and start nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Two real runs wait for each other, or both would start the same test. A dry
+  # run has a group of its own: it would cancel a real one that waits.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'lab-candidate' || 'lab-candidate-dry-run' }}
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: start
+    # Of the builds only the one of a tag can publish a release. Its branch is the tag.
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write   # the start of lab.yaml, and to read its runs
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # a re-run has the commit of its first run, where a release that was
+          # blocked since is not blocked
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Start the lab test when one is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'start' || 'dry-run' }}
+        run: |
+          set -o pipefail
+          bash bootc/upgrade/lab-start.sh "$KIND" | tee -a "$GITHUB_STEP_SUMMARY"

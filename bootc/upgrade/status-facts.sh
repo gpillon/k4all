@@ -38,8 +38,8 @@ releases() {
   local latest
   latest="$(get releases/latest | jq -er .tag_name)" || return 1
   get "releases?per_page=100" | jq -e --arg latest "${latest}" \
-    '[.[] | {tagName: .tag_name, publishedAt: .published_at, isDraft: .draft,
-             isPrerelease: .prerelease, isLatest: (.tag_name == $latest)}]'
+    '[.[] | {tagName: .tag_name, publishedAt: .published_at, updatedAt: .updated_at,
+             isDraft: .draft, isPrerelease: .prerelease, isLatest: (.tag_name == $latest)}]'
 }
 
 tags() {
@@ -87,9 +87,9 @@ pulls() {
 # other word of the name is kept: somebody wrote the version by hand.
 lab_test='(capture("^Lab: (?<scenario>smoke|install|hop|sync) of "
   + "(?<version>v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?|the newest release)"
-  + "(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
+  + "(?<cilium>, with Cilium)?(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
   | {scenario, version: (if .version == "the newest release" then "latest" else .version end),
-     graph: (.graph != null), fault}) // null'
+     graph: (.graph != null), fault, cni: (if .cilium then "cilium" else "calico" end)}) // null'
 
 # reached RUNS: whether a lab took the last runs of the lab that failed. One that
 # was refused, or for which no lab was on, tested nothing. Not more than 10 are
@@ -189,7 +189,8 @@ promotion() {
   env -u GITHUB_ACTIONS \
     python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
     --now "$(date -u -d "@${at}" +%FT%TZ)" --output "${work}/decision.json" >&2
-  jq -e '{action, version, red, lab}' "${work}/decision.json"
+  jq -e '{action, version, red, lab} + {approval: (.approval // {} | {state, run, since})}' \
+    "${work}/decision.json"
 }
 
 # The changes of the pins on main since the release $1, each with its files.
@@ -230,24 +231,30 @@ vm-weekly vm-test-weekly.yaml
 lab lab.yaml
 MACHINES
 
-# The releases that the page shows, one more to compare the oldest with, and
-# what is tagged above the newest.
+# The releases that the page shows, since HISTORY_FROM of release_planner/status.py,
+# the one before them to compare the oldest with, and what is tagged above the
+# newest. Their pins are in git, and their notes in the checkout. A build takes two
+# requests: only the newest 20 are asked for, and one that GitHub does not have any
+# more is not known.
+first=v2.7.0
 final='^v[0-9]+\.[0-9]+\.[0-9]+$'
 if [ -e "${facts}/releases.json" ]; then
   latest="$(jq -r '.[] | select(.isLatest) | .tagName' "${facts}/releases.json")"
   published="$(jq -r '.[] | select(.isDraft or .isPrerelease | not) | .tagName' "${facts}/releases.json" |
     grep -E "${final}" | sort -rV)"
-  below="$(sed -n "/^${latest//./\\.}\$/,\$p" <<< "${published}" | head -6)"
+  shown="$(sed -n "/^${latest//./\\.}\$/,\$p" <<< "${published}" | sed "/^${first//./\\.}\$/q")"
+  older="$(sed "0,/^${first//./\\.}\$/d" <<< "${published}" | head -1)"
   above=""
   if [ -e "${facts}/tags.json" ]; then
     above="$(jq -r '.[]' "${facts}/tags.json" | grep -E "${final}" | sort -rV |
       sed "/^${latest//./\\.}\$/,\$d" | head -3)"
   fi
-  for tag in ${above} $(head -5 <<< "${below}"); do
+  for tag in ${above} $(head -20 <<< "${shown}"); do
     keep "builds/${tag}.json" build "${tag}"
   done
-  keep merged.json merged "$(tail -1 <<< "${below}")"
-  for tag in ${above} ${below}; do
+  # five releases back is older than what waits on main
+  keep merged.json merged "$(head -6 <<< "${shown}"$'\n'"${older}" | sed '/^$/d' | tail -1)"
+  for tag in ${above} ${shown} ${older}; do
     for path in "${pins[@]}"; do
       keep "tags/${tag}/${path}" git show "${tag}:${path}"
     done

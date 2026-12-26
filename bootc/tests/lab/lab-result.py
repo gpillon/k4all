@@ -4,7 +4,7 @@
 
     lab-result.py OUT CLUSTER_DIR --scenario S --version V --size SIZE
                   --exit-code RC --seconds N [--fault F] [--start V --graph FILE]
-                  [--workloads W]
+                  [--workloads W] [--cni CNI] [--given FILE]
 
 A job on another machine reads it from the run's artifact lab-SCENARIO, or
 lab-hop-from-START for each hop of a run with several (`release-planner.py lab`
@@ -15,6 +15,8 @@ group:
   version           the release under test; for a hop, the candidate
   fault             what was broken on purpose, or none
   size, nodes       lab-3node | lab-2node, and how many nodes that is
+  cni               cilium, only when the cluster was made with it: then the cluster
+                    has the checks "cni" and "cni-..." too (lab-cni-checks.py)
   passed            the verdict: true only when every step and check was good. With
                     a fault never, and the exit code is then 1. When what it must
                     turn red (MUST_BE_RED) is not, a line of failures says so: it
@@ -34,14 +36,15 @@ group:
                     "approval-wait" (one for each time), and with workloads
                     "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
                     node checks, never red), "ceph", "ceph-hop" (Ceph during the
-                    hop), "kubevirt" and "guest"
+                    hop), "ceph-crash", "kubevirt" and "guest"
 
   a hop and a sync:
   golden            the golden disks it looked for: {used, set, built, reason, warn}.
-                    set is RELEASE/SIZE/WORKLOADS, built a date or null, reason
+                    set is RELEASE/SIZE/WORKLOADS[-cilium], built a date or null, reason
                     why they were not used, warn whether they should have been: a
                     set that is there or was promised, and is no good. null when
                     it looked for none
+  graph_sha256      of the upgrade graph that the run gave to the lab
   boot_seconds      from the start of the golden disks until the cluster ran;
                     null without them
 
@@ -64,6 +67,7 @@ group:
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -81,6 +85,7 @@ MUST_BE_RED = {
     "lost-vmi": ("cluster", "guest"),
     "hold": ("cluster", "sync"),
     "wrong-sha256": ("cluster", "sync"),
+    "cilium-agent": ("cluster", "cni"),
 }
 
 
@@ -178,6 +183,8 @@ def main(argv=None):
     parser.add_argument("--graph")
     parser.add_argument("--path", default="")
     parser.add_argument("--workloads", default="none")
+    parser.add_argument("--cni", default="calico")
+    parser.add_argument("--given")
     args = parser.parse_args(argv)
 
     times = dict(line.split() for line in lines(args.state, "times"))
@@ -202,6 +209,8 @@ def main(argv=None):
               "nodes": len(nodes), "passed": passed, "seconds": args.seconds,
               "failures": [] if passed else failures, "checks": checks,
               "install_stalls": lines(args.state, "stalls")}
+    if args.cni != "calico":
+        result["cni"] = args.cni
     looks = args.start or args.scenario == "sync"       # for golden disks
     for what in ("download", "install") + (("boot",) if looks else ()) + (
             ("workloads", "hop") if args.start else ()):
@@ -210,6 +219,9 @@ def main(argv=None):
         golden = load(args.state, "golden.json")
         golden.pop("dir", None)
         result["golden"] = golden or None
+    if args.given:
+        with open(args.given, "rb") as fh:
+            result["graph_sha256"] = hashlib.sha256(fh.read()).hexdigest()
     if args.start:
         releases = load(args.graph).get("releases") or []
         result.update(

@@ -18,18 +18,20 @@ from planner import DATA, UPGRADE, run
 
 FIXTURES = os.path.join(DATA, "advisories")
 ACKNOWLEDGEMENTS = "bootc/upgrade/acknowledgements.yaml"
+POLICY = "bootc/upgrade/bump-policy.yaml"
 
 CRIO = "https://github.com/cri-o/cri-o/security/advisories/"
 
 
 class World:
     """The facts of a watch, which a test may change, and a repository that
-    has no acknowledgements yet."""
+    has the real bump policy and no acknowledgements yet."""
 
     def __init__(self, path, repo):
         self.path = path
         self.repo = repo
         (repo / ACKNOWLEDGEMENTS).parent.mkdir(parents=True)
+        shutil.copy(os.path.join(REPO, POLICY), repo / POLICY)
 
     def acknowledge(self, text):
         (self.repo / ACKNOWLEDGEMENTS).write_text(text)
@@ -445,6 +447,7 @@ def check_file(world, text):
 @pytest.mark.parametrize("text", [
     "acknowledgements: []\n", as_yaml(), as_yaml(decidedBy='"#290"'),
     as_yaml(advisory="GHSA-xvf6-j2xc-68w3"), as_yaml(advisory="FEDORA-2026-90a71a0b18"),
+    as_yaml(public="k4all does not use the affected program."),
 ])
 def test_valid_acknowledgements(world, text):
     proc = check_file(world, text)
@@ -461,6 +464,7 @@ def test_valid_acknowledgements(world, text):
     (as_yaml(advisory="CVE-2026"), "CVE-2026"),
     (as_yaml(advisory="runc"), "runc"),
     (as_yaml(expires="2027-02-01"), "unknown field expires"),
+    (as_yaml(public="see runc.yaml"), "public"),
     ("acknowledgements:\n  - CVE-2026-151720\n", "mapping"),
     ("acknowledgements:\n", "not a list"),
     ("", "not a list"),

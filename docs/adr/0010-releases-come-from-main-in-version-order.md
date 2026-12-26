@@ -35,7 +35,7 @@ patch:
 - When the hop needs it, X.(Y+1).0's `minFrom` is raised to it.
 - Nodes see it only once the next release is cut from main. They read the
   graph of the Latest GitHub release, which is the highest tag (except while
-  a cluster patch waits for its lab run), and a published release keeps its
+  a candidate waits for its promotion), and a published release keeps its
   graph. So the exit patch is tagged first, and then a release from main
   lists it in `releases.yaml` and raises the `minFrom`.
 
@@ -80,7 +80,12 @@ release manifest pins must be at most the one in S's.
   (`--to`, a ClusterUpgrade's `targetRelease`) can take others, and so can a
   plan saved before a release was published.
 - A counts even when it does not sync: a cluster installed from A runs A's
-  manifest. A blocked A counts too, because clusters may still run it.
+  manifest. A blocked A counts too, because clusters may still run it. So does a
+  candidate that another release took over (`takenOverBy`, k4all#255): its content
+  goes out in that one. Only a candidate that failed does not count (`fixedBy`): no
+  cluster got it by itself, and its repair may take a component back. On a cluster
+  where somebody installed it by hand, the operator then keeps the newer component, and
+  the update stops on HOLD.
 - Versions compare as semver. The leading `v` is optional, a prerelease sorts
   before its release, and build metadata does not count. A pin that is not
   semver (`latest`, `master` or empty, as in v2.2.4 and v2.3.0) has nothing
