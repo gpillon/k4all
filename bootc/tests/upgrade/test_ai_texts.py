@@ -1290,7 +1290,7 @@ def test_the_page_is_published_whatever_the_ai_does():
         assert word in publish["if"]
     assert "needs.texts" not in publish["if"] and "needs.ai" not in publish["if"]
     assert JOBS["texts"]["continue-on-error"] is True and "!cancelled()" in JOBS["texts"]["if"]
-    fetch, upload, deploy = publish["steps"]
+    fetch, check, upload, deploy = publish["steps"]
     # GitHub Pages takes a name alone. So this job makes that artifact itself, right before,
     # and a second attempt makes another one: two of a name are an error there
     name = "github-pages-${{ github.run_attempt }}"
@@ -1298,6 +1298,11 @@ def test_the_page_is_published_whatever_the_ai_does():
     assert upload["with"] == {"name": name, "path": fetch["with"]["path"]}
     assert deploy["with"] == {"artifact_name": name}
     assert TEXT.count("upload-pages-artifact@") == 1
+    # and no other folder of the run is published as the page
+    assert fetch["with"]["path"] == "${{ runner.temp }}/site"
+    for file in ("index.html", "status.json"):
+        assert 'test -s "$RUNNER_TEMP/site/%s"' % file in check["run"]
+    assert " && " in check["run"] and "continue-on-error" not in check
     # the second site is the last thing that its job makes
     assert JOBS["texts"]["steps"][-1]["id"] == "site"
 

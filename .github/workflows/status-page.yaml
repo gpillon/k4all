@@ -274,6 +274,9 @@ jobs:
           artifact-ids: ${{ needs.texts.outputs.site || needs.page.outputs.site || 'none' }}
           path: ${{ runner.temp }}/site
 
+      - name: Check that it is the page
+        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/status.json"
+
       - name: Upload it for GitHub Pages
         # Here and not before: the next step finds it by its name alone, and refuses
         # when a run has two of that name. So a second attempt has a name of its own.
