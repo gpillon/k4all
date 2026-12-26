@@ -476,7 +476,7 @@ def test_the_thursday_that_has_no_result_yet_says_when_the_release_goes_out(worl
 def test_the_thursday_never_takes_a_minor_and_does_not_say_so(world):
     world.node("v2.9.0", kind="minor", checks=OTHERS["node"])
     code, decision, report = world.ask()
-    assert code == NOTHING and "start the promotion by hand" in report and "waiting for a lab" in report
+    assert code == NOTHING and "a minor waits for the maintainer" in report and "waiting for a lab" in report
     assert "next Thursday" not in report + decision["lab"]["why"]
 
 
