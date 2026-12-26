@@ -1,0 +1,812 @@
+"""The updates that need the maintainer, as pull requests that are ready (k4all#396):
+release-planner.py ready-updates, ready-facts.sh and ready-pull-requests.sh."""
+
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.parse
+
+import pytest
+import yaml
+
+from conftest import REPO
+from planner import UPGRADE, run
+from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
+from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed, digest
+from test_release_planner_holds import HOLDS
+from release_planner import bot_owned, ready
+from release_planner.manifest_edit import EditError, add_step
+
+WEB = "https://github.com/some-organization/k4all"
+BOT = "k4all-release-bot[bot]"
+KIND = ("bootc/tests/kind/kind-e2e.py", "bootc/tests/refused.py")
+ON = "readyUpdates: pull-requests\nupdateAnswers: merge\n"
+GREEN = [{"id": i, "name": name, "app": "github-actions", "status": "completed",
+          "conclusion": "success"} for i, name in enumerate(bot_owned.REQUIRED)]
+
+
+def commit(email=BOT_EMAIL, committer="noreply@github.com", parents=1, verified=True):
+    return {"sha": "a" * 40, "email": email, "committer": committer, "parents": parents,
+            "verified": verified}
+
+
+class Ready(Upstream):
+    """The fixture repository with the switches on, its facts, and what the bot's pull
+    requests look like on GitHub."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        for name in KIND:
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(os.path.join(REPO, name), self.repo / name)
+        self.edit(MANIFEST, 'version: "v0.3.0"\n', 'version: "v0.3.0"\n'
+                  "      source: https://example.org/{{ version }}.yaml\n")
+        self.edit(MANIFEST, 'version: "0.46.0"\n', 'version: "0.46.0"\n'
+                  "      repo: https://example.org\n      chart: headlamp\n")
+        self.switches(ON)
+        self.facts = path / "facts"
+        self.facts.mkdir()
+        self.pulls = []
+
+    def switches(self, text):
+        path = self.repo / POLICY
+        path.write_text(text + re.sub(r"(?m)^(readyUpdates|updateAnswers): .*\n", "",
+                                      path.read_text()))
+
+    def policy(self, name, **fields):
+        path = self.repo / POLICY
+        doc = yaml.safe_load(path.read_text())
+        doc["components"][name].update(fields)
+        path.write_text(yaml.safe_dump(doc))
+
+    def hold(self, component, version, expires, reason="wait for the first patch"):
+        path = self.repo / HOLDS
+        text = path.read_text() if path.exists() else "holds:\n"
+        path.write_text(text + "  - component: %s\n    version: %s\n    reason: %s\n"
+                               "    expires: %s\n" % (component, version, reason, expires))
+
+    def command(self, mode, *args, today=TODAY):
+        (self.facts / "upstream.json").write_text(json.dumps({"sources": self.sources}))
+        (self.facts / "pulls.json").write_text(json.dumps(self.pulls))
+        return run("ready-updates", mode, "--today", today, "--facts", self.facts,
+                   "--repo", self.repo, *args)
+
+    def charts(self, today=TODAY, **sources):
+        """What chart-facts.sh leaves. sources: {component: [old, new source]}."""
+        candidate = self.path / "candidate.yaml"
+        proc = self.command("candidate", "--manifest", candidate, today=today)
+        assert proc.returncode == 0, proc.stderr
+        proc = run("chart-pins", "plan", "--old", self.repo / MANIFEST, "--new", candidate,
+                   "--repo", self.repo)
+        assert proc.returncode == 0, proc.stderr
+        charts = self.facts / "charts"
+        shutil.rmtree(charts, ignore_errors=True)
+        charts.mkdir()
+        (charts / "plan.json").write_text(proc.stdout)
+        plan = json.loads(proc.stdout)
+        news = {change["new"] for change in plan["changes"]}
+        for render in plan["renders"]:
+            pytest.importorskip("jsonschema")       # lint-and-test has it
+            (charts / render["id"] / "chart").mkdir(parents=True)
+            (charts / render["id"] / "chart" / "Chart.yaml").write_text("name: x\nversion: 1.0.0\n")
+            text = sources.get(render["component"], ["kind: ConfigMap\n"] * 2)[render["id"] in news]
+            (charts / render["id"] / "manifests.yaml").write_text(text)
+            for i, _ in enumerate(render.get("urls", [])):
+                (charts / render["id"] / ("source-%d.yaml" % i)).write_text(text)
+
+    def plan(self, today=TODAY, **sources):
+        self.charts(today, **sources)
+        self.file = self.path / "plan.json"
+        self.file.unlink(missing_ok=True)
+        proc = self.command("plan", "--output", self.file, today=today)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(self.file.read_text())
+
+    def decide(self, *args, today=TODAY, code=0):
+        """(the actions, the report)."""
+        output = self.path / "output"
+        shutil.rmtree(output, ignore_errors=True)
+        proc = self.command("decide", "--plan", self.file, "--web", WEB, "--output", output, *args,
+                            today=today)
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        return json.loads((output / "decision.json").read_text())["actions"], proc.stdout
+
+    def bot(self, *args, today=TODAY, **sources):
+        """The actions of a whole run."""
+        self.plan(today, **sources)
+        return self.decide(*args, today=today)[0]
+
+    def written(self, key):
+        """The manifest with the pins of ``key`` moved. Fails when it could not."""
+        copy = self.path / "copy"
+        shutil.rmtree(copy, ignore_errors=True)
+        shutil.copytree(self.repo, copy)
+        proc = run("ready-updates", "apply", "--plan", self.file, "--key", key, "--repo", copy)
+        assert proc.returncode == 0, proc.stderr
+        return (copy / MANIFEST).read_text()
+
+    def opened(self, action, number=500, **changes):
+        """The pull request of ``action``, as GitHub then has it."""
+        pull = {"number": number, "branch": action["branch"], "author": BOT, "head": "b" * 40,
+                "title": action["title"], "body": action["body"].replace("\n", "\r\n"),
+                "draft": False, "labels": [], "autoMerge": False, "commits": [commit(), commit()],
+                "reviews": [], "checks": [], "manifest": self.written(action["key"]),
+                "fragment": action["fragment"]}
+        pull.update(changes)
+        self.pulls = [each for each in self.pulls if each["number"] != number] + [pull]
+        return pull
+
+
+@pytest.fixture
+def ready_updates(tmp_path):
+    return Ready(tmp_path)
+
+
+def names(actions):
+    return [(each["action"], each["key"], each["number"]) for each in actions]
+
+
+# --- which updates --------------------------------------------------------------------
+def test_an_update_out_of_line_gets_a_pull_request(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    [action] = ready_updates.bot()
+    assert (action["action"], action["branch"]) == ("create", "bot/update/hangar")
+    assert action["title"] == "chore(pins): hangar v0.4.0"
+    assert action["fragment"] == "class: cluster\npreReboot: false\n"
+    assert changed((ready_updates.repo / MANIFEST).read_text(), ready_updates.written("hangar")) == [
+        ('version: "v0.3.0"', 'version: "v0.4.0"'),
+        ('version: "v0.3.0"   # same tag as hangar', 'version: "v0.4.0"   # same tag as hangar'),
+        ("image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0",
+         "image: ghcr.io/kalik1/hangar-headlamp-plugin:0.4.0")]
+
+
+def test_what_ships_by_itself_gets_none(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.3.1", OLD)       # in line
+    ready_updates.release("cilium/cilium-cli", "v0.21.0", YOUNG)
+    assert ready_updates.plan()["offers"] == []
+    assert ready_updates.decide()[0] == []
+
+
+def test_pins_that_move_together_are_one_pull_request(ready_updates):
+    ready_updates.cilium("1.21.0", OLD)
+    ready_updates.release("cilium/cilium-cli", "v0.21.0", OLD)
+    [action] = ready_updates.bot()
+    assert action["title"] == "chore(pins): cilium 1.21.0, cilium-cli v0.21.0"
+    manifest = yaml.safe_load(ready_updates.written("cilium"))["spec"]["components"]
+    assert (manifest["cilium"]["version"], manifest["cilium-cli"]["version"]) == ("1.21.0", "v0.21.0")
+
+
+def test_a_part_with_an_update_of_its_own_line_moves_with_them(ready_updates):
+    ready_updates.cilium("1.21.0", OLD)
+    ready_updates.release("cilium/cilium-cli", "v0.20.4", OLD)
+    [action] = ready_updates.bot()
+    assert action["title"] == "chore(pins): cilium 1.21.0, cilium-cli v0.20.4"
+    # only the one that needs a decision is in the answer
+    assert "update=cilium%201.21.0&" in action["body"]
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda it: it.release("cilium/cilium-cli", "v0.20.4", YOUNG),
+     "moves with cilium-cli v0.20.4, which is younger than 7 days"),
+    (lambda it: (it.release("cilium/cilium-cli", "v0.21.0", OLD),
+                 it.hold("cilium-cli", "v0.21.0", "2027-03-01")),
+     "moves with cilium-cli, which is not decided or on hold"),
+    (lambda it: it.sources.pop("github:cilium/cilium-cli"), "could not check cilium-cli"),
+])
+def test_a_group_moves_whole_or_not_at_all(ready_updates, change, why):
+    ready_updates.cilium("1.21.0", OLD)
+    change(ready_updates)
+    assert ready_updates.bot() == []
+    assert why in ready_updates.decide()[1]
+
+
+def test_a_component_that_leaves_its_line_gets_the_step_that_older_clusters_need(ready_updates):
+    ready_updates.cilium("1.21.0", OLD)
+    [action] = ready_updates.bot()
+    cilium = yaml.safe_load(ready_updates.written("cilium"))["spec"]["components"]["cilium"]
+    assert cilium["version"] == "1.21.0"
+    assert cilium["upgradePath"] == [{"version": "1.19.10"}, {"version": "1.20.5"}]
+    assert "pass through cilium 1.20.5 first" in action["body"]
+
+
+def test_one_step_at_a_time(ready_updates):
+    ready_updates.cilium("1.21.3", OLD)
+    ready_updates.cilium("1.22.0", OLD)
+    [action] = ready_updates.bot()
+    assert action["title"] == "chore(pins): cilium 1.21.3"
+    assert "cilium 1.20.5 → 1.22.0: after 1.21.3" in ready_updates.decide()[1]
+    # a line on hold is not jumped over
+    ready_updates.hold("cilium", "1.21.3", "2027-03-01")
+    assert ready_updates.bot() == []
+    assert "1.21.3 comes first, which is on hold until 2027-03-01" in ready_updates.decide()[1]
+
+
+def test_a_component_without_steps_may_leave_out_a_line_on_hold(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.release("kalik1/hangar", "v0.5.0", OLD)
+    ready_updates.hold("hangar", "v0.4.0", "2027-03-01")
+    [action] = ready_updates.bot()
+    assert action["title"] == "chore(pins): hangar v0.5.0"
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda it: it.policy("hangar", byHand="a new role"), "it needs more than its versions: a new role"),
+    (lambda it: (it.policy("hangar", pins=["ARG HANGAR"]),
+                 (it.repo / "bootc/Containerfile").write_text("ARG HANGAR=v0.3.0\n")),
+     "it is a part of the system image"),
+])
+def test_what_the_bot_cannot_prepare_is_told(ready_updates, change, why):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    change(ready_updates)
+    assert ready_updates.bot() == []
+    assert "no pull request for hangar v0.3.0 → v0.4.0: " + why in ready_updates.decide()[1]
+
+
+# --- holds ---------------------------------------------------------------------------------
+def test_an_update_on_hold_gets_none_and_its_pull_request_closes(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0])
+    ready_updates.hold("hangar", "v0.4.0", "2027-03-01", "after `the` holidays")
+    [action] = ready_updates.bot()
+    assert names([action]) == [("close", "hangar", 500)]
+    assert action["comment"] == ("Closed: hangar v0.4.0 is on hold until 2027-03-01 "
+                                 "(`after the holidays`).")
+    ready_updates.pulls = []
+    assert ready_updates.bot() == []
+
+
+def test_a_hold_that_ended_brings_the_update_back_with_its_reason(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.hold("hangar", "v0.4.0", "2026-12-24", "after the holidays")
+    assert ready_updates.bot(today="2026-12-23") == []
+    [action] = ready_updates.bot(today="2026-12-24")
+    assert names([action]) == [("create", "hangar", None)]
+    assert "not until 2026-12-24. The reason was: `after the holidays`" in action["body"]
+
+
+def test_a_newer_line_is_another_question(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.hold("hangar", "v0.4.0", "2027-12-22")
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    assert ready_updates.bot() == []
+    ready_updates.release("kalik1/hangar", "v0.5.0", OLD)
+    [action] = ready_updates.bot()
+    assert action["title"] == "chore(pins): hangar v0.5.0" and "decided on this before" not in action["body"]
+
+
+# --- one pull request for each, and a few at a time -------------------------------------------
+def test_a_newer_version_updates_the_same_pull_request(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    first = ready_updates.bot()[0]
+    ready_updates.opened(first, autoMerge=True)
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    [action] = ready_updates.bot()
+    assert names([action]) == [("update", "hangar", 500)]
+    assert (action["branch"], action["head"]) == (first["branch"], "b" * 40)
+    assert action["title"] == "chore(pins): hangar v0.4.1"
+    # that yes was for the lines before
+    assert action["stopAutoMerge"] is True
+
+
+def test_nothing_new_writes_nothing(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0])
+    # the first look after the checks started changes the text, and the next one nothing
+    [action] = ready_updates.bot()
+    assert names([action]) == [("text", "hangar", 500)]
+    ready_updates.opened(action)
+    assert ready_updates.bot() == []
+
+
+def test_another_version_of_something_else_on_main_makes_the_branch_again(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0])
+    ready_updates.edit(MANIFEST, 'version: "0.46.0"', 'version: "0.46.1"')
+    assert names(ready_updates.bot()) == [("update", "hangar", 500)]
+
+
+@pytest.mark.parametrize("theirs", [
+    commit(email="me@example.org"), commit(verified=False), commit(committer="me@example.org"),
+    commit(email="me@example.org", parents=2, committer="me@example.org")])
+def test_the_work_of_a_person_is_never_written_over(ready_updates, theirs):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0], commits=[commit(), theirs])
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    assert ready_updates.bot() == []
+    assert "#500 has work of a person (aaaaaaa)" in ready_updates.decide()[1]
+    # also not when nothing is left to decide
+    ready_updates.hold("hangar", "v0.4.0", "2027-03-01")
+    assert ready_updates.bot() == []
+
+
+def test_a_pull_request_of_somebody_else_on_the_bots_branch_is_left_alone(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0], author="@someone", title="mine")
+    assert ready_updates.bot() == []
+    assert "is of `@someone`: the bot leaves it alone" in ready_updates.decide()[1]
+
+
+@pytest.mark.parametrize("stop", [{"labels": ["hold"]}, {"draft": True}, {"reviews": [
+    {"author": "kalik1", "association": "COLLABORATOR", "state": "CHANGES_REQUESTED"}]}])
+def test_what_a_person_stopped_is_not_closed(ready_updates, stop):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0], **stop)
+    ready_updates.hold("hangar", "v0.4.0", "2027-03-01")
+    assert ready_updates.bot() == []
+    assert "it stays open until a person closes it" in ready_updates.decide()[1]
+
+
+def test_what_could_not_be_checked_closes_nothing(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.opened(ready_updates.bot()[0])
+    ready_updates.sources.pop("github:kalik1/hangar")
+    assert ready_updates.bot() == []
+    assert "#500 stays as it is: could not check its versions" in ready_updates.decide()[1]
+
+
+def four(ready_updates):
+    """Four updates; the one of hangar came first."""
+    ready_updates.release("kalik1/hangar", "v0.4.0", "2026-12-01")
+    ready_updates.release("kube-vip/kube-vip", "v1.4.0", "2026-12-02")
+    ready_updates.cilium("1.21.0", "2026-12-03")
+    ready_updates.argocd("11.0.0", "v3.7.0", "2026-12-04")
+
+
+def test_two_are_open_at_most_and_the_others_are_told(ready_updates):
+    four(ready_updates)
+    actions = ready_updates.bot()
+    assert names(actions) == [("create", "hangar", None), ("create", "kube-vip", None)]
+    report = ready_updates.decide()[1]
+    for name in ("cilium 1.21.0", "argocd 11.0.0"):
+        assert "waits for a place: %s. At most 2 are open" % name in report
+        assert all(name in action["body"] for action in actions)
+    ready_updates.opened(actions[0], 500)
+    ready_updates.opened(actions[1], 501)
+    assert {name for name, _, _ in names(ready_updates.bot())} == {"text"}
+
+
+def test_the_place_of_one_that_closes_is_free_and_one_that_a_person_took_over_is_not(ready_updates):
+    four(ready_updates)
+    actions = ready_updates.bot()
+    ready_updates.opened(actions[0], 500, commits=[commit(email="me@example.org")])
+    ready_updates.opened(actions[1], 501)
+    ready_updates.hold("kube-vip", "v1.4.0", "2027-03-01")
+    assert names(ready_updates.bot()) == [("close", "kube-vip", 501), ("create", "cilium", None)]
+
+
+def test_what_one_tap_decides_comes_before_what_needs_work(ready_updates):
+    four(ready_updates)
+    ready_updates.policy("hangar", moreImages={"0.3": "none"})
+    actions = ready_updates.bot()
+    assert [action["key"] for action in actions] == ["kube-vip", "cilium"]
+
+
+# --- the switch ----------------------------------------------------------------------------------
+@pytest.mark.parametrize("switches, why", [
+    ("readyUpdates: report-only\nupdateAnswers: merge\n", "`readyUpdates` in"),
+    ("readyUpdates: pull-requests\nupdateAnswers: report-only\n", "`updateAnswers` in"),
+    ("updateAnswers: merge\n", "readyUpdates is not report-only or pull-requests"),
+])
+def test_without_both_switches_nothing_is_written(ready_updates, switches, why):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.plan()
+    ready_updates.switches(switches)
+    actions, report = ready_updates.decide(code=1)
+    assert actions == [] and why in report
+
+
+def test_the_switches_are_off(ready_updates):
+    from release_planner import policy
+    path = os.path.join(REPO, POLICY)
+    assert policy.load_ready_updates(path) is False and policy.load_update_answers(path) is False
+
+
+def test_a_dry_run_shows_the_whole_text_with_the_switches_off(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.plan()
+    ready_updates.switches("readyUpdates: report-only\nupdateAnswers: report-only\n")
+    [action], report = ready_updates.decide("--dry-run")
+    assert "Nothing is changed" in report
+    for line in action["body"].splitlines():
+        assert "> " + line in report or not line
+
+
+def test_a_new_attempt_of_an_old_run_writes_nothing(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.plan()
+    actions, report = ready_updates.decide("--attempt", "2", code=1)
+    assert actions == [] and "a new attempt of an old run" in report
+
+
+# --- what the job without the key says is checked ---------------------------------------------------
+@pytest.mark.parametrize("change, why", [
+    (lambda row: row["updates"][0]["pins"][0].update(pin="cilium.version"), "is no pin of `hangar`"),
+    (lambda row: row["updates"][0]["pins"][0].update(to="v0.2.0"), "is no update"),
+    (lambda row: row["updates"][0]["pins"][0].update(to="v0.4.0 # x"), "is no update"),
+    (lambda row: row["updates"][0]["pins"][0].update(digest={"from": "x", "to": "x"}), "is no update"),
+    (lambda row: row.update({"class": "cluster\npreReboot: true"}), "no update has this name or class"),
+    (lambda row: row.update(key="../main"), "no update has this name or class"),
+])
+def test_a_plan_that_the_bot_does_not_make_is_not_taken(ready_updates, change, why):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    doc = ready_updates.plan()
+    change(doc["offers"][0])
+    ready_updates.file.write_text(json.dumps(doc))
+    actions, report = ready_updates.decide(code=1)
+    assert actions == [] and why in report
+    proc = run("ready-updates", "apply", "--plan", ready_updates.file, "--key",
+               doc["offers"][0]["key"], "--repo", ready_updates.repo)
+    assert proc.returncode == 1 and why in proc.stderr
+
+
+# --- the class ----------------------------------------------------------------------------------------
+CRD = """kind: CustomResourceDefinition
+metadata: {name: things.example.org}
+spec:
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema: {openAPIV3Schema: {type: object, properties: {%s}}}
+"""
+
+
+def test_the_class_says_which_release_brings_it(ready_updates):
+    four(ready_updates)
+    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
+    assert {key: row["class"] for key, row in rows.items()} == {
+        "hangar": "cluster", "kube-vip": "node", "cilium": "cluster", "argocd": "minor"}
+    ready_updates.policy("cilium", line="none")
+    ready_updates.cilium("2.0.0", OLD)
+    ready_updates.hold("cilium", "1.21.0", "2026-12-01")
+    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
+    assert rows["cilium"]["class"] == "cluster"
+
+
+def test_a_crd_that_is_not_additive_is_a_minor_and_needs_a_person(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    [action] = ready_updates.bot(hangar=[CRD % "a: {type: string}, b: {type: string}",
+                                         CRD % "a: {type: string}"])
+    assert action["fragment"] == "class: minor\npreReboot: false\n"
+    assert "### Not ready yet" in action["body"] and "acceptances.yaml" in action["body"]
+    assert 'first see "Not ready yet" below' in action["body"]
+    # an additive one is not
+    [action] = ready_updates.bot(hangar=[CRD % "a: {type: string}",
+                                         CRD % "a: {type: string}, b: {type: string}"])
+    assert action["fragment"] == "class: cluster\npreReboot: false\n"
+    assert "Not ready yet" not in action["body"]
+
+
+def test_images_that_nobody_looked_up_need_a_person(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.policy("hangar", moreImages={"0.3": "none"})
+    [action] = ready_updates.bot()
+    assert "write them in `bootc/upgrade/bump-policy.yaml`, under `moreImages`" in action["body"]
+    ready_updates.policy("hangar", moreImages={"0.3": "none", "0.4": "none"})
+    [action] = ready_updates.bot()
+    assert "Not ready yet" not in action["body"]
+
+
+# --- the text -------------------------------------------------------------------------------------------
+def test_the_first_lines_are_the_three_answers(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    [action] = ready_updates.bot()
+    lines = action["body"].splitlines()
+    assert lines[0] == ("**hangar `v0.4.0`: your decision.** The release bot made this and never "
+                        "merges it.")
+    accept, later, no = lines[2:5]
+    assert accept.startswith("- **Accept**: merge this pull request when its checks are green. It "
+                             "ships with the next cluster patch")
+    assert later.startswith("- **Later**: [open this form](") and "hangar 0.4 on 2027-03-01" in later
+    assert "**this line is not asked again for one year**: hangar 0.4." in no
+
+
+@pytest.mark.parametrize("component, says", [
+    ("hangar", False), ("kube-vip", True), ("argocd", True)])
+def test_the_answer_says_when_the_merge_stops_the_cluster_patches(ready_updates, component, says):
+    four(ready_updates)
+    ready_updates.plan()
+    [row] = [row for row in json.loads(ready_updates.file.read_text())["offers"]
+             if row["key"] == component]
+    text = body_of(ready_updates, row)
+    assert ("**until then no cluster patch comes out**" in text) is says
+    assert ("no cluster patch can be cut" in text) is says
+
+
+def body_of(ready_updates, row, checks=None):
+    from release_planner.commands.ready_updates import _offer
+    components = yaml.safe_load((ready_updates.repo / MANIFEST).read_text())["spec"]["components"]
+    return ready.body(_offer(row), components, dict(row, kind=ready.Kind(**row["kind"])), checks,
+                      "c" * 40, WEB, datetime.date.fromisoformat(TODAY))
+
+
+def test_the_links_open_a_form_that_is_filled_in(ready_updates):
+    ready_updates.cilium("1.21.0", OLD)
+    ready_updates.release("cilium/cilium-cli", "v0.21.0", OLD)
+    [action] = ready_updates.bot()
+    links = [urllib.parse.urlsplit(link) for link in
+             re.findall(r"\[open this form\]\((\S+)\)", action["body"])]
+    assert [link._replace(query="").geturl() for link in links] == [WEB + "/issues/new"] * 2
+    assert [dict(urllib.parse.parse_qsl(link.query)) for link in links] == [
+        {"template": "update-later.yml", "title": "Later: cilium 1.21.0, cilium-cli v0.21.0",
+         "update": "cilium 1.21.0, cilium-cli v0.21.0", "date": "2027-03-01"},
+        {"template": "update-no.yml", "title": "No: cilium 1.21.0, cilium-cli v0.21.0",
+         "update": "cilium 1.21.0, cilium-cli v0.21.0"}]
+
+
+@pytest.mark.parametrize("today, day", [
+    ("2026-12-01", "2027-02-01"), ("2026-12-17", "2027-02-01"), ("2026-12-18", "2027-02-01"),
+    ("2026-12-19", "2027-03-01"), ("2028-01-16", "2028-03-01")])
+def test_later_is_the_first_day_of_a_month(today, day):
+    assert ready.later_day(datetime.date.fromisoformat(today)).isoformat() == day
+
+
+def test_the_text_says_what_the_test_cluster_leaves_out(ready_updates):
+    four(ready_updates)
+    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
+    text = body_of(ready_updates, rows["kube-vip"])
+    assert ("`kind-e2e` does not install kube-vip: the host writes its static pod, for a cluster "
+            "with HA." in text)
+    assert "`kind-e2e` installs" not in text
+    # hangar has no feature gate in the fixture, so the test installs it
+    assert "`kind-e2e` installs hangar, hangar-node-agent, headlamp." in body_of(
+        ready_updates, rows["hangar"])
+
+
+def test_the_text_promises_the_lab_only_when_every_release_needs_it(ready_updates, monkeypatch):
+    four(ready_updates)
+    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
+    promise = "has to pass the test in the lab"
+    assert promise in body_of(ready_updates, rows["hangar"])
+    assert promise not in body_of(ready_updates, rows["argocd"])        # a minor
+    monkeypatch.setattr(ready.lab_gate, "NEEDS_LAB",
+                        {"cluster": ready.lab_gate.BY_COMPONENT, "node": ready.lab_gate.ALWAYS})
+    assert promise not in body_of(ready_updates, rows["hangar"])
+    assert "It did not run in the lab, on real nodes.\n" in body_of(ready_updates, rows["hangar"])
+
+
+def test_the_text_has_the_results_of_the_checks(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    [action] = ready_updates.bot()
+    assert action["body"].count("| runs now |") == 4
+    checks = [dict(GREEN[0]), dict(GREEN[1], conclusion="failure"),
+              dict(GREEN[2], status="in_progress", conclusion=None)]
+    ready_updates.opened(action, checks=checks)
+    [action] = ready_updates.bot()
+    results = dict(re.findall(r"^\| `(\S+)` \| .* \| (.*) \|$", action["body"], re.M))
+    assert results == {"lint-and-test": "passed", "chart-pins": "**red** (failure)",
+                       "coupled-pins": "still running", "kind-e2e": "not started"}
+    assert "the commit bbbbbbb" in action["body"]
+
+
+def test_every_required_check_has_its_words():
+    assert set(ready.CHECKS) == set(bot_owned.REQUIRED)
+
+
+def test_upstreams_texts_are_no_markdown(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.argocd("10.20.0", "v3.7.0-@everyone|x`", OLD)
+    ready_updates.sources["github:kalik1/hangar"]["versions"][-1]["url"] = \
+        "https://example.org/) [click](https://evil.example"
+    actions = {action["key"]: action for action in ready_updates.bot()}
+    assert "evil" not in actions["hangar"]["body"] and "| no link |" in actions["hangar"]["body"]
+    assert "application `v3.7.0-@everyone x`" in actions["argocd"]["body"]
+
+
+def test_the_text_says_from_when_no_answer_is_red(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    assert "is red from 2026-12-29 on" in ready_updates.bot()[0]["body"]
+    ready_updates.hold("hangar", "v0.4.0", "2027-01-10")
+    assert "is red from 2027-01-10 on" in ready_updates.bot(today="2027-01-10")[0]["body"]
+
+
+# --- the real repository -----------------------------------------------------------------------------
+def test_every_step_path_of_the_real_manifest_takes_a_new_step():
+    with open(os.path.join(REPO, MANIFEST), encoding="utf-8") as fh:
+        text = fh.read()
+    components = yaml.safe_load(text)["spec"]["components"]
+    found = [name for name, spec in components.items() if spec.get("upgradePath")]
+    assert "cilium" in found and "cert-manager" in found
+    for name in found:
+        version = components[name]["version"]
+        new = add_step(text, name, version)
+        [(at, line)] = [(i, line) for i, (line, old) in enumerate(zip(
+            new.splitlines(), text.splitlines())) if line != old][:1]
+        # written as the one before it, and nothing else changes
+        before = text.splitlines()[at - 1]
+        assert line == before.partition("#")[0].rstrip().replace(
+            components[name]["upgradePath"][-1]["version"], version)
+        assert new.splitlines()[:at] + new.splitlines()[at + 1:] == text.splitlines()
+
+
+@pytest.mark.parametrize("name, version", [("headlamp", "1.0.0"), ("nothing", "1.0.0"),
+                                           ("cilium", "1.0.0 # x"), ("cilium", "1\n2")])
+def test_a_step_that_cannot_be_written(ready_updates, name, version):
+    with pytest.raises(EditError):
+        add_step((ready_updates.repo / MANIFEST).read_text(), name, version)
+
+
+# --- the scripts --------------------------------------------------------------------------------------
+class Hub(GitHub):
+    """The fake GitHub with a main whose switches are on."""
+
+    def seed(self, tree):
+        for name in KIND + (HOLDS,):
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(os.path.join(REPO, name), tree / name)
+        policy = tree / POLICY
+        policy.write_text(ON + re.sub(r"(?m)^(readyUpdates|updateAnswers): .*\n", "",
+                                      policy.read_text()))
+        self.env.update(GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_REPOSITORY="gpillon/k4all")
+
+    def plan(self, minors=1, offers=True):
+        """The plan with a new minor of MetalLB, or without."""
+        old = yaml.safe_load((self.path / "seed" / MANIFEST).read_text())[
+            "spec"]["components"]["metallb"]["version"]
+        major, minor, _ = old[1:].split(".")
+        new = "v%s.%d.0" % (major, int(minor) + minors)
+        update = {"name": "metallb", "from": old, "to": new, "released": "2026-12-01T00:00:00Z",
+                  "since": "2026-12-01T00:00:00Z", "versions": [new[1:]], "line": new[1:-2],
+                  "why": ["component minor"], "notes": None,
+                  "pins": [{"pin": "metallb.version", "from": old, "to": new}]}
+        row = {"key": "metallb", "updates": [update], "ended": [], "class": "cluster", "why": "x",
+               "kind": {"left_out": {}, "pods": {}}, "names": {}, "needs": []}
+        path = self.path / "plan.json"
+        path.write_text(json.dumps({"offers": [row] if offers else [], "told": [], "unread": [],
+                                    "gone": {"metallb": "it is on hold"}}))
+        return path
+
+    def run_plan(self, *args, **kwargs):
+        plan, checkout = self.plan(*args, **kwargs), self.path / "checkout"
+        shutil.rmtree(checkout, ignore_errors=True)
+        self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
+        return subprocess.run(["bash", os.path.join(UPGRADE, "ready-pull-requests.sh"), plan],
+                              cwd=checkout, env=self.env, capture_output=True, text=True, check=False)
+
+    def writes(self):
+        return [call for call in self.saved("calls") if call[0] != "GET"]
+
+    def show(self, ref, path):
+        return self.git(self.origin, "show", "%s:%s" % (ref, path))
+
+
+BRANCH = "bot/update/metallb"
+
+
+@pytest.fixture
+def hub(tmp_path):
+    return Hub(tmp_path)
+
+
+def test_the_bot_opens_the_pull_request_with_its_fragment(hub):
+    proc = hub.run_plan()
+    assert proc.returncode == 0, proc.stderr
+    [pull] = hub.pulls()
+    assert (pull["ref"], pull["title"]) == (BRANCH, "chore(pins): metallb v0.17.0")
+    assert "[open this form](https://github.com/gpillon/k4all/issues/new?" in pull["body"]
+    assert hub.git(hub.origin, "diff", "--name-only", "main", BRANCH).split() == [
+        MANIFEST, "bootc/upgrade/changes/300.yaml"]
+    assert hub.show(BRANCH, "bootc/upgrade/changes/300.yaml") == "class: cluster\npreReboot: false\n"
+    commits = hub.git(hub.origin, "log", "--format=%H", "main.." + BRANCH).split()
+    assert len(commits) == 2 and set(commits) <= set(hub.saved("signed"))
+    # a second run has nothing to push
+    assert hub.run_plan().returncode == 0
+    assert hub.git(hub.origin, "log", "--format=%H", "main.." + BRANCH).split() == commits
+    assert "| `kind-e2e` |" in hub.pulls()[0]["body"] and "| passed |" in hub.pulls()[0]["body"]
+    before = hub.writes()
+    assert hub.run_plan().returncode == 0 and hub.writes() == before
+
+
+def test_a_newer_version_is_pushed_to_the_same_one(hub):
+    hub.run_plan()
+    hub.save(pulls=[dict(hub.pulls()[0], auto_merge={"x": 1})])
+    proc = hub.run_plan(minors=2)
+    assert proc.returncode == 0, proc.stderr
+    [pull] = hub.pulls()
+    assert pull["title"] == "chore(pins): metallb v0.18.0" and pull["auto_merge"] is None
+    assert 'version: "v0.18.0"' in hub.show(BRANCH, MANIFEST)
+    # one commit on main, with the fragment
+    assert len(hub.git(hub.origin, "log", "--format=%H", "main.." + BRANCH).split()) == 1
+    assert hub.show(BRANCH, "bootc/upgrade/changes/300.yaml")
+
+
+def test_a_run_that_stopped_before_the_fragment_is_repaired(hub):
+    hub.run_plan()
+    first = hub.git(hub.origin, "rev-parse", BRANCH + "~1").strip()
+    hub.git(hub.origin, "update-ref", "refs/heads/" + BRANCH, first)
+    assert hub.run_plan().returncode == 0
+    assert hub.show(BRANCH, "bootc/upgrade/changes/300.yaml")
+
+
+def test_a_persons_commit_stays(hub):
+    hub.run_plan()
+    tree = hub.path / "theirs"
+    hub.git(hub.path, "clone", "--quiet", "--branch", BRANCH, hub.origin, tree)
+    (tree / "new").write_text("mine\n")
+    hub.commit(tree, BRANCH)
+    before, writes = hub.git(hub.origin, "rev-parse", BRANCH), hub.writes()
+    for args in ({"minors": 2}, {"offers": False}):
+        proc = hub.run_plan(**args)
+        assert proc.returncode == 0 and "has work of a person" in proc.stdout
+    assert hub.git(hub.origin, "rev-parse", BRANCH) == before and hub.writes() == writes
+
+
+def test_what_is_decided_closes_with_the_reason(hub):
+    hub.run_plan()
+    proc = hub.run_plan(offers=False)
+    assert proc.returncode == 0, proc.stderr
+    assert [pull["state"] for pull in hub.pulls()] == ["closed"]
+    assert hub.saved("comments") == ["Closed: it is on hold."]
+    assert BRANCH not in hub.git(hub.origin, "branch")
+
+
+def test_a_fork_and_a_strange_name_are_not_the_bots(hub):
+    hub.run_plan()
+    # GitHub's answer has every open pull request into main
+    hub.git(hub.origin, "update-ref", "refs/heads/bot/update/Strange$(x)", "main")
+    hub.save(pulls=hub.pulls() + [{"number": 900, "state": "open", "title": "x", "body": None,
+                                   "ref": "bot/update/Strange$(x)"}])
+    facts = hub.path / "facts"
+    proc = subprocess.run(["bash", os.path.join(UPGRADE, "ready-facts.sh"), facts],
+                          cwd=hub.path / "checkout", env=hub.env, capture_output=True, text=True,
+                          check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert [pull["number"] for pull in json.loads((facts / "pulls.json").read_text())] == [300]
+    with open(os.path.join(UPGRADE, "ready-facts.sh"), encoding="utf-8") as fh:
+        assert "select(.head.repo.full_name == .base.repo.full_name)" in fh.read()
+
+
+def test_with_the_switch_off_on_main_the_script_writes_nothing(hub):
+    policy = hub.path / "seed" / POLICY
+    policy.write_text(policy.read_text().replace("readyUpdates: pull-requests",
+                                                 "readyUpdates: report-only"))
+    hub.commit(hub.path / "seed", "main")
+    proc = hub.run_plan()
+    assert proc.returncode != 0 and hub.writes() == [] and hub.pulls() == []
+
+
+# --- the bot never merges one ----------------------------------------------------------------------------
+def test_nothing_of_the_bot_merges_one(hub):
+    # not the scripts: the only words with "merge" take a person's yes away
+    for name in ("ready-pull-requests.sh", "ready-facts.sh"):
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            code = "\n".join(line for line in fh.read().splitlines() if not line.startswith("#"))
+        for found in re.findall(r"[^\n]*merge[^\n]*", code, re.I):
+            assert "--disable-auto" in found or "stopAutoMerge" in found or ".autoMerge" in found, found
+    # not the merge of the cluster track, in any state: the branch alone is a no
+    pull = {"author": BOT, "headRepo": "o/k4all", "baseRepo": "o/k4all", "headRef": BRANCH,
+            "base": "main"}
+    for branch in (bot_owned.BRANCH, "bot/release", "bot/answers"):
+        assert bot_owned.wrong_pull(pull, branch)
+    assert not ready.PREFIX.startswith(tuple([bot_owned.BRANCH, "bot/release", "bot/answers"]))
+
+
+# --- the status page ----------------------------------------------------------------------------------------
+def test_the_status_page_gets_the_three_links(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.cilium("1.21.0", OLD)
+    ready_updates.hold("cilium", "1.21.0", "2027-03-01")
+    ready_updates.opened(ready_updates.bot()[0], checks=GREEN)
+    choices = json.loads(ready_updates.command("choices", "--web", WEB).stdout)
+    assert set(choices) == {"update:hangar:v0.4.0"}     # what is on hold is decided
+    given = choices["update:hangar:v0.4.0"]
+    assert given["accept"] == WEB + "/pull/500"
+    assert given["later"].startswith(WEB + "/issues/new?template=update-later.yml&")
+    assert given["no"].startswith(WEB + "/issues/new?template=update-no.yml&")
+    assert {test["name"]: test["conclusion"] for test in given["tests"]} == dict.fromkeys(
+        bot_owned.REQUIRED, "success")
+    # a pull request that has another version is not this answer
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    choices = json.loads(ready_updates.command("choices", "--web", WEB).stdout)
+    assert set(choices["update:hangar:v0.4.1"]) == {"later", "no"}
+
+
+def test_the_status_page_has_no_button_that_does_nothing(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.switches("readyUpdates: report-only\nupdateAnswers: report-only\n")
+    assert json.loads(ready_updates.command("choices", "--web", WEB).stdout) == {}

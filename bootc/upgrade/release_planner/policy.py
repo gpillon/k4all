@@ -21,6 +21,10 @@ FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "n
 AUTO_MERGE = {"report-only": False, "bot-owned": True}
 # The values of the switch autoCut, and whether the cluster track cuts releases.
 AUTO_CUT = {"report-only": False, "cluster-patch": True}
+# Whether the release bot opens a pull request for each update that needs the maintainer.
+READY_UPDATES = {"report-only": False, "pull-requests": True}
+# Whether it writes the maintainer's "later" and "no" into holds.yaml.
+UPDATE_ANSWERS = {"report-only": False, "merge": True}
 # How the policy names a build argument of the Containerfile.
 ARG = "ARG "
 BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
@@ -176,6 +180,16 @@ def load_auto_cut(path):
     """Whether the cluster track cuts a cluster patch by itself: the switch
     ``autoCut``. PolicyError."""
     return _switch(path, "autoCut", AUTO_CUT)
+
+
+def load_ready_updates(path):
+    """The switch ``readyUpdates`` (k4all#396). PolicyError."""
+    return _switch(path, "readyUpdates", READY_UPDATES)
+
+
+def load_update_answers(path):
+    """The switch ``updateAnswers`` (k4all#396). PolicyError."""
+    return _switch(path, "updateAnswers", UPDATE_ANSWERS)
 
 
 def load_not_bumped(path):

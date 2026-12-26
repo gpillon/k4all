@@ -323,19 +323,20 @@ def confirm(facts, told, now, attempt, run_url):
         lambda pull, told: bot_owned.merge_message(pull, run_url))
 
 
-def late(told, now, attempt):
-    """Why the verdict ``told`` does not count any more."""
+def late(told, now, attempt, track="the cluster track"):
+    """Why the verdict ``told`` does not count any more. track: what to start again."""
     reasons = []
     if attempt != 1:
-        reasons.append("this is a new attempt of an older run, and those never merge: start the "
-                       "cluster track itself again")
+        reasons.append("this is a new attempt of an older run, and those never merge: start %s "
+                       "itself again" % track)
     if not datetime.timedelta() <= now - told["judged"] <= YES:
-        reasons.append("the verdict was older than %d minutes: start the cluster track again"
-                       % (YES.total_seconds() / 60))
+        reasons.append("the verdict was older than %d minutes: start %s again"
+                       % (YES.total_seconds() / 60, track))
     return reasons
 
 
-def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message):
+def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message,
+               track="the cluster track"):
     """(the decision, red reasons, lines) of the job with the bot's key. told: the path
     of the decision of the job before. look_now(pull, told): the Look. weigh_now(pull,
     look): what weigh() gives. message(pull, told): of the merge commit."""
@@ -359,7 +360,7 @@ def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message):
     merge, text, red, lines = False, told["text"], [], ["%s is not merged." % name]
     if told["merge"]:
         look = look_now(pull, told)
-        look.others.extend(late(told, now, attempt))
+        look.others.extend(late(told, now, attempt, track))
         merge, text, red, lines = weigh_now(pull, look)
     comment, unread = comment_of(facts, text)
     subject, message = message(pull, told)

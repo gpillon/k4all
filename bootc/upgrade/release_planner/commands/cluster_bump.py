@@ -105,7 +105,7 @@ def _write(path, text):
         fh.write(text)
 
 
-def _chart_checks(facts):
+def chart_checks(facts):
     """[(component, version, red reasons)] of the changed charts and
     manifests."""
     plan, checks = facts.json("charts/plan.json"), []
@@ -137,7 +137,7 @@ def _decide(facts, output, run_url):
            for each in updates["errors"]]
     groups, left = cluster_track.choose(updates)
     if groups:
-        groups, refused = cluster_track.without_red_charts(groups, _chart_checks(facts))
+        groups, refused = cluster_track.without_red_charts(groups, chart_checks(facts))
         left += refused
     red += left
     try:

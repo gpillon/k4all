@@ -8,6 +8,7 @@ equal versions the right one moves.
 
 import re
 
+from release_planner.bumps import VERSION
 from release_planner.policy import PinError, read_pin
 
 STEP = re.compile(r"^(?P<name>[^/]+?)(?:\.upgradePath\[(?P<step>\d+)\])?\.version$")
@@ -91,6 +92,31 @@ def apply(text, moves):
     for start, end, new in sorted(edits, reverse=True):
         text = text[:start] + new + text[end:]
     _verify(yaml.safe_load(text)["spec"]["components"], moves)
+    return text
+
+
+def add_step(text, name, version):
+    """``text`` with ``version`` as the new last step of the component upgrade path of
+    ``name``, written as the steps before it. EditError."""
+    import yaml
+    node = _value(_value(_value(yaml.compose(text, Loader=yaml.SafeLoader), "spec"), "components"),
+                  name)
+    path = _value(node, "upgradePath")
+    last = path.value[-1] if path is not None and path.value else None
+    row = _value(last, "version")
+    if row is None or path.flow_style or len(last.value) != 1 or VERSION.fullmatch(version) is None:
+        raise EditError("%s has no upgradePath that a step can be added to" % name)
+    start = text.rindex("\n", 0, last.start_mark.index) + 1
+    end = text.find("\n", row.end_mark.index) + 1 or len(text)
+    if text[start:last.start_mark.index].strip() != "-":
+        raise EditError("the last step of %s is not on a line of its own" % name)
+    value = text[row.start_mark.index:row.end_mark.index].replace(row.value, version)
+    line = text[start:row.start_mark.index] + value + "\n"
+    old = yaml.safe_load(text)
+    text = text[:end] + line + text[end:]
+    old["spec"]["components"][name]["upgradePath"].append({"version": version})
+    if yaml.safe_load(text) != old:
+        raise EditError("the new step of %s changes something else" % name)
     return text
 
 

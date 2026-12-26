@@ -1,0 +1,687 @@
+"""The answers "later" and "no" to the updates that need the maintainer (k4all#396): from an
+issue of one of the forms into holds.yaml. release-planner.py answers, answer-facts.sh,
+answer-pull-request.sh, bot-merge.sh and answer-replies.sh."""
+
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+import yaml
+
+from conftest import REPO
+from planner import UPGRADE, run
+from test_release_planner_bump import MANIFEST, POLICY
+from test_release_planner_cluster_track import BOT_EMAIL, GH, GitHub
+from test_release_planner_holds import HOLDS
+from release_planner import answers, bot_owned
+from release_planner.holds import load_holds
+
+FORMS = os.path.join(REPO, ".github", "ISSUE_TEMPLATE")
+SENT = "2026-12-22T21:00:00Z"
+NOW = "2026-12-23T08:00:00Z"
+RUN_URL = "https://github.com/o/k4all/actions/runs/1"
+BOT = "k4all-release-bot[bot]"
+MAIN, HEAD = "a" * 40, "b" * 40
+ON = ("autoMerge: report-only\nautoCut: report-only\nreadyUpdates: pull-requests\n"
+      "updateAnswers: merge\n")
+REPOS = "bootc/overlay/etc/yum.repos.d"
+
+
+def later(update="topolvm 17.4.0", day="2027-03-01", why="_No response_"):
+    return ("### Update to postpone\n\n%s\n\n### Ask again on\n\n%s\n\n### Why (optional)\n\n%s"
+            % (update, day, why))
+
+
+def no(update="topolvm 17.4.0", why="_No response_"):
+    return "### Update to decline\n\n%s\n\n### Why (optional)\n\n%s" % (update, why)
+
+
+def issue(body, number=512, author="maintainer", **changes):
+    return dict({"number": number, "author": author, "type": "User", "created": SENT,
+                 "edited": False, "body": body}, **changes)
+
+
+def main_tree(tree, switches=ON):
+    """The files of main: the real ones without TopoLVM's hold, with TopoLVM at 17.3.1."""
+    for name in (MANIFEST, POLICY, HOLDS, "bootc/Containerfile"):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(os.path.join(REPO, name), tree / name)
+    shutil.copytree(os.path.join(REPO, REPOS), tree / REPOS, dirs_exist_ok=True)
+    policy = yaml.safe_load((tree / POLICY).read_text())
+    for name in ("autoMerge", "autoCut", "readyUpdates", "updateAnswers"):
+        policy.pop(name, None)
+    (tree / POLICY).write_text(switches + yaml.safe_dump(policy))
+    (tree / HOLDS).write_text("# the head stays\nholds:\n  - component: ceph\n"
+                              "    version: v21.2.2\n    reason: >-\n      a new major\n"
+                              "    expires: 2027-03-31\n")
+    text = (tree / MANIFEST).read_text()
+    now = yaml.safe_load(text)["spec"]["components"]["topolvm"]["version"]
+    (tree / MANIFEST).write_text(text.replace('version: "%s"' % now, 'version: "17.3.1"').replace(
+        "version: %s\n" % now, "version: 17.3.1\n"))
+
+
+class Answers:
+    """The facts of answer-facts.sh for a main and its open issues."""
+
+    def __init__(self, path):
+        self.path, self.facts = path, path / "facts"
+        self.tree = self.facts / "main"
+        main_tree(self.tree)
+        self.issues, self.permissions = [], {"maintainer": "admin", "helper": "write"}
+        self.pull = self.release = None
+
+    def write(self):
+        for name, value in (("issues", self.issues), ("permissions", self.permissions),
+                            ("answers-pull", self.pull), ("release-pull", self.release)):
+            (self.facts / (name + ".json")).write_text(json.dumps(value))
+
+    def plan(self, *args, code=0):
+        """(decision.json, the new holds.yaml or None, the report)."""
+        self.write()
+        output = self.path / "plan"
+        shutil.rmtree(output, ignore_errors=True)
+        proc = run("answers", "plan", "--facts", self.facts, "--output", output, *args)
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        file, decision = output / "files" / HOLDS, output / "decision.json"
+        return (json.loads(decision.read_text()) if decision.exists() else None,
+                file.read_text() if file.exists() else None, proc.stdout)
+
+    def holds(self, *issues):
+        """The new holds that main gets from ``issues``."""
+        self.issues = list(issues)
+        decision, text, _ = self.plan()
+        if text is None:
+            return []
+        old = (self.tree / HOLDS).read_text()
+        assert text.startswith(old)     # nothing that is there changes
+        assert decision["write"] is True
+        file = self.path / "holds.yaml"
+        file.write_text(text)
+        return [tuple(map(str, hold[:4])) for hold in load_holds(file, NAMES)][1:]
+
+    def refused(self, *issues):
+        """{number: the comment} of those that are not written."""
+        self.issues = list(issues)
+        self.write()
+        proc = run("answers", "replies", "--facts", self.facts)
+        assert proc.returncode == 0, proc.stderr
+        return {each["number"]: each["body"] for each in json.loads(proc.stdout)}
+
+
+with open(os.path.join(REPO, POLICY), encoding="utf-8") as _fh:
+    NAMES = set(yaml.safe_load(_fh)["components"])
+
+
+@pytest.fixture
+def it(tmp_path):
+    return Answers(tmp_path)
+
+
+# --- the forms -------------------------------------------------------------------------
+def test_the_forms_ask_what_the_bot_reads():
+    for name, kind in (("update-later.yml", answers.LATER), ("update-no.yml", answers.NO)):
+        with open(os.path.join(FORMS, name), encoding="utf-8") as fh:
+            form = yaml.safe_load(fh)
+        fields = [each for each in form["body"] if each["type"] != "markdown"]
+        assert tuple(each["attributes"]["label"] for each in fields) == answers.FORMS[kind]
+        # only a text field takes a value from a link
+        assert {each["type"] for each in fields} == {"input"}
+        assert [each["id"] for each in fields] == (
+            ["update", "date", "reason"] if kind == answers.LATER else ["update", "reason"])
+        # what the link of the bot fills in is enough
+        assert [each["validations"]["required"] for each in fields][-1] is False
+        assert "labels" not in form and "assignees" not in form
+    with open(os.path.join(FORMS, "config.yml"), encoding="utf-8") as fh:
+        assert yaml.safe_load(fh) == {"blank_issues_enabled": True}
+
+
+def test_the_form_says_what_no_means_before_it_is_sent():
+    with open(os.path.join(FORMS, "update-no.yml"), encoding="utf-8") as fh:
+        assert "not asked again for one year" in fh.read()
+
+
+# --- what an answer becomes ---------------------------------------------------------------
+def test_later_is_a_hold_until_the_day(it):
+    assert it.holds(issue(later(why="after the holidays"))) == [
+        ("topolvm", "17.4.0", "Later (#512): after the holidays", "2027-03-01")]
+
+
+def test_no_is_a_hold_of_one_year_for_the_line(it):
+    assert it.holds(issue(no())) == [("topolvm", "17.4.0", "No (#512)", "2027-12-22")]
+
+
+def test_an_answer_about_two_that_move_together(it):
+    names = {"cilium": "99.0.0", "cilium-cli": "v99.1.0"}
+    assert it.holds(issue(no("cilium 99.0.0, cilium-cli 99.1.0"))) == [
+        (name, version, "No (#512)", "2027-12-22") for name, version in names.items()]
+
+
+def test_the_lines_that_github_sends_can_end_in_two_ways(it):
+    assert it.holds(issue(later().replace("\n", "\r\n") + "\r\n"))
+
+
+def test_all_answers_are_in_one_file_and_the_order_is_theirs(it):
+    found = it.holds(issue(no("gateway-api v9.0.0"), 514), issue(later(), 512))
+    assert [hold[2] for hold in found] == ["Later (#512)", "No (#514)"]
+    decision, _, _ = it.plan()
+    assert decision["answers"] == [512, 514]
+    assert decision["title"] == "chore(holds): the answers to #512, #514"
+
+
+def test_the_same_issue_gives_the_same_hold_on_every_day(it):
+    # the bot makes the file again before it merges it: no day of today may be in it
+    source = open(os.path.join(UPGRADE, "release_planner", "answers.py"), encoding="utf-8").read()
+    assert ".today(" not in source and ".now(" not in source and "utcnow" not in source
+
+
+# --- who may --------------------------------------------------------------------------------
+@pytest.mark.parametrize("changes, permission", [
+    ({}, "read"), ({}, "none"), ({}, None), ({"type": "Bot"}, "write"),
+    ({"type": "Mannequin"}, "admin")])
+def test_a_form_of_anybody_else_changes_nothing_and_gets_no_answer(it, changes, permission):
+    it.permissions = {"stranger": permission} if permission else {}
+    # neither a good one nor one that would be refused
+    issues = [issue(body, number, "stranger", **changes) for number, body in enumerate(
+        (later(), later(day="never"), no("x" * 5000)), 512)]
+    assert it.holds(*issues) == [] and it.refused(*issues) == {}
+    decision, text, report = it.plan()
+    assert (decision["write"], decision["reply"], text) == (False, False, None)
+    assert "#51" not in report
+
+
+def test_who_can_write_here_may_answer(it):
+    assert len(it.holds(issue(later(), author="helper"))) == 1
+
+
+def test_nobodys_name_is_in_the_rule():
+    for name in ("release_planner/answers.py", "release_planner/commands/answers.py",
+                 "release_planner/ready.py", "release_planner/commands/ready_updates.py",
+                 "answer-facts.sh", "answer-pull-request.sh", "answer-replies.sh",
+                 "ready-facts.sh", "ready-pull-requests.sh"):
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            text = fh.read()
+        assert "gpillon" not in text and "kalik1" not in text, name
+
+
+def test_an_answer_that_was_changed_does_not_count(it):
+    sent = issue(later(), edited=True)
+    assert it.holds(sent) == []
+    assert "its text was changed after it was sent" in it.refused(sent)[512]
+
+
+# --- wrong and hostile texts -------------------------------------------------------------------
+@pytest.mark.parametrize("body, why", [
+    (later("nothing 17.4.0"), "`nothing` is not a component"),
+    (later("topolvm"), "is not a component and its version"),
+    (later("topolvm 17.4"), "is not a component and its version"),
+    (later("topolvm 17.4.0-rc.1"), "is not a component and its version"),
+    (later("topolvm 17.3.1"), "topolvm has `17.3.1` already"),
+    (later("topolvm 16.0.0"), "topolvm has `17.3.1` already"),
+    (later("topolvm 17.4.0, topolvm 17.5.0"), "it names topolvm two times"),
+    (later(", ".join(["topolvm 17.4.0"] * 6)), "it names more than 5 updates"),
+    (later("_No response_"), "is not a component and its version"),
+    (later(day="soon"), "`soon` is not a day"),
+    (later(day="2027-02-30"), "`2027-02-30` is not a day"),
+    (later(day="20270301"), "`20270301` is not a day"),
+    (later(day="2026-12-22"), "is not between the day of the answer and one year later"),
+    (later(day="2027-12-23"), "is not between the day of the answer and one year later"),
+    (later("ceph v21.2.1", "2027-03-31"), "ceph v21.2.2 is on hold until 2027-03-31 already"),
+])
+def test_a_wrong_answer_is_not_written_and_says_why(it, body, why):
+    sent = issue(body)
+    assert it.holds(sent) == []
+    comment = it.refused(sent)[512]
+    assert why in comment and comment.startswith("This answer was not written, because ")
+
+
+def test_an_update_that_ships_by_itself_cannot_be_put_off(it):
+    policy = yaml.safe_load((it.tree / POLICY).read_text())["components"]["metallb"]
+    assert policy.get("line", "major.minor") == "major.minor"
+    pinned = yaml.safe_load((it.tree / MANIFEST).read_text())["spec"]["components"]["metallb"]
+    major, minor, patch = pinned["version"][1:].split(".")
+    sent = issue(later("metallb v%s.%s.%d" % (major, minor, int(patch) + 1)))
+    assert it.holds(sent) == [] and "ships by itself" in it.refused(sent)[512]
+
+
+HOSTILE = [
+    'x"\\n  - component: helm',
+    "x\", expires: 2099-01-01, y: \"",
+    "$(touch /tmp/x) `id` ${{ secrets.K4ALL_BOT_PRIVATE_KEY }}",
+    "::set-output name=go::true ##[error]x",
+    "@everyone #1 <!-- k4all: bot-owned --> [x](https://evil.example) | x",
+    "\u2028  - component: helm\u0085 \x00\x1b[31m \ud83d\ude00".encode(
+        "utf-16", "surrogatepass").decode("utf-16"),
+    "'''\"\"\" # not a comment: *anchor &x !!python/object",
+    "r" * 5000,
+]
+
+
+@pytest.mark.parametrize("why", HOSTILE)
+def test_a_hostile_reason_is_one_line_of_text_and_nothing_else(it, why):
+    [(name, version, reason, expires)] = it.holds(issue(later(why=why)))
+    assert (name, version, expires) == ("topolvm", "17.4.0", "2027-03-01")
+    assert reason.startswith("Later (#512): ") and reason.isprintable()
+    assert len(reason) <= len("Later (#512): ") + answers.REASON
+    decision, text, report = it.plan()
+    # one hold more, of the four lines that every hold has
+    assert text.count("\n") == (it.tree / HOLDS).read_text().count("\n") + 4
+    # what a text of somebody shows on GitHub is code: no link, no name, no command
+    for shown in (decision["body"], report):
+        row = [line for line in shown.splitlines() if "#512" in line][0]
+        assert row.count("`") == 2 and row.endswith("`")
+        assert not [line for line in shown.splitlines() if line.startswith("::")]
+
+
+@pytest.mark.parametrize("body", [
+    "", "a bug", later() + "\n\n### More\n\nx", later(why="one\ntwo"),
+    later().replace("Ask again on", "Ask again"), "x\n\n" + later(), no().replace("###", "##"),
+    later("topolvm 17.4.0\n\n### Ask again on\n\n2027-01-01"),
+])
+def test_an_issue_that_is_not_the_form_is_left_alone(it, body):
+    sent = issue(body)
+    assert it.holds(sent) == [] and it.refused(sent) == {}
+
+
+def test_facts_that_cannot_be_read_write_nothing(it):
+    it.issues = [issue(later())]
+    it.write()
+    for name in ("issues", "permissions", "answers-pull"):
+        text = (it.facts / (name + ".json")).read_text()
+        (it.facts / (name + ".json")).unlink()
+        proc = run("answers", "plan", "--facts", it.facts, "--output", it.path / "none")
+        assert proc.returncode == 1 and not (it.path / "none" / "decision.json").exists(), name
+        (it.facts / (name + ".json")).write_text(text)
+
+
+# --- more than one answer ---------------------------------------------------------------------------
+def test_the_newest_answer_about_a_line_counts(it):
+    sent = [issue(no(), 512), issue(later("topolvm 17.4.1"), 513)]
+    assert [hold[2] for hold in it.holds(*sent)] == ["Later (#513)"]
+    assert "there is a newer answer, #513" in it.refused(*sent)[512]
+
+
+def test_what_main_has_is_done_and_its_issue_closes(it):
+    sent = issue(later())
+    it.holds(sent)
+    (it.tree / HOLDS).write_text(it.plan()[1])
+    assert it.holds(sent) == []
+    comments = it.refused(sent)
+    assert comments[512].startswith("Done") and \
+        "topolvm 17.4.0: on hold until 2027-03-01" in comments[512]
+
+
+def test_a_hold_that_ended_does_not_stop_a_new_answer(it):
+    path = it.tree / HOLDS
+    path.write_text(path.read_text() + "  - component: topolvm\n    version: 17.4.0\n"
+                                       "    reason: before\n    expires: 2026-12-20\n")
+    assert it.holds(issue(later()))[-1] == ("topolvm", "17.4.0", "Later (#512)", "2027-03-01")
+
+
+# --- the switch and the attempts -----------------------------------------------------------------------
+@pytest.mark.parametrize("args, switch, says", [
+    ((), "report-only", "`updateAnswers` in"), (("--dry-run",), "merge", "this is a dry run")])
+def test_without_the_switch_and_in_a_dry_run_it_only_says_it(it, args, switch, says):
+    main_tree(it.tree, ON.replace("updateAnswers: merge", "updateAnswers: " + switch))
+    it.pull = 700
+    it.issues = [issue(later()), issue(no("nothing 1.0.0"), 513)]
+    decision, text, report = it.plan(*args)
+    assert not decision["write"] and not decision["close"] and not decision["reply"]
+    assert text and "topolvm 17.4.0, on hold until 2027-03-01" in report
+    assert "Nothing is written: " + says in report
+    if switch == "report-only":
+        assert it.refused(*it.issues) == {}
+
+
+def test_a_new_attempt_of_an_old_run_writes_nothing(it):
+    it.issues = [issue(later())]
+    decision, _, report = it.plan("--attempt", "2", code=1)
+    assert not decision["write"] and "a new attempt" in report
+    proc = run("answers", "replies", "--facts", it.facts, "--attempt", "2")
+    assert json.loads(proc.stdout) == []
+
+
+# --- may the bot merge it -------------------------------------------------------------------------------
+class Merging(Answers):
+    """The pull request with the answer #512, as bot-owned-facts.sh gives it."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.issues = [issue(later())]
+        self.files = {
+            "pull.json": {"number": 700, "author": BOT, "draft": False, "base": "main",
+                          "head": HEAD, "headRef": "bot/answers", "headRepo": "o/k4all",
+                          "baseRepo": "o/k4all"},
+            "checks.json": [{"id": i, "name": name, "app": "github-actions", "status": "completed",
+                             "conclusion": "success"} for i, name in enumerate(bot_owned.REQUIRED)],
+            "comments.json": [],
+            "commits.json": {"base": MAIN, "commits": [{
+                "sha": HEAD, "author": BOT, "email": BOT_EMAIL, "verified": True,
+                "committer": "noreply@github.com", "parents": [MAIN]}]},
+            "rules.json": [{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": name} for name in bot_owned.REQUIRED]}}],
+            "reviews.json": [], "labels.json": []}
+        self.diff = ":100644 100644 %s %s M\0%s\0" % ("1" * 40, "2" * 40, HOLDS)
+        self.head = self.plan()[1]
+        self.pull = 700
+
+    def put(self):
+        self.write()
+        pull = self.facts / "pull"
+        (pull / "head").mkdir(parents=True, exist_ok=True)
+        for name, value in self.files.items():
+            (pull / name).write_text(json.dumps(value))
+        (pull / "diff").write_text(self.diff)
+        (pull / "head" / "holds.yaml").write_text(self.head)
+
+    def judge(self, written=HEAD, numbers="512", now=NOW):
+        self.put()
+        self.told = self.path / "told.json"
+        proc = run("answers", "judge", "--facts", self.facts, "--written", written, "--answers",
+                   numbers, "--now", now, "--decision", self.told)
+        return json.loads(self.told.read_text()), proc
+
+    def confirm(self, now=NOW, attempt=1):
+        self.put()
+        file = self.path / "confirmed.json"
+        proc = run("answers", "confirm", "--facts", self.facts, "--told", self.told, "--now", now,
+                   "--attempt", attempt, "--run-url", RUN_URL, "--decision", file)
+        return json.loads(file.read_text()), proc
+
+
+@pytest.fixture
+def merging(tmp_path):
+    return Merging(tmp_path)
+
+
+def test_the_bot_merges_what_it_would_write_again(merging):
+    decision, proc = merging.judge()
+    assert proc.returncode == 0 and decision["merge"] is True and decision["answers"] == [512]
+    decision, proc = merging.confirm()
+    assert proc.returncode == 0 and decision["merge"] is True and decision["head"] == HEAD
+    assert decision["subject"] == "Merge pull request #700 from o/bot/answers"
+    assert "the answers of #512" in decision["message"]
+
+
+def _edit(it):
+    it.issues[0]["edited"] = True
+
+
+def _another_line(it):
+    it.head = it.head.replace("2027-03-01", "2027-03-02")
+
+
+def _one_more_hold(it):
+    it.head += "  - component: helm\n    version: v9.0.0\n    reason: x\n    expires: 2027-01-01\n"
+
+
+def _another_file(it):
+    it.diff += ":100644 100644 %s %s M\0%s\0" % ("1" * 40, "2" * 40, POLICY)
+
+
+def _mode(it):
+    it.diff = it.diff.replace("100644 100644", "100644 100755")
+
+
+def _main_changed(it):
+    path = it.tree / HOLDS
+    path.write_text(path.read_text().replace("a new major", "a new major of Ceph"))
+
+
+def _commit(**changes):
+    return lambda it: it.files["commits.json"]["commits"][0].update(changes)
+
+
+def _pull(**changes):
+    return lambda it: it.files["pull.json"].update(changes)
+
+
+WRONG = [
+    (_edit, "its text was changed after it was sent"),
+    (lambda it: it.permissions.update(maintainer="read"), "who sent it cannot write here"),
+    (lambda it: it.issues.clear(), "it is closed"),
+    (_another_line, "is not the one that the bot makes now"),
+    (_one_more_hold, "is not the one that the bot makes now"),
+    (_main_changed, "is not the one that the bot makes now"),
+    (_another_file, "it changes something else than the text of"),
+    (_mode, "it changes something else than the text of"),
+    (_commit(author="somebody", email="me@example.org"), "is not the release bot's"),
+    (_commit(verified=False), "is not signed by GitHub"),
+    (_pull(author="somebody"), "it was opened by `somebody`"),
+    (_pull(headRef="bot/update/metallb"), "its branch is `bot/update/metallb`"),
+    (_pull(headRepo="stranger/k4all"), "it comes from the repository"),
+    (lambda it: it.files["checks.json"].pop(), "the required check kind-e2e did not start"),
+    (lambda it: it.files["checks.json"][0].update(conclusion="failure"), "is red (failure)"),
+    (lambda it: it.files["rules.json"].clear(), "main does not require the check"),
+    (lambda it: it.files.update({"rules.json": None}), "could not check"),
+]
+
+
+@pytest.mark.parametrize("change, why", WRONG)
+def test_what_the_bot_did_not_write_like_that_is_not_merged(merging, change, why):
+    # neither in the first look, nor when it only happens after the yes of that one
+    merging.judge()
+    change(merging)
+    for decision, proc in (merging.confirm(), merging.judge()):
+        assert decision["merge"] is False and proc.returncode == 1
+        assert why in proc.stdout or why in proc.stderr
+
+
+STOPS = [
+    (lambda it: main_tree(it.tree, ON.replace("Answers: merge", "Answers: report-only")),
+     "`updateAnswers` in"),
+    (lambda it: it.files["labels.json"].append("hold"), "it has the label `hold`"),
+    (_pull(draft=True), "it is a draft"),
+    (lambda it: it.files["reviews.json"].append({
+        "author": "helper", "association": "COLLABORATOR", "state": "CHANGES_REQUESTED"}),
+     "`helper` asked for changes"),
+]
+
+
+@pytest.mark.parametrize("change, why", STOPS)
+def test_a_person_stops_it_at_the_last_moment(merging, change, why):
+    merging.judge()
+    change(merging)
+    decision, proc = merging.confirm()
+    assert decision["merge"] is False and proc.returncode == 0 and why in proc.stdout
+    assert why in decision["comment"]["body"]
+
+
+def test_it_waits_while_a_release_is_made(merging):
+    merging.judge()
+    merging.release = 701
+    decision, proc = merging.confirm()
+    assert decision["merge"] is False and proc.returncode == 0
+    assert "the release pull request #701 is open" in decision["comment"]["body"]
+
+
+def test_another_commit_than_the_judged_one_is_never_merged(merging):
+    assert merging.judge(written="c" * 40)[0]["merge"] is False
+    merging.judge()
+    merging.files["pull.json"]["head"] = "c" * 40
+    decision, proc = merging.confirm()
+    assert decision["merge"] is False and "the last commit is ccccccc" in proc.stdout
+
+
+@pytest.mark.parametrize("args", [{"attempt": 2}, {"now": "2026-12-23T08:31:00Z"}])
+def test_an_old_yes_does_not_count(merging, args):
+    merging.judge()
+    decision, proc = merging.confirm(**args)
+    assert decision["merge"] is False and "Update answers" in proc.stdout
+
+
+def test_a_second_answer_in_the_meantime_waits_for_the_next_run(merging):
+    merging.judge()
+    merging.issues.append(issue(no("gateway-api v9.0.0"), 513))
+    assert merging.confirm()[0]["merge"] is True
+
+
+@pytest.mark.parametrize("numbers", ["", "512;x", "0x1", "513"])
+def test_the_numbers_of_the_answers_are_checked(merging, numbers):
+    decision, proc = merging.judge(numbers=numbers)
+    assert decision["merge"] is False and proc.returncode == 1
+
+
+# --- the scripts -------------------------------------------------------------------------------------------
+# More of GitHub: the issues with their authors, who may write, and the comments of the
+# workflow's own token.
+MORE = '''
+if args[:2] == ["api", "graphql"]:
+    assert TOKEN == "default-token"
+    print(json.dumps({"data": {"repository": {"issues": {
+        "nodes": state["open"], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}))
+    sys.exit()
+if args[0] == "api" and "/collaborators/" in args[1]:
+    login = args[1].split("/")[4]
+    state["asked"].append(login)
+    save()
+    if login not in state["writers"]:
+        print("read")
+    else:
+        print("write")
+    sys.exit()
+if args[0] == "api" and args[1] == "-X" and args[3].split("/")[3] == "issues" and TOKEN == "default-token":
+    number, fields = int(args[3].split("/")[4]), json.load(sys.stdin)
+    state["said"].append([number, fields])
+    if fields.get("state") == "closed":
+        state["open"] = [each for each in state["open"] if each["number"] != number]
+    save()
+    sys.exit()
+assert args.pop(0) == "api"
+'''
+
+
+class Hub(GitHub):
+    def seed(self, tree):
+        main_tree(tree)
+        self.env.update(GITHUB_RUN_ATTEMPT="1", RUN_URL=RUN_URL, GH_TOKEN="default-token",
+                        BOT_TOKEN="app-token", GITHUB_OUTPUT=str(self.path / "output"))
+        (self.path / "bin" / "gh").write_text(GH.replace('\nassert args.pop(0) == "api"\n', MORE))
+        self.save(open=[], writers=["maintainer"], asked=[], said=[])
+
+    def send(self, body, number=512, author="maintainer", association="OWNER", **changes):
+        self.save(open=self.saved("open") + [dict({
+            "number": number, "createdAt": SENT, "lastEditedAt": None, "includesCreatedEdit": False,
+            "body": body, "authorAssociation": association,
+            "author": {"login": author, "__typename": "User"}}, **changes)])
+
+    def script(self, name, *args):
+        checkout = self.path / "checkout"
+        shutil.rmtree(checkout, ignore_errors=True)
+        (self.path / "output").write_text("")
+        self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
+        proc = subprocess.run(["bash", os.path.join(UPGRADE, name)] + [str(arg) for arg in args],
+                              cwd=checkout, env=self.env, capture_output=True, text=True, check=False)
+        self.output = dict(line.split("=", 1) for line in
+                           (self.path / "output").read_text().splitlines())
+        return proc
+
+    def merge(self):
+        """The jobs `wait` and `merge`: what the bot said, and whether it merged."""
+        told = self.path / "told.json"
+        facts = self.path / "judge"
+        shutil.rmtree(facts, ignore_errors=True)
+        head, numbers = self.output["head"], self.output["answers"]
+        self.script("answer-facts.sh", facts, "pull")
+        now = subprocess.run(["date", "-u", "+%FT%TZ"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        self.judged = run("answers", "judge", "--facts", facts, "--written", head, "--answers",
+                          numbers, "--now", now, "--decision", told)
+        return self.script("bot-merge.sh", told, self.path / "verdict.json", "answers")
+
+    def show(self, ref, path):
+        return self.git(self.origin, "show", "%s:%s" % (ref, path))
+
+
+@pytest.fixture
+def hub(tmp_path):
+    return Hub(tmp_path)
+
+
+def test_from_the_issue_to_main_and_back(hub):
+    hub.send(later(why="after the holidays"))
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode == 0, proc.stderr
+    [pull] = hub.pulls()
+    assert pull["ref"] == "bot/answers" and "- #512: topolvm 17.4.0" in pull["body"]
+    assert hub.output["answers"] == "512"
+    assert hub.git(hub.origin, "diff", "--name-only", "main", "bot/answers").split() == [HOLDS]
+    assert hub.output["head"] in hub.saved("signed")
+    # nothing is said before it is on main
+    assert hub.script("answer-replies.sh").returncode == 0 and hub.saved("said") == []
+
+    hub.script("answer-pull-request.sh")        # a run after one that stopped
+    assert [pull["state"] for pull in hub.pulls()] == ["open"]
+    proc = hub.merge()
+    assert proc.returncode == 0 and "Merged #300." in proc.stdout, proc.stdout + proc.stderr
+    assert 'reason: "Later (#512): after the holidays"' in hub.show("main", HOLDS)
+
+    assert hub.script("answer-replies.sh").returncode == 0
+    [[number, comment], [closed, state]] = hub.saved("said")
+    assert (number, closed) == (512, 512) and comment["body"].startswith("Done")
+    assert state == {"state": "closed", "state_reason": "completed"}
+    # and nothing is left to do
+    calls = len([call for call in hub.saved("calls") if call[0] != "GET"])
+    hub.script("answer-pull-request.sh"), hub.script("answer-replies.sh")
+    assert hub.output == {} and len(hub.saved("said")) == 2
+    assert len([call for call in hub.saved("calls") if call[0] != "GET"]) == calls
+
+
+@pytest.mark.parametrize("association, asked", [
+    ("NONE", []), ("FIRST_TIME_CONTRIBUTOR", []), ("CONTRIBUTOR", ["stranger"])])
+def test_a_strangers_form_does_nothing_at_all(hub, association, asked):
+    hub.send(no(), author="stranger", association=association)
+    for name in ("answer-pull-request.sh", "answer-replies.sh"):
+        proc = hub.script(name)
+        assert proc.returncode == 0, proc.stderr
+    assert hub.pulls() == [] and hub.saved("said") == [] and hub.output == {}
+    assert sorted(set(hub.saved("asked"))) == asked
+    assert not [call for call in hub.saved("calls") if call[0] != "GET"]
+
+
+def test_an_answer_that_is_taken_back_closes_the_pull_request(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    hub.save(open=[])
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode == 0 and [pull["state"] for pull in hub.pulls()] == ["closed"]
+    assert "bot/answers" not in hub.git(hub.origin, "branch")
+
+
+def test_an_edit_during_the_wait_stops_the_merge(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    before = hub.show("main", HOLDS)
+    [sent] = hub.saved("open")
+    hub.save(open=[dict(sent, lastEditedAt="2026-12-22T22:00:00Z")])
+    hub.merge()
+    assert hub.judged.returncode == 1 and "its text was changed" in hub.judged.stdout
+    assert hub.show("main", HOLDS) == before
+    assert "did not merge this" in hub.saved("comments")[0]
+
+
+def test_a_commit_that_somebody_added_is_never_merged_and_never_dropped(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    tree = hub.path / "theirs"
+    hub.git(hub.path, "clone", "--quiet", "--branch", "bot/answers", hub.origin, tree)
+    (tree / HOLDS).write_text((tree / HOLDS).read_text().replace("2027-03-01", "2029-03-01"))
+    hub.commit(tree, "bot/answers")
+    theirs, before = hub.git(hub.origin, "rev-parse", "bot/answers"), hub.show("main", HOLDS)
+    hub.merge()
+    assert hub.judged.returncode == 1 and hub.show("main", HOLDS) == before
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode == 1 and "is not only the release bot's" in proc.stderr
+    assert hub.git(hub.origin, "rev-parse", "bot/answers") == theirs
+
+
+def test_the_switch_that_goes_off_during_the_wait_stops_the_merge(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    policy = hub.path / "seed" / POLICY
+    policy.write_text(policy.read_text().replace("updateAnswers: merge", "updateAnswers: report-only"))
+    hub.commit(hub.path / "seed", "main")
+    before = hub.show("main", HOLDS)
+    hub.merge()
+    assert hub.show("main", HOLDS) == before

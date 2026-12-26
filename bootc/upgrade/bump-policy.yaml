@@ -102,6 +102,20 @@ autoMerge: report-only
 # the merge and of the tag. The maintainer turns it on (k4all#260).
 autoCut: report-only
 
+# readyUpdates: whether the release bot opens a pull request for each update that needs
+# the maintainer (docs/upgrades.md, "Updates that need the maintainer"):
+#   report-only    never: each run says which ones it would open, with their text
+#   pull-requests  it opens them, a few at a time, and keeps them up to date. It never
+#                  merges one, whatever autoMerge says
+# updateAnswers: whether the bot writes the answers "later" and "no" into holds.yaml:
+#   report-only    never: each run says what it would write
+#   merge          it writes the answers of who can write to this repository in one pull
+#                  request, and merges that when main's required checks are green
+# Turn on updateAnswers first or both together: without it the links in the pull
+# requests do nothing. What counts is the value on main at the moment of the change.
+readyUpdates: report-only
+updateAnswers: report-only
+
 components:
   # --- Networking ---
   calico:

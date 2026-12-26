@@ -1,0 +1,25 @@
+# The answer "No" to an update of the release bot (docs/upgrades.md, "Updates that need the
+# maintainer"). The bot's links fill this in. bootc/upgrade/release_planner/answers.py
+# reads the labels: change them there too.
+name: "No: do not take an update"
+description: For the maintainers of k4all. From anybody else this does nothing.
+title: "No: "
+body:
+  - type: markdown
+    attributes:
+      value: This line of versions is not asked again for one year. A newer line is.
+  - type: input
+    id: update
+    attributes:
+      label: Update to decline
+      description: The component and its version, as the pull request names them.
+      placeholder: topolvm 17.4.0
+    validations:
+      required: true
+  - type: input
+    id: reason
+    attributes:
+      label: Why (optional)
+      description: One short sentence. It becomes public in the file of the updates on hold.
+    validations:
+      required: false

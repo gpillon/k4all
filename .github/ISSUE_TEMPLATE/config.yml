@@ -1,0 +1,3 @@
+# The page "New issue" lists the two forms for the maintainer. Everybody else goes on
+# with an ordinary issue.
+blank_issues_enabled: true

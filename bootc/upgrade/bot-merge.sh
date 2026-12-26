@@ -1,13 +1,14 @@
 #!/bin/bash
-# bot-merge.sh TOLD VERDICT [cut]
+# bot-merge.sh TOLD VERDICT [cut|answers]
 #
 # Merges the release bot's pull request, when it still may, and writes the one
 # comment that says why it waits for a human. TOLD is the decision of
 # "release-planner.py bot-owned judge", from the job without the bot's key. It
 # is not believed: "bot-owned confirm" looks at GitHub and at main again, right
 # before the merge. GitHub merges only the commit that was judged, and only when
-# main's required checks are green. With "cut" it is the release pull request, and
-# the planner's command is "cut" and not "bot-owned".
+# main's required checks are green. With "cut" it is the release pull request, with
+# "answers" the one with the maintainer's answers, and the planner's command is that
+# one and not "bot-owned". No other pull request of the bot has a command here.
 # The step's output "commit" is the merge that it made, or nothing.
 # VERDICT, for track-issue.sh, is written when everything worked, or when a
 # human must act; a verdict that is missing is red. Exit 1 when red.
@@ -48,6 +49,8 @@ mkdir "$WORK/facts"
 if [ "$COMMAND" = cut ]; then
   # with the bot's token, which only reads here: another one sees no draft release
   GH_TOKEN="${BOT_TOKEN:?}" bash "$UPGRADE/cut-facts.sh" "$WORK/facts" pull || true
+elif [ "$COMMAND" = answers ]; then
+  bash "$UPGRADE/answer-facts.sh" "$WORK/facts" pull || true
 else
   bash "$UPGRADE/bot-owned-facts.sh" "$WORK/facts" || true
 fi
