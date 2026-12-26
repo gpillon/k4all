@@ -345,7 +345,12 @@ def test_a_kind_that_is_not_the_pinned_one_is_not_installed(tmp_path, right):
     sums = 'cat > /dev/null\n' if right else 'exec /usr/bin/sha256sum "$@"\n'
     proc = run_step(
         tmp_path, "Create the kind cluster", sudo='echo "sudo $*" >> log\n',
-        kind='echo "kind $1" >> log\n', sha256sum=sums,
+        kind='echo "kind $*" >> log\n', docker='echo "docker $*" >> log\n', sha256sum=sums,
         curl='while [ "$1" != -o ]; do shift; done; echo something else > "$2"\n')
-    assert (proc.returncode == 0) is right
+    assert (proc.returncode == 0) is right, proc.stderr
     assert log.exists() is right
+    if right:
+        node = workflow()["env"]["KIND_NODE_IMAGE"]
+        _, pull, create = log.read_text().splitlines()
+        assert pull == "docker pull -q " + node
+        assert create.startswith("kind create cluster ") and "--image %s " % node in create

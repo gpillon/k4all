@@ -731,7 +731,7 @@ One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturda
 UTC: somewhere clusters update by themselves then. Nothing checks that.
 
 The click is for what the page shows: the version, the commit of its tag, the sha256 of its
-files, the results of its tests, what the lab did not test, and the Latest release that it
+files, the results of its tests, what was not tested, and the Latest release that it
 follows. When one of them changed, the click does nothing, and the next run asks again. The
 text of the release can change without that. The protection of the environment is asked for
 again too, and only the approval of a person counts: GitHub lets an app approve as well. When
