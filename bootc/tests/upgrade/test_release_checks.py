@@ -582,9 +582,11 @@ def test_every_notes_file_is_named_after_a_release_of_the_graph():
 
 def stray_notes(names, graph):
     """The files of docs/release-notes that no release of ``graph`` owns: a
-    release with an image, or a cluster patch (k4all#300)."""
+    release with an image, a cluster patch (k4all#300), or one that was given
+    up (k4all#413), whose GitHub release stays."""
     versions = {rel["version"] for rel in graph["releases"]}
     versions |= {patch["version"] for patch in graph.get("clusterPatches") or []}
+    versions |= {release["version"] for release in graph.get("givenUp") or []}
     return [name for name in names
             if name != "README.md" and (not name.endswith(".md")
                                         or name[:-len(".md")] not in versions)]
@@ -597,6 +599,7 @@ def test_a_cluster_patch_has_notes_too():
     assert stray_notes(names, graph) == ["v2.8.2.md", "v2.8.1.txt"]
     assert stray_notes(names, {"releases": graph["releases"]}) == [
         "v2.8.1.md", "v2.8.2.md", "v2.8.1.txt"]
+    assert stray_notes(names, dict(graph, givenUp=[{"version": "v2.8.2"}])) == ["v2.8.1.txt"]
 
 
 def workflow():

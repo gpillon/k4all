@@ -51,6 +51,24 @@
 # docs/upgrades.md, "One candidate at a time". `release-planner.py take-over`
 # writes the two fields, and `next-release` checks them.
 #
+# Given-up releases (ADR-0019, k4all#413): releases that a person took out of
+# `releases` for good, because no node can go past a blocked minor. A minor
+# leaves with all patches of its stream, and the next minor number takes its
+# place. A node patch can leave too, when it was never Latest. The rules are
+# in bootc/upgrade/release_planner/given_up.py; docs/upgrades.md, "Giving up a
+# minor", has the steps. build-graph.py copies the list, and no tool of a node
+# reads it. An entry is never removed, and its number is never used again.
+#
+# Fields:
+#   version       release tag
+#   date          the day it was given up
+#   reason        why, in one sentence for everybody: it is published
+#   wasLatest     whether it was ever the Latest release, even for an hour.
+#                 When it is not sure: true. That one stays in `releases`, with
+#                 `blocked: true`, until the pull request of its replacement
+#   replacedBy    the release that took its place, once `releases` has it
+givenUp: []
+
 # Cluster patches (ADR-0012, k4all#300): releases with no OS image. A cluster
 # patch has a version, notes and a ReleaseManifest, which the release job
 # attaches to its GitHub release as k4all-release.yaml. The cluster syncs
