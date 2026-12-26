@@ -290,7 +290,10 @@ to it):
 ## Node settings (v2.7.0)
 
 **k4all > Node settings** (`/k4all/settings/nodes`) sets the same values on
-every node. Each field starts "not set by k4all": kubeadm's (or your own)
+every node. What each setting does, and what to do when a change does not go
+on: [node-settings.md](node-settings.md).
+
+Each field starts "not set by k4all": kubeadm's (or your own)
 value stays until you set it. Clearing a value k4all set gives back what
 `kube-system/kubelet-config` had before k4all set it (kubelet's default,
 such as 110 pods, if it had none); the page names that value when it can
@@ -300,13 +303,14 @@ the nodes drain for the CPU and topology settings.
 | Change | What each node does |
 |---|---|
 | Max pods only | kubelet restarts; no drain, pods keep running |
-| CPU manager, reserved CPUs, topology manager | drained, kubelet restarts with a fresh CPU manager state |
+| CPU manager, reserved CPUs, topology manager | drained, kubelet restarts |
 | Hugepages, IOMMU | drained, reboots with the new kernel arguments |
 
 Before you save, the page shows the plan: the nodes in order (workers,
 control planes, the bootstrap node, the node running k4all-operator last),
-what each does, and what stops. On a single node nothing can move: the node is only
-cordoned and the workloads stop while it restarts or reboots. The hugepages
+what each does, and what stops. On a single node nothing can move: for a change
+that drains, the node is only cordoned. The workloads stop while it reboots for
+hugepages or the IOMMU; the CPU and topology settings restart kubelet alone. The hugepages
 row shows how much of each node's memory they take: keep it at 50 % or less;
 k4all-operator refuses more than 80 %. Reserved CPUs must exist on every
 node (each node's CPU count is shown).
