@@ -834,7 +834,7 @@ tag with a release is ever deleted: v2.8.2 stays a prerelease.
 No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
 hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
 a component back when the repair does: the update stops on HOLD, and the message names
-the annotation that allows it (["Things to know"](#things-to-know)). So say on the
+the annotation that allows it ([No component goes back](#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
 release that it failed. Its text still says that it is in test, and this command puts
 the warning in the place of that. It changes only a prerelease:
 
@@ -1026,7 +1026,7 @@ than v2.9.0 had, which can be the repair. Two things are different:
 the node's tool nor the operator does anything, and it gets no fix. When v2.10.0 is Latest, its
 nodes go there like the ones on v2.8. When v2.10.0 takes a component back, the update of that
 cluster stops on HOLD, and the message names the annotation that allows it
-(["Things to know"](#things-to-know)).
+([No component goes back](#the-components-what-a-sync-keeps-and-what-it-refuses)).
 
 **Limits.** A minor can be given up when the Latest release has the rules for a patch of an older
 stream, because such a patch is built with the code of its branch. `next-release` refuses a new
@@ -2178,10 +2178,10 @@ sudo systemctl edit k4all-image-prune.service
 `bootc upgrade` that somebody started. From v2.7.2 `k4all-upgrade` does not wait with it:
 
 - `status`, the agent and the preflight give up after 30 seconds and say `bootc busy (download in progress)`. That is no
-  HOLD: they try again;
+  HOLD: the agent and the preflight try again by themselves, and `status` when you call it again;
 - the steps of a hop give up after 300 seconds. When that is just before kubeadm runs, kubeadm and its images come from
-  the internet and not from the new image. At another step the hop stops in [HOLD](#when-something-goes-wrong-hold): go
-  on when the download is over.
+  the internet and not from the new image. At another step the hop stops in [HOLD](#when-something-goes-wrong-hold). When
+  the download is over: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`.
 
 Wait for the download. `ps aux | grep bootc` shows which command it is.
 
@@ -3143,17 +3143,23 @@ The sync of a release writes the ReleaseManifest, and the operator moves the com
   no cluster.
 - **No component goes back.** When a release pins a lower version than the one that is installed, the component stays as
   it runs. It is Failed with `not downgrading: …`, and the ReleaseManifest has the condition `DowngradeRefused`, which
-  names it. To allow it, for exactly that version:
+  names it. The ReleaseManifest is not Ready then, and after 45 minutes a hop stops in
+  [HOLD](#when-something-goes-wrong-hold) on the bootstrap node. To allow it, for exactly that version:
 
   ```bash
-  kubectl annotate releasemanifest k4all k4all.magesgate.com/allow-downgrade="<component>=<version>"   # more with commas
+  kubectl annotate --overwrite releasemanifest k4all k4all.magesgate.com/allow-downgrade="<component>=<version>"
   ```
 
-  This does not see a pin that is no version, such as `latest`.
+  The annotation is one value for all components: write every entry that you still want, with commas between them. After
+  a HOLD go on with `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the bootstrap node.
+
+  A pin that is no version, such as `latest`, is never refused.
 - **An older operator does nothing.** When the cluster has seen a newer operator, whose migrations it does not know, it
   leaves every component as it is, itself too. The ClusterConfig and the ReleaseManifest have the condition
-  `MigrationsAhead`, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the bootstrap node. Put the
-  newer operator back by hand.
+  `MigrationsAhead`, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the bootstrap node. The newer
+  operator has to come back, and there is no tried way to do that by hand: open an
+  [issue](https://github.com/gpillon/k4all/issues). A change of the ReleaseManifest does not help, because nobody acts on
+  it.
 - **A Helm step that was cut off is done again.** When the operator stops in the middle of an installation or an
   upgrade, the next one waits a minute, then goes on: a first installation takes over what is there, and an upgrade goes
   back to the last good revision and starts again. Nothing is uninstalled.
@@ -3196,5 +3202,7 @@ Each point is with its subject:
 - KVM or emulation, feature gates, turning Virtualization off: [virtualization.md](virtualization.md);
 - a Headlamp from 1.x, and the login token: [headlamp-plugin.md](headlamp-plugin.md#the-login-token);
 - `TOO_FEW_OSDS`: [rook.md](rook.md#small-clusters);
+- the StorageClass of TopoLVM and its chart: [topolvm.md](topolvm.md#when-you-change-the-class-or-the-chart);
+- `bootc busy`: [below its name](#bootc-busy-download-in-progress);
 - what a sync keeps, and what the operator refuses: [The
   components](#the-components-what-a-sync-keeps-and-what-it-refuses).

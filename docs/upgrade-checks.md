@@ -69,6 +69,9 @@ Two of them can have either of the two lower severities:
   Info when it fits, and takes more than 80 % of what is free;
 - `SingleNodeShortStop` disrupts when a pod asks for more time to stop than the reboot gives it (`podStopMaxSeconds`).
 
+A VM with `VMShutdown` is often one that could move live. It shuts down because it has no `evictionStrategy`: see [VMs in
+an upgrade](virtualization.md#vms-in-an-upgrade).
+
 ### Ceph
 
 No node drains while Ceph is not healthy. `HEALTH_OK` passes. `HEALTH_WARN` passes when it has only warnings that a

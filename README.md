@@ -25,8 +25,9 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 - HA control plane with kube-vip (optional)
 - KubeVirt with [Hangar](https://github.com/kalik1/hangar), a virtual machine
   console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0),
-  with its guest bridge for the VMs' guest agent and files
-  ([docs/guest-bridge.md](docs/guest-bridge.md))
+  with its guest bridge for the VMs' guest agent and files (see
+  [docs/virtualization.md](docs/virtualization.md) and
+  [docs/guest-bridge.md](docs/guest-bridge.md))
 - Backups with Velero and [Cellar](https://github.com/kalik1/cellar), a backup
   console in the dashboard (optional, see [docs/velero.md](docs/velero.md))
 - Kubernetes clusters inside the cluster with

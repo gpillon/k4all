@@ -19,7 +19,7 @@ Once, when Rook is on and the nodes allow it (3 nodes by default, see
 | Object (namespace `rook-ceph`) | What it is | From |
 |---|---|---|
 | CephCluster `rook-ceph` | the Ceph cluster, on the disks of [Which disks](#which-disks) | v2.7.0 |
-| CephBlockPool `vm-pool`, StorageClass `ceph-rbd`, VolumeSnapshotClass `ceph-rbd-snapshot` | shared block volumes (RWX Block): VM disks that move live | v2.7.0 |
+| CephBlockPool `vm-pool`, StorageClass `ceph-rbd`, VolumeSnapshotClass `ceph-rbd-snapshot` | shared block volumes (RWX Block): disks of VMs that can move live | v2.7.0 |
 | CephFilesystem `cephfs`, StorageClass `ceph-cephfs`, VolumeSnapshotClass `ceph-cephfs-snapshot` | shared files (RWX Filesystem), see [CephFS](#cephfs) | v2.7.2 |
 | CephBlockPool `builtin-mgr` | Ceph's `.mgr` pool, below 3 replicas only | v2.7.2 |
 | the crash collector, on | see [The crash collector](#the-crash-collector) | v2.7.2 |
@@ -143,14 +143,18 @@ disk loses data.
   first reconcile by k4all-operator v0.7.0. A `builtin-mgr` that exists is
   kept as it is. From 3 replicas up it is recorded `skipped`, and never
   made later.
-- **`TOO_FEW_OSDS`** stays for good on 2 nodes with one disk each. Ceph warns while it has fewer OSDs than its
-  `osd_pool_default_size`, which is 3, although `vm-pool` has size 2 and is clean. The pool works, and `RookReady` stays
-  True. To clear the warning, give the default the size of the pool. Pools created later then have 2 copies too:
+- **`TOO_FEW_OSDS`** stays for good with fewer than 3 OSDs, for example on 2 nodes with one disk each. Ceph warns while
+  it has fewer OSDs than its `osd_pool_default_size`, which is 3, although `vm-pool` has size 2 and is clean. The pool
+  works, and `RookReady` stays True. To clear the warning on 2 nodes, give the default the size of the pool. Pools
+  created later then have 2 copies too:
 
   ```bash
   kubectl -n rook-ceph patch cephcluster rook-ceph --type merge \
     -p '{"spec":{"cephConfig":{"global":{"osd_pool_default_size":"2"}}}}'
   ```
+
+  To go back, write `"3"` in the same way. To take the line out changes nothing: Rook does not unset an option that is
+  gone.
 - **`POOL_NO_REDUNDANCY`** stays on a pool of size 1. Both warnings let
   upgrades through on a cluster k4all created with `smallCluster: Allow`
   (see [The checks before an upgrade](upgrade-checks.md#ceph)).
