@@ -52,7 +52,7 @@ EN = {
         "release-published": ("{release} published", ("{type}", "{as}")),
         "release-current": ("{release} became the current release", ("{seen}",)),
         "release-taken-back": ("{release} is no longer the current release",
-                               ("Current release again: {current}", "Time of detection")),
+                               ("Current release again: {current}", "{seen}")),
         "release-blocked": ("{release} withdrawn", ("Replaced by {replacedBy}",)),
         "release-unblocked": ("{release} no longer withdrawn", ()),
         "release-tested": ("{release}: {at} {result}", ("{tests}",)),
@@ -66,19 +66,21 @@ EN = {
         "advisory-accepted": ("Exception for security advisory {advisory} documented",
                               ("Reason: {reason}",)),
         "problem-opened": ("{job}: {what}", ("{about}",)),
-        "problem-closed": ("{job}: resolved", ("Open since {since}",))},
+        "problem-closed": ("{job}: {ended}", ("Open since {since}",))},
     # one that this page does not know, and a file that cannot be read
     "unknown": ("Unknown event", ("Type: {kind}", "Record: {id}")),
-    "as": {"current": "Current release from its publication",
-           "candidate": "Upcoming release at its publication"},
-    "seen": "Time of detection",
+    "as": {"current": "Published as the current release",
+           "candidate": "Published as an upcoming release"},
+    # nothing on GitHub says when it happened
+    "seen": "Time of the change not known, detected at this time",
     # what a build passed, or where it ended
     "at": {None: "build and tests", "build": "build", "tests": "tests", "publication": "publication"},
     "scenario": {"smoke": "Installation of one node", "install": "Installation of a cluster",
                  "hop": "Upgrade of a cluster", "sync": "Cluster update"},
     "network": {"calico": "Network: Calico", "cilium": "Network: Cilium"},
     "prepared": {"automation": "Prepared automatically", "maintainer": "Prepared by hand"},
-    "problem": {"ticket": "ticket opened", "failed": "failed"},
+    # how a red began, and how it ended: a person can close a ticket without a repair
+    "problem": {"ticket": ("ticket opened", "ticket closed"), "run": ("failed", "passed again")},
     # what the reasons of a ticket are about: (for one, for {count})
     "aboutTicket": {
         "decision": ("1 decision on an update", "{count} decisions on updates"),
@@ -91,6 +93,8 @@ EN = {
         "other": ("1 further reason", "{count} further reasons")},
     "changes": ("1 component", "{count} components"),
     "change": "{name} {to}", "changeFrom": "{name} {from} → {to}", "changeGone": "{name} removed",
+    # a version that an upgrade goes through, and that no node keeps
+    "step": "{name}, intermediate upgrade version", "stepGone": "{name} {from} removed",
 
     # --- the page of a release ---
     "release": {"title": "Release {release}", "details": "Release details", "all": "All releases",

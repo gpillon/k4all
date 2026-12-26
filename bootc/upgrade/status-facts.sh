@@ -38,8 +38,8 @@ releases() {
   local latest
   latest="$(get releases/latest | jq -er .tag_name)" || return 1
   get "releases?per_page=100" | jq -e --arg latest "${latest}" \
-    '[.[] | {tagName: .tag_name, publishedAt: .published_at, isDraft: .draft,
-             isPrerelease: .prerelease, isLatest: (.tag_name == $latest)}]'
+    '[.[] | {tagName: .tag_name, publishedAt: .published_at, updatedAt: .updated_at,
+             isDraft: .draft, isPrerelease: .prerelease, isLatest: (.tag_name == $latest)}]'
 }
 
 tags() {

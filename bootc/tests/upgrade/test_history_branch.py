@@ -12,12 +12,13 @@ import pytest
 
 from history_facts import World
 from planner import SCRIPT, UPGRADE
-from release_planner import history, history_events
+import git_files
+from release_planner import history, history_events, history_files
 from status_facts import HOLDS, WEB
 from test_release_planner_status_page import FAKE_API
 
 PLANNER = "%s %s" % (sys.executable, SCRIPT)
-SCRIPTS = ("history-read.sh", "history-facts.sh", "history-write.sh", "github_api.py")
+SCRIPTS = ("history-read.sh", "history-facts.sh", "history-write.sh", "github_api.py", "git_files.py")
 OUTSIDE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
 
@@ -294,6 +295,48 @@ def test_a_copy_of_the_history_has_its_files_and_the_tags(place, tmp_path):
     assert json.loads((out / "tags.json").read_text()) == {"v2.8.0": main, "v2.8.1": main}
 
 
+def test_nothing_in_the_branch_can_hide_or_change_an_event(place, tmp_path):
+    """What "git archive" would do for a .gitattributes, and what a file system does not
+    take: each file is there, as it is in git."""
+    odd = dict(an_event(1), **{"events/x/$Format:%H$.json": "$Format:%H$ \r\n", "events/x/é.json": "é"})
+    place.the_branch({".gitattributes": "events/** export-ignore\n*.json export-subst\n", **odd})
+    # two that no checkout could make, and a link
+    first, work = place.path / "first", place.path / "tree"
+    blob = place.git("rev-parse", "history:README.md", cwd=first)
+    rows = "120000 blob %s\tlink.json\0" % blob + "".join(
+        "100644 blob %s\t%s.json\0" % (blob, letter * 300) for letter in "yz")
+    work.write_text(rows)
+    with open(work, encoding="utf-8") as fh:
+        folder = subprocess.run(["git", "mktree", "-z"], cwd=first, env=place.env, stdin=fh, check=True,
+                                capture_output=True, text=True).stdout.strip()
+    place.git("read-tree", "--prefix=events/z", folder, cwd=first)
+    place.git("commit", "-q", "-m", "x", cwd=first)
+    place.git("push", "-q", place.origin, "history", cwd=first)
+    out = tmp_path / "facts"
+    proc = place.run("history-read.sh", place.job("a"), out)
+    assert proc.returncode == 0 and (out / "known.json").exists(), proc.stderr
+    files = history_files.read(str(out / "known"))
+    assert len(files) == len([path for path in place.tree() if path.startswith("events/")]) == 6
+    for path, text in odd.items():
+        assert (out / "known" / path).read_bytes() == text.encode()
+    shown = history_files.events(str(out / "known"))
+    assert sorted(event["known"] for event in shown) == [False] * 5 + [True]
+
+
+def test_a_name_that_leads_out_of_the_copy_does_not():
+    for path in ("events/../../x.json", "events/./x.json", "events//x.json", "events/.git/x.json"):
+        assert re.fullmatch(r"events/not-a-name-[0-9a-f]{16}", git_files.place(path))
+    assert git_files.place("events/x/y.json") == "events/x/y.json"
+
+
+def test_a_copy_that_is_not_whole_is_none(place, tmp_path):
+    place.the_branch(an_event(1))
+    checkout, out = place.job("a"), tmp_path / "facts"
+    (checkout / "bootc/upgrade/git_files.py").write_text("raise SystemExit(1)\n")
+    proc = place.run("history-read.sh", checkout, out)
+    assert proc.returncode == 1 and not (out / "known.json").exists()
+
+
 def test_no_branch_and_no_answer_are_not_the_same(place, tmp_path):
     checkout, out = place.job("a"), tmp_path / "facts"
     assert place.run("history-read.sh", checkout, out).returncode == 0
@@ -312,6 +355,13 @@ def a_row(number, **more):
             "updated_at": "2026-12-26T04:00:00Z", "event": "workflow_dispatch", "status": "completed",
             "conclusion": "success", "head_branch": "main", "display_title": "Lab: sync of v2.8.1",
             "actor": PERSON, **more}
+
+
+def first_text(text, edited=True, there=True, body="- now\n\nLast red run: %s/actions/runs/51\n" % WEB):
+    """The answer about a ticket: with the oldest of its texts, when GitHub has it."""
+    return {"data": {"repository": {"issue": {
+        "body": body, "lastEditedAt": "2026-12-23T20:45:19Z" if edited else None,
+        "includesCreatedEdit": there, "userContentEdits": {"nodes": [{"diff": text}] if edited else []}}}}}
 
 
 ANSWERS = {
@@ -345,14 +395,23 @@ ANSWERS = {
     ".yaml/runs?branch=main": {"total_count": 200, "workflow_runs": [a_row(6, event="schedule")]},
     "/issues?state=all": [
         {"number": 289, "created_at": "2026-12-23T03:54:39Z", "closed_at": None, "closed_by": None,
-         "title": "t", "body": "<!-- k4all-track: watch -->\n- x", "user": {"login": "github-actions[bot]"}},
+         "title": "t", "body": "<!-- k4all-track: watch -->\n- x\n\nLast red run: %s/actions/runs/51\n" % WEB,
+         "user": {"login": "github-actions[bot]"}},
+        {"number": 280, "created_at": "2026-12-22T03:35:08Z", "closed_at": None, "closed_by": None,
+         "title": "t", "body": "<!-- k4all-track: watch -->\n- y", "user": {"login": "github-actions[bot]"}},
         {"number": 5, "created_at": "2026-12-23T03:54:39Z", "closed_at": None, "closed_by": None,
-         "title": "t", "body": "x", "user": PERSON},
+         "title": "t", "body": "<!-- k4all-track: watch -->\n- x", "user": PERSON},
+        {"number": 7, "created_at": "2026-12-23T03:54:39Z", "closed_at": None, "closed_by": None,
+         "title": "of no track", "body": None, "user": {"login": "github-actions[bot]"}},
         {"number": 6, "pull_request": {}, "user": {"login": "github-actions[bot]"}}],
     "/pulls?state=closed": [
         {"number": 400, "merged_at": None, "closed_at": "2026-12-20T10:00:00Z", "title": "chore(pins): x"},
         {"number": 401, "merged_at": "2026-12-20T10:00:00Z", "closed_at": "2026-12-20T10:00:00Z", "title": "y"}],
     "/issues/400": {"closed_by": PERSON},
+    "number=289": first_text("- the first\n\nLast red run: %s/actions/runs/51\n" % WEB),
+    "number=280": first_text("- a trial\n\nLast red run: %s/actions/runs/52\n" % WEB),
+    "/actions/runs/51": a_row(51, event="schedule"),
+    "/actions/runs/52": a_row(52, event="push", head_branch="ra/233-proof"),
 }
 
 
@@ -411,7 +470,9 @@ def test_the_facts_are_the_ones_the_planner_reads(github):
                    "fault": "hold"}),
         (5, None, None)]
     assert files["runs-watch.json"]["complete"] is False
-    assert [row["number"] for row in files["tickets.json"]] == [289]
+    # what each said first, and whether a run of main opened it
+    assert [(row["number"], row["main"], row["first"].split("\n")[0]) for row in files["tickets.json"]] == [
+        (289, True, "- the first"), (280, False, "- a trial")]
     assert files["declined.json"] == [{"number": 400, "closed": "2026-12-20T10:00:00Z",
                                        "title": "chore(pins): x", "by": "person"}]
     # no name of a person or of a machine
@@ -444,6 +505,47 @@ def test_a_merge_is_a_fact_with_its_files_and_who_decided(github):
     assert proc.returncode == 1 and files["changes.json"] == []
 
 
+@pytest.mark.parametrize("answer, first, main", [
+    (first_text("x", edited=False), "- now", True), (first_text("x", there=False), None, True),
+    (first_text(None), None, True)], ids=["as-it-was", "not-there", "deleted"])
+def test_the_first_text_of_a_ticket_is_known_or_it_is_not(github, answer, first, main):
+    proc, files = github.fetch(dict(ANSWERS, **{"number=289": answer}))
+    assert proc.returncode == 0, proc.stderr
+    [row] = [row for row in files["tickets.json"] if row["number"] == 289]
+    assert (row["first"] and row["first"].split("\n")[0], row["main"]) == (first, main)
+
+
+@pytest.mark.parametrize("row", [{"event": "push"}, {"event": "pull_request"}, {"head_branch": "ra/1-x"}])
+def test_only_a_run_of_main_opens_a_ticket(github, row):
+    _, files = github.fetch(dict(ANSWERS, **{"/actions/runs/51": dict(ANSWERS["/actions/runs/51"], **row)}))
+    assert [each["main"] for each in files["tickets.json"]] == [False, False]
+
+
+def test_an_old_ticket_is_not_asked_for_and_neither_is_one_that_is_recorded(github):
+    github.the_branch({"events/problems/289/opened.json": "{}"})
+    rows = [dict(row, created_at="2026-10-01T00:00:00Z") if row["number"] == 280 else row
+            for row in ANSWERS["/issues?state=all"]]
+    proc, files = github.fetch(dict(ANSWERS, **{"/issues?state=all": rows}))
+    assert proc.returncode == 0, proc.stderr
+    assert [(row["number"], row["main"]) for row in files["tickets.json"]] == [(289, True), (280, None)]
+    assert not [call for call in github.calls if "number=" in call or "/actions/runs/5" in call]
+
+
+def test_a_run_that_ends_in_between_has_its_ticket(github):
+    """The runs are read first: one that is not in the list yet is no red without a ticket."""
+    github.fetch()
+    [ticket] = [at for at, call in enumerate(github.calls) if "/issues?state=all" in call]
+    assert max(at for at, call in enumerate(github.calls) if "release-watch.yaml/runs" in call) < ticket
+
+
+def test_a_build_that_github_does_not_have_is_not_the_same_as_no_answer(github):
+    word = "build.yaml/runs?branch=v2.8.0&event=push"
+    proc, files = github.fetch(dict(ANSWERS, **{word: {"workflow_runs": []}}))
+    assert proc.returncode == 0 and files["builds/v2.8.0.json"] == [], proc.stderr
+    proc, files = github.fetch(dict(ANSWERS, **{word: None}))
+    assert proc.returncode == 1 and "builds/v2.8.0.json" not in files
+
+
 def test_what_the_history_has_is_not_fetched_again(github):
     seed = github.seed
     (seed / HOLDS).write_text("holds: [{component: ceph}]\n")
@@ -462,6 +564,7 @@ def test_what_the_history_has_is_not_fetched_again(github):
     ("/releases/latest", "releases.json"), ("/releases?", "releases.json"),
     ("lab.yaml/runs?branch=main", "lab.json"), ("/issues?state=all", "tickets.json"),
     ("/pulls?state=closed", "declined.json"), ("/issues/400", "declined.json"),
+    ("number=289", "tickets.json"), ("/actions/runs/51", "tickets.json"),
     ("/actions/runs/9/attempts/1", "builds/v2.8.0.json"),
     ("/actions/runs/10/attempts/1/jobs", "builds/v2.8.1.json"),
     (".yaml/runs?branch=main", "runs-watch.json")])
@@ -487,7 +590,8 @@ def test_the_facts_make_events(github, tmp_path):
     # what the planner needs of the repository
     repo = World(tmp_path / "small")
     repo.write()
-    github.git("tag", "v2.7.0", cwd=checkout)
+    for tag in ("v2.7.0", "v2.8.1"):
+        github.git("tag", tag, cwd=checkout)
     proc, _ = github.fetch(checkout=checkout)
     assert proc.returncode == 0, proc.stderr
     new = tmp_path / "events"

@@ -30,7 +30,7 @@ ticket), never from when somebody looked, so the same event has the same file wh
   "package": false,
   "also": [],
   "until": "2027-03-31",
-  "reason": "An update to a new major version of Ceph cannot be undone, and this one has not been tested with k4all yet."
+  "reason": "An update to a new major version of Ceph cannot be undone, and version 21 is not tested with k4all."
  },
  "ai": null
 }
@@ -43,9 +43,10 @@ ticket), never from when somebody looked, so the same event has the same file wh
 - `ai` is the place of the text of [#397](https://github.com/gpillon/k4all/issues/397). It is `null`
   until that has a format.
 - `reason` is the field `public` of the entry in `holds.yaml`, `acceptances.yaml` or
-  `acknowledgements.yaml`: one plain sentence for everybody. The `reason` of the entry itself is a
-  note among the people who work on k4all, and is never in an event. Without `public` it is `null`,
-  and the page shows the link and no reason.
+  `acknowledgements.yaml`: one plain sentence for everybody. A check of every pull request refuses
+  what a program can see: a question, an order, the name of a file, a word that speaks to somebody.
+  The `reason` of the entry itself is a note among the people who work on k4all, and is never in an
+  event. Without `public` it is `null`, and the page shows the link and no reason.
 - `data` has what the kind needs. All kinds and their fields are in
   `bootc/upgrade/release_planner/history.py`, which also refuses everything else.
 
@@ -74,6 +75,15 @@ main after the workflows of the release automation and twice a day:
 3. `history-write.sh`, in the only job with `contents: write`, adds them. It cannot change or delete
    a file, it names no other branch, and it never forces a push. When another run was faster it
    starts again from the new state.
+
+An event says only what is known, for it is never changed:
+
+- a release waits for the next run until its build, its tag and its type can be read;
+- a ticket counts when a run of main opened it. What it was about comes from its first text, as
+  later runs change it;
+- a merge has all of its events, or none as long as one of them is not in the format;
+- a test that was cancelled is "Not available", and not failed;
+- a job that failed and passed when it was started again has an end like any other.
 
 No other workflow has to send anything. An event that a run missed is found by a later one: all of
 them while the branch has no event, then those of the last 45 days.
@@ -110,6 +120,11 @@ nothing else: a required check or a required pull request would stop the workflo
 commits of the branch stay as they are. It does not stop an ordinary commit that changes or deletes
 a file, by somebody or something else that may write to this repository: only `history-write.sh`
 refuses that. Such a commit is visible in the branch, and the file is in the commit before it.
+
+## A version that is published twice
+
+The history has the first publication. When the tag was moved or the time of the release is another
+one, the page says so under "Differences from GitHub". The builds are events of their own.
 
 ## An event that is wrong
 

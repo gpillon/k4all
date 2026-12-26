@@ -31,6 +31,8 @@ SIGNS = {"release-published": "ring", "release-current": "check", "release-taken
          "change-accepted": "check", "advisory-accepted": "check", "problem-opened": "cross",
          "problem-closed": "check"}
 RESULTS = {"passed": "check", "failed": "cross", "no-result": "dash"}
+# These are decisions, and no process: the page does not say that they were made by hand.
+DECISIONS = {"update-held", "hold-ended", "change-accepted", "advisory-accepted", "updates-declined"}
 
 
 def file_of(number):
@@ -72,7 +74,7 @@ class Told(Words):
                 words[key] = there.get(data[key])
         if words.get("type"):
             words["type"] = words["type"][0]
-        words["seen"] = said["seen"] if data.get("seen") else None
+        words["seen"] = said["seen"] if data.get("seen") or event["kind"] == "release-taken-back" else None
         if "name" in data:
             name = self.component(data["name"])[0]
             words["update"] = "%s %s" % (name, self.version(data["version"], None, data["package"]))
@@ -81,7 +83,8 @@ class Told(Words):
             words["until"] = self.day(data["until"])
         if "job" in data:
             words["job"] = self.texts["machines"].get(data["job"], (data["job"],))[0]
-            words["what"] = said["problem"]["ticket" if "/issues/" in event["proof"] else "failed"]
+            words["what"], words["ended"] = said["problem"][
+                "ticket" if "/issues/" in event["proof"] else "run"]
             words["about"] = self._about(data.get("about", {}))
             words["since"] = self.moment(data.get("since"))
         if "tests" in data:
@@ -115,12 +118,21 @@ class Told(Words):
 
     def changes(self, data):
         """What a merge changed, in a line that opens."""
-        said, rows = self.of_history, status_html._changes(data["changes"], self)
+        said = self.of_history
         names = [said["change" if not old else "changeFrom" if new else "changeGone"].format(
-            **{"name": name, "from": old, "to": new}) for name, old, new in rows]
+            **{"name": name, "from": old, "to": new}) for name, old, new in status_html._changes(
+                [each for each in data["changes"] if not each["step"]], self)]
+        for each in data["changes"]:
+            if each["step"]:
+                name = said["step"].format(name=self.component(each["name"])[0])
+                old, new = (each[key] and self.version(each[key], None, each["package"])
+                            for key in ("from", "to"))
+                names.append(said["change" if not old else "changeFrom" if new else "stepGone"].format(
+                    **{"name": name, "from": old, "to": new}))
         if len(names) < 4:
             return ", ".join(names)
-        return status_html._folded(fill(said["changes"], {"count": len(names)}),
+        count = len({each["name"] for each in data["changes"]})
+        return status_html._folded(fill(said["changes"], {"count": count}),
                                    tag("ul", [tag("li", name) for name in names]))
 
 
@@ -166,7 +178,7 @@ def _event(entry, words, began, here=False):
     for build in builds:
         found += words.built(build, event)
     by = words.decided(event["by"])
-    if by:
+    if by and event["kind"] not in DECISIONS:
         found.append("%s: %s" % (texts["columns"]["by"], by))
     for day in sorted({each["recorded"][:10] for each in entry if each["later"] and each["recorded"]
                        and not history.is_first(each, began)}):

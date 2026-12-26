@@ -103,7 +103,7 @@ def _each(**rules):
 
 def _counts(value):
     return isinstance(value, dict) and len(value) <= 40 and all(
-        name(key) and type(count) is int and count > 0 for key, count in value.items())
+        name(key) and type(count) is int and 0 < count < 10_000 for key, count in value.items())
 
 
 def _day(value):
@@ -123,8 +123,8 @@ release = _pattern(VERSION)
 # {kind: (whether it is about a release, the rule of its data)}
 KINDS = {
     # --- a release ---
-    # as: what it was when it was published. Up to v2.8.0 that made it Latest; since
-    # then it is a candidate, and the promotion does that. commit: of its tag
+    # as: what it was when it was published. That made it Latest, or it was a candidate
+    # that a promotion makes Latest later. commit: of its tag
     "release-published": (True, _each(
         as_=_one_of("current", "candidate"), type=_maybe(_one_of("minor", "node", "cluster")),
         commit=_maybe(_pattern("[0-9a-f]{40}")))),
@@ -147,9 +147,10 @@ KINDS = {
                                network=_maybe(_one_of("calico", "cilium")))),
     # --- an update ---
     # a change of the pins on main. prepared: who wrote it, and by: who merged it.
-    # package: whether the version is the one of a chart with numbers of its own
+    # package: whether the version is the one of a chart with numbers of its own. step:
+    # it is a step of the upgrade path, and not the version that k4all installs
     "updates-merged": (False, _each(prepared=_maybe(_one_of(*BY)), changes=_list(_each(
-        name=name, from_=_maybe(_text), to=_maybe(_text), package=_flag), 80))),
+        name=name, from_=_maybe(_text), to=_maybe(_text), package=_flag, step=_flag), 80))),
     # the pull request with updates that the bot prepared was closed, and not merged
     "updates-declined": (False, _each(what=_text)),
     # an entry of holds.yaml, and its end before the day that it names. also: other

@@ -84,7 +84,8 @@ attempts() {
   jq -c . <<< "$1"
 }
 
-# build TAG: the attempts of the build that the push of the tag started, the newest first
+# build TAG: the attempts of the build that the push of the tag started, the newest first.
+# []: GitHub answered, and has none any more
 build() {
   local run rows='[]' jobs
   while read -r run; do
@@ -97,7 +98,7 @@ build() {
                jobs: [$jobs.jobs[] | {name, conclusion}]}] + $rows')" || return 1
   done < <(get "actions/workflows/build.yaml/runs?branch=$1&event=push&per_page=1" |
     jq -c '.workflow_runs[0] // empty' | while read -r run; do attempts "${run}"; done || echo null)
-  [ "${rows}" != '[]' ] && jq . <<< "${rows}"
+  jq . <<< "${rows}"
 }
 
 # What the name of a run of the lab says (run-name in lab.yaml), or null.
@@ -136,11 +137,42 @@ runs() {
      runs: [.workflow_runs[] | {id, created: .created_at, ended: .updated_at, event, conclusion}]}'
 }
 
-# The tickets that the workflows wrote; the API lists pull requests with them.
+# first_text NUMBER: what a ticket said when it was opened: the next run changes its text.
+# null: it was changed, and GitHub does not have that text any more
+first_text() {
+  gh api graphql -f query='query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { issue(number: $number) {
+        body lastEditedAt includesCreatedEdit userContentEdits(last: 1) { nodes { diff } } } } }' \
+    -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$1" |
+    jq '.data.repository.issue // error("no such ticket") | if .lastEditedAt == null then .body
+        elif .includesCreatedEdit then .userContentEdits.nodes[0].diff else null end'
+}
+
+# The tickets of the tracks; the API lists pull requests with them. first: the text that each
+# was opened with. main: whether the run named in it was one of main, and not somebody's
+# experiment; null: not asked, the ticket is older than what this run looks for.
 tickets() {
-  get "issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" | jq -e '
-    [.[] | select((.pull_request | not) and .user.login == "github-actions[bot]")
-     | {number, opened: .created_at, closed: .closed_at, closedBy: (.closed_by | '"${who}"'), body}]'
+  local row number text run main rows='[]'
+  while read -r row; do
+    [ "${row}" != null ] || return 1
+    number="$(jq .number <<< "${row}")" && text=null && main=null || return 1
+    if has "problems/${number}/opened.json"; then
+      main=true
+    elif jq -e --arg since "${since}" '.opened >= $since' <<< "${row}" > /dev/null; then
+      text="$(first_text "${number}")" || return 1
+      run="$(jq -er --argjson text "${text}" '$text // .body
+        | capture("(^|\n)Last red run: \\S*/actions/runs/(?<id>[0-9]+)") | .id' <<< "${row}")" &&
+        main="$(get "actions/runs/${run}" |
+          jq '.head_branch == "main" and (.event | IN("schedule", "workflow_dispatch"))')" || return 1
+    fi
+    rows="$(jq --argjson row "${row}" --argjson first "${text}" --argjson main "${main}" \
+      '. + [$row + {$first, $main}]' <<< "${rows}")" || return 1
+  done < <(get "issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" | jq -c '
+    .[] | select((.pull_request | not) and .user.login == "github-actions[bot]"
+                 and ((.body // "") | contains("<!-- k4all-track: ")))
+    | {number, opened: .created_at, closed: .closed_at, closedBy: (.closed_by | '"${who}"'), body}' ||
+    echo null)
+  jq . <<< "${rows}"
 }
 
 # The pull requests of the bot that were closed and not merged, and who did that.
@@ -207,7 +239,6 @@ if has '*'; then since="${recent}"; fi
 
 keep releases.json releases
 keep lab.json lab
-keep tickets.json tickets
 keep declined.json declined
 changes || { rm -f "${facts}/changes.json"; missing changes.json; }
 
@@ -224,6 +255,9 @@ node node-track.yaml
 promotion promotion.yaml
 vm-weekly vm-test-weekly.yaml
 MACHINES
+# After the runs: one that ends in between is not in their list yet, and so no red that
+# left no ticket.
+keep tickets.json tickets
 
 if [ -e "${facts}/releases.json" ]; then
   for tag in $(jq -r --arg since "${since}" '.[]

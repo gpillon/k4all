@@ -13,7 +13,7 @@ from history_facts import (ACCEPTANCES, ACKNOWLEDGEMENTS, SHA, World, a_build, a
                            a_run, a_ticket)
 from planner import run
 from release_planner import entries, history, history_events, status
-from status_facts import HOLDS, RELEASES, WEB
+from status_facts import HOLDS, MANIFEST, RELEASES, WEB
 from test_lab_workflow import WORKFLOWS
 
 UTC = datetime.timezone.utc
@@ -86,6 +86,14 @@ def test_a_text_is_short_on_one_line_and_has_no_private_name(text):
         assert history.problems(clean) == []
 
 
+@pytest.mark.parametrize("count, good", [(1, True), (9999, True), (10_000, False), (10 ** 4299, False),
+                                         (0, False), (True, False), ("1", False)])
+def test_a_count_has_a_limit(count, good):
+    event = history.make("problem-opened", "problems/1/opened", THEN, WEB + "/issues/1", NOW, job="watch",
+                         about={"asked": count})
+    assert (history.problems(event) == []) is good
+
+
 def test_every_kind_can_be_written_and_read(world):
     """Each kind comes from the facts of one world, so none is only on paper."""
     everything(world)
@@ -137,6 +145,57 @@ def test_a_release_is_published_once_with_its_time_and_its_commit(world):
         "as": "candidate", "type": "cluster", "commit": SHA["v2.8.1"]}
     # nobody knows any more who started a build that GitHub does not have
     assert published["v2.7.0"]["by"] is None and published["v2.7.0"]["later"] is True
+
+
+@pytest.mark.parametrize("row, kind, as_", [
+    # the job that publishes an image release makes it Latest at once, or it does not
+    ({"latest": True}, "minor", "current"), ({"prerelease": True}, "minor", "candidate"),
+    ({"latest": True, "records": [("promotion-2026-12-26T073712Z.json", "2026-12-26T07:37:12Z", 811)]},
+     "minor", "candidate"),
+    # a cluster patch never was the Latest one at its publication
+    ({"latest": True}, "cluster", "candidate"), ({"prerelease": True}, "cluster", "candidate")])
+def test_a_release_was_a_candidate_when_its_publication_did_not_make_it_the_latest(world, row, kind, as_):
+    world.make().add()
+    world.releases.insert(0, a_release("v2.9.0", "2026-12-26T06:00:00Z", **row))
+    if row.get("latest"):
+        world.releases[2]["latest"] = False
+    world.runs["promotion"] = [a_run(811, "2026-12-26")]
+    world.tags["v2.9.0"], world.builds["v2.9.0"] = "9" * 40, []
+    world.graph["clusterPatches" if kind == "cluster" else "releases"].append({
+        "version": "v2.9.0", "kind": "minor", "imageRelease": "v2.8.0", "notes": "x"})
+    world.make()
+    assert world.one("release-published")["data"]["as"] == as_
+    # the publication is one event, and what comes after it another one
+    assert len(world.of("release-current")) == (as_ == "candidate" and row.get("latest", False))
+
+
+@pytest.mark.parametrize("name", ["builds/v2.8.0", "tags", "graph"])
+def test_a_release_waits_until_all_that_its_event_says_is_known(world, name):
+    whole = world.make().events["releases/v2.8.0/published"]
+    if name == "graph":
+        minor = world.graph["releases"].pop()
+    world.missing = [name]
+    world.make()
+    # and it did not become the current one in the meantime
+    assert "releases/v2.8.0/published" not in world.events and not world.of("release-current")
+    assert "releases/v2.8.0/published" in world.said
+    world.add()
+    world.missing = []
+    if name == "graph":
+        world.graph["releases"].append(minor)
+    assert world.make().events["releases/v2.8.0/published"] == whole
+
+
+def test_the_facts_of_a_release_that_is_recorded_are_not_missed(world):
+    world.make().add()
+    world.missing = ["builds/v2.8.0", "builds/v2.7.0"]      # too old to ask for them again
+    assert world.make().files == {} and "not known now" not in world.said
+
+
+def test_the_time_of_another_clock_is_never_after_now(world):
+    world.releases[0]["published"] = "2026-12-26T12:03:00Z"
+    event = world.make().events["releases/v2.8.1/published"]
+    assert event["time"] == event["recorded"] == facts.NOW
 
 
 def test_the_same_facts_give_nothing_new(world):
@@ -262,6 +321,19 @@ def test_a_build_that_did_not_pass_says_where_it_ended(world, jobs, at):
     assert world.make().one("release-tested")["data"]["at"] == at
 
 
+@pytest.mark.parametrize("conclusion", ["cancelled", "startup_failure", "action_required"])
+def test_a_test_that_somebody_stopped_did_not_fail(world, conclusion):
+    world.builds["v2.8.0"] = [a_build(conclusion="cancelled", hop=conclusion, release="skipped")]
+    data = world.make().one("release-tested")["data"]
+    assert (data["result"], data["at"]) == ("no-result", "tests")
+    assert [row["result"] for row in data["tests"]] == ["passed", "passed", "not-known"]
+    # next to one that failed: GitHub stops the others then
+    world.builds["v2.8.0"] = [a_build(conclusion="failure", hop=conclusion, fresh="failure", release="skipped")]
+    data = world.make().one("release-tested")["data"]
+    assert (data["result"], data["at"]) == ("failed", "tests")
+    assert [row["result"] for row in data["tests"]] == ["passed", "failed", "not-known"]
+
+
 def test_the_jobs_that_publish_are_in_the_build():
     jobs = yaml.safe_load(WORKFLOWS["build.yaml"])["jobs"]
     assert history_events.PUBLISHERS <= set(jobs)
@@ -319,7 +391,22 @@ def test_a_merge_that_moves_pins_says_what_moved_and_who_decided(world):
     event = world.make().one("updates-merged")
     assert event["id"] == "updates/merged-" + "d" * 10 and event["by"] == "maintainer"
     assert event["data"] == {"prepared": "automation", "changes": [
-        {"name": "traefik", "from": "42.0.0", "to": "42.4.3", "package": True}]}
+        {"name": "traefik", "from": "42.0.0", "to": "42.4.3", "package": True, "step": False}]}
+
+
+@pytest.mark.parametrize("before, after, rows", [
+    # in the place of an older one, one more, one less, and a move in the list
+    (["1.19.10"], ["1.19.11"], [("1.19.10", "1.19.11")]), ([], ["1.19.11"], [(None, "1.19.11")]),
+    (["1.18.4", "1.19.11"], ["1.18.4"], [("1.19.11", None)]), (["1.18.4"], ["1.18.4"], []),
+    (["1.18.4"], ["1.18.5", "1.19.11"], [("1.18.4", "1.18.5"), (None, "1.19.11")])])
+def test_a_step_of_an_upgrade_path_is_a_change_too(world, before, after, rows):
+    trees = [{MANIFEST: {"spec": {"components": {"cilium": {
+        "version": version, "upgradePath": [{"version": step} for step in steps]}}}}}
+             for version, steps in (("1.20.5", before), ("1.20.6", after))]
+    world.change(before=trees[0], after=trees[1])
+    changes = [row for row in world.make().one("updates-merged")["data"]["changes"] if row["name"] == "cilium"]
+    assert [(row["from"], row["to"], row["step"]) for row in changes] == [("1.20.5", "1.20.6", False)] + [
+        (*row, True) for row in rows]
 
 
 def test_a_commit_without_a_pull_request_has_no_decider(world):
@@ -393,11 +480,18 @@ def test_a_sentence_that_comes_later_is_no_new_event(world):
 
 def test_the_decisions_before_the_field_have_their_sentence(world):
     # the release commit of v2.8.0 took them out of the file
-    [(cdi, sentence), _] = sorted(history_events.EARLIER.items(), key=lambda each: "cdi" not in each[0])
+    [(cdi, sentence)] = [each for each in history_events.EARLIER.items() if "/cdi/" in each[0]]
     world.change("eaf138ad8c" + "0" * 30, before={ACCEPTANCES: {"acceptances": []}},
                  after={ACCEPTANCES: {"acceptances": [ACCEPTED]}})
     event = world.make().one("change-accepted")
     assert event["id"] == cdi and event["data"]["reason"] == sentence
+    # what the hold of Calico said on that day, and not what its entry says since
+    held = {"component": "calico", "version": "v3.33.2", "expires": "2027-02-28", "reason": "x"}
+    world.changes.clear()
+    world.change("db3fe3b1eb" + "0" * 30, before={HOLDS: {"holds": []}}, after={HOLDS: {"holds": [held]}})
+    world.decisions = {HOLDS: {"holds": [dict(held, public="It waits for two repairs.")]}}
+    assert world.make().one("update-held")["data"]["reason"] == (
+        history_events.EARLIER["updates/calico/held-v3.33.2-db3fe3b1eb"])
     for identity, text in history_events.EARLIER.items():
         assert history.ID.fullmatch(identity) and entries.public_problems(text) == []
         assert history.cleaned(text) == text
@@ -432,6 +526,30 @@ def test_a_ticket_says_what_its_reasons_are_about_and_not_what_they_say(world):
     assert "alert" not in json.dumps(world.events) and "traefik" not in json.dumps(world.events)
 
 
+def test_a_ticket_says_what_it_was_about_when_it_was_opened(world):
+    world.tickets = [a_ticket(289, "2026-12-23T03:54:39Z", now=("helm v3 → v4 (component major) needs a decision: x",),
+                              reasons=("crun 1.31 (v2.7.6) is affected by CVE-2026-1 (high): x. Ship the fix, "
+                                       "or, if it does not matter for k4all, acknowledge it",))]
+    assert world.make().one("problem-opened")["data"]["about"] == {"security": 1}
+    # its text was changed, and GitHub does not have the first one
+    world.tickets[0]["first"] = None
+    assert world.make().one("problem-opened")["data"]["about"] == {}
+
+
+def test_a_ticket_that_an_experiment_opened_is_none(world):
+    world.tickets = [a_ticket(280, "2026-12-13T06:12:00Z", "2026-12-22T03:40:10Z", "bot", main=False),
+                     # too old to ask which run opened it
+                     a_ticket(12, "2026-10-13T06:12:00Z", main=None)]
+    world.make()
+    assert not world.of("problem-opened") and not world.of("problem-closed")
+    # and it says nothing of a run of main, which the other one may do
+    world.runs["watch"] = [a_run(1, "2026-12-13", "failure")]
+    world.tickets.pop()
+    assert world.make().one("problem-opened")["id"] == "problems/run-1/opened"
+    world.tickets = [a_ticket(12, "2026-12-13T06:12:00Z", main=None)]
+    assert not world.make().of("problem-opened")
+
+
 def test_a_ticket_without_the_mark_is_none_of_a_job(world):
     world.tickets = [dict(a_ticket(5, "2026-12-23T03:54:39Z"), body="- x")]
     assert not world.make().of("problem-opened")
@@ -444,8 +562,49 @@ def test_a_red_run_without_a_ticket_is_an_event_with_an_end(world):
     world.make()
     assert world.one("problem-opened")["id"] == "problems/run-1/opened"
     closed = world.one("problem-closed")
-    assert closed["proof"] == WEB + "/actions/runs/3"
+    assert closed["id"] == "problems/run-1/closed" and closed["proof"] == WEB + "/actions/runs/3"
     assert closed["data"] == {"job": "vm-weekly", "since": "2026-12-06T06:10:00Z"}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_red_run_that_is_started_again_and_passes_has_an_end(world, complete):
+    world.runs["vm-weekly"] = [a_run(1, "2026-12-13"), a_run(2, "2026-12-20", "failure")]
+    world.make().add()
+    # GitHub's list has the last attempt only
+    world.complete = complete
+    world.runs["vm-weekly"][1].update(conclusion="success", ended="2026-12-26T11:00:00Z")
+    [closed] = world.make().events.values()
+    assert closed["id"] == "problems/run-2/closed" and closed["time"] == "2026-12-26T11:00:00Z"
+    assert closed["proof"] == WEB + "/actions/runs/2" and closed["data"]["since"] == "2026-12-20T06:10:00Z"
+    world.add()
+    world.runs["vm-weekly"].append(a_run(3, "2026-12-26"))
+    assert world.make().files == {}
+
+
+def test_a_red_that_the_history_has_ends_with_the_first_run_that_passes(world):
+    world.runs["vm-weekly"] = [a_run(1, "2026-12-13"), a_run(2, "2026-12-20", "failure")]
+    world.make().add()
+    # one that was already on its way does not count, and the run itself is out of the list
+    world.runs["vm-weekly"] = [dict(a_run(3, "2026-12-20"), ended="2026-12-20T06:05:00Z"),
+                               a_run(5, "2026-12-26"), a_run(4, "2026-12-25")]
+    world.complete = False
+    [closed] = world.make().events.values()
+    assert closed["id"] == "problems/run-2/closed" and closed["proof"] == WEB + "/actions/runs/4"
+
+
+def test_a_red_run_has_no_ticket_when_a_later_one_opened_it(world):
+    world.runs["watch"] = [a_run(1, "2026-12-13", "failure"), a_run(2, "2026-12-20", "failure")]
+    world.tickets = [a_ticket(289, "2026-12-20T06:12:00Z")]
+    assert {event["id"] for event in world.make().of("problem-opened")} == {
+        "problems/run-1/opened", "problems/289/opened"}
+
+
+def test_a_run_in_a_week_without_the_cluster_track_is_no_event(world):
+    # its schedule starts it every Monday, and it works in the even weeks: 51 and 52
+    world.runs["cluster"] = [a_run(1, "2026-12-14", "failure")]
+    assert not world.make().of("problem-opened")
+    world.runs["cluster"] = [a_run(1, "2026-12-21", "failure")]
+    assert world.make().one("problem-opened")["data"]["job"] == "cluster"
 
 
 def test_a_red_run_with_a_ticket_is_told_once(world):
@@ -490,6 +649,19 @@ def test_an_old_file_that_cannot_be_read_stops_no_other_change(world):
     assert "commit dddddddddd" in world.said
 
 
+def test_all_the_events_of_a_merge_wait_for_the_one_that_is_not_in_the_format(world):
+    row = {"component": "ceph", "version": "v21.2.2", "expires": "soon", "reason": "x"}
+    world.change(before={"pins": {"traefik": "42.0.0"}}, after={HOLDS: {"holds": [row]}})
+    world.change("e" * 40, before={"pins": {"traefik": "42.0.0"}})
+    world.make()
+    assert [event["id"] for event in world.of("updates-merged")] == ["updates/merged-" + "e" * 10]
+    assert not world.of("update-held") and "commit dddddddddd: updates/ceph/held" in world.said
+    # with a repair the next run finds all of it
+    world.add()
+    row["expires"] = "2027-03-31"
+    assert set(world.make().events) == {"updates/merged-" + "d" * 10, "updates/ceph/held-v21.2.2-" + "d" * 10}
+
+
 def test_a_file_of_the_history_that_nobody_can_read_hides_nothing(world):
     world.known = {"events/releases/v2.8.0/published.json": "{", "events/x/y.json": "[]"}
     # its place is taken: a file is never written again
@@ -500,7 +672,8 @@ def test_a_file_of_the_history_that_nobody_can_read_hides_nothing(world):
 def test_hostile_texts_do_not_leave_their_field(world):
     row = {"component": HOSTILE, "version": HOSTILE, "expires": "2027-03-31", "reason": "x",
            "public": HOSTILE}
-    world.change(after={HOLDS: {"holds": [row, dict(row, component="ceph", version="../../x")]}})
+    world.change(after={HOLDS: {"holds": [row]}})
+    world.change("e" * 40, after={HOLDS: {"holds": [dict(row, component="ceph", version="../../x")]}})
     world.declined = [{"number": 401, "closed": "2026-12-20T10:00:00Z", "by": "person",
                        "title": HOSTILE + "\n" + "x" * 900}]
     world.make()

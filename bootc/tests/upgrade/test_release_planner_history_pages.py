@@ -9,7 +9,8 @@ from html.parser import HTMLParser
 import pytest
 
 from history_facts import World
-from release_planner import history, history_doc, history_html, site, status_html, status_texts
+from release_planner import (entries, history, history_doc, history_html, site, status_html,
+                             status_texts)
 from status_facts import WEB, Status
 from test_release_planner_status_page import (ADDRESS, HOSTILE, INTERNAL, SCENARIOS, Parsed,
                                               policy_of, sentences)
@@ -34,6 +35,13 @@ def an_event(kind, identity, time="2026-12-25T10:00:00Z", proof=WEB + "/pull/1",
 def published(tag, time, as_="current", type_="node", **more):
     return an_event("release-published", "releases/%s/published" % tag, time, "%s/releases/tag/%s" % (
         WEB, tag), "maintainer", tag, as_=as_, type=type_, commit=COMMITS.get(tag), **more)
+
+
+def a_merge(by, *changes, number=5, **more):
+    """changes: (name, from, to), and True for a step of the upgrade path."""
+    return an_event("updates-merged", "updates/merged-%d" % number, by=by, prepared=None, changes=[
+        {"name": name, "from": old, "to": new, "package": False, "step": bool(step)}
+        for name, old, new, *step in changes], **more)
 
 
 def held(name="ceph", reason="a new major", **more):
@@ -152,7 +160,14 @@ def test_a_decision_is_a_fact_without_a_name(page):
     page.make()
     text = page.history[page.history.index("Ceph 21.2.2"):]
     assert text.startswith("Ceph 21.2.2 on hold until 31 March 2027 Also on hold: 21.2.3 "
-                           "Reason: a new major Process: Manual Pull request")
+                           "Reason: a new major Pull request")
+    # it is no process either. Who merged an update is one
+    page.add(an_event("change-accepted", "updates/cdi/accepted-1", "2026-12-25T12:00:00Z", by="maintainer",
+                      release="v2.8.0", name="cdi", version="v1.67.0", package=False, reason=None),
+             a_merge("maintainer", ("traefik", "1", "2")))
+    page.make()
+    assert "CDI 1.67.0: incompatible interface change approved for v2.8.0 Pull request" in page.history
+    assert "Traefik 1 → 2 Process: Manual Pull request" in page.history
     # the format has no place for one
     assert not {"author", "actor", "user", "login"} & set(history.KEYS)
     event = json.loads(*held().values())
@@ -244,7 +259,7 @@ def test_a_release_and_the_tests_that_it_passed_are_one_entry(page):
     page.add(a_test("v2.8.0", "2026-12-24T06:00:40Z", 2),
              a_test("v2.8.0", "2026-12-24T05:00:00Z", 1, "failed", "publication"))
     page.make()
-    title = "v2.8.0 published Minor release Current release from its publication "
+    title = "v2.8.0 published Minor release Published as the current release "
     assert "06:00 " + title + ("Build and tests passed: Upgrade from v2.7.8 Process: Manual Release notes "
                                ": v2.8.0 Run details : v2.8.0") in page.history
     # what failed is news of its own
@@ -259,8 +274,7 @@ def test_a_release_and_the_tests_that_it_passed_are_one_entry(page):
 
 def test_the_events_of_one_moment_have_an_order(page):
     # one merge: what it moved, then what was decided with it
-    page.add(held("topolvm"), held("ceph"), an_event("updates-merged", "updates/merged-5", prepared=None, changes=[
-                 {"name": "traefik", "from": "1", "to": "2", "package": False}]),
+    page.add(held("topolvm"), held("ceph"), a_merge(None, ("traefik", "1", "2")),
              an_event("change-accepted", "updates/cdi/accepted-1", release="v2.8.0", name="cdi",
                       version="v1.67.0", package=False, reason=None))
     page.make()
@@ -301,8 +315,43 @@ def test_a_red_that_ended_has_its_begin(page):
                       job="vm-weekly", about={}))
     page.make()
     assert "Weekly check: ticket opened 2 decisions on updates and 2 further reasons Ticket" in page.history
-    assert "Weekly check: resolved Open since 25 December, 10:00 Process: Automatic" in page.history
+    assert "Weekly check: ticket closed Open since 25 December, 10:00 Process: Automatic" in page.history
     assert "Weekly test: failed Run details" in page.history
+    page.add(an_event("problem-closed", "problems/run-4/closed", "2026-12-25T12:00:00Z", WEB + "/actions/runs/5",
+                      "automation", job="vm-weekly", since="2026-12-25T10:00:00Z"))
+    page.make()
+    assert "Weekly test: passed again Open since 25 December, 10:00" in page.history
+
+
+@pytest.mark.parametrize("changes, said", [
+    ([("cilium", "1.20.5", "1.20.6"), ("cilium", "1.19.10", "1.19.11", True)],
+     "Cilium 1.20.5 → 1.20.6, Cilium, intermediate upgrade version 1.19.10 → 1.19.11 Pull"),
+    ([("cdi", None, "v1.66.1", True)], "CDI, intermediate upgrade version 1.66.1 Pull"),
+    ([("cdi", "v1.66.1", None, True)], "CDI, intermediate upgrade version 1.66.1 removed Pull"),
+    ([("cilium", "1", "2")] + [("cilium", None, str(at), True) for at in range(3, 6)], "1 component Cilium 1 → 2")])
+def test_a_step_of_an_upgrade_path_is_no_version_of_its_component(page, changes, said):
+    page.add(a_merge(None, *changes))
+    page.make()
+    assert "Component updates merged " + said in page.history
+
+
+def test_a_change_that_nobody_wrote_down_says_that_its_time_is_not_known(page):
+    said = "Time of the change not known, detected at this time"
+    page.add(an_event("release-taken-back", "releases/v2.8.0/taken-back-1", release="v2.8.0", current="v2.7.8"),
+             an_event("release-current", "releases/v2.8.0/current-1", "2026-12-25T11:00:00Z", release="v2.8.0", seen=True))
+    page.make()
+    assert "v2.8.0 became the current release " + said in page.history
+    assert "no longer the current release Current release again: v2.7.8 " + said in page.history
+    page.add(an_event("release-current", "releases/v2.8.0/current-1", "2026-12-25T11:00:00Z", release="v2.8.0", seen=False))
+    page.make()
+    assert page.history.count(said) == 1
+
+
+def test_a_sentence_of_a_decision_speaks_to_nobody_like_the_page():
+    words = re.search(r"\((.*)\)", ADDRESS.pattern).group(1).replace("users?", "user|users").split("|")
+    assert len(words) > 15
+    for word in words:
+        assert entries.public_problems("The new version waits for %s." % word), word
 
 
 # --- what is unknown, and what is hostile ------------------------------------------------------------------
@@ -338,8 +387,7 @@ def test_hostile_texts_add_no_html_and_no_link(page, tmp_path):
              an_event("advisory-accepted", "advisories/x/accepted-1", advisory=HOSTILE[:60], reason=HOSTILE),
              an_event("release-tested", "releases/v2.8.0/tested-5-1", release="v2.8.0", at=None,
                       result="passed", tests=[{"name": HOSTILE, "from": None, "result": "passed"}]),
-             an_event("updates-merged", "updates/merged-5", prepared=None, changes=[
-                 {"name": "ceph", "from": HOSTILE, "to": HOSTILE, "package": False}] * 5))
+             a_merge(None, *[("ceph", HOSTILE, HOSTILE, at % 2) for at in range(6)]))
     page.make()
     whole = "".join(page.all.values())
     assert "alert(1)" in page.history       # shown, as text
@@ -399,6 +447,30 @@ def test_a_difference_is_said_and_github_counts(page, change, said, release):
     assert "Current release" in page.release("v2.8.0")
 
 
+@pytest.mark.parametrize("minutes, said", [(5, False), (59, False), (61, True), (None, True)])
+def test_a_promotion_is_no_difference_before_the_next_run(page, minutes, said):
+    """The page and the history start at the same moment after it."""
+    page.a_published_patch("2026-12-25T10:00:00Z")
+    page.commits["v2.8.1"] = "b" * 40
+    page.add(published("v2.8.1", "2026-12-25T10:00:00Z", "candidate", "cluster"))
+    page.make()
+    assert page.record["differences"] == []
+    page.the_patch_is_the_newest()
+    page.releases = [row for row in page.releases if row["publishedAt"] != "2026-12-25T10:00:00Z"]
+    page.add(published("v2.8.1", "2026-12-24T12:00:00Z", "candidate", "cluster"))
+    if minutes:     # only the release that is the current one now was changed
+        page.releases[-1]["updatedAt"] = "2026-12-25T%02d:%02d:00Z" % divmod(17 * 60 - minutes, 60)
+    page.make()
+    assert [each["about"] for each in page.record["differences"]] == ["current"] * said
+    # and the same when it is taken back: GitHub changes the one that was the current one
+    for row in page.releases:
+        row["isLatest"] = row["tagName"] == "v2.8.0"
+    page.add(an_event("release-current", "releases/v2.8.1/current-1", "2026-12-25T12:00:00Z", release="v2.8.1",
+                      seen=False))
+    page.make()
+    assert [each["about"] for each in page.record["differences"]] == ["current"] * said
+
+
 def test_a_new_release_is_not_missing_before_the_next_run(page):
     page.releases.insert(0, page.a_release("v2.8.1", "2026-12-25T10:00:00Z", prerelease=True))
     page.make()
@@ -429,6 +501,34 @@ def test_a_history_that_is_not_there_is_no_error(page, branch, events, record, s
     assert page.record["record"] == record and page.record["differences"] == []
     assert said in page.history and SAID["differs"] not in page.history
     assert "Passed : Unit tests" in page.release("v2.8.0")
+
+
+@pytest.mark.parametrize("breaks", [("history_html", "entries_of"), ("history_doc", "history.differences")])
+def test_a_history_that_makes_the_page_fail_does_not_take_the_others_with_it(page, monkeypatch, capsys,
+                                                                              breaks):
+    page.add(held())
+    page.make()
+    before = {name: page.files[name] for name in status_html.PAGES}
+
+    def fails(*_):
+        if _[0]:        # there are events
+            raise ValueError("Exceeds the limit (4300 digits) for integer string conversion")
+        return []
+    monkeypatch.setattr("release_planner." + ".".join(breaks), fails)
+    page.make()
+    assert {name: page.files[name] for name in status_html.PAGES} == before
+    assert page.record["record"] == "not-read" and page.record["events"] == page.record["differences"] == []
+    assert SAID["record"]["not-read"] in page.history
+    assert "no page can be made of the history: ValueError: Exceeds" in capsys.readouterr().err
+
+
+def test_a_number_without_an_end_makes_an_unknown_event(page):
+    for number in range(2):
+        [(path, text)] = an_event("problem-opened", "problems/%d/opened" % number, proof=WEB + "/issues/1",
+                                  job="watch", about={"asked": 7}).items()
+        page.events[path] = text.replace("7}", "9" * 4300 + "}")
+    page.make()
+    assert page.history.count("Unknown event") == 2 and page.record["record"] == "available"
 
 
 # --- many events -----------------------------------------------------------------------------------------------------

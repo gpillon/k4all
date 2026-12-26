@@ -16,7 +16,8 @@ fact that is missing is on the pages as "Not available".
 
 Facts (status-facts.sh fetches them; no fact stops the others):
 
-    releases.json    [{tagName, publishedAt, isDraft, isPrerelease, isLatest}]
+    releases.json    [{tagName, publishedAt, updatedAt, isDraft, isPrerelease, isLatest}];
+                     updatedAt: when somebody changed it last, as a promotion does
     tags.json        the tags that begin with v
     workflows.json   [{path, state}]
     issues.json      the open ready-for-human issues, [{number, title, body, bot}];
@@ -86,7 +87,7 @@ import json
 import os
 
 from release_planner import (REPO, history_doc, history_html, site, status, status_html,
-                             status_texts)
+                             status_texts, warning)
 from release_planner.facts import Facts
 
 HELP = "write the status page of the release automation"
@@ -106,14 +107,20 @@ def run(args):
     facts = Facts(args.facts, args.now.date(), args.repo)
     state = status.State(facts, args.now).doc
     text = json.dumps(state, indent=1, ensure_ascii=False) + "\n"
-    record = history_doc.document(facts, args.now)
     os.makedirs(args.output, exist_ok=True)
     # the pages are made from what others can read, and from nothing else
     state = json.loads(text)
     texts = status_texts.EN
+    try:
+        record = history_doc.document(facts, args.now)
+        events = history_html.pages(state, record, texts)
+    except Exception as exc:    # whatever is in the history, the other pages are there
+        warning("Status page", "no page can be made of the history: %s: %s" % (type(exc).__name__, exc))
+        record = history_doc.not_read(args.now)
+        events = history_html.pages(state, record, texts)
     for name, content in {"status.json": text, **status_html.pages(state, texts),
                           "history.json": json.dumps(record, indent=1, ensure_ascii=False) + "\n",
-                          **history_html.pages(state, record, texts)}.items():
+                          **events}.items():
         with open(os.path.join(args.output, name), "w", encoding="utf-8") as fh:
             fh.write(content)
     print("%s. %s" % (site.made_at(texts, args.now), status_html.answer(state, texts)))

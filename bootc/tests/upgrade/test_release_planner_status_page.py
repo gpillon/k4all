@@ -3640,7 +3640,7 @@ def a_row(number, day, conclusion="success", event="schedule", branch="main"):
 ANSWERS = {
     "/releases/latest": {"tag_name": "v2.8.0"},
     "/releases?": [{"tag_name": "v2.8.0", "draft": False, "prerelease": False, "body": "long",
-                    "published_at": "2026-12-24T17:49:47Z"},
+                    "published_at": "2026-12-24T17:49:47Z", "updated_at": "2026-12-24T23:16:09Z"},
                    {"tag_name": "v2.7.8", "draft": False, "prerelease": False,
                     "published_at": "2026-12-24T00:41:50Z"}],
     "/git/matching-refs/tags/v": [{"ref": "refs/tags/v2.7.8"}, {"ref": "refs/tags/v2.8.0"}],
@@ -3724,7 +3724,7 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     proc, files, _ = fetch(tmp_path, ANSWERS)
     assert files["releases.json"][0] == {
         "tagName": "v2.8.0", "isDraft": False, "isPrerelease": False, "isLatest": True,
-        "publishedAt": "2026-12-24T17:49:47Z"}
+        "publishedAt": "2026-12-24T17:49:47Z", "updatedAt": "2026-12-24T23:16:09Z"}
     assert files["tags.json"] == ["v2.7.8", "v2.8.0"]
     assert files["runs-watch.json"]["runs"] == [
         {"id": 1, "created_at": "2026-12-20T06:00:00Z", "event": "schedule",

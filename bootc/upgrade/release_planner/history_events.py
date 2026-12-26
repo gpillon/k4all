@@ -12,6 +12,7 @@ these are seen, and seeing them twice is one event too.
 """
 
 import datetime
+import itertools
 import os
 import re
 
@@ -22,11 +23,10 @@ from release_planner.entries import PUBLIC
 from release_planner.facts import FactError
 from release_planner.history import make, order, slug
 from release_planner.holds import HOLDS
-from release_planner.policy import POLICY, PinError, load_pinned, load_policy, read_pin
+from release_planner.policy import (POLICY, PinError, load_pinned, load_policy, read_pin,
+                                    read_steps)
 
 FIRST = status.HISTORY_FROM         # the oldest release of the history
-# The release job made every release before this one the Latest release at once.
-FIRST_CANDIDATE = "v2.8.1"
 ACCEPTANCES = "bootc/upgrade/acceptances.yaml"
 ACKNOWLEDGEMENTS = "bootc/upgrade/acknowledgements.yaml"
 # GitHub needs up to ten minutes until every address gives the new Latest release.
@@ -36,10 +36,17 @@ TICKET_AFTER = datetime.timedelta(minutes=30)
 RECORD = re.compile(r"promotion(-[0-9TZ-]+)?\.json", re.A)
 PUBLISHERS = {"release", "release-cluster-patch"}    # the jobs of build.yaml that publish
 CONCLUSIONS = {"success": "passed", "failure": "failed"}
+# A test that ended like this found nothing out. status.py calls it failed: on the page of
+# today it has to be looked at. Here it would be called that for ever.
+STOPPED = ("cancelled", "startup_failure", "action_required")
 # The entries of holds.yaml, acceptances.yaml and acknowledgements.yaml have a sentence for
-# everybody since k4all#399. These two left their file before that, with the release of
-# v2.8.0: {the ID of the event: its sentence}.
+# everybody since k4all#399. Two of these left their file before that, with the release of
+# v2.8.0. The hold of Calico got a second reason two hours after its merge, and its entry has
+# both: {the ID of the event: its sentence}.
 EARLIER = {
+    "updates/calico/held-v3.33.2-db3fe3b1eb":
+        "An update of Calico can interrupt the pod network of clusters with a custom network "
+        "configuration until a fix of the k4all operator is released.",
     "updates/cdi/accepted-v1.67.0-eaf138ad8c":
         "The removed setting, for the deletion of finished disk imports, was already obsolete in CDI "
         "and is not used by k4all.",
@@ -82,6 +89,7 @@ class Events:
 
     def __init__(self, facts, now, known):
         self.facts, self.now, self.known = facts, now, known
+        self.there = {event["id"] for event in known}
         self.found, self.missing = {}, []
         self.graph, self.images = {}, {}
         self.releases, self.commits, self.builds, self.tickets = [], {}, {}, None
@@ -99,12 +107,12 @@ class Events:
     def new(self):
         """The events that the history does not have, the oldest first. One that is not
         in the format is told as missing: the branch would refuse it."""
-        there, events = {event["id"] for event in self.known}, []
+        events = []
         for identity, event in self.found.items():
-            wrong = identity not in there and history.problems(event)
+            wrong = identity not in self.there and history.problems(event)
             if wrong:
                 self.missing.append((identity, "; ".join(wrong)))
-            elif identity not in there:
+            elif identity not in self.there:
                 events.append(event)
         return sorted(events, key=lambda event: (event["time"], event["id"]))
 
@@ -115,9 +123,8 @@ class Events:
 
     def _all(self):
         """The events of the history and the ones that were just found."""
-        there = {event["id"] for event in self.known}
         return self.known + [dict(event, known=True) for identity, event in self.found.items()
-                             if identity not in there]
+                             if identity not in self.there]
 
     @staticmethod
     def _counts(version):
@@ -137,26 +144,42 @@ class Events:
         self.commits = dict(self.facts.json("tags.json"))
 
     def _releases(self):
+        """The publications. Each says what its release was then: one with a mark of a
+        prerelease or a record of its promotion, and a cluster patch, was a candidate. Its
+        event waits for the next run until all that it says is known: it is never changed."""
         rows = self.facts.json("releases.json")
         for row in rows:
             row["published"] = row["published"] and status.read_time(row["published"])
         self.releases = [row for row in rows if not row["draft"] and self._counts(row["tag"])]
         for row in self.releases:
-            tag = row["tag"]
+            tag, identity = row["tag"], self._published(row["tag"])
+            if identity in self.there:
+                continue
             try:
-                build = self.facts.json("builds/%s.json" % tag)[0]
-            except (FactError, IndexError):
-                build = {}
-            waits = row["prerelease"] or row["records"] or order(tag) >= order(FIRST_CANDIDATE)
-            self._add("release-published", "releases/%s/published" % tag, row["published"],
+                builds = self.facts.json("builds/%s.json" % tag)    # [] when GitHub has none any more
+                if tag not in self.commits or tag not in self.graph:
+                    raise FactError("no commit of its tag, or not in releases.yaml")
+            except FactError as exc:
+                self.missing.append((identity, exc))
+                continue
+            waits = row["prerelease"] or row["records"] or self.graph[tag] == "cluster"
+            self._add("release-published", identity, row["published"],
                       "%s/releases/tag/%s" % (site.OURS, tag), release=tag,
-                      by=_decider(build.get("by")), as_="candidate" if waits else "current",
-                      type=self.graph.get(tag), commit=self.commits.get(tag))
+                      by=_decider(builds[0]["by"]) if builds else None,
+                      as_="candidate" if waits else "current", type=self.graph[tag],
+                      commit=self.commits[tag])
+
+    @staticmethod
+    def _published(tag):
+        """The ID of the event of its publication."""
+        return "releases/%s/published" % tag
 
     def _current(self):
         """Which release is the Latest one, when the events say another one."""
         [latest] = [row for row in self.releases if row["latest"]]
         events, tag = self._all(), latest["tag"]
+        if self._published(tag) not in {*self.there, *self.found}:
+            raise FactError("the publication of %s is not known yet" % tag)
         before = history.current(events)
         if before == tag:
             return
@@ -239,6 +262,11 @@ class Events:
             try:
                 self._change(change, *(os.path.join(self.facts.directory, "changes", str(at), when)
                                        for when in ("before", "after")))
+                wrong = ["%s: %s" % (identity, "; ".join(history.problems(event)))
+                         for identity, event in self.found.items()
+                         if identity not in before and history.problems(event)]
+                if wrong:
+                    raise FactError(", ".join(wrong))
             except status.BROKEN as exc:    # an old file that cannot be read stops no other
                 self.found = before         # all the events of a merge, or none
                 self.missing.append(("commit %s" % str(change.get("commit"))[:10], exc))
@@ -251,9 +279,10 @@ class Events:
                          else "%s/commit/%s" % (site.OURS, commit)}
         key = commit[:10]
         old, new = _pins(before, self.policy), _pins(after, self.policy)
-        moved = [{"name": name, "from": old.get(name), "to": new.get(name),
-                  "package": name in self.packages}
-                 for name in sorted({*old, *new}) if old.get(name) != new.get(name)]
+        moved = [{"name": name, "from": start, "to": end, "package": name in self.packages,
+                  "step": is_step}
+                 for name in sorted({*old, *new})
+                 for start, end, is_step in _moved(old.get(name, ()), new.get(name, ()))]
         if moved and old and new:
             self._add("updates-merged", "updates/merged-" + key, changes=moved,
                       prepared=_decider(pull.get("author")), **more)
@@ -265,21 +294,24 @@ class Events:
             identity = "updates/%s/accepted-%s-%s" % (slug(name), slug(version), key)
             self._add("change-accepted", identity, release=tag, name=name, version=version,
                       package=name in self.packages,
-                      reason=self._sentence(ACCEPTANCES, fields, [row]) or EARLIER.get(identity), **more)
+                      reason=self._sentence(identity, ACCEPTANCES, fields, [row]), **more)
         for row in _added(before, after, ACKNOWLEDGEMENTS, "advisory"):
             [advisory] = _texts(row, "advisory")
-            self._add("advisory-accepted", "advisories/%s/accepted-%s" % (slug(advisory), key),
-                      advisory=advisory,
-                      reason=self._sentence(ACKNOWLEDGEMENTS, ["advisory"], [row]), **more)
+            identity = "advisories/%s/accepted-%s" % (slug(advisory), key)
+            self._add("advisory-accepted", identity, advisory=advisory,
+                      reason=self._sentence(identity, ACKNOWLEDGEMENTS, ["advisory"], [row]), **more)
         self._blocks(blocked_in(before), blocked_in(after), key, more)
 
-    def _sentence(self, path, fields, rows):
+    def _sentence(self, identity, path, fields, rows):
         """What everybody can read of the reason of the entries ``rows``: their own
-        sentence, or the one that the same entry of the file ``path`` got on main since.
-        None: there is none, and the reason itself is not for the history."""
+        sentence, the one of EARLIER, or the one that the same entry of the file ``path``
+        got on main since. None: there is none, and the reason itself is not for the
+        history."""
         same = {_texts(row, *fields) for row in rows}
         today = [row for row in _rows(os.path.join(self.facts.repo, path)) if _texts(row, *fields) in same]
-        return next(filter(None, (_texts(row, PUBLIC)[0] for row in rows + today)), None)
+        own, later = (next(filter(None, (_texts(row, PUBLIC)[0] for row in each)), None)
+                      for each in (rows, today))
+        return own or EARLIER.get(identity) or later
 
     def _holds(self, before, after, key, more):
         fields = "component", "version", "expires"
@@ -291,9 +323,10 @@ class Events:
                 groups.setdefault((name, until, _texts(row, "reason", PUBLIC)), []).append(row)
         for (name, until, _), rows in groups.items():
             held = [_texts(row, "version")[0] for row in rows]
-            self._add("update-held", "updates/%s/held-%s-%s" % (slug(name), slug(held[0]), key),
-                      name=name, version=held[0], package=name in self.packages, also=held[1:],
-                      until=until, reason=self._sentence(HOLDS, fields, rows), **more)
+            identity = "updates/%s/held-%s-%s" % (slug(name), slug(held[0]), key)
+            self._add("update-held", identity, name=name, version=held[0],
+                      package=name in self.packages, also=held[1:], until=until,
+                      reason=self._sentence(identity, HOLDS, fields, rows), **more)
         still = {entry[:2] for entry in entries[1]}
         for name, version in sorted({entry[:2] for entry in entries[0]} - still):
             self._add("hold-ended", "updates/%s/hold-ended-%s-%s" % (slug(name), slug(version), key),
@@ -317,12 +350,16 @@ class Events:
             jobs = [job for job in status.MARKER.findall(body) if history.name(job)]
             if not jobs:
                 continue
+            if ticket["main"] is False:     # somebody tried the workflow out on a branch
+                continue
             number, job = int(ticket["number"]), jobs[0]
             opened, closed = (each and status.read_time(each)
                               for each in (ticket["opened"], ticket["closed"]))
             self.tickets.append((job, opened, closed))
-            about = {}
-            for reason in re.findall(r"^- (.*\S)", body, re.M):
+            if ticket["main"] is None:
+                continue
+            about = {}      # of its first text: later runs write what they found into it
+            for reason in re.findall(r"^- (.*\S)", (ticket["first"] or "").replace("\r", ""), re.M):
                 kind = status.reason_kind(reason)[0]
                 about[kind] = about.get(kind, 0) + 1
             proof = "%s/issues/%d" % (site.OURS, number)
@@ -353,22 +390,37 @@ class Events:
                       if run["event"] in events and run["conclusion"] in status.RESULT)
         # with more runs than these, nobody knows whether the first one is the first red
         good = True if self.facts.json("runs-%s.json" % job)["complete"] else None
-        began = None
+        # {the run that failed: when}. GitHub's list has the last attempt of a run only, so
+        # one that failed and passed when it was started again is a red of the history alone
+        began, passed = self._without_an_end(job), []
         for created, number, run in runs:
             if job == "cluster" and not last_runs.cluster_track_is_due(run["event"], created.date()):
                 continue
             ended = status.read_time(run["ended"])
-            if run["conclusion"] == "failure":
-                if good and not self._has_a_ticket(job, created, ended):
-                    began = (number, history.write_time(ended))
-                    self._add("problem-opened", "problems/run-%d/opened" % number, ended,
-                              _run(number), job=job, about={})
-                good = False
-            else:
-                if began:
-                    self._add("problem-closed", "problems/run-%d/closed-%d" % (began[0], number),
-                              ended, _run(number), by="automation", job=job, since=began[1])
-                good, began = True, None
+            if run["conclusion"] == "success":
+                passed.append((ended, number))
+            elif good and not self._has_a_ticket(job, created, ended):
+                began.setdefault(number, ended)
+                self._add("problem-opened", "problems/run-%d/opened" % number, ended, _run(number),
+                          job=job, about={})
+            good = run["conclusion"] == "success"
+        for first, since in began.items():
+            ends = [(ended, number) for ended, number in passed if number >= first and ended >= since]
+            if ends:
+                ended, number = min(ends)
+                self._add("problem-closed", "problems/run-%d/closed" % first, ended, _run(number),
+                          by="automation", job=job, since=history.write_time(since))
+
+    def _without_an_end(self, job):
+        """{run: when it failed} of the runs of ``job`` that the history has as a red, and
+        without its end."""
+        found = {}
+        for event in self.known:
+            run = re.fullmatch(r"problems/run-(\d+)/opened", event["id"])
+            if run and event["known"] and event["data"]["job"] == job \
+                    and "problems/run-%s/closed" % run.group(1) not in self.there:
+                found[int(run.group(1))] = status.read_time(event["time"])
+        return found
 
     def _has_a_ticket(self, job, created, ended):
         return any(job == of and opened <= ended + TICKET_AFTER and (closed is None or closed >= created)
@@ -383,6 +435,10 @@ class Events:
                           what=history.cleaned(str(pull["title"]).removeprefix("chore(pins): ")))
 
 
+def _result(conclusion):
+    return "not-known" if conclusion in STOPPED else status._result(conclusion)
+
+
 def _tests(jobs):
     """[{name, from, result}] of the tests among the jobs of a build. One that was
     skipped was not needed for this kind of release."""
@@ -393,9 +449,9 @@ def _tests(jobs):
             if match:
                 start = match.groupdict().get("from")
                 found.append((name, start if history.release(start) else None,
-                              status._result(job["conclusion"])))
+                              _result(job["conclusion"])))
     for name in status.PUBLISHED:       # each may be many jobs, and the worst one counts
-        results = {status._result(job["conclusion"]) for job in jobs
+        results = {_result(job["conclusion"]) for job in jobs
                    if str(job["name"]).split(" / ")[0] == name}
         found += [(name, None, result) for result in ("failed", "not-known", "passed")
                   if result in results][:1]
@@ -405,25 +461,40 @@ def _tests(jobs):
 
 def _ended_at(jobs, tests):
     """Where a build that did not pass ended, or None: no job says it."""
-    if any(test["result"] == "failed" for test in tests):
+    results = {test["result"] for test in tests}
+    if "failed" in results:
         return "tests"
     ended = {str(job["name"]) for job in jobs if status._result(job["conclusion"]) == "failed"}
     if ended and ended <= PUBLISHERS:
         return "publication"
-    return "build" if ended else None
+    return "tests" if "not-known" in results else "build" if ended else None
 
 
 def _pins(root, policy):
-    """{component: version} of a tree, {} when it has no pins."""
+    """{component: [its version, *the steps of its upgrade path]} of a tree, {} when it has
+    no pins."""
     if not os.path.exists(os.path.join(root, "bootc/Containerfile")):
         return {}
     components, pins = load_pinned(lambda path: os.path.join(root, path)), {}
     for entry in policy:
         try:
-            pins[entry.name] = history.cleaned(read_pin(components, entry.pins[0])[0], 60)
+            pins[entry.name] = [history.cleaned(version, 60) for version in (
+                read_pin(components, entry.pins[0])[0],
+                *(version for _, version in read_steps(components, entry)))]
         except PinError:
             continue            # it was not part of k4all then
     return pins
+
+
+def _moved(old, new):
+    """[(from, to, whether it is a step of the upgrade path)] of what changed between two
+    values of _pins. A step that is gone, and a new one, are one change as long as both
+    are there."""
+    pins = [(*old[:1], None)[0], (*new[:1], None)[0]]
+    gone, come = ([each for each in one[1:] if each not in other[1:]]
+                  for one, other in ((old, new), (new, old)))
+    return [(*pins, False)] * (pins[0] != pins[1]) + [
+        (*steps, True) for steps in itertools.zip_longest(gone, come)]
 
 
 def _added(before, after, path, *key):

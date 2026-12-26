@@ -53,10 +53,12 @@ def a_run(number, day, conclusion="success", event="schedule"):
             "event": event, "conclusion": conclusion}
 
 
-def a_ticket(number, opened, closed=None, by=None, job="watch", reasons=()):
-    return {"number": number, "opened": opened, "closed": closed, "closedBy": by, "body": (
-        "<!-- k4all-track: %s -->\nThe job is red:\n\n%s\nLast red run: x\n"
-        % (job, "".join("- %s\n" % reason for reason in reasons)))}
+def a_ticket(number, opened, closed=None, by=None, job="watch", reasons=(), main=True, now=None):
+    """reasons: of its first text; now: the ones of the text that it has now."""
+    first, body = ("<!-- k4all-track: %s -->\nThe job is red:\n\n%s\nLast red run: x\n" % (
+        job, "".join("- %s\n" % reason for reason in rows)) for rows in (reasons, now or reasons))
+    return {"number": number, "opened": opened, "closed": closed, "closedBy": by, "body": body,
+            "first": first, "main": main}
 
 
 class World:
@@ -71,7 +73,8 @@ class World:
             a_release("v2.7.0", "2026-11-27T00:42:25Z"),
             a_release("v2.6.8", "2026-11-01T00:00:00Z")]
         self.tags = dict(SHA)
-        self.builds = {"v2.8.0": [a_build()]}
+        # GitHub has none any more for two of them
+        self.builds = {"v2.7.0": [], "v2.8.0": [a_build()], "v2.8.1": []}
         self.lab, self.tickets, self.declined = [], [], []
         self.runs = {"watch": [], "cluster": [], "vm-weekly": []}
         self.complete = True

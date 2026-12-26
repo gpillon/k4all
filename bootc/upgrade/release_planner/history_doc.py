@@ -19,6 +19,8 @@ AVAILABLE, ABSENT, NOT_READ = "available", "absent", "not-read"
 # The run that adds a release to the history starts when its build ends, and again
 # twice a day: a new release is not missing before that.
 GRACE = datetime.timedelta(hours=24)
+# After a promotion it starts at the same moment as the page, which is made again after it.
+SOON = datetime.timedelta(hours=1)
 
 
 def _or_none(read):
@@ -40,9 +42,21 @@ def _latest(facts):
     return latest
 
 
+def _changed(facts):
+    """{version: when somebody last changed the release on GitHub}."""
+    return {row["tagName"]: status.read_time(row["updatedAt"])
+            for row in facts.json("releases.json") if row.get("updatedAt")}
+
+
 def _blocked(facts):
     cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))     # it can be read
     return sorted(history_events.blocked_in(facts.repo))
+
+
+def not_read(now):
+    """The document when nobody knows what the history has."""
+    return {"format": FORMAT, "made": history.write_time(now), "record": NOT_READ, "events": [],
+            "differences": []}
 
 
 def document(facts, now):
@@ -57,9 +71,15 @@ def document(facts, now):
                  "latest": _or_none(lambda: _latest(facts)),
                  "tags": _or_none(lambda: dict(facts.json("history/tags.json"))),
                  "blocked": _or_none(lambda: _blocked(facts))}
+        changed = _or_none(lambda: _changed(facts)) or {}
+
+        def is_new(each):
+            """Whether the next run of the history can still be the one that tells it."""
+            if each["about"] == "missing":
+                return now - history.read_time(each["github"]) < GRACE
+            return each["about"] == "current" and any(
+                now - changed[tag] < SOON for tag in (each["history"], each["github"]) if tag in changed)
         differences = [each for each in history.differences(events, truth, history_events.FIRST)
-                       if each["about"] != "missing"
-                       or now - history.read_time(each["github"]) >= GRACE]
-    return {"format": FORMAT, "made": history.write_time(now),
-            "record": AVAILABLE if events is not None else ABSENT if there is False else NOT_READ,
-            "events": history.newest_first(events or []), "differences": differences}
+                       if not is_new(each)]
+    return dict(not_read(now), events=history.newest_first(events or []), differences=differences,
+                record=AVAILABLE if events is not None else ABSENT if there is False else NOT_READ)

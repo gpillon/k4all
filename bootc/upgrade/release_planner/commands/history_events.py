@@ -16,7 +16,7 @@ Facts (history-facts.sh fetches them; no fact stops the others):
     tags.json       {tag: its commit}
     builds/TAG.json [{id, attempt, ended, status, conclusion, by, jobs: [{name,
                     conclusion}]}]: each attempt of the build that the push of the
-                    tag started; by: bot or person
+                    tag started; by: bot or person. []: GitHub has none any more
     lab.json        [{id, attempt, created, ended, status, conclusion, reached,
                     test}] of the runs of the lab on main; test: what its name says,
                     {scenario, version (latest: the one of that day), network,
@@ -24,8 +24,10 @@ Facts (history-facts.sh fetches them; no fact stops the others):
     runs-JOB.json   {complete: whether these are all of them, runs: [{id, created,
                     ended, event, conclusion}]} on main; JOB as in MACHINES of
                     status.py
-    tickets.json    [{number, opened, closed, closedBy, body}]: the tickets that the
-                    bot wrote for its tracks. closedBy: bot, person or null
+    tickets.json    [{number, opened, closed, closedBy, body, first, main}]: the
+                    tickets that the bot wrote for its tracks. closedBy: bot, person or
+                    null; first: the text that it was opened with, or null: not known;
+                    main: whether a run of main opened it, null: too old to ask
     declined.json   [{number, closed, by, title}]: the pull requests of the bot that
                     were closed and not merged
     changes.json    [{commit, time, pull: {number, by, author} or null}]: the merges
