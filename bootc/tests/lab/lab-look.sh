@@ -1,6 +1,7 @@
 #!/bin/sh
 # lab-look.sh, as root on a node of the lab's cluster (lab-sampler.sh sends it):
-# what the guest wrote on its console here, then "mon " and what the mon that runs
+# what the guest wrote on its console here, then "log-cpu " and what the container that
+# logs it waited for its CPU limit, then "mon " and what the mon that runs
 # here says of itself, then "ceph " and Ceph's own status. All without the API server,
 # which is away while the control plane reboots: the console from the logs of the
 # node's pods, Ceph from the mon's container.
@@ -8,10 +9,22 @@
 # outside a quorum too. "ceph " comes from any mon: -m has all of them, for the time
 # while this one starts. The socket gets less time: one that hangs must not cost the
 # answer of the other, which the sampler waits 15 s for.
-grep -h k4all-lab-guest /var/log/pods/k4all-lab-guest_virt-launcher-guest-*/guest-console-log/*.log \
-    2>/dev/null
+# "log-cpu ID SECONDS" and the container's cpu.stat are for a person only. So nobody asks on a
+# node without that log, and it is asked beside Ceph, which gets no less time for it. Without
+# a cpu.stat the line ends there, and the sampler does not count it.
+if grep -h k4all-lab-guest /var/log/pods/k4all-lab-guest_virt-launcher-guest-*/guest-console-log/*.log \
+    2>/dev/null; then
+    for id in $(timeout -k 1 5 crictl ps -q --name '^guest-console-log$' \
+        --label io.kubernetes.pod.namespace=k4all-lab-guest); do
+        # crun makes a cgroup of its own in the scope, and the limit can be of either
+        for stat in /sys/fs/cgroup/kubepods.slice/*/*/crio-"$id".scope/cpu.stat \
+            /sys/fs/cgroup/kubepods.slice/*/*/crio-"$id".scope/*/cpu.stat; do
+            echo "log-cpu $id $(date +%s) $(tr '\n' ' ' <"$stat")"
+        done
+    done 2>/dev/null &
+fi
 mon=$(crictl ps -q --name '^mon$' --label io.kubernetes.pod.namespace=rook-ceph 2>/dev/null | head -1)
-[ -n "$mon" ] || exit 0
+[ -n "$mon" ] || { wait; exit 0; }
 own=$(mktemp)
 # shellcheck disable=SC2016 # for the shell in the container
 timeout -k 1 6 crictl exec "$mon" env -i sh -c 'for socket in /run/ceph/ceph-mon.*.asok; do

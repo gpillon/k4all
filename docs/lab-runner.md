@@ -754,9 +754,17 @@ hardest to upgrade:
   | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
   | the guest boots again, so its uptime starts at 0 | red, by its boot id |
 
+  The container that logs the console may use 1.5 % of a CPU. When it has used more, the kernel
+  stops it until it has waited for that, and the lines wait too. So each look at the node where the
+  guest runs also reads the container's `cpu.stat`. When lines came late, or the guest was silent
+  for more than 45 seconds, the result has the line `guest-log` with the longest such time and for
+  how long the CPU limit held the container then. About as long as the lines were late: it was
+  the limit. Much shorter: it was something else. The line is a PASS, or a WARN when nobody read
+  it, and never red. It helps most when `guest` is red, because that can be the log alone.
+
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
-sample, also of the free disk, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+sample, also of the free disk and of that `cpu.stat` (`log_cpu`), and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
 `rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
 on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of
@@ -1208,6 +1216,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
 | `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for. In a hop, a migration for a drain that a node refused is not one of these: see `pods` below |
 | `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well. The hops so far had two to four |
+| `guest-log`: the console came late, and nobody read what the CPU limit of its container did then | no | it only says why lines were late. `guest` has the verdict |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
 | `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
 | `old-image`: nobody knows whether the new components run on the nodes with the old image | yes | the check did not happen, or not for every node, or a component did not come to run there in the time that it had. The line says which one, and why. A DaemonSet that comes only with the new image is here too: when that is meant, it goes on the list `LATE` |

@@ -39,6 +39,10 @@ have moved, not started again:
     that reached the node's log late are told, and are no silence (begun);
   - it read back from its disk on Ceph all that it wrote.
 
+guest-log: only when the guest's console reached the node's log late, or was silent for
+more than SILENCE seconds: how long the CPU limit of the container that logs it held that
+then, by the readings in samples.jsonl. PASS, or a WARN when nobody read it: never red.
+
 ceph-hop: Ceph from T until now, in samples.jsonl: what a reboot of one node does
 to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw. That it was
 slow (SLOW) is a WARN. Mons without a quorum pass as an election, for as long as
@@ -66,7 +70,9 @@ has what each mon said of itself at this look: its node, its state, its election
 epoch and the quorum it is in. Any mon may have answered `ceph status` (asked_on:
 the node it was asked on), also one outside the quorum: its quorum is
 status_quorum, its health's last word is health_quorum, and "mons" and "quorum" of
-ceph are the largest that any mon is in.
+ceph are the largest that any mon is in. Where the guest runs there is also log_cpu:
+{node: {container: {at, nr_periods, nr_throttled, throttled_usec}}}, the cpu.stat of the
+container that logs its console, at that second of the node's clock.
 
 Exit 0 when it is so, 10 while it may still come, 1 when it never will. The last
 line is the check, as node-checks.py prints them: PASS, WARN or FAIL, name, text.
@@ -165,6 +171,8 @@ MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
 MUTE = "the guest says nothing on its console: it does not run, or its log does not come"
 CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
                         r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
+LOG_CPU_RE = re.compile(r"^log-cpu ([0-9a-f]+) (\d+) (.*)$", re.M)
+CPU_STAT = ("nr_periods", "nr_throttled", "throttled_usec")
 
 
 def load(directory, name):
@@ -248,6 +256,18 @@ def cmd_setup(args):
     return 0
 
 
+def log_cpu(text):
+    """{container: what its cpu.stat says}, in the answer of one node. A container has two
+    of them, and only the one with the limit counts anything."""
+    found = {}
+    for container, at, stat in LOG_CPU_RE.findall(text):
+        numbers = {key: int(value) for key, value in re.findall(r"(\w+) (\d+)(?!\S)", stat) if key in CPU_STAT}
+        if len(numbers) == len(CPU_STAT):
+            known = found.setdefault(container[:12], {"at": int(at)})
+            known.update((key, max(value, known.get(key, 0))) for key, value in numbers.items())
+    return found
+
+
 def spoken(text):
     """What the guest wrote, by its own count: [{at, boot, up, n, bad, disk}]. The
     log of a node has the time of each line in front."""
@@ -301,6 +321,12 @@ def silences(said, times, until):
     return found + [(seconds(times[-1], until), times[-1])]
 
 
+def came_late(said):
+    """[(seconds, when)] of the lines that took more than LOG_DELAY to the node's log."""
+    late = [(seconds(wrote, line["at"]), line["at"]) for line, wrote in zip(said, written(said, begun(said)))]
+    return [found for found in late if found[0] > LOG_DELAY]
+
+
 def heard(said, until):
     """(silences(), what to tell of the log). By the times of the node's log or by the uptime
     of the guest, whichever knows of the shorter silence: a log can be late, and an uptime can
@@ -316,8 +342,7 @@ def heard(said, until):
     quiet, longest = min(by_log, by_uptime, key=max), max(by_uptime)[0]
     if longest > max(by_log)[0] + LOG_DELAY:
         return quiet, "; by the guest's own uptime that was %d s: its clock jumped, or the line before came late" % longest
-    late = [(seconds(moment, line["at"]), line["at"]) for line, moment in zip(said, wrote)]
-    late = [found for found in late if found[0] > LOG_DELAY]
+    late = came_late(said)
     return quiet, "; %d line%s came late to the node's log, by the guest's own uptime %d s at most, at %s" % (
         len(late), "s" if len(late) > 1 else "", max(late)[0], clock(max(late)[1])) if late else ""
 
@@ -530,6 +555,50 @@ def cmd_guest(args):
     return code
 
 
+def judge_guest_log(said, until, samples):
+    """(level, text) of the longest time that the guest's console was late or silent, or None
+    when it never was. A red `guest` can be a log that never came: then this says it."""
+    if not said:
+        return None
+    # While a line waits no later one comes. So a log without such a silence was not late: the
+    # guest's clock has jumped.
+    gap = max(silences(said, [line["at"] for line in said], until))[0]
+    held = [(late, at - datetime.timedelta(seconds=late)) for late, at in came_late(said) if late <= gap] \
+        + [found for found in heard(said, until)[0] if found[0] > SILENCE]
+    if not held:
+        return None
+    longest, start = max(held)
+    end, read = start + datetime.timedelta(seconds=longest), {}
+    for sample in samples:
+        for node, containers in (sample.get("log_cpu") or {}).items():
+            for container, stat in containers.items():
+                read.setdefault((node, container), []).append(stat)
+    told = []
+    for (node, _), stats in sorted(read.items()):
+        # The kernel counts the time when it ends: the first reading after it has it all.
+        first = max((s for s in stats if s["at"] <= start.timestamp()), key=lambda s: s["at"], default=stats[0])
+        last = min((s for s in stats if s["at"] >= end.timestamp()), key=lambda s: s["at"], default=stats[-1])
+        if first["at"] >= end.timestamp() or last["at"] <= start.timestamp() or first is last:
+            continue
+        waited, periods, throttled = (last[key] - first[key] for key in ("throttled_usec", "nr_periods", "nr_throttled"))
+        told.append("on %s the CPU limit of the container that logs it held that for %.1f s from %s to %s, in %d of %d "
+                    "periods (%.1f s in all the %d s that it was read)" % (
+                        node, waited / 10**6, *(clock(datetime.datetime.fromtimestamp(s["at"], datetime.timezone.utc))
+                                                for s in (first, last)), throttled, periods,
+                        (stats[-1]["throttled_usec"] - stats[0]["throttled_usec"]) / 10**6,
+                        stats[-1]["at"] - stats[0]["at"]))
+    return "PASS" if told else "WARN", "the guest's console was late or silent for %d s, until %s; %s" % (
+        longest, clock(end), "; ".join(told)
+        or "nobody read then how long the CPU limit held the container that logs it")
+
+
+def cmd_guest_log(args):
+    found = judge_guest_log(spoken(load(args.dir, "console.log")), now(), load_samples(args.dir))
+    if found:
+        line(found[0], "guest-log", found[1])
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # The samples
 # ---------------------------------------------------------------------------
@@ -573,6 +642,9 @@ def cmd_sample(args):
         for name in sorted(os.listdir(args.answers)):
             text = load(args.answers, name)
             console |= {said for said in text.splitlines() if CONSOLE_RE.search(said)}
+            waited = log_cpu(text)
+            if waited:
+                row.setdefault("log_cpu", {})[name] = waited
             answer = re.search(r"^ceph (.*)", text, re.M | re.S)
             try:
                 ceph = dict(ceph_sample(json.loads(answer.group(1))), asked_on=name)
@@ -973,7 +1045,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name, run in (("setup", cmd_setup), ("ceph", cmd_ceph), ("guest-ready", cmd_guest_ready),
-                      ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
+                      ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("guest-log", cmd_guest_log),
+                      ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
                       ("ceph-rollout", cmd_ceph_rollout), ("ceph-sync", cmd_ceph_sync), ("ceph-crash", cmd_ceph_crash),
                       ("sample", cmd_sample)):
         p = sub.add_parser(name)
@@ -985,7 +1058,7 @@ def main(argv=None):
             p.add_argument("--stays", action="store_true")
         if name in ("setup", "ceph", "ceph-hop", "ceph-sync", "guest", "ceph-crash"):
             p.add_argument("--nodes", type=int, required=True)
-        if name not in ("guest-ready", "kubevirt", "guest", "ceph-rollout", "sample"):
+        if name not in ("guest-ready", "kubevirt", "guest", "guest-log", "ceph-rollout", "sample"):
             p.add_argument("--since", required=True)
         if name == "ceph-hop":
             p.add_argument("--hops", type=int, default=1)

@@ -1681,6 +1681,12 @@ def test_a_component_that_ran_on_no_old_node_by_chance_stops_no_release():
 
 
 @pytest.mark.parametrize("result", [real_sync, real_hop])
+def test_a_console_that_came_late_stops_no_release(result):
+    line = {"node": "cluster", "name": "guest-log", "result": "WARN", "text": "late or silent for 63 s"}
+    assert lab_gate.missing_checks(dict(result(), checks=result()["checks"] + [line])) == []
+
+
+@pytest.mark.parametrize("result", [real_sync, real_hop])
 def test_a_label_that_the_policy_does_not_know_stops_a_release(result):
     # the check is there only when it found one
     line = {"node": "worker1", "name": "selinux-label", "result": "WARN", "text": "boot 0: 1 records of labels"}

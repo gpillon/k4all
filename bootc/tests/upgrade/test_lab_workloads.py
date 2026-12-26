@@ -366,6 +366,67 @@ def test_no_silence_is_hidden_when_the_log_comes_in_time():
     assert long > 500
 
 
+def cpu(ago, waited, periods, node="n", container="c1"):
+    """A sample with one reading of cpu.stat, AGO seconds before now."""
+    return {"at": at(ago), "log_cpu": {node: {container: {
+        "at": int(NOW.timestamp()) - ago, "nr_periods": 10 * (1000 - ago), "nr_throttled": periods,
+        "throttled_usec": int(waited * 10**6)}}}}
+
+
+def guest_log(said, *samples):
+    return WORKLOADS.judge_guest_log(WORKLOADS.spoken(lines_of(*said)), NOW, list(samples))
+
+
+LATE = STORIES["a log that was held"][0]        # 70 s, until 200 s before now
+WAITED = [cpu(290, 3, 40), cpu(275, 3.5, 50), cpu(250, 3.5, 300), cpu(205, 3.5, 740), cpu(195, 74, 760), cpu(10, 76, 790)]
+
+
+def test_the_cpu_limit_that_held_the_log_is_told():
+    level, text = guest_log(LATE, {"at": at(600)}, *WAITED)
+    # from the last reading before the first late line until the first one after they came
+    assert level == "PASS" and text == (
+        "the guest's console was late or silent for 70 s, until %s; on n the CPU limit of the container that logs it "
+        "held that for 70.5 s from %s to %s, in 710 of 800 periods (73.0 s in all the 280 s that it was read)"
+        % tuple(WORKLOADS.clock(NOW - datetime.timedelta(seconds=ago)) for ago in (200, 275, 195))), text
+    # a limit that did not hold it is told in the same way
+    level, text = guest_log(LATE, cpu(275, 3, 40), cpu(195, 3.2, 44))
+    assert level == "PASS" and "held that for 0.2 s" in text and "in 4 of 800 periods" in text, text
+
+
+def test_a_log_without_a_reading_is_told_and_is_never_red():
+    nobody = "nobody read then how long the CPU limit held the container that logs it"
+    early, after = cpu(290, 3, 40), cpu(195, 74, 760)
+    for samples in ([], [{"at": at(230), "log_cpu": {}}], [early], [after], [cpu(400, 0, 0), early],
+                    [cpu(230, 5, 50)],
+                    # another container on each side: the guest has moved, or its pod is new
+                    [early, cpu(195, 74, 760, container="c2")], [early, cpu(195, 74, 760, node="m")]):
+        level, text = guest_log(LATE, *samples)
+        assert level == "WARN" and nobody in text and "for 70 s" in text, (samples, text)
+
+
+def test_each_container_that_was_there_is_told():
+    text = guest_log(LATE, cpu(275, 1, 10), cpu(275, 5, 50, "m", "c2"), cpu(205, 1, 10), cpu(195, 45, 450, "m", "c2"))[1]
+    assert "on n the CPU limit" in text and "held that for 0.0 s" in text, text
+    assert "; on m the CPU limit" in text and "held that for 40.0 s" in text, text
+
+
+@pytest.mark.parametrize("story, seconds", [("a guest that was paused", 46), ("a longer one", 370),
+                                            ("a log that stays behind", 60), ("both", 70)])
+def test_a_silence_of_the_guest_is_a_log_that_may_be_late(story, seconds):
+    """There the reading helps most: a red guest, and it can be the log alone."""
+    assert "late or silent for %d s, until " % seconds in guest_log(STORIES[story][0])[1]
+
+
+def test_a_log_that_came_in_time_has_no_line():
+    assert guest_log(runs(310, 0, 10), *WAITED) is None
+    assert guest_log(STORIES["a disk that hung for less"][0], *WAITED) is None
+    assert guest_log([], *WAITED) is None               # no guest: the check `guest` has it
+    # a clock that jumped says nothing of the log, which had no such silence
+    assert guest_log(STORIES["an uptime that jumps ahead"][0], *WAITED) is None
+    # one that ends is late from its last line until now
+    assert re.search(r"late or silent for (59|60) s, until ", guest_log(runs(310, 60, 10))[1])
+
+
 def test_a_log_that_was_written_twice_is_no_silence():
     """Who reads the console's file starts again, and every line comes a second time."""
     said = runs(310, 0, 10)
@@ -392,6 +453,14 @@ def test_the_guest_of_a_real_hop_did_not_stand_still():
     assert got[:2] == (0, "PASS") and got[2].endswith(
         "silent for 27 s at most (1 lines not saved); 8 lines came late to the node's log, by the guest's own "
         "uptime 63 s at most, at 18:39:13"), got
+    # nobody read its container's cpu.stat in that run. As if somebody had, every 13 s:
+    level, log = WORKLOADS.judge_guest_log(said, until, [])
+    assert (level, log.split(";")[0]) == ("WARN", "the guest's console was late or silent for 63 s, until 18:39:13")
+    first = int(WORKLOADS.when("2026-12-26T18:37:55Z").timestamp())
+    looks = [{"log_cpu": {"worker2": {"c1": {"at": first + 13 * n, "nr_periods": 130 * n, "nr_throttled": 100 * n,
+                                             "throttled_usec": 0 if n < 7 else 62 * 10**6}}}} for n in range(9)]
+    level, log = WORKLOADS.judge_guest_log(said, until, looks)
+    assert level == "PASS" and "held that for 62.0 s from 18:38:08 to 18:39:26, in 600 of 780 periods" in log, log
     # the same guest, paused once for as long as the log was held
     for line in said[100:]:
         line["at"] += datetime.timedelta(seconds=73)
@@ -1443,6 +1512,27 @@ def test_a_kubevirt_that_does_not_finish_its_update_is_red_by_name(world):
     assert failure.startswith("cluster: FAIL kubevirt ") and "goes from v1.9.1 to v1.10.0" in failure
 
 
+def held_console():
+    """A guest that spoke all the time, and the log had 60 s of it at once, a while ago."""
+    times = [600 if 600 < t < 670 else t for t in range(1500, -10800, -10)]
+    return "".join("%s stdout F k4all-lab-guest boot=%s up=%d n=%d bad=0 disk=ok\n" % (at(t), BOOT, 10 * n, n)
+                   for n, t in enumerate(times, 1))
+
+
+@pytest.mark.parametrize("broken", ["", "crash"])
+def test_a_hop_says_what_held_the_log_and_is_red_for_nothing_of_it(world, broken):
+    (world / "console").write_text(held_console())
+    if broken:                                          # and when the line itself cannot be made
+        checks = world / "tests" / "lab" / "lab-workload-checks.py"
+        checks.write_text(checks.read_text().replace("def cmd_guest_log(args):\n", "def cmd_guest_log(args):\n    1 / 0\n"))
+    proc = ceph_hop(world)
+    got = result(world)
+    assert proc.returncode == 0 and got["passed"] and cluster_checks(got)["guest"] == "PASS", proc.stdout + proc.stderr
+    rows = [c for c in got["checks"] if c["name"] == "guest-log"]
+    assert [(c["node"], c["result"]) for c in rows] == ([] if broken else [("cluster", "WARN")]), rows
+    assert broken or "nobody read" in rows[0]["text"]
+
+
 def test_a_ceph_that_cannot_be_watched_ends_before_the_hop(world):
     (world / "look").write_text("")
     assert ceph_hop(world).returncode == 1
@@ -1495,6 +1585,79 @@ def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path, hangs):
     assert row["mons"] == ({} if hangs else {
         "c": {"map": 3, "state": "peon", "epoch": 34, "quorum": ["b", "c"], "node": "n"}})
     assert len(WORKLOADS.spoken((tmp_path / "console.log").read_text())) == 31
+
+
+STAT = "usage_usec 9000\nuser_usec 5000\nnr_periods %d\nnr_throttled %d\nthrottled_usec %d\nnr_bursts 0\n"
+
+
+@pytest.fixture
+def node(tmp_path):
+    """A node with the guest's container and a mon: () -> (the sample, what it was asked, its seconds)."""
+    scope = tmp_path / "cg" / "kubepods-burstable.slice" / "kubepods-burstable-pod1.slice" / "crio-abc123.scope"
+    (scope / "container").mkdir(parents=True)
+    # the limit is of the scope, or of what crun makes in it
+    (scope / "cpu.stat").write_text(STAT % (0, 0, 0))
+    (scope / "container" / "cpu.stat").write_text(STAT % (700, 650, 61000000))
+    logs = tmp_path / "k4all-lab-guest_virt-launcher-guest-x_1" / "guest-console-log"
+    logs.mkdir(parents=True)
+    (logs / "0.log").write_text(console())
+    (tmp_path / "bin").mkdir()
+    crictl = tmp_path / "bin" / "crictl"
+    crictl.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\ncase \"$*\" in\n"
+                      "*guest-console-log*) [ ! -e %s/hangs ] || exec sleep 60; echo abc123 ;;\n"
+                      "ps*) [ -e %s/no-mon ] || echo mon1 ;;\n*mon_status*) echo '%s' ;;\n"
+                      "*) [ ! -e %s/hangs ] || sleep 4; echo '%s' ;; esac\n"
+                      % (tmp_path, tmp_path, tmp_path, json.dumps(mon_status("c", "bc")), tmp_path, json.dumps(REBOOT)))
+    crictl.chmod(0o755)
+    with open(os.path.join(LAB, "lab-look.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    for real, here in (("/var/log/pods", str(tmp_path)), ("/sys/fs/cgroup/kubepods.slice", str(tmp_path / "cg"))):
+        assert real in script
+        script = script.replace(real, here)
+    (tmp_path / "answers").mkdir()
+
+    def look():
+        start = time.monotonic()
+        proc = subprocess.run(["sh", "-s"], input=script, text=True, check=True, capture_output=True,
+                              env=dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"])))
+        took = time.monotonic() - start
+        (tmp_path / "answers" / "n").write_text(proc.stdout)
+        WORKLOADS.main(["sample", str(tmp_path), str(tmp_path / "answers")])
+        assert proc.stderr == ""
+        return WORKLOADS.load_samples(str(tmp_path))[-1], (tmp_path / "asked").read_text(), took
+    return look
+
+
+def test_a_node_with_the_guest_says_what_its_log_waited_for_the_cpu(node):
+    row, _, _ = node()
+    [(container, said)] = row["log_cpu"].pop("n").items()
+    assert container == "abc123" and abs(said.pop("at") - time.time()) < 30 and not row["log_cpu"]
+    assert said == {"nr_periods": 700, "nr_throttled": 650, "throttled_usec": 61000000}
+    assert row["ceph"]["mons"] == 2 and row["mons"]["c"]["state"] == "peon"
+
+
+def test_a_node_without_the_guest_is_not_asked_for_its_log(node, tmp_path):
+    shutil.rmtree(tmp_path / "k4all-lab-guest_virt-launcher-guest-x_1")
+    row, asked, _ = node()
+    assert "guest-console-log" not in asked and "log_cpu" not in row
+    assert row["ceph"]["mons"] == 2 and row["mons"]["c"]["state"] == "peon"
+
+
+@pytest.mark.parametrize("wrong", ["hangs", "no-cgroup", "no-mon", "not-numbers", "hangs no-mon"])
+def test_a_reading_that_fails_costs_nothing_else(node, tmp_path, wrong):
+    if wrong == "no-cgroup":
+        shutil.rmtree(tmp_path / "cg")
+    elif wrong == "not-numbers":
+        for path in (tmp_path / "cg").rglob("cpu.stat"):
+            path.write_text("max\nnr_periods x\nthrottled_usec\n")
+    for name in ("hangs", "no-mon"):
+        if name in wrong:
+            (tmp_path / name).touch()
+    row, _, took = node()
+    # 5 s at most, and Ceph's 4 s are in them: the sampler gives a look 15
+    assert ("log_cpu" in row) is (wrong == "no-mon") and took < 8, took
+    assert len(WORKLOADS.spoken((tmp_path / "console.log").read_text())) == 31
+    assert (row["ceph"] is None) is ("no-mon" in wrong)
 
 
 def test_the_log_of_a_mon_or_an_mds_outlives_its_pod(tmp_path):
