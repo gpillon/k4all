@@ -209,8 +209,8 @@ kernel argument makes a new deployment of the same release. So `bootc rollback` 
 previous kernel arguments, and the release before it cannot be reached by a rollback any more. The next hop keeps the
 kernel arguments.
 
-**k4all does not notice such a rollback.** The node still counts as `Done`, although it runs without the new arguments. A later
-change that needs no drain, such as `maxPods`, stops at this node with `NodeRefused`. What to do:
+**k4all does not notice such a rollback.** The node still counts as `Done`, although it runs without the new arguments.
+A later change that needs no drain, such as `maxPods`, stops at this node with `NodeRefused`. What to do:
 
 - you want the arguments back: `sudo bootc rollback` once more, then reboot the node. The two deployments change places
   again;
