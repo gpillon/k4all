@@ -71,6 +71,12 @@ def runs(name, owner, **changes):
     return pod
 
 
+def ends(pod):
+    """It is being deleted, and runs until its grace period is over."""
+    pod["metadata"]["deletionTimestamp"] = "2026-12-26T05:23:30Z"
+    return pod
+
+
 # ---------------------------------------------------------------------------
 # The real run
 # ---------------------------------------------------------------------------
@@ -106,7 +112,9 @@ def test_any_other_pod_of_a_guest_that_runs_elsewhere_ends_the_wait(tmp_path, mo
     assert settled(tmp_path, monkeypatch, real(**changes)) == NEVER
 
 
-@pytest.mark.parametrize("later, code", [(299, WAITS), (300, NEVER)])
+@pytest.mark.parametrize("later, code", [
+    (299, WAITS), (300, NEVER),
+    (-7200, WAITS)])        # the clock of its node is ahead: nobody knows how long ago that was
 def test_a_pod_must_have_failed_for_five_minutes(tmp_path, monkeypatch, later, code):
     now = datetime.datetime.fromtimestamp(seconds("2026-12-26T04:56:22Z") + later, datetime.timezone.utc)
     assert settled(tmp_path, monkeypatch, real(reason="OutOfcpu"), now.isoformat()) == code
@@ -209,6 +217,8 @@ DISK = [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
     [failed(owner=(VMI, "old")), runs("again", (VMI, "old"), containerStatuses=[{"ready": False}])],
     [failed(owner=(VMI, "old")), runs("again", (VMI, "old"), containerStatuses=None)],
     [failed(owner=(VMI, "old")), runs("again", (VMI, "old"), phase="Succeeded")],
+    # the guest is being stopped, or started again: the failed pod goes with its instance
+    [failed(owner=(VMI, "old")), ends(runs("stops", (VMI, "old")))],
     # a pod of a finished Job
     [failed(owner=JOB), runs("done", JOB, phase="Succeeded", containerStatuses=[{"ready": False}])],
     # evicted, with a healthy one in its place
@@ -387,3 +397,14 @@ def test_ceph_and_kubevirt_are_not_waited_for_beside_it(with_ceph):  # noqa: F81
     assert workloads.ceph_hop(with_ceph, SETUP_TIMEOUT="3000").returncode == 1
     [failure] = cluster.result(with_ceph)["failures"]
     assert failure.startswith("Ceph or KubeVirt is not ready: not waiting any longer: the pod x/p failed on 2026-12-26")
+
+
+def test_golden_disks_wait_for_what_takes_the_pod_away(with_ceph):  # noqa: F811
+    """This wait has no early end: a set that is not made is an install in every later test."""
+    (with_ceph / "first").write_text(json.dumps(failed()) + ",")
+    also(with_ceph, """'"$(cat "$C/first" 2>/dev/null; rm -f "$C/first")"'""")
+    name = "v2.7.6/lab-2node/none"      # one with Ceph asks before, too, and there the wait ends early
+    proc = workloads.make(with_ceph, name)
+    assert "the pod x/p failed on 2026-12-26 at 04:50:00 UTC" in proc.stdout and not (with_ceph / "first").exists()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (with_ceph / "golden-new" / name / "golden.json").exists()

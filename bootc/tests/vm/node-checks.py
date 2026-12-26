@@ -73,9 +73,8 @@ FINAL_STATES = ("Installed", "Skipped", "Unmanaged", "Removed")
 # The operator's message of a component its feature gate or the CNI leaves
 # out (k4all-operator, reconcileInactiveComponents).
 SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
-# Seconds from when a pod failed until nobody waits for it any more (dead_pods). Time for who
-# may still do something about it: KubeVirt pauses 300 s at most before it starts a guest again
-# (defaultMaxCrashLoopBackoffDelaySeconds). And short beside the hour of the whole wait.
+# Seconds from when a pod failed until nobody waits for it any more (dead_pods): time for
+# whoever may still take the pod away. And short beside the hour of the whole wait.
 FAILED_FOR = 300
 NEVER = 3     # the exit code of settled then
 # Conditions that say something is wrong while True.
@@ -237,13 +236,16 @@ def dead_pods(pods):
     the phase Failed never runs again, and of two kinds it is sure that nobody takes it away or
     puts another one in its place either. A pod that nothing owns. And a pod of a virtual
     machine that runs in another one: KubeVirt leaves the failed one there while the guest
-    lives. Not one that was evicted: that is the node's trouble, and the guest is well.
+    lives. Not when that other one is being deleted: the guest is being stopped, and the failed
+    pod goes with it. And not one that was evicted: that is the node's trouble, and the guest
+    is well.
 
     Any other owner may still replace its pod, or did (Deployment, DaemonSet, StatefulSet, Job),
     and a guest that runs nowhere may be started again: whoever waits for these goes on as ever.
     The pods of refused_launchers() are not here: nobody waits for them, and they are not red."""
     items, refused, dead = (pods or {}).get("items") or [], refused_launchers(pods), {}
     alive = {guest_of(pod) for pod in items if (pod.get("status") or {}).get("phase") == "Running"
+             and not (pod.get("metadata") or {}).get("deletionTimestamp")
              and not pod_problems({"items": [pod]})} - {None}
     for pod in items:
         meta, status, name = pod.get("metadata") or {}, pod.get("status") or {}, name_of(pod)
