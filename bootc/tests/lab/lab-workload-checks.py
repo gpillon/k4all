@@ -151,8 +151,8 @@ UNSEEN = 60
 # miss it (osd_heartbeat_grace). The rest is margin, for slow disks.
 PACE, SILENCE = 10, 45
 # Seconds that a line takes at most from the guest to the node's log. What takes longer is
-# told. In 20 of 22 lab runs no line took more than one second; in run 51992221113 one took
-# 5, and in run 51985466077 nine took 4 to 63.
+# told. In 20 of 22 lab runs no line took one second; in run 51992221113 one took 4, and in
+# run 51985466077 nine took 4 to 63.
 LOG_DELAY = 3
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
@@ -280,6 +280,19 @@ def begun(said):
     return found[::-1]
 
 
+def written(said, began):
+    """When the guest wrote each line, at the latest: PACE seconds before it BEGAN the next
+    round, and before the line was in the log. In a log that is in time it is the time there."""
+    found, later, last = [], None, None
+    for line, start in reversed(list(zip(said, began))):
+        if last and last[0] != line["n"]:       # not the same line for the second time
+            later = last
+        last = line["n"], start
+        found.append(min(line["at"], later[1] - datetime.timedelta(seconds=PACE * (later[0] - line["n"])))
+                     if later else line["at"])
+    return found[::-1]
+
+
 def silences(said, times, until):
     """[(seconds, from)] between the TIMES of the lines, and since the last one. A line that
     was not saved (its pod went) is no silence: the guest's own count has it."""
@@ -291,17 +304,19 @@ def silences(said, times, until):
 def heard(said, until):
     """(silences(), what to tell of the log). By the times of the node's log or by the uptime
     of the guest, whichever knows of the shorter silence: a log can be late, and an uptime can
-    jump. A guest that stood still shows in both."""
+    jump. A guest that stood still shows in both. For the uptime the longer silence counts of
+    those between the begins and between the ends of its rounds: a stop can be partly before
+    and partly after the moment when the round reads the uptime."""
     if not said:
         return [], ""
     began = begun(said)
-    by_log, by_uptime = silences(said, [line["at"] for line in said], until), silences(said, began, until)
+    wrote = written(said, began)
+    by_log = silences(said, [line["at"] for line in said], until)
+    by_uptime = max(silences(said, began, until), silences(said, wrote, until), key=max)
     quiet, longest = min(by_log, by_uptime, key=max), max(by_uptime)[0]
     if longest > max(by_log)[0] + LOG_DELAY:
         return quiet, "; by the guest's own uptime that was %d s: its clock jumped, or the line before came late" % longest
-    # It wrote a line PACE seconds before it began the next round.
-    late = [(seconds(after, line["at"]) + PACE * (following["n"] - line["n"]), line["at"])
-            for line, following, after in zip(said, said[1:], began[1:])]
+    late = [(seconds(moment, line["at"]), line["at"]) for line, moment in zip(said, wrote)]
     late = [found for found in late if found[0] > LOG_DELAY]
     return quiet, "; %d line%s came late to the node's log, by the guest's own uptime %d s at most, at %s" % (
         len(late), "s" if len(late) > 1 else "", max(late)[0], clock(max(late)[1])) if late else ""

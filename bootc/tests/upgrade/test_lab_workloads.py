@@ -8,6 +8,7 @@ import gzip
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -268,6 +269,16 @@ STORIES = {
         runs(310, 280, 10) + [(140, 50), (140, 60), (140, 70)] + runs(130, 0, 80), "red", 120),
     # the uptime is read before the round of the disk: the line comes late, and the next one has it
     "a disk that hung": (runs(310, 210, 10) + [(154, 120)] + runs(144, 0, 176), "red", 56),
+    # One silence, and the uptime of the round is read in the middle of it. Each part has less
+    # than 45 s. A live migration can do it: a write that hangs, and then the switch.
+    "a disk that hung, then a pause": (runs(310, 210, 10) + [(140, 120)] + runs(130, 0, 160), "red", 70),
+    "a pause, then a disk that hung": (runs(310, 210, 10) + [(134, 120)] + runs(124, 0, 163), "red", 76),
+    "a pause that the uptime counts, then a disk that hung": (
+        runs(310, 210, 10) + [(134, 153)] + runs(124, 0, 196), "red", 76),
+    "the longest of them": (runs(310, 210, 100) + [(130, 210)] + runs(120, 0, 255), "red", 80),
+    # the end of the last held round can be any time until its line came: here its begin is needed
+    "a pause that the uptime counts, after a log that was held": (
+        runs(310, 290, 10) + [(240, 40), (240, 50), (240, 60)] + runs(210, 0, 110), "red", 50),
     "a disk that hung for less": (runs(310, 210, 10) + [(180, 120)] + runs(170, 0, 150), "", 30),
     # a pause and a log that was held are two things
     "both": (runs(500, 470, 10) + [(390, up) for up in range(50, 121, 10)] + runs(380, 300, 130) + runs(240, 0, 220),
@@ -318,6 +329,11 @@ def test_lines_that_came_late_are_told_with_the_seconds(sync):
     assert "came late" not in told(runs(310, 110, 10) + [(97, 220)] + runs(90, 0, 230))
     assert "; 1 line came late to the node's log, by the guest's own uptime 4 s at most, at " \
         in told(runs(310, 110, 10) + [(96, 220)] + runs(90, 0, 230))
+    # the lines that were lost after a late one have their time too
+    lost = lines_of(*runs(310, 110, 10), (60, 220), *runs(90, 0, 230)).splitlines(True)
+    said = WORKLOADS.spoken("".join(lost[:22] + lost[26:]))
+    assert WORKLOADS.heard(said, NOW)[1].startswith(
+        "; 1 line came late to the node's log, by the guest's own uptime 40 s at most, at ")
     # a disk that hangs makes its line late by nobody's log, and so does a pause
     for story in ("a disk that hung for less", "a disk that hung", "a guest that was paused"):
         assert "came late" not in told(STORIES[story][0]), story
@@ -325,6 +341,29 @@ def test_lines_that_came_late_are_told_with_the_seconds(sync):
     text = told(STORIES["an uptime that jumps ahead"][0])
     assert text.endswith("; by the guest's own uptime that was 3580 s: its clock jumped, or the line before "
                          "came late"), text
+
+
+def test_no_silence_is_hidden_when_the_log_comes_in_time():
+    """Guests that hang, or are paused, at any moment of a round, with an uptime that goes on or
+    not, and up to three times. The log has the truth then, and the uptime takes nothing from it."""
+    dice, long = random.Random(415), 0
+    for _ in range(1500):
+        clock, up, said = 0.0, 5.0, []
+        stops = {(dice.randrange(5, 25), dice.choice(("disk", "sleep"))): None for _ in range(dice.randrange(1, 4))}
+        for n in range(1, 31):
+            read = up
+            for part in ("disk", "sleep"):
+                if part == "sleep":
+                    said.append((clock, int(read)))
+                    clock, up = clock + 10, up + 10
+                for _ in range(2 if (n, part) in stops else 0):
+                    stop = dice.uniform(0, 45)
+                    clock, up = clock + stop, up + stop * dice.choice((0, 1))
+        lines = WORKLOADS.spoken(lines_of(*[(int(clock - at_), read) for at_, read in said]))
+        by_log = max(WORKLOADS.silences(lines, [line["at"] for line in lines], NOW))[0]
+        assert max(WORKLOADS.heard(lines, NOW)[0])[0] >= by_log - 1, (said, by_log)
+        long += by_log > WORKLOADS.SILENCE
+    assert long > 500
 
 
 def test_a_log_that_was_written_twice_is_no_silence():
@@ -335,6 +374,10 @@ def test_a_log_that_was_written_twice_is_no_silence():
     got = WORKLOADS.judge_guest(vmi(), WORKLOADS.newest(WORKLOADS.spoken(lines_of(*said[:3]))), {"items": [vmi()]},
                                 {"items": [vmim()]}, WORKLOADS.spoken(twice), NOW, 3)
     assert got[:2] == (0, "PASS") and "silent for 10 s at most (0 lines not saved)" in got[2], got
+    # only the second ones are late, also when the disk hung before one of them was written
+    said = STORIES["a disk that hung for less"][0]
+    twice = lines_of(*said) + lines_of(*[(150, up) for _, up in said[:12]])
+    assert WORKLOADS.heard(WORKLOADS.spoken(twice), NOW)[1].startswith("; 12 lines came late"), twice
 
 
 def test_the_guest_of_a_real_hop_did_not_stand_still():
@@ -347,7 +390,7 @@ def test_the_guest_of_a_real_hop_did_not_stand_still():
     said, until = WORKLOADS.spoken(text), WORKLOADS.when("2026-12-26T18:39:48Z")
     got = WORKLOADS.judge_guest(vmi(), said[0], {"items": [vmi()]}, {"items": [vmim()]}, said, until, 3)
     assert got[:2] == (0, "PASS") and got[2].endswith(
-        "silent for 27 s at most (1 lines not saved); 9 lines came late to the node's log, by the guest's own "
+        "silent for 27 s at most (1 lines not saved); 8 lines came late to the node's log, by the guest's own "
         "uptime 63 s at most, at 18:39:13"), got
     # the same guest, paused once for as long as the log was held
     for line in said[100:]:
