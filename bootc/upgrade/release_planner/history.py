@@ -36,7 +36,7 @@ BRANCH = "history"
 FOLDER, SUFFIX = "events/", ".json"
 LATER_HOURS = 24
 FILE_LIMIT = 16_000     # bytes of an event
-TEXT_LIMIT = 300        # characters of a text; the longest reason of a hold has 204
+TEXT_LIMIT = 300        # characters of a text
 KEYS = ("format", "id", "kind", "time", "release", "by", "proof", "recorded", "later", "data", "ai")
 BY = ("automation", "maintainer")
 RESULTS = ("passed", "failed", "no-result")
@@ -153,14 +153,17 @@ KINDS = {
     # the pull request with updates that the bot prepared was closed, and not merged
     "updates-declined": (False, _each(what=_text)),
     # an entry of holds.yaml, and its end before the day that it names. also: other
-    # versions of the same component, with the same reason and day
+    # versions of the same component, with the same reason and day. reason, here and
+    # below: the sentence for everybody (PUBLIC in entries.py), or null. Never the
+    # reason of the entry, which is a note among the people who work on k4all
     "update-held": (False, _each(name=name, version=_text, package=_flag, also=_list(_text, 20),
-                                 until=_day, reason=_text)),
+                                 until=_day, reason=_maybe(_text))),
     "hold-ended": (False, _each(name=name, version=_text, package=_flag)),
     # an entry of acceptances.yaml: a change of a CRD that is not additive
-    "change-accepted": (True, _each(name=name, version=_text, package=_flag, reason=_text)),
+    "change-accepted": (True, _each(name=name, version=_text, package=_flag,
+                                    reason=_maybe(_text))),
     # an entry of acknowledgements.yaml
-    "advisory-accepted": (False, _each(advisory=_text, reason=_text)),
+    "advisory-accepted": (False, _each(advisory=_text, reason=_maybe(_text))),
     # --- a red ---
     # the ticket of a track, or a run that failed and left none. about: {what a reason
     # of the ticket is about (REASONS of status.py): how many}
@@ -299,6 +302,22 @@ def shown(path, text):
 def newest_first(events):
     """The events in order; one without a time is the last."""
     return sorted(events, key=lambda event: (event["time"] or "", event["id"]), reverse=True)
+
+
+# --- the events that were there when the history began ----------------------------------------------
+def begun(events):
+    """The day on which the first events were recorded, or None: at most one of them
+    was put together later, and says so itself. An event that is older than the
+    newest one of this part (is_first) was recorded on that day too, or it says
+    another day: nothing was recorded before it, and what was recorded in time
+    is newer. So a page can say it once, where the part begins."""
+    day = min((event["recorded"] for event in events if event["known"]), default="")[:10]
+    return day if sum(is_first(event, day) for event in events) > 1 else None
+
+
+def is_first(event, day):
+    """Whether ``event`` was put together on ``day``, the one of begun()."""
+    return bool(day) and event["later"] and (event["recorded"] or "")[:10] == day
 
 
 # --- which release is the current one --------------------------------------------------------------

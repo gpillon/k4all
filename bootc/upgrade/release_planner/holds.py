@@ -6,13 +6,14 @@ import collections
 import datetime
 
 from release_planner.bumps import parse, read_date
-from release_planner.entries import load_entries
+from release_planner.entries import PUBLIC, load_entries, public_of
 
 HOLDS = "bootc/upgrade/holds.yaml"
 DECISION_DAYS = 14
 FIELDS = ("component", "version", "reason", "expires")
 
-Hold = collections.namedtuple("Hold", FIELDS)     # expires is a date
+# expires is a date. public: the sentence for the status page, or None
+Hold = collections.namedtuple("Hold", FIELDS + (PUBLIC,), defaults=(None,))
 # held: hold still counts. red: it needs a human now. red_from: the day it is
 # red without a hold. hold: the one that covers it (the last to expire),
 # expired or not, or None.
@@ -30,7 +31,8 @@ def load_holds(path, names):
             expires = datetime.date.fromisoformat(fields["expires"])
         except ValueError:
             need(False, "expires %s is not a date (YYYY-MM-DD)" % fields["expires"])
-        return Hold(component, version, " ".join(fields["reason"].split()), expires)
+        return Hold(component, version, " ".join(fields["reason"].split()), expires,
+                    public_of(fields))
     return load_entries(path, FIELDS, hold)
 
 

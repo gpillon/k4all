@@ -93,7 +93,8 @@ In the pull request that moves the version:
    `acceptances.yaml`. It lists every such change of the move.
 3. Look at each change: who uses the field, and what happens to objects that
    have it. Then write `reason` and `decidedBy`. The reason goes into the
-   release notes, so write it for the people who run k4all.
+   release notes, so write it for the people who run k4all. `public`, one plain
+   sentence, is the reason on the public status page, which shows none without it.
 
 The check is green only when the entry lists exactly the changes that the move
 makes. It accepts CRD changes only: a value that the chart refuses, or a chart

@@ -7,16 +7,23 @@
 #     - component: kubevirt
 #       version: v1.10.0
 #       reason: wait for the first patch of the new minor
+#       public: The first patch of the new minor version is not released yet.
 #       expires: 2027-02-01
 #
 #   component  the name of its entry in bump-policy.yaml
 #   version    the version, as the watch names it. The hold covers its line,
 #              so later patches of that line too; the next line needs its own
 #              decision.
-#   reason     why not now
+#   reason     why not now, for the people who work on k4all
+#   public     optional: why, for the public status page and its history. One
+#              neutral sentence in plain words, with no name of a file or a
+#              field, no ticket and no instruction. Without it the page shows
+#              only a link to the decision.
+#              Write it in the same pull request: the history keeps an event
+#              as it was recorded.
 #   expires    from this day on the update counts again
 #
-# All four are required. "release-planner.py holds" checks this file, and so do
+# The others are required. "release-planner.py holds" checks this file, and so do
 # the tests of every pull request. A hold only keeps the watch quiet: with or
 # without it, an out-of-line update never ships by itself. Remove a hold when
 # the pin has moved.
@@ -27,12 +34,17 @@ holds:
       waits for Cilium 1.21 and a TopoLVM that lists 1.37 (Cilium 1.20 and
       TopoLVM 0.43 stop at 1.36); planned for v2.9.0. Remove it when the pin
       moves
+    public: >-
+      Cilium 1.20 and TopoLVM 0.43 support Kubernetes up to 1.36, and the
+      update is planned for v2.9.0.
     expires: 2027-02-28
   - component: kubernetes
     version: 1.38.0
     reason: >-
       1.37 comes first, one minor at a time. Look again when v2.9.0 is out
       on 1.37
+    public: >-
+      Kubernetes is updated one minor version at a time, and 1.37 comes first.
     expires: 2027-04-30
   - component: helm
     version: v4.0.5
@@ -40,6 +52,9 @@ holds:
       the k4all-operator embeds the Helm 3 SDK, and the node reads the same
       releases. Look again when the operator moves to the Helm 4 SDK, or
       when Helm 3 gets no more security fixes
+    public: >-
+      The k4all operator is built with Helm 3, and Helm on the node works with
+      the same data.
     expires: 2027-06-30
   - component: helm
     version: v4.1.4
@@ -47,6 +62,9 @@ holds:
       the k4all-operator embeds the Helm 3 SDK, and the node reads the same
       releases. Look again when the operator moves to the Helm 4 SDK, or
       when Helm 3 gets no more security fixes
+    public: >-
+      The k4all operator is built with Helm 3, and Helm on the node works with
+      the same data.
     expires: 2027-06-30
   - component: helm
     version: v4.2.4
@@ -54,6 +72,9 @@ holds:
       the k4all-operator embeds the Helm 3 SDK, and the node reads the same
       releases. Look again when the operator moves to the Helm 4 SDK, or
       when Helm 3 gets no more security fixes
+    public: >-
+      The k4all operator is built with Helm 3, and Helm on the node works with
+      the same data.
     expires: 2027-06-30
   - component: helm
     version: v4.3.3
@@ -61,6 +82,9 @@ holds:
       the k4all-operator embeds the Helm 3 SDK, and the node reads the same
       releases. Look again when the operator moves to the Helm 4 SDK, or
       when Helm 3 gets no more security fixes
+    public: >-
+      The k4all operator is built with Helm 3, and Helm on the node works with
+      the same data.
     expires: 2027-06-30
   - component: ceph
     version: v21.2.2
@@ -68,17 +92,24 @@ holds:
       a new major of Ceph never goes back, and nobody ran it on a k4all
       cluster. Rook 1.21 supports it already, so that is not what it waits
       for. Look again for the minor after v2.8.0, with a test on real disks
+    public: >-
+      An update to a new major version of Ceph cannot be undone, and this one
+      has not been tested with k4all yet.
     expires: 2027-03-31
   - component: gateway-api
     version: v1.7.1
     reason: >-
       Cilium 1.20 pins 1.6. Look again with Cilium 1.21
+    public: >-
+      Cilium 1.20, the version in k4all, is made for Gateway API 1.6.
     expires: 2027-03-31
   - component: topolvm
     version: 17.4.0
     reason: >-
       not part of v2.8.0 or of the cluster patch v2.8.1; planned for a later
       cluster patch. Remove it when that patch moves the pin
+    public: >-
+      The new version is planned for a component update after v2.8.1.
     expires: 2027-02-15
   - component: calico
     # the next patch of the pinned minor, not out yet on 2026-12-25
@@ -92,4 +123,8 @@ holds:
       the pods in it lose their way to the outside. It waits for an operator
       with both fixes. Then delete this hold, and `line: none` of calico in
       bump-policy.yaml
+    public: >-
+      An update of Calico can interrupt the pod network of clusters with a
+      custom network configuration until two fixes of the k4all operator are
+      released.
     expires: 2027-02-28

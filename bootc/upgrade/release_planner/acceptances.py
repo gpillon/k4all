@@ -19,7 +19,7 @@ import textwrap
 
 from release_planner import fragments
 from release_planner.chart_pins_plan import VERSION, numbers
-from release_planner.entries import EntryError, load_entries
+from release_planner.entries import PUBLIC, EntryError, load_entries, public_of
 from release_planner.versions import release_key
 
 ACCEPTANCES = "bootc/upgrade/acceptances.yaml"
@@ -29,9 +29,10 @@ MINOR = re.compile(r"v\d+\.\d+\.0")
 # What a printed entry has where a human has to write.
 WHY, WHO = "WHY", "WHO"
 
-# changes: the lines of chart_pins_crds.compare
-Acceptance = collections.namedtuple(
-    "Acceptance", "component version release changes reason decided_by")
+# changes: the lines of chart_pins_crds.compare. public: the sentence for the status
+# page, or None
+Acceptance = collections.namedtuple("Acceptance", (
+    "component", "version", "release", "changes", "reason", "decided_by", PUBLIC), defaults=(None,))
 
 
 def _acceptance(fields, need):
@@ -44,7 +45,7 @@ def _acceptance(fields, need):
     need(fields["decidedBy"].strip() != WHO, "write who decided in place of %s" % WHO)
     return Acceptance(fields["component"], fields["version"], fields["release"],
                       tuple(fields["crdChanges"]), " ".join(fields["reason"].split()),
-                      " ".join(fields["decidedBy"].split()))
+                      " ".join(fields["decidedBy"].split()), public_of(fields))
 
 
 def load_acceptances(path):
@@ -196,7 +197,8 @@ class Acceptances:
                 "release": entry.release if entry else release,
                 "crdChanges": list(changes),
                 "reason": entry.reason if entry else WHY,
-                "decidedBy": entry.decided_by if entry else WHO}
+                "decidedBy": entry.decided_by if entry else WHO,
+                **({PUBLIC: entry.public} if entry and entry.public else {})}
 
     def to_add(self):
         """The text with the entries that would accept what stayed red."""

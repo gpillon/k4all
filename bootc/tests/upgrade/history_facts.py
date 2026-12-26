@@ -80,6 +80,7 @@ class World:
                       "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0",
                                           "notes": "x"}]}
         self.changes = []
+        self.decisions = {}     # {HOLDS, ...: its document} on main today
 
     def change(self, commit="d" * 40, time="2026-12-23T15:29:12Z", number=288, by="person",
                author="bot", before=None, after=None):
@@ -95,6 +96,8 @@ class World:
         write(self.repo / "bootc/upgrade/bump-policy.yaml",
               yaml.safe_dump({"components": POLICY}, sort_keys=False))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
+        for path, doc in self.decisions.items():
+            write(self.repo / path, yaml.safe_dump(doc))
         facts = {"known": {"branch": self.branch}, "releases": self.releases, "tags": self.tags,
                  "lab": self.lab, "tickets": self.tickets, "declined": self.declined,
                  "changes": [change for change, _, _ in self.changes]}

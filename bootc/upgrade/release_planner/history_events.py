@@ -18,6 +18,7 @@ import re
 import yaml
 
 from release_planner import cluster_patches, history, last_runs, site, status, versions
+from release_planner.entries import PUBLIC
 from release_planner.facts import FactError
 from release_planner.history import make, order, slug
 from release_planner.holds import HOLDS
@@ -35,6 +36,17 @@ TICKET_AFTER = datetime.timedelta(minutes=30)
 RECORD = re.compile(r"promotion(-[0-9TZ-]+)?\.json", re.A)
 PUBLISHERS = {"release", "release-cluster-patch"}    # the jobs of build.yaml that publish
 CONCLUSIONS = {"success": "passed", "failure": "failed"}
+# The entries of holds.yaml, acceptances.yaml and acknowledgements.yaml have a sentence for
+# everybody since k4all#399. These two left their file before that, with the release of
+# v2.8.0: {the ID of the event: its sentence}.
+EARLIER = {
+    "updates/cdi/accepted-v1.67.0-eaf138ad8c":
+        "The removed setting, for the deletion of finished disk imports, was already obsolete in CDI "
+        "and is not used by k4all.",
+    "updates/k4all-operator/accepted-v0.8.0-eaf138ad8c":
+        "The removed option selected keepalived, which is not part of v2.8.0, and a cluster with "
+        "keepalived does not start the update to v2.8.0.",
+}
 
 
 def _run(number, attempt=1):
@@ -247,28 +259,41 @@ class Events:
                       prepared=_decider(pull.get("author")), **more)
         self._holds(_rows(os.path.join(before, HOLDS)), _rows(os.path.join(after, HOLDS)), key,
                     more)
-        for row in _added(before, after, ACCEPTANCES, "component", "version", "release"):
-            name, version, tag, reason = _texts(row, "component", "version", "release", "reason")
-            self._add("change-accepted", "updates/%s/accepted-%s-%s" % (
-                slug(name), slug(version), key), release=tag, name=name, version=version,
-                      package=name in self.packages, reason=reason, **more)
+        fields = "component", "version", "release"
+        for row in _added(before, after, ACCEPTANCES, *fields):
+            name, version, tag = _texts(row, *fields)
+            identity = "updates/%s/accepted-%s-%s" % (slug(name), slug(version), key)
+            self._add("change-accepted", identity, release=tag, name=name, version=version,
+                      package=name in self.packages,
+                      reason=self._sentence(ACCEPTANCES, fields, [row]) or EARLIER.get(identity), **more)
         for row in _added(before, after, ACKNOWLEDGEMENTS, "advisory"):
-            advisory, reason = _texts(row, "advisory", "reason")
+            [advisory] = _texts(row, "advisory")
             self._add("advisory-accepted", "advisories/%s/accepted-%s" % (slug(advisory), key),
-                      advisory=advisory, reason=reason, **more)
+                      advisory=advisory,
+                      reason=self._sentence(ACKNOWLEDGEMENTS, ["advisory"], [row]), **more)
         self._blocks(blocked_in(before), blocked_in(after), key, more)
 
+    def _sentence(self, path, fields, rows):
+        """What everybody can read of the reason of the entries ``rows``: their own
+        sentence, or the one that the same entry of the file ``path`` got on main since.
+        None: there is none, and the reason itself is not for the history."""
+        same = {_texts(row, *fields) for row in rows}
+        today = [row for row in _rows(os.path.join(self.facts.repo, path)) if _texts(row, *fields) in same]
+        return next(filter(None, (_texts(row, PUBLIC)[0] for row in rows + today)), None)
+
     def _holds(self, before, after, key, more):
-        entries = [{_texts(row, "component", "version", "expires"): row for row in rows}
-                   for rows in (before, after)]
+        fields = "component", "version", "expires"
+        entries = [{_texts(row, *fields): row for row in rows} for rows in (before, after)]
+        # by what that merge said, which is the same for ever: a sentence can come later
         groups = {}
         for (name, version, until), row in entries[1].items():
             if (name, version, until) not in entries[0]:
-                groups.setdefault((name, until, _texts(row, "reason")[0]), []).append(version)
-        for (name, until, reason), held in groups.items():
+                groups.setdefault((name, until, _texts(row, "reason", PUBLIC)), []).append(row)
+        for (name, until, _), rows in groups.items():
+            held = [_texts(row, "version")[0] for row in rows]
             self._add("update-held", "updates/%s/held-%s-%s" % (slug(name), slug(held[0]), key),
                       name=name, version=held[0], package=name in self.packages, also=held[1:],
-                      until=until, reason=reason, **more)
+                      until=until, reason=self._sentence(HOLDS, fields, rows), **more)
         still = {entry[:2] for entry in entries[1]}
         for name, version in sorted({entry[:2] for entry in entries[0]} - still):
             self._add("hold-ended", "updates/%s/hold-ended-%s-%s" % (slug(name), slug(version), key),

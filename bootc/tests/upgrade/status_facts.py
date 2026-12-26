@@ -25,6 +25,7 @@ WEB = "https://github.com/gpillon/k4all"
 OLD = "2026-10-01"
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 HOLDS = "bootc/upgrade/holds.yaml"
+INTERNAL_REASON = "a note among colleagues: look again when #213 is in"
 RELEASES = "bootc/upgrade/releases.yaml"
 
 POLICY = {
@@ -190,9 +191,10 @@ class Status:
                 row["appVersion"] = app
             self.sources.setdefault(source, {"versions": []})["versions"].append(row)
 
-    def hold(self, component, version, expires, reason="after the next big release"):
+    def hold(self, component, version, expires, public="after the next big release"):
+        """public: the sentence for the page, or None. The reason is not for the page."""
         self.holds.append({"component": component, "version": version, "expires": expires,
-                           "reason": reason})
+                           "reason": INTERNAL_REASON, **({"public": public} if public else {})})
 
     def a_pull(self, title="chore(pins): cert-manager v1.21.4", merges=False,
                committed="2026-12-25T15:20:00Z", done="2026-12-25T16:00:00Z", state="clean",

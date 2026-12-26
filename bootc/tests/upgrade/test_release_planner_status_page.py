@@ -762,6 +762,19 @@ def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
     assert "waits for the summer" in text_of(page) and "30 June 2027" in text_of(page)
 
 
+@pytest.mark.parametrize("public", ["The new version is not tested yet.", None])
+def test_only_the_public_sentence_of_a_hold_is_on_the_page(page, public):
+    green_on_hold(page)
+    page.holds.clear()
+    page.hold("topolvm", "17.4.0", "2027-02-15", public)
+    page.make()
+    assert page.item("on-hold")["data"]["reason"] == public
+    assert ("Reason The new version is not tested yet." in text_of(page)) is bool(public)
+    assert "On hold until 15 February 2027" in text_of(page)
+    assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
+    assert "colleagues" not in page.html + json.dumps(page.state)
+
+
 def test_a_new_version_counts_when_seven_days_are_over(page):
     page.upstream("cert-manager", "v1.21.4", "2026-12-23T10:00:00Z")
     page.make()

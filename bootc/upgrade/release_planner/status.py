@@ -746,7 +746,7 @@ class State:
             soon = (state.hold.expires - self.today).days <= HOLD_ENDS_DAYS
             return ("hold-ends" if soon else "on-hold", update,
                     {"since": update["since"][:10], "until": _iso(state.hold.expires),
-                     "reason": state.hold.reason})
+                     "reason": state.hold.public})
         return "decision", update, {
             "since": update["since"][:10], "overdue": state.red, "redFrom": _iso(state.red_from),
             "ended": _iso(state.hold and state.hold.expires),

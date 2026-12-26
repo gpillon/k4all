@@ -8,14 +8,19 @@
 #     - advisory: CVE-2024-21626
 #       reason: only docker build is affected, and no node has it
 #       decidedBy: "#123"
+#       public: k4all does not contain the affected program.
 #
 #   advisory   its identifier, as the watch names it (CVE-..., FEDORA-...), or
 #              the GHSA-... of its link
 #   reason     why it does not matter for k4all
 #   decidedBy  the person or the pull request that decided. Quote a "#123": a
 #              bare # starts a comment.
+#   public     optional: why, for the public status page and its history. One
+#              neutral sentence in plain words, with no name of a file or a
+#              field, no ticket and no instruction. Without it the page shows
+#              only a link to the decision.
 #
-# All three are required. "release-planner.py acknowledgements" checks this
+# The others are required. "release-planner.py acknowledgements" checks this
 # file, and so do the tests of every pull request. An acknowledgement does not
 # expire. Once the Latest release has the fix, the watch calls it stale: remove
 # it then.

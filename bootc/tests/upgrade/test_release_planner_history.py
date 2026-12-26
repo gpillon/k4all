@@ -12,7 +12,7 @@ import history_facts as facts
 from history_facts import (ACCEPTANCES, ACKNOWLEDGEMENTS, SHA, World, a_build, a_lab_run, a_release,
                            a_run, a_ticket)
 from planner import run
-from release_planner import history, history_events, status
+from release_planner import entries, history, history_events, status
 from status_facts import HOLDS, RELEASES, WEB
 from test_lab_workflow import WORKFLOWS
 
@@ -78,11 +78,11 @@ def test_an_event_has_no_other_field():
 @pytest.mark.parametrize("text", [
     "", "a\nb", "a" * 301, "the disk of node.example.lan", "10.0.12.7 is full", "a\u202eb", 7, None])
 def test_a_text_is_short_on_one_line_and_has_no_private_name(text):
-    event = history.make("advisory-accepted", "advisories/x/accepted-1", THEN, WEB + "/pull/1", NOW,
-                         by="maintainer", advisory="CVE-2026-1", reason=text)
+    event = history.make("updates-declined", "updates/declined-1", THEN, WEB + "/pull/1", NOW,
+                         by="maintainer", what=text)
     assert history.problems(event) == ["data does not fit the kind"]
     if isinstance(text, str) and text:
-        clean = dict(event, data=dict(event["data"], reason=history.cleaned(text)))
+        clean = dict(event, data={"what": history.cleaned(text)})
         assert history.problems(clean) == []
 
 
@@ -329,15 +329,78 @@ def test_a_commit_without_a_pull_request_has_no_decider(world):
 
 
 def test_a_hold_is_one_event_for_the_versions_with_the_same_reason(world):
-    rows = [{"component": "helm", "version": version, "expires": "2027-06-30", "reason": "Helm 4"}
-            for version in ("v4.0.5", "v4.1.4")]
+    rows = [{"component": "helm", "version": version, "expires": "2027-06-30", "reason": "Helm 4",
+             "public": "k4all works with Helm 3."} for version in ("v4.0.5", "v4.1.4")]
     other = {"component": "ceph", "version": "v21.2.2", "expires": "2027-03-31", "reason": "new"}
     world.change(before={HOLDS: {"holds": []}}, after={HOLDS: {"holds": rows + [other]}})
     world.make()
     held = {event["data"]["name"]: event for event in world.of("update-held")}
     assert held["helm"]["data"] == {"name": "helm", "version": "v4.0.5", "package": False,
-                                    "also": ["v4.1.4"], "until": "2027-06-30", "reason": "Helm 4"}
+                                    "also": ["v4.1.4"], "until": "2027-06-30",
+                                    "reason": "k4all works with Helm 3."}
     assert held["ceph"]["data"]["also"] == [] and held["ceph"]["release"] is None
+
+
+# --- the reason that everybody can read ---
+HELD = {"component": "ceph", "version": "v21.2.2", "expires": "2027-03-31", "reason": "look at #7"}
+ACCEPTED = {"component": "cdi", "version": "v1.67.0", "release": "v2.8.0", "reason": "look at #7"}
+KNOWN = {"advisory": "CVE-2026-7", "reason": "look at #7"}
+SENTENCE = "This version has not been tested yet."
+
+
+@pytest.mark.parametrize("path, row, kind", [
+    (HOLDS, HELD, "update-held"), (ACCEPTANCES, ACCEPTED, "change-accepted"),
+    (ACKNOWLEDGEMENTS, KNOWN, "advisory-accepted")])
+def test_an_event_has_the_public_sentence_and_never_the_reason(world, path, row, kind):
+    key = path.split("/")[-1].removesuffix(".yaml")
+    world.change(before={path: {key: []}}, after={path: {key: [dict(row, public=SENTENCE)]}})
+    world.make()
+    assert world.one(kind)["data"]["reason"] == SENTENCE
+    world.changes.clear()
+    world.change(before={path: {key: []}}, after={path: {key: [row]}})
+    assert world.make().one(kind)["data"]["reason"] is None
+    # main can say it as long as the event is not in the history
+    world.decisions = {path: {key: [dict(row, public=SENTENCE)]}}
+    assert world.make().one(kind)["data"]["reason"] == SENTENCE
+    # but not one that is about something else
+    other = {"version": "v9.9.9"} if "version" in row else {"advisory": "CVE-2026-8"}
+    world.decisions = {path: {key: [dict(row, public=SENTENCE, **other)]}}
+    assert world.make().one(kind)["data"]["reason"] is None
+    assert "look at" not in "".join(world.files.values())
+
+
+@pytest.mark.parametrize("fields", [{"reason": "another one"}, {"public": "Version 22 waits."}])
+def test_two_versions_with_two_reasons_are_two_events(world, fields):
+    rows = [dict(HELD, public=SENTENCE), dict(HELD, public=SENTENCE, version="v22.1.0")]
+    rows[1].update(fields)
+    world.change(before={HOLDS: {"holds": []}}, after={HOLDS: {"holds": rows}})
+    world.make()
+    assert {event["data"]["version"]: event["data"]["reason"] for event in world.of("update-held")} == {
+        "v21.2.2": SENTENCE, "v22.1.0": rows[1]["public"]}
+
+
+def test_a_sentence_that_comes_later_is_no_new_event(world):
+    # two versions with a sentence each, that were held with one reason
+    rows = [dict(HELD, version=version) for version in ("v21.2.2", "v22.1.0")]
+    world.change(before={HOLDS: {"holds": []}}, after={HOLDS: {"holds": rows}})
+    world.make().add()
+    said = [dict(row, public="Version %s waits." % row["version"]) for row in rows]
+    world.decisions = {HOLDS: {"holds": said}}
+    world.change("e" * 40, "2026-12-24T15:00:00Z", 290, before={HOLDS: {"holds": rows}},
+                 after={HOLDS: {"holds": said}})
+    assert world.make().events == {}
+
+
+def test_the_decisions_before_the_field_have_their_sentence(world):
+    # the release commit of v2.8.0 took them out of the file
+    [(cdi, sentence), _] = sorted(history_events.EARLIER.items(), key=lambda each: "cdi" not in each[0])
+    world.change("eaf138ad8c" + "0" * 30, before={ACCEPTANCES: {"acceptances": []}},
+                 after={ACCEPTANCES: {"acceptances": [ACCEPTED]}})
+    event = world.make().one("change-accepted")
+    assert event["id"] == cdi and event["data"]["reason"] == sentence
+    for identity, text in history_events.EARLIER.items():
+        assert history.ID.fullmatch(identity) and entries.public_problems(text) == []
+        assert history.cleaned(text) == text
 
 
 def test_a_hold_with_another_day_is_a_new_decision_and_no_end(world):
@@ -435,7 +498,8 @@ def test_a_file_of_the_history_that_nobody_can_read_hides_nothing(world):
 
 
 def test_hostile_texts_do_not_leave_their_field(world):
-    row = {"component": HOSTILE, "version": HOSTILE, "expires": "2027-03-31", "reason": HOSTILE}
+    row = {"component": HOSTILE, "version": HOSTILE, "expires": "2027-03-31", "reason": "x",
+           "public": HOSTILE}
     world.change(after={HOLDS: {"holds": [row, dict(row, component="ceph", version="../../x")]}})
     world.declined = [{"number": 401, "closed": "2026-12-20T10:00:00Z", "by": "person",
                        "title": HOSTILE + "\n" + "x" * 900}]

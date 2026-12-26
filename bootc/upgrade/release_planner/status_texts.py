@@ -15,7 +15,7 @@ nobody:
   ones of GLOSSARY.md. What is not known is "Not available".
 
 Tests refuse a word of address, a question mark, an internal word and a state that
-is not in STATES. The reason of a hold is shown as holds.yaml has it.
+is not in STATES. The reason of a hold is its field "public" in holds.yaml, as it is there.
 
 {name} is a fact. A sentence with a fact that is not known, or does not apply, is
 left out, so a sentence needs no "if". A pair is (for one, for {count}).

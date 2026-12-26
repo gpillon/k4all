@@ -10,6 +10,9 @@ import pytest
 
 from conftest import REPO
 from planner import DATA, run
+from release_planner import entries
+from release_planner.holds import load_holds
+from release_planner.policy import POLICY, load_policy
 
 TODAY = "2026-12-22"
 OLD = "2026-12-07"          # 15 days before
@@ -189,6 +192,7 @@ def as_yaml(**fields):
 @pytest.mark.parametrize("text", [
     "holds: []\n", as_yaml(), as_yaml(expires='"2027-02-01"'), as_yaml(version="1.10.0"),
     as_yaml(expires="2020-01-01"),      # expired: the watch says so, no check fails
+    as_yaml(public="The new version is not tested yet."),
 ])
 def test_valid_holds(watch, text):
     proc = check(watch, text)
@@ -209,6 +213,9 @@ def test_valid_holds(watch, text):
     (as_yaml(component=None), "component"),
     (as_yaml(component="kubvirt"), "kubvirt"),
     (as_yaml(expire="2027-02-01"), "expire"),
+    (as_yaml(public='" "'), "public"),
+    (as_yaml(public="[a, b]"), "public"),
+    (as_yaml(public="later"), "public"),
     ("holds:\n  - kubevirt\n", "mapping"),
     ("holds:\n", "holds"),
     ("", "holds"),
@@ -227,6 +234,33 @@ def test_the_watch_is_red_on_holds_it_cannot_read_and_still_lists_the_updates(wa
     [reason], lines = watch.run()
     assert reason.startswith("could not check the holds") and "reason" in reason
     assert any("v1.10.0" in line for line in lines)
+
+
+def test_the_watch_reads_a_hold_with_a_public_sentence(watch):
+    watch.release("kubevirt", "v1.10.0", OLD)
+    (watch.repo / HOLDS).write_text(as_yaml(public="The new version is not tested yet."))
+    red, lines = watch.run()
+    assert red == [] and any(line.startswith("Held until 2027-02-01") for line in lines)
+
+
+@pytest.mark.parametrize("text, problem", [
+    ("The new version is not tested yet.", None),
+    ("Cilium 1.20, the version in k4all, is made for Gateway API 1.6.", None),
+    ("KubeVirt and CDI move together; v2.9.0 has both.", None),
+    ("a new major", "full stop"), ("It waits. Later.", "one sentence"), ("x" * 200 + ".", "200"),
+    ("Delete the line in bump-policy.yaml.", "file"), ("Then `line` goes.", "code"),
+    ("A cluster with its own podNetwork waits.", "field"), ("It needs .spec.color now.", "field"),
+    ("It waits for #213.", "ticket"), ("See https://example.org/a.", "link")])
+def test_a_public_sentence_is_plain(text, problem):
+    found = entries.public_problems(text)
+    assert (found == []) if problem is None else any(problem in each for each in found), found
+
+
+def test_no_hold_of_the_repository_shows_its_own_reason():
+    # one without a sentence is allowed: the page then has the link and no reason
+    names = {entry.name for entry in load_policy(os.path.join(REPO, POLICY))}
+    for hold in load_holds(os.path.join(REPO, HOLDS), names):
+        assert hold.public != hold.reason, hold
 
 
 def test_the_holds_of_the_repository_are_valid():
