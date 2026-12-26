@@ -300,7 +300,6 @@ top:calc(.35rem + var(--stop)/2 - .125rem)}
 .line .said{line-height:1.45}
 .now .said{padding-right:1.5rem}
 .now .said p+p,.now .said details{margin-top:.1rem}
-.valid{display:flex;gap:.6em;margin-top:.1rem}
 .now .links{margin-top:.6rem}
 .next .thing{margin-top:1.75rem;padding:0;grid-template-columns:23.75rem 1fr;gap:.35rem 1.25rem}
 .next dl div{display:block}
@@ -385,6 +384,7 @@ background:repeating-linear-gradient(var(--edge) 0 .5rem,transparent .5rem 1rem)
 .highlights>div:only-child{max-width:none}
 .highlights>div:only-child ul{columns:22rem 2;column-gap:2.5rem}
 .highlights li{break-inside:avoid}
+.selection{font-size:1rem;margin-top:.4rem}
 .highlights h4{margin:0;font-size:1rem;color:var(--quiet);font-weight:400}
 .highlights li{padding-left:1rem;text-indent:-1rem;line-height:1.4;padding-block:.1rem}
 .highlights li::before{content:"";display:inline-block;width:.35rem;height:.35rem;
@@ -423,7 +423,7 @@ color:var(--quiet)}
 body{font-size:1rem}
 .wide{width:calc(100% - 2.25rem)}
 .mast{padding-top:1rem}
-.condition{margin-top:1.25rem;font-size:1.625rem;line-height:1.12}
+.condition{margin-top:1.25rem;font-size:1.5rem;line-height:1.15}
 .condition .sign{margin-top:0}
 .counts{gap:.1rem .8rem;padding:0;font-size:1rem}
 .line,.line.first{--stop:1.5rem;--rail:.5rem;--left:2.35rem;display:block;margin-top:1.25rem;
@@ -501,8 +501,7 @@ main>.wide>section{margin-top:2.1rem}
 .button{padding-inline:1rem}
 nav{order:2;flex-basis:100%;gap:0 1.1rem;margin-top:.35rem}
 .next dl{margin-top:.6rem}
-.next dl div{display:block}
-.next dt{position:absolute;clip-path:inset(50%)}
+.next dl div{display:flex;flex-wrap:wrap;gap:0 .75rem}
 }
 """
 

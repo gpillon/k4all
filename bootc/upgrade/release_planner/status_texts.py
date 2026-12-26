@@ -26,7 +26,7 @@ STATES = (
     "Problem", "Action pending", "Notice", "Normal",
     # a test, a step of a release, a run
     "Passed", "Failed", "Running", "Queued", "Pending", "Scheduled", "Overdue", "Blocked",
-    "No result", "Not run", "Not required", "Not available", "Not on record",
+    "No result", "Not run", "Not required", "Not available",
     # a release
     "Withdrawn",
     # an update of a component
@@ -226,7 +226,7 @@ EN = {
         "pull-held": {
             "title": "Prepared component updates paused",
             "facts": (("Content", "{what}"), ("Cause", "{stopped}")),
-            "next": "Release of the pause, or closing the pull request. The next update "
+            "next": "End of the pause, or closing the pull request. The next update "
                     "preparation then creates a new one."},
         "pull-stuck": {
             "title": "Prepared component updates stalled",
@@ -234,9 +234,9 @@ EN = {
             "next": "Review of the pull request, or closing it. The next update preparation then "
                     "creates a new one."},
         "candidate-lab": {
-            "title": "{version} awaits its lab result",
-            "text": "Published, not yet the current release. No lab test of this version is on "
-                    "record.",
+            "title": "{version}: lab result not available",
+            "text": "Published, not yet the current release. A lab run that names no release "
+                    "cannot be assigned to this version.",
             "next": "Lab result, then approval. A passed lab run of the published files is "
                     "sufficient."},
         "candidate-no-lab": {
@@ -323,7 +323,7 @@ EN = {
         "candidate-not-known": {
             "title": "{version}: progress not available", "text": "{unsure}"},
         "candidate-lab-waits": {
-            "title": "{version} waits for a lab",
+            "title": "{stepNow}",
             "text": ("Published, not yet the current release.", "{noResult}", "{runsNow}",
                      "{alsoManual}"),
             "facts": (("Published", "{since}"),),
@@ -360,15 +360,16 @@ EN = {
                       "{count} security advisories: affected versions not stated"),
             "text": "Rated \"high\" in the security list of {lists}. Found by the weekly check of "
                     "{checked}.",
-            "next": "Manual assessment: a fix, or a documented exception."},
+            "next": "Manual assessment, then a documented exception. A new release does not close "
+                    "this notice."},
         "needs-lab": {
-            "title": "{short}",
+            "title": "{short}: scheduled, lab test required",
             "state": ("Scheduled", (" for {next}", ", lab test required"))},
         "asks-soon": {
-            "title": "{short}",
+            "title": "{short}: decision from {counts}",
             "state": ("Pending", (", decision from {counts}",))},
         "hold-ends": {
-            "title": "{short}",
+            "title": "{short}: on hold until {until}",
             "state": ("On hold", (" until {until}",)),
             "facts": (("Reason", "{reason}"), ("First of its line", "{first}"),
                       ("Also available", "{also}"))},
@@ -536,6 +537,7 @@ EN = {
     "holdNote": "An update on hold comes up for decision again on the date given.",
     "noUpdates": "No newer versions.",
     "updatesNotKnown": "Newer versions: not available.",
+    "upcomingNotKnown": "Upcoming release: not available.",
 
     # --- the jobs: (name, what it does) ---
     "machines": {
@@ -554,6 +556,8 @@ EN = {
                 "off": ("Disabled", None), "never": ("Pending", ", first run"),
                 "not-built": ("Manual", ", not automated"),
                 "not-known": ("Not available", None)},
+    # its last run is fine, and something else about it is not
+    "lastRunFine": ", last run passed",
     "runningNow": ", running now",
     "unfinished": ", run of {unfinished} without a result",
     "byHand": "Started by hand",
@@ -566,16 +570,17 @@ EN = {
         "node": ("System image", "restart required"),
         "cluster": ("Component update", "no restart"),
     },
-    "noRecord": "Not on record",      # results that nobody can read any more
     # what a release brings: the points of its notes, and its components
     "groups": {"new": "New", "fixed": "Fixed", "changed": "Changed"},
     "changes": ("1 component change", "{count} component changes"),
-    "points": ("1 further point", "{count} further points"),
+    # no number: the notes have more than the state does
+    "points": "further points",
+    "selection": "Selection from the release notes",
     "noChanges": "No component changes.",
     "changesNotKnown": "Component changes: not available.",
     "by": {"bot": "Automatic", "hand": "Manual"},
     "withdrawn": "Withdrawn",
-    "labNote": "A lab test is listed only if its run names the release.",
+    "labNote": "A lab run that names no release cannot be assigned to a release.",
     "otherIssues": ("1 further ticket on GitHub is reserved for manual work.",
                     "{count} further tickets on GitHub are reserved for manual work."),
     "otherTickets": "Tickets",

@@ -120,7 +120,7 @@ class Words:
             for key, text in zip(("stoppedTitle", "stoppedWhy", "stoppedDo"),
                                  texts["stopped"][data["why"]]):
                 words[key] = fill(text, words)
-        if item["kind"] == "candidate-runs":
+        if item["kind"] in ("candidate-runs", "candidate-lab-waits"):
             words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
         if item["kind"] == "run-failed":
             words["noTicket"] = texts["noTicket"] if data["asked"] is False else None
@@ -131,8 +131,10 @@ class Words:
         if item["kind"] == "candidate-not-known":
             words["unsure"] = texts["unsure"][data["why"]]
         if item["kind"] in ("candidate-lab-waits", "candidate-no-lab"):
-            words["noResult"] = texts["noResult"]["stuck" if data["stuck"] else "waits"]
-            words["runsNow"] = texts["runsNow"] if data["step"] == "lab" else None
+            runs = data["step"] == "lab"
+            words["runsNow"] = texts["runsNow"] if runs else None
+            words["noResult"] = texts["noResult"]["stuck"] if data["stuck"] else \
+                None if runs else texts["noResult"]["waits"]
             words["labDo"] = texts["labDo"]["now" if data["step"] == "lab" else "none"]
         if item["kind"] == "candidate-ready":
             words["labDone"] = texts["labDone"][data["lab"]]
@@ -300,15 +302,11 @@ def _folded(summary, *content, **attributes):
     return tag("details", tag("summary", summary), tag("div", content, class_="more"), **attributes)
 
 
-def _validation(rows, texts):
-    """The tests of a release in one word, with their names behind it; all of them
-    in the open when one did not pass."""
-    if not rows:
-        return tag("span", texts["noRecord"])
-    if all(row["result"] == "passed" for row in rows):
-        name, word = texts["testResults"]["passed"]
-        return _folded(_state(name, word), ", ".join(
-            test for test, _ in _test_names(rows, texts)))
+def _validation(rows, texts, current=False):
+    """The tests of a release, each with its name. The current one says it, too,
+    when no result of the lab is known."""
+    if rows and current and not any(row["name"] == "lab" for row in rows):
+        rows = rows + [{"name": "lab", "from": None, "result": "not-known"}]
     return _tests(rows, texts)
 
 
@@ -417,8 +415,9 @@ def _step(at, step, state, item, texts):
     if name == "thursday" and not candidate["byItself"]:
         name = "yes"
     if at == here and mark == "stopped":
-        mark = {"held": "blocked", "no-lab": "blocked", "slow": "overdue"}.get(
-            candidate["stopped"], mark)
+        # failed is only what was done: no promotion ran, or nobody knows
+        mark = "overdue" if candidate["stopped"] == "slow" else \
+            mark if candidate["stopped"] in ("build", "tests", "lab") else "blocked"
     elif at == here and mark == "now" and step["step"] == "thursday":
         kind = item and item["kind"]
         mark = "scheduled" if kind in ("candidate-runs", "candidate-early") else \
@@ -453,11 +452,14 @@ def _line(state, words, texts):
             class_="version" if latest else "version none"),
         tag("div", sign("ring"), class_="station"),
         tag("div",
+            tag("p", _state("orange", texts["withdrawn"]))
+            if release and release["withdrawn"] else None,
             tag("p", texts["published"].format(date=words.day(latest["date"]))),
             tag("p", ", ".join(texts["releaseKinds"][release["kind"]])
                 if release and release["kind"] else None),
-            tag("div", tag("span", texts["validation"], class_="quiet"),
-                _validation(release["tests"], texts), class_="valid") if release else None,
+            # no word for all of them: each has its own in there
+            _folded(texts["validation"], _validation(release["tests"], texts, True))
+            if release else None,
             tag("p", _notes(latest["version"], texts), class_="links"),
             class_="said") if latest else None, class_="now"))
     item = _upcoming(state)
@@ -506,14 +508,16 @@ def _brought(release, words, texts):
     groups = [(name, [each["text"] for each in release.get("highlights") or ()
                       if each["group"] == group]) for group, name in texts["groups"].items()]
     more = [(name, points[POINTS:]) for name, points in groups]
-    rows, count = _changes(changes or (), words), sum(len(points) for _, points in more)
-    folded = [fill(sentence, {"count": number}) for sentence, number in (
-        (texts["changes"], len(rows)), (texts["points"], count)) if number]
+    rows, further = _changes(changes or (), words), any(points for _, points in more)
+    folded = ([fill(texts["changes"], {"count": len(rows)})] if rows else []) + (
+        [texts["points"]] if further else [])
     return [
         _highlights([(name, points[:POINTS]) for name, points in groups]),
+        # the reader of the notes takes only what it can read without doubt
+        tag("p", texts["selection"], class_="quiet selection") if release.get("highlights") else None,
         None if changes else tag("p", texts["changesNotKnown" if changes is None else "noChanges"],
                                  class_="quiet"),
-        _folded(listed(texts, folded), _table(
+        _folded(_capital(listed(texts, folded)), _table(
             "changes", ("part", "old", "new"),
             [[tag("b", name), old or texts["none"], new] for name, old, new in rows], texts)
                 if rows else None, _highlights(more)) if folded else None]
@@ -543,8 +547,8 @@ def _releases(state, words, texts):
             [texts["headings"]["upcoming"]],
             (texts["columns"]["state"], item and _link(
                 [sign(item["colour"]), tag("span", _title(item, words))], "index.html#upcoming")),
-            (texts["validation"], _validation(item["tests"], texts) if item else None),
             (None, _notes(version, texts) if item and item["kind"] in PUBLISHED else None),
+            (texts["validation"], _validation(item["tests"], texts) if item else None),
         ], "ring", "coming"))
     for release in state["history"] or ():
         version = release["version"]
@@ -556,9 +560,9 @@ def _releases(state, words, texts):
             (texts["columns"]["state"], _state("orange", texts["withdrawn"])
              if release["withdrawn"] else None),
             (texts["columns"]["kind"], ", ".join(kind) if kind else texts["notKnown"]),
-            (texts["validation"], _validation(release["tests"], texts)),
             (texts["columns"]["by"], texts["by"].get(release["by"], texts["notKnown"])),
             (None, _notes(version, texts)),
+            (texts["validation"], _validation(release["tests"], texts, current)),
         ], "ring", *(("current",) if current else ())))
     return rows
 
@@ -624,6 +628,8 @@ def _update(item, part, state, words, texts):
 def _machine(machine, words, texts):
     name, what = texts["machines"][machine["key"]]
     word, more = texts["results"][machine["result"]]
+    if machine["result"] in ("fine", "on-purpose") and machine["colour"] not in (None, "green"):
+        word, more = texts["colours"][machine["colour"]], texts["lastRunFine"]
     more = [more] if more else []
     if machine["running"]:
         more.append(texts["runningNow"])
@@ -656,12 +662,10 @@ def today(state, texts):
     words, upcoming = Words(state, texts), _upcoming(state)
     updates = _updates(state, words)
     rows = [item for item, _, _ in updates]
-    # what a row says in full needs no notice
+    # an update that goes on by itself has its row, and needs no notice
     things = {key: [item for item in state["items"] if item is not upcoming
-                    and item["colour"] in colours and not (
-                        item in rows and (item["colour"] == "green"
-                                          or "state" in texts["kinds"][item["kind"]])
-                        and item["colour"] not in OPEN)]
+                    and item["colour"] in colours
+                    and not (item in rows and item["colour"] == "green")]
               for key, colours in (("red", ("red",)), ("orange", ("orange",)),
                                    ("yellow", ("yellow", "green")))}
     counted = []
@@ -680,6 +684,7 @@ def releases(state, texts):
     """releases.html"""
     rows = _releases(state, Words(state, texts), texts)
     return _page(state, texts, "releases.html", [
+        tag("p", texts["upcomingNotKnown"], class_="quiet") if state["candidate"] is None else None,
         tag("ol", rows, class_="releases") if rows else tag("p", texts["notKnown"]),
         tag("p", texts["labNote"], class_="quiet") if rows else None])
 
@@ -688,14 +693,20 @@ def components(state, texts):
     """components.html"""
     words = Words(state, texts)
     updates = _updates(state, words)
-    known = not any("upstream" in item["data"].get("facts", ()) for item in state["items"])
+    unread = [item for item in state["items"] if item["kind"].startswith("updates-not-known")]
+    known = not unread and not any("upstream" in item["data"].get("facts", ())
+                                   for item in state["items"])
     # what goes on by itself with more than one of them: when, and who starts it
     together = {item["id"]: item for item, part, _ in updates if part and item["colour"] == "green"}
     holds = [item["link"] for item, _, _ in updates if item["kind"] in ("on-hold", "hold-ends")]
     return _page(state, texts, "components.html", [
         _table("updates", ("component", "from", "to", "released", "state"),
                [_update(item, part, given, words, texts) for item, part, given in updates], texts)
-        if updates else tag("p", texts["noUpdates" if known else "updatesNotKnown"]),
+        if updates else tag("p", texts["noUpdates"]) if known else None,
+        # also next to a table: it has only what could be read
+        None if known else [tag("p", fill(texts["kinds"][item["kind"]]["title"], words.of(item)) + ".",
+                                class_="quiet") for item in unread]
+        or tag("p", texts["updatesNotKnown"], class_="quiet"),
         tag("p", texts["holdNote"], " ", _link(_opens(holds[0], texts), holds[0]), class_="quiet")
         if holds else None,
         tag("section", tag("div", [_thing(item, words, texts) for item in together.values()],
