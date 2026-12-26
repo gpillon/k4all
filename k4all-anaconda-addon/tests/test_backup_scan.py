@@ -191,6 +191,9 @@ def test_the_installer_reads_the_node_config_without_pyyaml(tmp_path, monkeypatc
     # "type: keepalived" of something else
     ("spec:\n  cluster:\n    ha:\n      type: none\n  other:\n    ha:\n      type: keepalived\n", False),
     ("spec:\n  cluster:\n    ha:\n      x:\n        type: keepalived\n      type: none\n", False),
+    ("spec:\n  cluster:\n    ha:\n      type: none\n    a/b:\n      type: keepalived\n", False),
+    # there twice: the last one counts, on the node too
+    ("spec:\n  cluster:\n    ha:\n      type: keepalived\n      type: none\n", False),
     ("# type: keepalived\nspec: [\n", False),
 ])
 def test_a_config_edited_by_hand_is_read_without_pyyaml(tmp_path, monkeypatch, text, refused):

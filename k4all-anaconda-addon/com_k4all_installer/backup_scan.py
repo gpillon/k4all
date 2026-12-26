@@ -58,10 +58,12 @@ def unpack(val):
 
 def _block_value(text, path):
     """The value at *path* (a tuple of keys) of a YAML file in block style,
-    as the installer writes the node config; None when it is not there."""
+    as the installer writes the node config; None when it is not there. Of a
+    key that is there twice the last one counts, as for yq and PyYAML."""
+    result = None
     above = []      # (indent, key) of the lines that this one is below
     for line in text.splitlines():
-        found = re.match(r"""( *)(["']?)([\w.-]+)\2:(?:\s+(.*))?$""", line)
+        found = re.match(r"""( *)(["']?)([^\s"'#][^"'#]*?)\2:(?:\s+(.*))?$""", line)
         if not found:
             continue
         indent, _quote, key, value = found.groups()
@@ -69,8 +71,8 @@ def _block_value(text, path):
             above.pop()
         above.append((len(indent), key))
         if tuple(k for _indent, k in above) == path:
-            return re.sub(r"\s+#.*", "", value or "").strip().strip("\"'")
-    return None
+            result = re.sub(r"\s+#.*", "", value or "").strip().strip("\"'")
+    return result
 
 
 def _refusal(read):
