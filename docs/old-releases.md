@@ -1,0 +1,482 @@
+# Before you leave an old release
+
+For who runs a cluster on a release before v2.8.0: what to do by hand, and before which hop. A cluster on v2.8.0 or later
+needs nothing from this page. `k4all-upgrade status` says which release a node runs.
+
+Find your cluster in the first two columns, and do the step **before** the hop into the release of the third.
+
+| You are on | And your cluster | Before the hop into | Do this |
+|---|---|---|---|
+| v2.0 to v2.2.3 | any | v2.2.4 | [The bridge](#the-bridge-from-v20-to-v223) |
+| v2.0 to v2.3 | has kube-vip | v2.4.0 | [kube-vip on HA clusters](#kube-vip-on-ha-clusters) |
+| v2.0 to v2.3 | has Virtualization on, and you changed its StorageProfile | v2.4.0 | [Save the StorageProfile](#save-the-storageprofile-the-hop-into-v240) |
+| v2.0 to v2.3 | any | v2.4.0 | nothing, but the routes are down for some minutes: [Traefik takes over](#traefik-takes-over-the-hop-into-v240) |
+| v2.6.0 to v2.6.3 | has KubeVirt, and one control plane with workers | v2.6.4 | [KubeVirt with one control plane](#kubevirt-with-one-control-plane-the-hop-into-v264) |
+| v2.6.0 to v2.6.3 | has Cilium and the OVS bridge, and nodes that are not Ready after a reboot | v2.6.4 | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
+| v2.7.0 or v2.7.1 | any | v2.7.2, and before a change of `spec.nodes` | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
+| before v2.7.2 | has Cilium, and one control plane with workers | v2.7.2 | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
+| before v2.8.0 | has keepalived | v2.8.0 | [keepalived](#keepalived-not-supported-from-v280) |
+| before v2.8.0 | has Cilium, and a CiliumLoadBalancerIPPool | v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
+
+How a hop works, and what to do when one stops, is in [upgrades.md](upgrades.md).
+
+## The bridge: from v2.0 to v2.2.3
+
+v2.0 to v2.2.3 have no `k4all-upgrade`. Move to v2.2.4, the bridge, first.
+Do one node at a time: the bootstrap node, then the other control planes, then
+the workers. On a cluster with more nodes, drain each one first, as below:
+
+```bash
+curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/k4all-bridge.sh \
+  | sudo bash -s -- --now
+```
+
+Every release ships the script, always for the same v2.2.4 image. Without
+`--now` the bridge is staged and applied on the next reboot. With `--now` the
+script stages it, stops kubelet and the pods, then reboots. From the copy of
+v2.6.7 each pod gets its own grace period to stop, at least 30 and at most 300
+seconds (`K4ALL_POD_STOP_MAX_SECONDS`), as in a hop. Older copies give every
+pod 30 seconds. The script checks the node first, and stops without
+changing anything if a check fails. The bridge also turns off bootc's own
+auto-update timer.
+
+On a cluster with more nodes:
+
+- The bridge reboots the node without a drain. Drain it first from a control
+  plane, and uncordon it once it is Ready on v2.2.4:
+
+  ```bash
+  kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+  # on the node: k4all-bridge.sh --now
+  kubectl uncordon <node>
+  ```
+
+  Right before the reboot the bridge stops kubelet and the pods left on the
+  node (DaemonSets). Each gets its own grace period, from 30 to 300 seconds
+  with the script of v2.6.7 or later, and 30 seconds with older copies.
+- After the bridge the node has the default policy: `mode: auto`, which runs
+  patch hops on its own inside the window (Saturday 02:30), on each node
+  apart and in no order. On a cluster with more nodes, right after the
+  bridge, on each node:
+
+  ```bash
+  printf 'mode: manual\n' | sudo tee /etc/k4all-upgrade.yaml     # hops from the CLI
+  printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml    # from v2.4.0, ClusterUpgrade
+  ```
+
+## kube-vip on HA clusters
+
+On HA clusters with kube-vip, `/etc/kubernetes/manifests/kube-vip.yaml` belongs
+to the host: `setup-k8s-ph3.sh` writes it. Up to v2.2.3 the ReleaseManifest
+also lists kube-vip as a component the k4all-operator manages, and operators
+v0.1.x to v0.4.x apply it by writing that file with the image alone: no
+`manager` argument, no settings. kube-vip exits and the API VIP is gone. They
+do it whenever they apply the component: with `version: "latest"` at every
+new kube-vip release, and at the latest at the first manifest sync (v2.4.0).
+
+The bridge sets kube-vip to `management: Unmanaged` on the bootstrap node, and
+every operator leaves an Unmanaged component alone; from v2.4.0 the release
+manifest says the same. On a cluster that has not taken the bridge yet, do it
+now, on the bootstrap node:
+
+```bash
+sudo kubectl --kubeconfig /etc/kubernetes/admin.conf patch releasemanifest k4all \
+  --type merge -p '{"spec":{"components":{"kube-vip":{"management":"Unmanaged"}}}}'
+```
+
+If the VIP is already gone, `admin.conf` (which points at the VIP) does not
+answer: add `--server https://<bootstrap node IP>:6443`. Then look at the
+manifest:
+
+```bash
+sudo grep -c manager /etc/kubernetes/manifests/kube-vip.yaml
+```
+
+`0` means the operator rewrote it, and the bridge stops on such a node
+while the VIP does not answer. Write the file again: kubelet starts kube-vip
+as soon as it changes. Below is an **example**, what
+`k4all-upgrade kube-vip-manifest` prints for a bootstrap node (from v2.4.0;
+on v2.2.4 and v2.3.0 add `--version <tag>`, see below).
+Fill in `ADDRESS` (`spec.cluster.ha.apiControlEndpoint` in
+`/etc/k4all-config.yaml`), `INTERFACE` (`spec.cluster.ha.interface`; for
+`auto` the device of the default route, `ip route show default`:
+`ovs-bridge` on a node with the OVS bridge) and `VERSION` (the tag of the
+image in the rewritten file). On a control plane other than the bootstrap
+node the kubeconfig is `/etc/kubernetes/admin.conf`.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kube-vip
+  namespace: kube-system
+spec:
+  containers:
+  - name: kube-vip
+    image: ghcr.io/kube-vip/kube-vip:VERSION
+    imagePullPolicy: IfNotPresent
+    args:
+    - manager
+    env:
+    - name: vip_arp
+      value: 'true'
+    - name: port
+      value: '6443'
+    - name: vip_nodename
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: vip_interface
+      value: INTERFACE
+    - name: vip_subnet
+      value: '32'
+    - name: dns_mode
+      value: first
+    - name: cp_enable
+      value: 'true'
+    - name: cp_namespace
+      value: kube-system
+    - name: svc_enable
+      value: 'true'
+    - name: lb_class_only
+      value: 'true'
+    - name: svc_leasename
+      value: plndr-svcs-lock
+    - name: vip_leaderelection
+      value: 'true'
+    - name: vip_leasename
+      value: plndr-cp-lock
+    - name: vip_leaseduration
+      value: '15'
+    - name: vip_renewdeadline
+      value: '10'
+    - name: vip_retryperiod
+      value: '2'
+    - name: address
+      value: ADDRESS
+    - name: prometheus_server
+      value: :2112
+    resources: {}
+    securityContext:
+      capabilities:
+        add:
+        - NET_ADMIN
+        - NET_RAW
+        drop:
+        - ALL
+    volumeMounts:
+    - mountPath: /etc/kubernetes/admin.conf
+      name: kubeconfig
+  hostAliases:
+  - hostnames:
+    - kubernetes
+    ip: 127.0.0.1
+  hostNetwork: true
+  volumes:
+  - name: kubeconfig
+    hostPath:
+      path: /etc/kubernetes/super-admin.conf
+```
+
+The bridge and v2.3.0 have the generator too, but their release manifests say kube-vip `latest`. There it writes nothing without
+`--version`, and says so in `upgrade-message` during a hop. What it writes:
+[upgrades.md](upgrades.md#kube-vip-on-ha-clusters).
+
+## Traefik takes over: the hop into v2.4.0
+
+v2.4.0 replaces ingress-nginx with Traefik. During the manifest sync of that
+hop the operator uninstalls ingress-nginx, then installs Traefik on the same
+LoadBalancer IP (or the same host ports). The routes are down in between.
+The operator (v0.5.0) removes ingress-nginx first, then goes through the
+components in dependency order, one upgrade step each: Traefik comes after
+the first step of the CNI and of cert-manager, and after MetalLB,
+metrics-server, nmstate and TopoLVM. Plan for some minutes without routes.
+The Traefik image ships with the node image, so Traefik does not wait on a
+pull.
+
+Clusters installed before v2.4.0 have `spec.ingress.nginx`
+instead, which moves to `spec.ingress.traefik` with the same values: on
+each node `k4all-migrate-config.sh` moves it in `/etc/k4all-config.yaml` at
+the first boot of v2.4.0 (the file as it was stays in
+`/etc/k4all-config.yaml.ingress-nginx.migrated`), and the k4all-operator
+moves it in the ClusterConfig during the v2.4.0 sync. Until then Traefik
+follows `spec.ingress.nginx`.
+
+## Save the StorageProfile: the hop into v2.4.0
+
+A cluster installed before v2.4.0 (v2.3.x or earlier) with
+Virtualization on loses the settings of its CDI StorageProfile at the hop
+to v2.4.0. Its `topolvm-provisioner` class is Immediate. v2.4.0 is a
+mandatory stop, and its manifest sync installs k4all-operator v0.5.0,
+which recreates the class as WaitForFirstConsumer without saving the
+profile: CDI creates an empty one and goes back to its defaults (for
+TopoLVM, `copy` clones instead of a `cloneStrategy` set by hand). If you
+changed the profile's spec, save it before the hop to v2.4.0 and put it
+back once the v2.4.0 sync is done (`topolvm` Installed, the class
+WaitForFirstConsumer). Only the spec goes back: the new profile has a new
+uid, so the saved object as a whole cannot be applied.
+```sh
+# before the hop to v2.4.0
+kubectl get storageprofile topolvm-provisioner -o json | jq '{spec}' > storageprofile-spec.json
+# after the v2.4.0 sync
+kubectl patch storageprofile topolvm-provisioner --type merge --patch-file storageprofile-spec.json
+```
+The clone strategy alone can also live on the class, where no
+recreation loses it: CDI uses the class's annotation
+`cdi.kubevirt.io/clone-strategy` (`copy`, `snapshot` or `csi-clone`)
+when the profile's spec sets no `cloneStrategy`. Set it through
+`componentOverrides.topolvm` after the v2.4.0 sync. The override's
+`storageClasses` replaces the manifest's whole list, so build it from the
+ReleaseManifest the cluster runs: a list copied from v2.3.0 would keep
+the class Immediate. An annotation is changed in place, the class is not
+recreated. The override then pins the list: compare it with the
+ReleaseManifest's after a release that changes TopoLVM's
+`storageClasses`.
+```sh
+kubectl get releasemanifest k4all -o json | jq '{spec:{componentOverrides:{topolvm:{values:{storageClasses:
+  (.spec.components.topolvm.values.storageClasses
+   | map(if .name == "topolvm-provisioner"
+         then .storageClass.annotations["cdi.kubevirt.io/clone-strategy"] = "csi-clone" else . end))}}}}}' > topolvm-override.json
+kubectl patch clusterconfig k4all-cluster-config --type merge --patch-file topolvm-override.json
+```
+
+## KubeVirt with one control plane: the hop into v2.6.4
+
+Up to v2.6.3 KubeVirt's operator and infra (virt-api, virt-controller,
+virt-exportproxy) run on control planes only. So with KubeVirt on, the drain
+of a cluster's only control plane never ends: their PodDisruptionBudgets
+(minAvailable 1) let nothing move. The hop that
+brings v2.6.4 drains with the old placement, so on such a cluster apply it
+first, on the control plane:
+
+```bash
+kubectl -n kubevirt patch deployment virt-operator --type strategic -p \
+  '{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":null,"preferredDuringSchedulingIgnoredDuringExecution":[{"weight":100,"preference":{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists"}]}}]}}}}}}'
+kubectl -n kubevirt patch kubevirt kubevirt --type merge -p \
+  '{"spec":{"infra":{"nodePlacement":{"affinity":{"nodeAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[{"weight":100,"preference":{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists"}]}}]}}}}}}'
+```
+
+## Cilium on the OVS bridge: the hop into v2.6.4
+
+A v2.6.x cluster with Cilium (Managed) and the OVS bridge whose agents
+already stop after a reboot (nodes NotReady) cannot start the hop (the
+preflight wants every node Ready). Name ovs-bridge first, on a control
+plane:
+
+```bash
+kubectl -n kube-system patch configmap cilium-config --type merge \
+  -p '{"data":{"devices":"ovs-bridge","force-device-detection":"true"}}'
+kubectl -n kube-system delete pod -l k8s-app=cilium
+```
+
+## Cilium with one control plane: the hop into v2.7.2
+
+On a cluster with Cilium, one control plane and one or more workers, give
+Cilium the API server's endpoint before the hop into v2.7.2, whether a
+ClusterUpgrade or `k4all-upgrade run` drives it. With kube-proxy
+replacement on (k4all's default with Cilium) and no endpoint of their own,
+the workers' Cilium agents lose the `kubernetes` Service whenever the only
+API server restarts, and never find it again. Before the bootstrap node's
+reboot the hop runs v2.7.1's tool and k4all-operator v0.6.1 (ADR-0004), so
+nothing in v2.7.2 can heal it there. The hop can then hold in PRE_REBOOT:
+`kubeadm upgrade apply` fails its preflight (`Job upgrade-health-check-…
+did not complete in 1m0s`), because the Job's pod runs on a worker that
+cannot reach the API server.
+
+On the bootstrap node, as root, before the hop:
+
+```bash
+# The API server's endpoint: kubeadm's controlPlaneEndpoint, else the server in admin.conf
+EP=$(kubectl -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' \
+     | sed -n 's/^controlPlaneEndpoint: *//p' | tr -d "\"'")
+[ -n "$EP" ] || EP=$(sed -n 's#^ *server: *https://##p' /etc/kubernetes/admin.conf | head -n 1)
+HOST=${EP%:*}; PORT=${EP##*:}; [ "$HOST" != "$EP" ] || PORT=6443
+HOST=${HOST#[}; HOST=${HOST%]}
+echo "API server: $HOST, port $PORT"
+for w in ds/cilium ds/cilium-envoy deploy/cilium-operator; do
+  kubectl -n kube-system get "$w" >/dev/null 2>&1 || continue   # cilium-envoy only where it runs
+  kubectl -n kube-system set env "$w" KUBERNETES_SERVICE_HOST="$HOST" KUBERNETES_SERVICE_PORT="$PORT"
+  kubectl -n kube-system rollout status "$w" --timeout=10m
+done
+```
+
+- `kubectl set env` changes every container of the pod template, the init
+  containers too, and the Cilium pods roll once. Where the values are set
+  already, it changes nothing.
+- The values stay right through the hop: k4all-operator v0.7.0 sets the
+  same through the chart (`k8sServiceHost` and `k8sServicePort`,
+  k4all-operator#91), and after the bootstrap node's reboot `k4all-upgrade`
+  sets them where they are missing (#172). Nothing to undo. At the sync the
+  Cilium agents roll twice (the chart takes the values over, then Cilium
+  1.20.5), cilium-envoy and cilium-operator once.
+- **If the hop already holds** there (the workers' agents log `Kubernetes
+  service is not ready`, their pods crash-loop): run the same commands, then
+  `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the
+  bootstrap node. They work while the Service is down, because the kubelet
+  does not use it. Rebooting the workers also brings the Service back.
+- A single node, and a cluster with more than one control plane, do not
+  need it.
+
+## kubelet's CRI endpoint: the hop into v2.7.2
+
+kubeadm 1.36 keeps the node's CRI socket in
+`/var/lib/kubelet/instance-config.yaml`, and patches it into
+`/var/lib/kubelet/config.yaml` each time it writes that file: `kubeadm
+upgrade apply`, `kubeadm upgrade node`, and the node-settings rollout's
+`kubeadm upgrade node phase kubelet-config`. On a node without the file, a
+node restored from 1.x for example, kubeadm makes it from
+`--container-runtime-endpoint` in `/var/lib/kubelet/kubeadm-flags.env`.
+Where that names none, it writes `containerRuntimeEndpoint: ""` into both
+files. At its next start kubelet then looks for containerd's socket
+(`validate CRI v1 runtime API for endpoint
+"unix:///run/containerd/containerd.sock"`) and fails in a loop, while CRI-O
+runs: no static pod starts, and on a single node the API server is down.
+Nodes installed or joined from a v2.6.0 or later ISO have the file
+([#185](https://github.com/gpillon/k4all/issues/185)).
+
+- **After the reboot.** From v2.7.2, `k4all-upgrade resume --boot` checks
+  the endpoint first, at every boot of every node that has taken a hop
+  (`k4all-upgrade-resume.service` runs wherever
+  `/var/lib/k4all/upgrade/state.json` exists), whatever state the hop is in.
+  When kubelet has none (neither in `config.yaml` nor as
+  `--container-runtime-endpoint` in `kubeadm-flags.env`,
+  `/etc/sysconfig/kubelet` or a drop-in of `kubelet.service`) and CRI-O's
+  socket `/run/crio/crio.sock` exists, it writes
+  `unix:///var/run/crio/crio.sock` into `config.yaml`, and into
+  `instance-config.yaml` when that has no endpoint, then restarts kubelet.
+  It copies each file it changes next to it first, as
+  `<file>.before-cri-fix-<time>`. The journal of `k4all-upgrade-resume`
+  says `kubelet CRI endpoint repaired: …`, or a `WARNING: kubelet CRI
+  endpoint …` line when it could not; the boot's resume goes on either way.
+  kubelet's own journal shows one failed start at that boot, just before the
+  repair: that is the failure it repairs.
+  This runs after the reboot, so the hop into v2.7.2 already has it
+  (ADR-0004).
+- **Before kubeadm.** From the tool of v2.7.2 (the hops that start from
+  v2.7.2, and the node-settings rollout), `k4all-upgrade` writes
+  `instance-config.yaml` where kubeadm would write an empty one: the file is
+  missing and `kubeadm-flags.env` names no endpoint (where it names one,
+  kubeadm moves it into the file itself), or the file's endpoint is empty.
+  It writes the endpoint kubelet runs with, else CRI-O's socket, and logs
+  `kubelet CRI endpoint: wrote /var/lib/kubelet/instance-config.yaml with …
+  before kubeadm (…)`.
+- **On v2.7.0 and v2.7.1.** Their tool has neither step, and cannot
+  change. A node-settings rollout there runs `kubeadm upgrade node phase
+  kubelet-config` and restarts kubelet, so on a node without the file it
+  leaves kubelet without its runtime until someone repairs it. Before a hop
+  or a change of `spec.nodes`, write the file on each node, as root (it
+  changes nothing where the file names the socket, and needs no restart):
+
+  ```bash
+  f=/var/lib/kubelet/instance-config.yaml
+  grep -qs '^containerRuntimeEndpoint: *"\?unix://' "$f" \
+    || printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > "$f"
+  ```
+
+- **By hand,** on a node that hit it with a node-settings rollout on v2.7.0 or v2.7.1, or
+  after a kubeadm run of your own: as root on the node,
+
+  ```bash
+  cp -p /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
+  cp -p /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/instance-config.yaml.before-cri-fix
+  sed -i 's#^containerRuntimeEndpoint: ""$#containerRuntimeEndpoint: unix:///var/run/crio/crio.sock#' /var/lib/kubelet/config.yaml
+  printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > /var/lib/kubelet/instance-config.yaml
+  systemctl restart kubelet
+  ```
+
+  The API server comes back within a minute, and a hop waiting after its
+  reboot goes on by itself. A node left like this for
+  `postBootTimeoutMinutes` was rolled back, with its old kubelet config, and
+  holds (`rolled back to … after a failed reboot`); its
+  `instance-config.yaml` keeps the empty endpoint, so write it with the
+  `printf` line before the node hops again.
+
+## keepalived: not supported from v2.8.0
+
+From v2.8.0 k4all has no keepalived: `spec.cluster.ha.type` is `none` or
+`kubevip`. A cluster whose API address keepalived holds moves it to kube-vip
+before its hop into v2.8.0:
+<https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip> has the steps.
+They can be done on any 2.7 release.
+
+From v2.7.8 the preflight of a hop into v2.8.0 or a later release looks for
+keepalived, and the hop does not start while the node finds it:
+
+| Where | Read by |
+|---|---|
+| `spec.cluster.ha.type: keepalived` in the ClusterConfig | the bootstrap node and the control planes (it needs `admin.conf`) |
+| the same key in the node's own `/etc/k4all-config.yaml` | every node |
+| the `keepalived` unit, enabled or active (`systemctl is-enabled keepalived`, `systemctl is-active keepalived`) | every node |
+
+`/etc/keepalived/keepalived.conf` is not read: the package ships one on every
+node. Hops inside 2.7 are never stopped.
+
+This is not a HOLD, and it needs no `clear-hold`. Nothing is downloaded and
+nothing on the node changes. The reason, with what was found and the link, is
+in `k4all-upgrade status` (`Waiting:`) and in the Node's `upgrade-message`
+(`waiting: …`), next to `upgrade-phase: PREFLIGHT`. The node looks again at
+every try, as for a hop that waits for another node (see
+[Hops from the command line](upgrades.md#hops-from-the-command-line)): `k4all-upgrade run`
+says why and exits with 3, the timer tries again inside the window, the agent
+every minute. Once the ClusterConfig and the node's file no longer say
+`keepalived` and the unit is disabled and stopped, the hop starts by itself.
+
+- In a ClusterUpgrade the bootstrap node goes first, and the operator has
+  cordoned and drained it before its agent looks. It waits in PREFLIGHT, still
+  cordoned, and no other node starts. The Upgrades page says that the node is
+  upgrading (`PREFLIGHT`); the reason is on the Node, and on its page in
+  Headlamp. Once the API address is on kube-vip the upgrade goes on.
+- A worker cannot read the ClusterConfig, and keepalived never ran on it: a
+  worker whose own file does not say `keepalived` is not stopped by itself.
+  The bootstrap node and the control planes are, and they go first: a
+  ClusterUpgrade stops at the bootstrap node, and by hand you move them
+  before the workers, as always.
+
+What v2.8.0 does with what is left of keepalived:
+
+- **The package is not in the image.** `/etc/keepalived/keepalived.conf` stays
+  on a node where the install changed it (bootc keeps the changed files of
+  `/etc`), and goes with the package where nobody did. Nothing reads it: you
+  can delete it. A `keepalived.service` still enabled in `/etc/systemd/system`
+  points at a unit that is gone: systemd skips it, and nothing holds the API
+  address on that node but kube-vip.
+- **A new install refuses it.** The installer does not offer keepalived, a
+  kickstart with `--ha=keepalived` or `cluster.ha.type: keepalived` stops with
+  a kickstart error, and a node whose `/etc/k4all-config.yaml` says it stops
+  at its first boot, before `kubeadm init`, and says why at the login prompt
+  (the log: `journalctl -u fck8s-k8s-setup-ph3`). A file that gets it after
+  that step is refused by the one that creates the ClusterConfig
+  (`fck8s-operator-deploy`).
+- **A backup of a cluster with keepalived is not restored.** When the node
+  config in the backup says `ha.type: keepalived`, the installer does not
+  offer its restore, and the first boot restores nothing, makes no new
+  cluster and says why at the login prompt. If the backup on this node is the
+  only copy, first copy it to another place. Then restore it with the
+  k4all v2.7.8 ISO, move the API address to kube-vip there and make a new
+  backup. A `keepalived.conf` in the backup does not count: a cluster moved to
+  kube-vip restores as usual, without that file. To install a new cluster
+  instead, delete the archive in `/var/opt/k4all/restore` and reboot.
+
+## Services without a class: the hop into v2.8.0
+
+From v2.8.0 a Service of type LoadBalancer without a class is MetalLB's, while k4all runs MetalLB: see
+[Ingress: Traefik](upgrades.md#ingress-traefik-v240).
+
+- **Before the upgrade, look for Services without a class that use a
+  CiliumLoadBalancerIPPool.** They end with no address
+  (`EXTERNAL-IP <pending>`). If the first command shows no pool, there is
+  nothing to do. The second lists the Services without a class:
+
+  ```bash
+  kubectl get ciliumloadbalancerippools
+  kubectl get svc -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer" and .spec.loadBalancerClass == null) | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+- Give such a Service a MetalLB IPAddressPool, with an L2Advertisement for
+  it. `k4all-ingress-pool` does not do: it serves only Services that ask for
+  its address. Or delete the Service and create it again with
+  `loadBalancerClass: io.cilium/l2-announcer`, which needs
+  `networking.cni.cilium.l2announcements: true` and works on the old release
+  too. The class cannot be added to an existing LoadBalancer Service.
+- If you missed one: it stays `<pending>` after the upgrade until you do one
+  of the two. While MetalLB has no pool at all, no Event says why.
