@@ -3,6 +3,7 @@ between them, and `lint-and-test` may only be green when every part is."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -100,6 +101,56 @@ def test_a_part_that_did_not_run_its_tests_is_red(suite, name, text):
     assert proc.returncode != 0 and output is None, proc.stdout
 
 
+@pytest.mark.parametrize("conftest, test", [
+    # as many tests as there are, but with other names
+    (CONFTEST, "import time, pytest\n"
+               "@pytest.mark.parametrize('x', [str(time.time_ns())])\ndef test_new(x):\n    pass\n"),
+    # one of them twice
+    (CONFTEST.replace("pytest_collection_modifyitems", "pytest_collection_modifyitems as part_of") + (
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    if not config.option.collectonly:\n        items.append(items[0])\n"),
+     "def test_new():\n    pass\n"),
+], ids=["other names", "one twice"])
+def test_a_part_that_ran_other_tests_than_its_own_is_red(suite, conftest, test):
+    (suite / "conftest.py").write_text(conftest)
+    (suite / "test_new.py").write_text(test)
+    # one process: with more, xdist itself sees some of it
+    proc, output = run(suite, "--processes", "1")
+    assert "tests should have run, and" in proc.stdout, proc.stdout + proc.stderr
+    assert proc.returncode == 1 and output is None
+
+
+def test_a_part_says_what_was_skipped_and_the_last_job_is_red_for_it(suite):
+    (suite / "test_new.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('x', [1, 2])\n"
+        "@pytest.mark.skipif(True, reason='needs\\n yq')\ndef test_new(x):\n    pass\n"
+        "def test_other():\n    pytest.skip('needs jq')\n")
+    outputs = {}
+    for part in ("1/2", "2/2"):
+        proc, output = run(suite, part)
+        assert proc.returncode == 0, proc.stdout + proc.stderr     # a person can go on without yq
+        assert "SKIPPED" in proc.stdout and "test_new.py" in proc.stdout, "which tests"
+        outputs.update(output)
+    proc = verdict({"tests": {"result": "success", "outputs": outputs}})
+    assert proc.returncode == 1 and "12 tests ran in 2 parts, skipped: 3" in proc.stdout
+    [said] = [line for line in proc.stdout.splitlines() if line.startswith("::error::")]
+    assert "3 tests were skipped" in said and "needs yq (2), needs jq (1)" in said
+    assert "checks.yaml" in said
+
+
+@pytest.mark.parametrize("above", [".", "a", "a/b"])
+def test_pytest_starts_from_a_folder_above_too(suite, tmp_path, above):
+    # a person or an editor: conftest.py is read after the options then
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    shutil.move(suite, tmp_path / "a" / "b" / "suite")
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           tmp_path / above], cwd=tmp_path, capture_output=True, text=True, check=False,
+                          env={name: value for name, value in os.environ.items()
+                               if not name.startswith("PYTEST_")})
+    assert proc.returncode == 0 and "9 passed" in proc.stdout, proc.stdout + proc.stderr
+
+
 def test_a_suite_without_tests_is_red(suite):
     for name in ("test_a.py", "test_b.py"):
         (suite / name).unlink()
@@ -115,7 +166,7 @@ def test_a_part_that_there_is_not_is_refused(suite, part):
 # --- the verdict ---------------------------------------------------------------
 def needs(**outputs):
     """What GitHub hands over when all is green: two parts of 9 tests."""
-    one = {"part": 1, "of": 2, "tests": 9, "ran": 5, "skipped": 0, "list": "abc"}
+    one = {"part": 1, "of": 2, "tests": 9, "ran": 5, "skipped": {}, "list": "abc"}
     two = dict(one, part=2, ran=4)
     given = {"part-1": json.dumps(one), "part-2": json.dumps(dict(two, **outputs))}
     return {"lint": {"result": "success", "outputs": {}},
@@ -123,8 +174,13 @@ def needs(**outputs):
 
 
 def test_it_is_green_when_every_part_is():
-    assert verdict(needs()).returncode == 0
-    assert "skipped: 1" in verdict(needs(skipped=1)).stdout
+    proc = verdict(needs())
+    assert proc.returncode == 0 and "::error::" not in proc.stdout
+
+
+def test_a_skipped_test_makes_it_red():
+    proc = verdict(needs(skipped={"needs helm": 1}))
+    assert proc.returncode == 1 and "needs helm (1)" in proc.stdout
 
 
 @pytest.mark.parametrize("job", ["lint", "tests"])
@@ -193,6 +249,14 @@ def test_the_workflow_starts_every_part_and_hears_from_each():
         "python3 bootc/tests/upgrade/parts.py ${{ matrix.part }}/${{ strategy.job-total }}"
     assert job["outputs"] == {"part-%d" % n: "${{ steps.part.outputs.part-%d }}" % n
                               for n in numbers}
+
+
+def test_what_runs_the_tests_has_a_fixed_version():
+    # a new pytest must not turn the required check red on a day of its own choice
+    for name in ("tests", "lint"):
+        [install] = [step["run"] for step in CHECKS[name]["steps"] if "pip install" in step.get("run", "")]
+        assert set(re.findall(r"\b(?:pytest\S*|execnet\S*)", install)) \
+            == set(re.findall(r"\b(?:pytest(?:-xdist)?|execnet)==[\d.]+(?!\S)", install)), install
 
 
 def test_a_test_belongs_to_one_part():

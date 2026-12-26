@@ -4,8 +4,9 @@
 
     parts.py              every test, in one process per CPU
     parts.py 2/4          every fourth test, from the second on
-    parts.py --verdict    did all parts together run every test? $NEEDS has the
-                          jobs of the workflow, as GitHub's toJSON(needs)
+    parts.py --verdict    did all parts together run every test, and skip none?
+                          $NEEDS has the jobs of the workflow, as GitHub's
+                          toJSON(needs)
 
 pytest says which tests there are, so a new file is taken in by itself, and there
 is no list to keep. A run compares what ran with what pytest found before. The
@@ -15,6 +16,7 @@ Exit codes: 0 every test ran and is green, else not 0.
 """
 
 import argparse
+import collections
 import hashlib
 import importlib.util
 import json
@@ -48,8 +50,10 @@ def pytest_addoption(parser):
 
 
 def pytest_collection_modifyitems(config, items):
-    if config.option.part:
-        items[:] = of_part(items, *config.option.part)
+    # pytest that starts from a folder above reads conftest.py too late for options
+    part = config.getoption("--part", None)
+    if part:
+        items[:] = of_part(items, *part)
 
 
 # --- the run of a part -----------------------------------------------------------
@@ -79,7 +83,7 @@ def run(part, of, processes):
     tests = all_tests()
     if tests is None:
         return error("pytest cannot say which tests there are")
-    options = ["--part=%d/%d" % (part, of), "--durations=20"]
+    options = ["--part=%d/%d" % (part, of), "--durations=20", "-rs"]
     if importlib.util.find_spec("xdist"):
         # the next free process takes the next test: some take a second, some a minute
         options += ["-n", str(processes), "--dist", "worksteal"]
@@ -96,10 +100,13 @@ def run(part, of, processes):
     if ran != mine:
         return error("%d tests should have run, and %d did. For example: %s" % (
             len(mine), len(ran), sorted(set(mine) ^ set(ran))[:5]))
-    said = {"part": part, "of": of, "tests": len(tests), "ran": len(ran),
-            "skipped": sum(case.find("skipped") is not None for case in cases),
+    skipped = collections.Counter(
+        " ".join((case.find("skipped").get("message") or "no reason").split())[:200]
+        for case in cases if case.find("skipped") is not None)
+    said = {"part": part, "of": of, "tests": len(tests), "ran": len(ran), "skipped": skipped,
             "list": hashlib.sha256("\n".join(tests).encode()).hexdigest()}
-    print("part %(part)d of %(of)d: %(ran)d of %(tests)d tests ran, %(skipped)d skipped" % said)
+    print("part %d of %d: %d of %d tests ran, %d of them skipped" % (
+        part, of, len(ran), len(tests), sum(skipped.values())))
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write("part-%d=%s\n" % (part, json.dumps(said)))
@@ -131,8 +138,15 @@ def verdict(needs):
     ran = sum(part["ran"] for part in parts)
     if ran != parts[0]["tests"]:
         return error("%d tests ran, and there are %d" % (ran, parts[0]["tests"]))
-    print("%d tests ran in %d parts, skipped: %d" % (
-        ran, len(parts), sum(part["skipped"] for part in parts)))
+    skipped = sum((collections.Counter(part["skipped"]) for part in parts), collections.Counter())
+    print("%d tests ran in %d parts, skipped: %d" % (ran, len(parts), sum(skipped.values())))
+    if skipped:
+        # They skip themselves for a person's computer. The runner has all that they need.
+        return error("%d tests were skipped, so nobody knows whether they are green. The runner lacks "
+                     "what they need, for example a tool: put it back in checks.yaml. The reasons: %s. "
+                     "The logs of the parts name the tests (SKIPPED)" % (
+                         sum(skipped.values()),
+                         ", ".join("%s (%d)" % reason for reason in skipped.most_common())))
     return 0
 
 
