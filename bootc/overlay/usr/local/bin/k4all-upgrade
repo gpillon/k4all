@@ -2646,6 +2646,19 @@ def _active(state):
         (state.get("hop") or state.get("pending"))
 
 
+# For a hop that goes on before its drain on a node that boots the target:
+# a person booted the image in between.
+BOOTED_BEFORE_KUBEADM = (
+    "the node already runs %(to)s, but the hop stopped before its step with "
+    "kubeadm was over, so the control plane can still run the Kubernetes of "
+    "%(from)s. Did somebody run kubeadm on this node since it runs %(to)s? "
+    "If not: drain the node, go back with `bootc rollback` and `systemctl "
+    "reboot`, then `k4all-upgrade clear-hold && k4all-upgrade resume`. If so, "
+    "do not go back: an older etcd would start on newer data. A person has to "
+    "look first (docs/upgrades.md, The new release booted before kubeadm was "
+    "over)")
+
+
 def short_message(text):
     """One line, bounded: annotation values end up in tables and UIs."""
     text = " ".join(str(text or "").split())
@@ -4933,10 +4946,11 @@ class Upgrader:
 
     # --- DRAIN -----------------------------------------------------------
     def _runs_the_target(self, hop):
-        """Whether the node booted the image of the hop, though its phase
-        comes before the reboot. `bootc upgrade --from-downloaded --apply`
-        can release the image and then fail to reboot, or a person types it.
-        Another image with the same version is not the hop's."""
+        """Whether the node booted the image of the hop, though it is on
+        HOLD in its drain. `bootc upgrade --from-downloaded --apply` can
+        release the image and then fail to reboot, or a person types it.
+        Another image with the same version is not the hop's: the hop then
+        downloads its own and reboots into it. kubeadm is over by then."""
         status = bootc_status(self.host)
         return same_target(current_version(self.host, status), hop["to"]) \
             and _same_image(_deployment(status, "booted"), hop["image"])
@@ -6847,16 +6861,14 @@ class Upgrader:
                                       state.get("rollbackReason", "")),
                               REASON_ROLLBACK_REBOOTED)
                     return state
-                if began == phase and phase in ("PRE_REBOOT", "DRAIN") \
+                if began == phase and phase in ("BACKUP", "STAGE", "PRE_REBOOT") \
+                        and same_target(current_version(host), state["hop"]["to"]):
+                    # The version alone, whatever the image: with the new
+                    # kubelet PRE_REBOOT finds nothing to do for kubeadm, and
+                    # the hop would end well with the old control plane.
+                    raise UpgradeError(BOOTED_BEFORE_KUBEADM % state["hop"])
+                if began == phase == "DRAIN" \
                         and self._runs_the_target(state["hop"]):
-                    if phase == "PRE_REBOOT":
-                        raise UpgradeError(
-                            "the node already runs %s, but the hop stopped "
-                            "before its step with kubeadm was over. Boot the "
-                            "release before it (`bootc rollback`, then "
-                            "`systemctl reboot`), then `k4all-upgrade "
-                            "clear-hold && k4all-upgrade resume`"
-                            % state["hop"]["to"])
                     host.log("the node already runs %s: the hop goes on with "
                              "its checks after the reboot" % state["hop"]["to"])
                     state["phase"], began = "REBOOT", None

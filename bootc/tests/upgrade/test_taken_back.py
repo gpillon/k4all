@@ -16,7 +16,8 @@ import datetime
 
 import pytest
 
-from conftest import Proc, ku, publish_graph, release, run_cli, write_graph
+from conftest import (Proc, index_digest, ku, publish_graph, release, run_cli,
+                      write_graph)
 
 SATURDAY = datetime.datetime(2026, 11, 21, 2, 45)       # inside the window
 NEXT_SATURDAY = datetime.datetime(2026, 11, 28, 2, 45)
@@ -134,6 +135,14 @@ def breaks(host, step):
 
 def is_drain(argv):
     return argv[0] == "kubectl" and "drain" in argv
+
+
+def is_switch(argv):
+    return argv[:2] == ["bootc", "switch"]
+
+
+def is_scale(argv):
+    return argv[0] == "kubectl" and "scale" in argv
 
 
 def is_unpause(argv):
@@ -487,26 +496,69 @@ def test_another_image_of_the_same_version_is_not_the_target(node):
     assert host.booted["image"] == image
 
 
-def test_a_target_booted_before_kubeadm_was_over_is_not_the_end(node):
-    """The checks after the reboot do not see a control plane that stayed
-    behind, so the hop would end well."""
-    host = node(graph=WITH_BAD_KUBERNETES)
-    repair = breaks(host, is_kubeadm_apply)
+def by_index_digest(graph):
+    """``graph`` as it is published: each hop's image is named by the digest
+    of its index, which `bootc status` does not know."""
+    return [dict(r, indexDigest=index_digest(r["version"])) for r in graph]
+
+
+@pytest.mark.parametrize("how", ["the hop's image", "by tag", "unreadable"])
+@pytest.mark.parametrize("phase, step", [("STAGE", is_switch),
+                                         ("PRE_REBOOT", is_kubeadm_apply)])
+def test_a_target_booted_before_kubeadm_was_over_is_not_the_end(
+        node, phase, step, how):
+    """A person helps with `bootc switch ... --apply`. The checks after the
+    reboot do not see a control plane that stayed behind, so the hop would
+    end well."""
+    host = node(graph=by_index_digest(WITH_BAD_KUBERNETES), nodes=2)
+    repair = breaks(host, step)
     run_cli(host, "run", "--yes")
-    assert state(host)["hold"]["phase"] == "PRE_REBOOT"
+    st = state(host)
+    assert st["hold"]["phase"] == phase
+    assert st["hop"]["image"].endswith("@" + index_digest("v2.8.3"))
     repair()
+    ref = "ghcr.io/gpillon/k4all-bootc:v2.8.3" if how == "by tag" \
+        else st["hop"]["image"]
+    host.run(["bootc", "switch", "--download-only", ref])
     host.reboot_now()
+    if how == "unreadable":
+        host.booted.update(image="", digest="")
+    host.calls.clear()
     run_cli(host, "clear-hold")
     assert run_cli(host, "resume") == 1
-    assert "`bootc rollback`" in state(host)["hold"]["reason"]
-    assert host.apiserver == "1.36.8"
-    host.run(["bootc", "rollback"])     # the advice
+    reason = state(host)["hold"]["reason"]
+    assert "drain the node, go back with `bootc rollback`" in reason
+    assert "do not go back: an older etcd" in reason
+    assert len(reason) < ku.MESSAGE_MAX, "the Node shows all of it"
+    assert not downloaded(host) and not [c for c in host.calls if is_drain(c)]
+    assert host.apiserver == "1.36.8" and state(host)["current"] == "v2.8.2"
+
+    host.unschedulable = True           # the advice: a drain, and back
+    host.run(["bootc", "rollback"])
     host.reboot_now()
     run_cli(host, "clear-hold")
     run_cli(host, "resume")
     run_cli(host, "resume", "--boot")
-    assert state(host)["current"] == "v2.8.3"
+    assert (state(host)["phase"], state(host)["current"]) == ("DONE", "v2.8.3")
     assert host.apiserver == "1.36.9"
+    assert not host.unschedulable
+
+
+def test_a_cordon_of_a_person_after_the_reboot_stays(node):
+    """The hop uncordons once. A HOLD in SYNC can last for days."""
+    host = node(graph=WITH_BAD_KUBERNETES, nodes=2)
+    run_cli(host, "run", "--yes")
+    host.unschedulable = True           # by the drain of the hop
+    repair = breaks(host, is_scale)
+    run_cli(host, "resume", "--boot")
+    assert state(host)["hold"]["phase"] == "SYNC"
+    assert not host.unschedulable
+    host.unschedulable = True           # by a person
+    repair()
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert state(host)["phase"] == "DONE"
+    assert host.unschedulable
 
 
 # --- hops that go to their end ---------------------------------------------

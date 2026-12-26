@@ -1815,6 +1815,55 @@ While that sync is owed, no cluster patch is synced either. The HOLD of a
 cluster patch sync is another thing, with its own rules: see
 [A cluster patch sync on HOLD](#a-cluster-patch-sync-on-hold).
 
+### The new release booted before kubeadm was over
+
+A hop runs kubeadm on the old release, before its drain and its reboot. When a person
+boots the new release while the hop is on HOLD before that point, for example with
+`bootc switch <image> --apply`, the node has the new kubelet and the control plane can
+still run the old Kubernetes. From v2.8.3 `resume` does not go on then, whatever image
+the node booted with that version: the hop is on HOLD with `the node already runs
+<release>, but the hop stopped before its step with kubeadm was over`.
+
+What to do depends on one question: did somebody run `kubeadm upgrade` on this node
+since it runs the new release?
+
+**No.** Go back, and let the hop do its work. A control plane still has its pods and
+VMs, because the hop drains it only after kubeadm. So drain it first (a worker, and a
+node whose hop the k4all-operator asked for, are drained already):
+
+```bash
+kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+```
+
+On a single node there is no other node for them: stop the VMs instead. Then, on the
+node:
+
+```bash
+sudo bootc rollback
+sudo systemctl reboot
+# once the node is back on the old release:
+sudo k4all-upgrade clear-hold
+sudo k4all-upgrade resume
+```
+
+The hop downloads the image again, runs kubeadm and reboots. What kubeadm did before
+the HOLD is not lost: it is in `/etc` of the old release. At the end the hop uncordons a
+control plane, and the k4all-operator uncordons a node of its own. A worker that you
+drained stays cordoned until you run `kubectl uncordon <node>`.
+
+**Yes, or you do not know.** Do not go back. `/etc` belongs to a release: the old one
+has the old static pods, and an older etcd would start on the data of a newer one. The
+hop cannot end by itself here, so a person has to look:
+
+1. On a control plane, `kubectl version` shows the Kubernetes of the new release as the
+   server's version, and `kubectl get nodes` shows the node Ready with that version. If
+   not, stop here: the control plane needs a repair before anything else, and
+   the backup of the hop is in `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
+2. Give the hop up, so that the node starts from the new release:
+   `sudo k4all-upgrade clear-hold --abandon`.
+3. On the bootstrap node, sync the manifest of the new release, which the hop did not do:
+   `sudo k4all-upgrade sync-manifest`.
+
 ## Disk space and old images
 
 The OS deployments, the container images, etcd and Rook's mon
