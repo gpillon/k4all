@@ -414,8 +414,8 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
 operator that main pins (`k4all-operator v0.8.2`): the unit tests ask that of the
-newest release that syncs. Only while that release is withdrawn, and nothing has
-followed it, the pin may be the one that the withdrawn release names.
+newest release that syncs. Only while that release is blocked, and nothing has
+followed it, the pin may be the one that the blocked release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
@@ -2456,6 +2456,22 @@ What v2.8.0 does with what is left of keepalived:
   backup. A `keepalived.conf` in the backup does not count: a cluster moved to
   kube-vip restores as usual, without that file. To install a new cluster
   instead, delete the archive in `/var/opt/k4all/restore` and reboot.
+
+### The backup during the installation (from v2.8.3)
+
+The installer copies the backups of all disks into its memory, the newest first,
+because their disk may be formatted. Its page offers a restore only for a
+backup that it could copy whole. For another one it says why not, for example
+that there is not enough free memory. When the chosen backup cannot be copied to
+the new system at the end, the installer says so and asks whether to go on. The
+copy in memory may then be the only one, and it is gone when the machine
+restarts: the message says where it is, so that you can save it before you
+answer. The node has to be installed again to restore it.
+
+Before v2.8.3 the installer said nothing in these cases, and the node was set up
+as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
+of the backup on another machine or on a USB stick before you install a node
+again.
 
 ### A restore that fails (from v2.8.0)
 
