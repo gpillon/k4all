@@ -2472,7 +2472,8 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   restored", as for a refused backup. The node then restores the next backup
   that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
-  certificates, and without the archive it would make a new cluster with them.
+  certificates. Before v2.8.3 it would make a new cluster with them when the
+  archive is gone.
 - From v2.8.3 the node waits after a stop: it takes no role, no proxy and no
   firewall settings from the installer, and the setup does not reboot it. Fix the
   cause, or put a good copy in the place of the file, and reboot: the restore
@@ -2481,7 +2482,8 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   ([#431](https://github.com/gpillon/k4all/issues/431)): there, install the node
   again with a good copy of the backup.
 - From v2.8.3 a node with a part of a backup on it does not become a new node when
-  the archive is gone: the first boot stops again and says so.
+  the archive is gone: the first boot stops again and says so. A node that is
+  already set up goes on as it is.
 - Automatic updates do not know that the first boot is stopped. A node that waits
   longer can take one, and reboot, in the upgrade window
   ([#451](https://github.com/gpillon/k4all/issues/451)).

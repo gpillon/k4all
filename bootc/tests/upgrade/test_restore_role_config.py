@@ -120,8 +120,9 @@ def back_up(node, role, files=()):
 
 @pytest.mark.parametrize("text", [
     V1BETA3, V1BETA3.replace("\n", "\r\n"),
-    V1BETA3.replace("apiVersion: kubeadm.k8s.io/v1beta3", 'apiVersion:  "kubeadm.k8s.io/v1beta3"')],
-    ids=["as 1.x wrote it", "CRLF", "quoted"])
+    V1BETA3.replace("apiVersion: kubeadm.k8s.io/v1beta3", 'apiVersion:  "kubeadm.k8s.io/v1beta3"'),
+    V1BETA3.replace("kubeadm.k8s.io/v1beta3", "kubeadm.k8s.io/v1beta3  # old")],
+    ids=["as 1.x wrote it", "CRLF", "quoted", "a comment on the line"])
 @pytest.mark.parametrize("role", ROLES)
 def test_a_file_in_v1beta3_is_converted_with_the_clusters_values(node, role, text):
     back_up(node, role, {"config/k8s-config.yaml": text})
@@ -217,13 +218,44 @@ def test_an_address_that_the_admin_set_stays(node):
     assert "--node-ip=192.0.2.77" in sysconfig.read_text()
 
 
-def test_a_node_with_a_part_of_a_backup_never_becomes_a_new_one(node):
+def stop_halfway(node):
+    """A restore that stops after its first writes. Returns what stops it and
+    the archive."""
     connections = node.root / "etc/NetworkManager"
     connections.write_text("a file, not a directory\n")
     back_up(node, "worker", {"network/nm-connections/x": "x"})
     (path,) = (node.root / "var/opt/k4all/restore").iterdir()
-    good = path.read_bytes()
     assert node.run(RESTORE).returncode != 0
+    return connections, path
+
+
+@pytest.mark.parametrize("mark", ["k8s-setup-init.done", "auto-join.done"])
+def test_a_node_that_is_set_up_goes_on_when_the_archive_is_gone(node, mark):
+    # Set up by a release before v2.8.0 although its restore failed.
+    (node.root / "opt/k4all").mkdir(exist_ok=True)
+    (node.root / "opt/k4all" / mark).write_text("")
+    _, path = stop_halfway(node)
+    assert "To keep the node as it is: touch /opt/k4all/restore.done" in node.stopped()
+    path.unlink()
+    ok(node.run(RESTORE))
+    assert node.stopped() is None and (node.root / "opt/k4all/restore.done").exists()
+    assert not (node.root / "opt/k4all/restore-started").exists()
+
+
+def test_a_refused_backup_after_a_part_of_another_one(node):
+    _, path = stop_halfway(node)
+    path.unlink()
+    node.backup({"config/k4all-config.json": '{"cluster": {"ha": {"type": "keepalived"}}}'},
+                node_type="worker")
+    assert node.run(RESTORE).returncode == 1
+    said = node.stopped()
+    assert "has ha.type keepalived" in said and "install the node again" in said
+    assert "Nothing was restored" not in said and "and reboot" not in said
+
+
+def test_a_node_with_a_part_of_a_backup_never_becomes_a_new_one(node):
+    connections, path = stop_halfway(node)
+    good = path.read_bytes()
     assert "A part of the backup is already on this node" in node.stopped()
     # a second try that does not even begin
     path.write_bytes(good[:-40])

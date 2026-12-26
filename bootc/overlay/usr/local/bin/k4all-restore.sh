@@ -293,7 +293,7 @@ drop_node_ip_of_an_earlier_try() {
 restore_kubeadm_config() {
     local saved="$1" target="$2" role="$3"
     local template="$OVERRIDES_BASE/$role/k8s-config-$role.yaml" key value
-    if ! grep -Eq "^apiVersion:[[:space:]]*[\"']?kubeadm\.k8s\.io/v1beta3[\"']?[[:space:]]*$" "$saved" \
+    if ! grep -Eq "^apiVersion:[[:space:]]*[\"']?kubeadm\.k8s\.io/v1beta3([\"'[:space:]]|$)" "$saved" \
             || [ ! -f "$template" ]; then
         cp -f "$saved" "$target"
         log "  + $target"
@@ -517,8 +517,17 @@ ARCHIVE=""
 WORK_DIR=""
 LAST_ERROR=""        # the last err()
 RESTORE_STARTED=""   # set before the first write to the node, also by an earlier try
-[ ! -f "$RESTORE_STARTED_FILE" ] || RESTORE_STARTED=1
 REPORTED=""          # set when the login prompt already says why
+
+# The node was set up although its restore failed, which releases before v2.8.0
+# allowed. It is in a cluster: without an archive it goes on as it is.
+node_is_set_up() {
+    [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]
+}
+
+if [ -f "$RESTORE_STARTED_FILE" ] && ! node_is_set_up; then
+    RESTORE_STARTED=1
+fi
 
 # Before every advice to install the node again: that clears the disk, and the
 # file with it.
@@ -543,7 +552,7 @@ finish() {
     elif [ -z "$ARCHIVE" ]; then
         what="There is no backup to restore, but this step failed"
         todo="Fix the cause and reboot: every boot tries this step again."
-    elif [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
+    elif node_is_set_up; then
         # Moving the archive away is not enough: find_backup_archive then
         # takes one of the node's own backups.
         todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
@@ -576,6 +585,7 @@ if [ -z "$ARCHIVE" ]; then
     log "No backup archive found — fresh installation, skipping restore."
     mkdir -p /opt/k4all
     touch "$RESTORE_DONE"
+    rm -f "$RESTORE_STARTED_FILE"
     exit 0
 fi
 
@@ -593,13 +603,15 @@ fi
 
 # A cluster on keepalived cannot come back on a k4all without it. The HA type
 # of the saved node config says so, and not network/keepalived.conf: a node
-# moved to kube-vip keeps that file, and older backups have it. Nothing is
-# restored, and the first boot stops here instead of making a new cluster.
+# moved to kube-vip keeps that file, and older backups have it. Nothing of it
+# is restored, and the first boot stops here instead of making a new cluster.
 BACKUP_CONFIG="$WORK_DIR/config/k4all-config.yaml"
 [ -f "$BACKUP_CONFIG" ] || BACKUP_CONFIG="$WORK_DIR/config/k4all-config.json"   # k4all 1.x
+without_it="Nothing was restored. For a new install without this backup, delete $ARCHIVE and reboot."
+[ -z "$RESTORE_STARTED" ] || without_it="A part of a backup is already on this node, from an earlier try: for a new install, install the node again."
 if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" \
     "$(only_copy)
-Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
+Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. $without_it" \
     "$BACKUP_CONFIG"; then
     REPORTED=1
     LAST_ERROR="its ha.type is keepalived"
