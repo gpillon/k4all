@@ -22,9 +22,9 @@ Prints one JSON object:
   later           cluster track: the pull requests that ship with a node patch
                   or a minor, all of them since the last one
   waitsFor        cluster track only: those of `later` that touch the release
-                  manifest, each {pullRequest, class, reason}. A cluster patch
-                  ships main's whole manifest, so none is cut while one waits
-                  (k4all#300, R-11)
+                  manifest, each {pullRequest, class, since, reason}. A cluster
+                  patch ships main's whole manifest, so none is cut while one
+                  waits (k4all#300, R-11). since: when it was merged
   mayCut          cluster track only: whether a cluster patch may be cut from
                   this tree. false when red and when it waits, so true exactly
                   when the exit code is 0; with nothing to ship `class` is null

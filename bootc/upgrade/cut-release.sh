@@ -8,7 +8,8 @@
 # again before the merge (bot-merge.sh), and "cut tag" before the tag, on main as it is
 # after the merge. GitHub makes the tag, and only when there is none with that name, so
 # two runs never make two. A run that stops between the two steps leaves main with the
-# entry and the notes, and is red: the next one only tags.
+# entry and the notes, and is red: the next one only tags. So is one in which a person
+# merged the pull request, at whatever moment of it.
 # VERDICT, for track-issue.sh, is written when everything worked, or when a human must
 # act; a verdict that is missing is red. Exit 1 when red. To do nothing for a reason that
 # needs nobody, a hold or a release of a person, is not red.
@@ -40,6 +41,21 @@ finish() {
   exit "$status"
 }
 
+# at_main MODE COMMIT ARG...: "cut MODE ARG..." on main as it is now, next to this checkout,
+# which is from before a merge. COMMIT: the one to tag, or empty. What could not be
+# fetched is a reason of the planner. With the bot's token, which only reads here:
+# another one sees no draft release.
+at_main() {
+  local mode="$1" commit="$2"
+  shift 2
+  git fetch --quiet --no-tags origin main
+  git worktree add --quiet --detach "$WORK/main" FETCH_HEAD
+  GH_TOKEN="${BOT_TOKEN:?}" bash "$WORK/main/bootc/upgrade/cut-facts.sh" "$WORK/facts" \
+    ${commit:+commit "$commit"} || true
+  planner "$mode" --facts "$WORK/facts" --repo "$WORK/main" --now "$(date -u +%FT%TZ)" \
+    --verdict "$WORK/verdict-2.json" "$@" || status=$?
+}
+
 status=0
 COMMIT="$(jq -r 'select(.go == "tag") | .commit' "$TOLD")"
 if [ -z "$COMMIT" ]; then
@@ -47,19 +63,19 @@ if [ -z "$COMMIT" ]; then
     status=$?
   [ -f "$WORK/verdict-1.json" ] || exit 1
   COMMIT="$(sed -n 's/^commit=//p' "$WORK/output" 2> /dev/null || true)"
-  [ -n "$COMMIT" ] || finish
+  if [ -z "$COMMIT" ]; then
+    # A person can merge it after this checkout: then only main as it is now has the entry,
+    # and nobody would hear that the tag is missing.
+    NUMBER="$(jq -r '.number | numbers' "$TOLD")"
+    [ -n "$NUMBER" ] || finish
+    MERGED="$(gh api "repos/{owner}/{repo}/pulls/${NUMBER}" --jq .merged)"
+    if [ "$MERGED" = true ]; then at_main gone ""; fi
+    finish
+  fi
 fi
 
-# Main as it is now, next to this checkout, which is from before the merge.
-git fetch --quiet --no-tags origin main
-git worktree add --quiet --detach "$WORK/main" FETCH_HEAD
-# What could not be fetched is a reason of the planner. With the bot's token, which only
-# reads here: another one sees no draft release.
-GH_TOKEN="${BOT_TOKEN:?}" bash "$WORK/main/bootc/upgrade/cut-facts.sh" "$WORK/facts" \
-  commit "$COMMIT" || true
-planner tag --facts "$WORK/facts" --repo "$WORK/main" --told "$TOLD" --commit "$COMMIT" \
-  --now "$(date -u +%FT%TZ)" --attempt "${GITHUB_RUN_ATTEMPT:?}" \
-  --decision "$WORK/decision.json" --verdict "$WORK/verdict-2.json" || status=$?
+at_main tag "$COMMIT" --told "$TOLD" --commit "$COMMIT" \
+  --attempt "${GITHUB_RUN_ATTEMPT:?}" --decision "$WORK/decision.json"
 [ "$(field tag)" = true ] || finish
 
 OBJECT="$(jq '{tag: .version, message, object: .commit, type: "commit"}' "$WORK/decision.json" |

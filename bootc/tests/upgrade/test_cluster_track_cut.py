@@ -2,10 +2,12 @@
 cluster-track.yaml, with the real scripts, on the fake GitHub of the tests of #246 and
 #256. The rules alone are in test_release_planner_cut.py."""
 
+import datetime
 import json
 import os
 import re
 import shutil
+import subprocess
 
 import pytest
 import yaml
@@ -410,11 +412,34 @@ def test_with_the_switch_off_there_is_no_token_whatever_a_job_says(cutting):
         track = lies(cutting, go=go)
         assert track.job("release-pull-request") == "success", log(track)
         assert "token" not in track.jobs["release-pull-request"]
-        assert "autoCut is not cluster-patch on main now" in track.jobs["release-pull-request"]["log"]
+        assert "autoCut is report-only on main now" in track.jobs["release-pull-request"]["log"]
         for name in JOBS[5:]:
             track.job(name)
         assert cutting.of("bot/release") == [] and cutting.tags() == []
         assert cutting.issue() is None and cutting.saved("comments") == [], log(track)
+
+
+# The first three are on for the planner, which reads YAML: it says in each run that it cuts.
+@pytest.mark.parametrize("line", ['autoCut: "cluster-patch"', "autoCut: 'cluster-patch'",
+                                  "autoCut:  cluster-patch", "autoCut: on", "", "#autoCut: report-only"])
+def test_a_switch_that_only_the_planner_understands_is_red(cutting, line):
+    cutting.cuts_on_main("cluster-patch")
+    cutting.commit_on_main(**{POLICY: cutting.show(POLICY).replace("autoCut: cluster-patch\n", line + "\n")})
+    if "cluster-patch" in line:
+        track = cutting.cut(jobs=JOBS[:4])
+        assert "The release bot opens the release pull request" in track.jobs["release"]["log"]
+    else:
+        track = lies(cutting, go="write", commit=cutting.git(cutting.origin, "rev-parse", "main").strip())
+    for name in JOBS[4:]:
+        track.job(name)
+    assert results(track, "release-pull-request", "release-owned", "cut") == [
+        "failure", "success", "success"], log(track)
+    assert "token" not in track.jobs["release-pull-request"]
+    assert cutting.of("bot/release") == [] and cutting.tags() == []
+    # which file, and how to write it
+    for text in ("it cannot read the switch", "in bootc/upgrade/bump-policy.yaml on main write exactly",
+                 "`autoCut: cluster-patch` or `autoCut: report-only`"):
+        assert text in cutting.issue()
 
 
 @pytest.mark.parametrize("named", [
@@ -464,7 +489,48 @@ def test_a_run_that_died_between_the_merge_and_the_tag(cutting):
     assert cutting.git(cutting.origin, "rev-parse", cutting.next + "^{commit}") == merged
 
 
-@pytest.mark.parametrize("when", ["in the wait", "before the merge"])
+IN_A_JOB = r"""#!/usr/bin/env python3
+# The real fake, and right before its first call that begins with state["at"] somebody
+# does something: state["then"] has the branches and the pull requests after it.
+import json, os, subprocess, sys
+state = json.load(open(os.environ["STATE"]))
+if state.get("at") and sys.argv[1:3] == state["at"]:
+    then = state.pop("then")
+    del state["at"]
+    state["pulls"] = then["pulls"]
+    json.dump(state, open(os.environ["STATE"], "w"))
+    subprocess.run(["git", "-C", os.environ["ORIGIN"], "update-ref", "--stdin"], text=True,
+                   input=then["refs"], check=True)
+os.execv(os.path.join(os.path.dirname(sys.argv[0]), "gh.real"), sys.argv)
+"""
+
+
+def happens_at(cutting, call, change_it):
+    """What ``change_it`` does to the branches and to the pull requests happens inside of
+    a job, right before its first `gh` call that begins with ``call``."""
+    def refs():
+        return dict(line.split() for line in cutting.git(
+            cutting.origin, "for-each-ref", "refs/heads", "refs/tags",
+            "--format=%(refname) %(objectname)").splitlines())
+
+    def to(old, new):
+        return "".join("update %s %s\n" % each for each in new.items() if old.get(each[0]) != each[1]
+                       ) + "".join("delete %s\n" % name for name in old if name not in new)
+    old, pulls = refs(), cutting.pulls()
+    change_it()
+    new, then = refs(), cutting.pulls()
+    subprocess.run(["git", "-C", str(cutting.origin), "update-ref", "--stdin"], text=True, env=cutting.env,
+                   input=to(new, old), check=True)
+    folder = cutting.path / "bin"
+    (folder / "gh").rename(folder / "gh.real")
+    (folder / "gh").write_text(IN_A_JOB)
+    (folder / "gh").chmod(0o755)
+    cutting.save(pulls=pulls, at=call, then={"refs": to(old, new), "pulls": then})
+
+
+# The last two: after the checkout of the job, and before it reads the pull request.
+@pytest.mark.parametrize("when", ["in the wait", "before the merge", "while release-owned looks",
+                                  "while cut looks"])
 def test_a_person_merges_the_release_pull_request(cutting, when):
     track = Run(cutting)
     for name in JOBS[:5]:
@@ -481,12 +547,18 @@ def test_a_person_merges_the_release_pull_request(cutting, when):
         cutting.git(seed, "push", "--quiet", cutting.origin, "HEAD:refs/heads/main")
         cutting.git(cutting.origin, "update-ref", "-d", "refs/heads/bot/release")
         cutting.save(pulls=cutting.pulls()[:-1] + [
-            dict(pull, state="closed", merged=True, sha=head)])
-    if when == "before the merge":
+            dict(pull, state="closed", merged=True, sha=head, merge_commit_sha=cutting.git(
+                seed, "rev-parse", "HEAD").strip())])
+    job = "release-owned" if when in ("in the wait", "while release-owned looks") else "cut"
+    if job == "cut":
         assert track.job("release-owned") == "success"
-    by_a_person()
-    for name in JOBS[JOBS.index("release-owned" if when == "in the wait" else "cut"):]:
+    if "looks" in when:
+        happens_at(cutting, ["release", "list"], by_a_person)
+    else:
+        by_a_person()
+    for name in JOBS[JOBS.index(job):]:
         track.job(name)
+    assert track.jobs["cut"]["result"] == "failure"
     # main has the entry and nothing tags it: the issue says so now, and what to do
     assert cutting.tags() == [] and cutting.issue().count("no tag: ") == 1, log(track)
     assert "has the entry and the notes of %s, and no tag" % cutting.next in cutting.issue()
@@ -589,29 +661,9 @@ def test_a_change_that_ships_comes_before_the_merge(cutting, before):
     assert cutting.entries().count(cutting.next) == 1
 
 
-MOVES_AT_THE_MERGE = r"""#!/usr/bin/env python3
-# The real fake, and main moves in the second before the merge.
-import json, os, subprocess, sys
-state = json.load(open(os.environ["STATE"]))
-if sys.argv[1:3] == ["pr", "merge"] and "--merge" in sys.argv and state.get("moves"):
-    sha = state.pop("moves")
-    json.dump(state, open(os.environ["STATE"], "w"))
-    subprocess.run(["git", "-C", os.environ["ORIGIN"], "update-ref", "refs/heads/main", sha], check=True)
-os.execv(os.path.join(os.path.dirname(sys.argv[0]), "gh.real"), sys.argv)
-"""
-
-
 def moves_at_the_merge(cutting, change_it):
     """What ``change_it`` does to main happens in the second before the merge."""
-    old = cutting.git(cutting.origin, "rev-parse", "main").strip()
-    change_it()
-    moved = cutting.git(cutting.origin, "rev-parse", "main").strip()
-    cutting.git(cutting.origin, "update-ref", "refs/heads/main", old)
-    folder = cutting.path / "bin"
-    (folder / "gh").rename(folder / "gh.real")
-    (folder / "gh").write_text(MOVES_AT_THE_MERGE)
-    (folder / "gh").chmod(0o755)
-    cutting.save(moves=moved)
+    happens_at(cutting, ["pr", "merge"], change_it)
 
 
 def test_a_change_that_ships_comes_in_the_second_before_the_merge(cutting):
@@ -733,10 +785,16 @@ def test_a_person_stops_the_release_pull_request(cutting):
     assert "Somebody stopped #" in track.jobs["cut"]["log"]
     assert cutting.tags() == [] and cutting.issue() is None
     assert "Somebody stopped this" in cutting.saved("comments")[-1]
+    # after two weeks it may be a label that he forgot
+    cutting.save(pulls=cutting.pulls()[:-1] + [dict(cutting.pulls()[-1], events=[
+        {"event": "labeled", "label": {"name": "hold"}, "created_at": "2026-01-02T03:04:05Z"}])])
+    track = cutting.cut()
+    assert results(track, "release-owned", "cut") == ["failure"] * 2 and cutting.tags() == []
+    assert cutting.issue().count("has the label `hold` since 2026-01-02. ") == 1, log(track)
     # it is kept up to date, and goes on when the person takes the label off
     cutting.save(pulls=cutting.pulls()[:-1] + [dict(cutting.pulls()[-1], labels=[])])
     cutting.cut()
-    assert cutting.tags() == [cutting.next]
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
 
 
 def by_pull(cutting):
@@ -842,9 +900,17 @@ def test_a_squash_with_the_work_of_a_person_is_the_persons(cutting, who, tagged)
     main = cutting.git(cutting.origin, "rev-parse", "main")
     track = cutting.cut(patch=0)
     assert cutting.tags() == ([cutting.next] if tagged else []), log(track)
-    if not tagged:      # nothing is written over it
+    if tagged:
+        return
+    # nothing is written over it, and each run says that somebody has to tag it: he may not know
+    for _ in range(2):
         assert cutting.git(cutting.origin, "rev-parse", "main") == main
-        assert "a person makes that release" in track.jobs["release"]["log"]
+        assert "The release bot began that release and does not end it" in cutting.issue()
+        assert "Tag %s on main" % cutting.next in cutting.issue()
+        cutting.cut(patch=0)
+    cutting.tag(cutting.next)
+    cutting.cut(patch=0)
+    assert cutting.issue() is None
 
 
 def test_the_row_of_the_table_is_always_the_bots(cutting):
@@ -858,12 +924,31 @@ def test_the_row_of_the_table_is_always_the_bots(cutting):
     assert "%s (automatic)" % cutting.next in cutting.show(LADDER, cutting.next)
 
 
+def test_a_word_that_a_person_changes_after_a_failed_tag_does_not_close_the_issue(cutting):
+    cutting.save(no_tag="gh: Service unavailable (HTTP 503)")
+    cutting.cut()
+    assert "no tag: " in cutting.issue()
+    cutting.save(no_tag=None)
+    cutting.pull_seed()
+    notes = "docs/release-notes/%s.md" % cutting.next
+    cutting.commit_on_main(**{notes: cutting.show(notes) + "A word more.\n"})
+    cutting.ship()
+    for _ in range(2):
+        track = cutting.cut(patch=0)
+        assert results(track) == ["failure"] + ["skipped"] * 3 and cutting.tags() == []
+        assert "Tag %s on main" % cutting.next in cutting.issue(), log(track)
+
+
+def ago(days):
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+
+
 def on(day):
     return dict.fromkeys(("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"), day + "T10:00:00+0100")
 
 
-def test_the_run_leaves_since_when_a_person_prepares_a_release(cutting):
-    # for whoever shows it: such a release is never red, whatever its age
+@pytest.mark.parametrize("more", [0, 4])
+def test_the_run_leaves_since_when_a_person_prepares_a_release(cutting, more):
     cutting.ship()
     cutting.switch_on_main("report-only")
     tree, env = cutting.path / "person", cutting.env
@@ -876,28 +961,54 @@ def test_the_run_leaves_since_when_a_person_prepares_a_release(cutting):
         cutting.env = env
     # a branch, since its first own commit
     cutting.git(tree, "switch", "--quiet", "-c", "release/v9.9.9")
-    commit("2026-12-10")
-    commit("2026-12-12")
+    commit(ago(26 + more))
+    commit(ago(20))
     # an entry, since its merge into main, and not since somebody wrote it
     cutting.git(tree, "switch", "--quiet", "-c", "fix/x", "main")
     text = (tree / RELEASES).read_text()
     (tree / RELEASES).write_text(text.replace(
         "\nreleases:\n", "\n  - version: %s\n    imageRelease: v2.8.0\n    notes: x\n\nreleases:\n"
         % cutting.next, 1))
-    commit("2026-12-11")
+    commit(ago(25))
     cutting.git(tree, "switch", "--quiet", "main")
-    commit("2026-12-14", "merge", "--quiet", "--no-ff", "-m", "x", "fix/x")
+    commit(ago(6 + more), "merge", "--quiet", "--no-ff", "-m", "x", "fix/x")
+    # a branch with no commit of its own, since the one that it is on
+    cutting.git(tree, "branch", "release/v9.9.10")
     (tree / RELEASES).write_text((tree / RELEASES).read_text() + "# later\n")
-    commit("2026-12-15")
-    cutting.git(tree, "push", "--quiet", cutting.origin, "main", "release/v9.9.9")
+    commit(ago(3))
+    cutting.git(tree, "push", "--quiet", cutting.origin, "main", "release/v9.9.9", "release/v9.9.10")
     track = cutting.cut()
     decision = json.loads((track.artifacts / "release/decision.json").read_text())
-    assert decision["action"] == "wait" and cutting.issue() is None, log(track)
     found = {each["why"]: each["since"] for each in decision["waits"]}
+    [new] = [since for why, since in found.items() if "`release/v9.9.10`" in why]
+    assert new == ago(6 + more) + "T09:00:00Z"
+    if more:        # 10 and 30 days: somebody has to look at both
+        assert decision["action"] == "stop" and len(found) == 1, log(track)
+        for text in ("lists %s, which has no tag" % cutting.next, "the branch `release/v9.9.9` is there"):
+            assert text in cutting.issue()
+        assert "(since %s)\n" % ago(30) in cutting.issue() and "(since %s)\n" % ago(10) in cutting.issue()
+        return
+    assert decision["action"] == "wait" and cutting.issue() is None, log(track)
     [entry] = [since for why, since in found.items() if "lists " + cutting.next in why]
     [branch] = [since for why, since in found.items() if "`release/v9.9.9`" in why]
-    assert (entry, branch) == ("2026-12-14T09:00:00Z", "2026-12-10T09:00:00Z")
-    assert "(since 2026-12-10)" in track.jobs["release"]["log"]
+    assert (entry, branch) == (ago(6) + "T09:00:00Z", ago(26) + "T09:00:00Z")
+    assert "(since %s)" % ago(26) in track.jobs["release"]["log"]
+
+
+@pytest.mark.parametrize("days", [27, 29])
+def test_a_change_that_needs_a_node_patch_is_red_after_four_weeks(cutting, days):
+    (cutting.path / "seed/bootc/upgrade/changes").mkdir(exist_ok=True)
+    cutting.commit_on_main(**{"bootc/upgrade/changes/801.yaml": "class: node\npreReboot: false\n"})
+    cutting.ship(801, author="gpillon")
+    cutting.save(pulls=[dict(pull, merged_at=ago(days) + "T00:00:00Z") if pull["number"] == 801 else pull
+                        for pull in cutting.pulls()])
+    cutting.switch_on_main("report-only")
+    track = cutting.cut()
+    assert "#801 is `class: node`" in track.jobs["release"]["log"] and cutting.tags() == []
+    if days == 27:
+        assert cutting.issue() is None, log(track)
+    else:
+        assert "Make that release, or take #801 out of main again (since %s)" % ago(29) in cutting.issue()
 
 
 def test_a_job_that_died_reaches_the_issue(cutting):

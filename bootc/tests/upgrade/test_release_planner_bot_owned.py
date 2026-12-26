@@ -53,7 +53,7 @@ class Pull(Upstream):
         self.tags = dict.fromkeys(["v2.7.8", "v2.8.0", "v2.9.0-rc.1", "v3"], "2026-11-01T00:00:00Z")
         self.pull = {"number": 300, "author": BOT, "draft": False, "base": "main", "head": HEAD,
                      "headRef": "bot/cluster-track", "headRepo": "gpillon/k4all",
-                     "baseRepo": "gpillon/k4all"}
+                     "baseRepo": "gpillon/k4all", "created": "2026-12-21T04:00:00Z"}
         self.labels = ["cluster"]
         self.checks = [self.check(i, name) for i, name in enumerate(CHECKS)]
         self.reviews = []
@@ -62,7 +62,7 @@ class Pull(Upstream):
         self.main_changed = []
         self.rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": check} for check in CHECKS]}}]
-        self.comments = []
+        self.comments, self.stops = [], []
         self.head = self.bumped()
         self.fragment = "class: cluster\npreReboot: false\n"
 
@@ -91,7 +91,7 @@ class Pull(Upstream):
         for name, doc in (("pull", self.pull), ("commits", {"base": BASE, "commits": self.commits}),
                           ("rules", self.rules), ("comments", self.comments),
                           ("checks", self.checks), ("reviews", self.reviews),
-                          ("labels", self.labels),
+                          ("labels", self.labels), ("stops", self.stops),
                           ("tags", self.tags), ("latest", self.latest),
                           ("upstream", {"sources": self.sources})):
             (facts / (name + ".json")).write_text(json.dumps(doc))
@@ -548,6 +548,64 @@ def test_a_red_check_is_red_also_when_a_person_stopped_it(pull):
     assert "main changed" in decision["text"] and "label `hold`" in decision["text"]
 
 
+def stop(at, event="labeled", label="hold"):
+    return {"event": event, "label": label if event == "labeled" else None, "at": at}
+
+
+LONG_AGO, JUST = "2026-12-08T09:59:59Z", "2026-12-08T10:00:00Z"     # 14 days before NOW
+DRAFT = "converted_to_draft"
+FORGOTTEN = {
+    "the label": ({}, [stop(LONG_AGO)]),
+    "in another spelling": ({}, [stop(LONG_AGO, label="Hold")]),
+    "two of them": ({}, [stop("2026-10-01T00:00:00Z"), stop(LONG_AGO)]),
+    "another label since": ({}, [stop(LONG_AGO), stop(JUST, label="cluster")]),
+    "a draft since": ({}, [stop(LONG_AGO), stop(JUST, DRAFT)]),
+    "a draft": ({"draft": True}, [stop(LONG_AGO, DRAFT)]),
+    # GitHub does not say since when: since the opening at most
+    "no date": ({"created": LONG_AGO}, []),
+    "a draft from the start": ({"draft": True, "created": LONG_AGO}, []),
+}
+
+
+@pytest.mark.parametrize("name", FORGOTTEN)
+def test_a_stop_of_more_than_two_weeks_is_red(pull, name):
+    change, pull.stops = FORGOTTEN[name]
+    pull.pull.update(change)
+    draft = "draft" in change
+    pull.labels = [] if draft else ["cluster", "hold"]
+    decision, [why], text = pull.judge()
+    # nothing else changes: it is the bot's, and the comment says who stopped it
+    assert (decision["owned"], decision["merge"]) == (True, False) and "Somebody stopped #300" in text
+    assert "Somebody stopped this" in decision["text"]
+    # what waits, since when, and what to do
+    assert why.startswith("#300 %s since 2026-12-08. " % (
+        "is a draft" if draft else "has the label `hold`"))
+    assert ("Mark it as ready for review, or close it" if draft else
+            "Take the label away, or close it") in why
+    # with the switch off the bot merges nothing, so nobody waits for it
+    pull.switch = "report-only"
+    assert pull.judge()[1] == []
+
+
+@pytest.mark.parametrize("change, labels, stops", [
+    ({}, ["hold"], [stop(JUST)]),
+    # it was taken off in between
+    ({}, ["hold"], [stop(LONG_AGO), stop(JUST)]), ({}, ["hold"], [stop(JUST), stop(LONG_AGO)]),
+    ({"draft": True}, [], [stop(LONG_AGO), stop(JUST, DRAFT)]),
+    ({}, ["hold"], []),         # opened yesterday
+])
+def test_a_stop_of_two_weeks_is_no_news(pull, change, labels, stops):
+    pull.pull.update(change)
+    pull.labels, pull.stops = labels, stops
+    decision, red, _ = pull.judge()
+    assert decision["merge"] is False and red == []
+
+
+def test_a_stop_that_is_over_is_over(pull):
+    pull.stops = [stop(LONG_AGO), stop(LONG_AGO, DRAFT)]
+    assert pull.judge()[0]["merge"] is True
+
+
 # --- a release on its way ---------------------------------------------------------------------
 # TODAY is 2026-12-22, and NOW 10 o'clock.
 @pytest.mark.parametrize("tags", [["v2.8.1"], ["v2.9.0", "v2.9.0-rc.1"], ["v2.8.10"]])
@@ -626,7 +684,7 @@ def test_releases_that_cannot_be_read_are_never_a_yes(pull, latest, tags):
 # The last one is an error that no reader of a fact knows about (RecursionError).
 @pytest.mark.parametrize("text", [None, "[1]", "{", "[" * 100000], ids=["none", "other", "cut", "deep"])
 @pytest.mark.parametrize("name", ["commits.json", "diff", "main-changed", "rules.json",
-                                  "checks.json", "reviews.json", "labels.json", "tags.json",
+                                  "checks.json", "reviews.json", "labels.json", "stops.json", "tags.json",
                                   "latest.json",
                                   "upstream.json", "head/manifest.yaml", "base/" + MANIFEST,
                                   "base/" + POLICY, "main/" + POLICY, "main/" + RELEASES])
@@ -1424,6 +1482,18 @@ def test_a_stop_lasts_until_a_person_takes_it_back(merging):
     merging.pull(reviews=[asks, dict(asks, state="DISMISSED")])
     merging.track(2)
     assert merging.pull()["merged"] is True
+
+
+def test_a_stop_that_somebody_forgot_reaches_the_issue(merging):
+    merging.run(1)
+    merging.pull(labels=[{"name": "hold"}], events=[
+        {"event": "labeled", "label": {"name": "hold"}, "created_at": "2026-01-02T03:04:05Z"}])
+    assert results(merging.track()) == ["success", "failure", "success", "success"]
+    assert merging.merges() == [] and "#300 has the label `hold` since 2026-01-02. " in merging.issue()
+    assert "Somebody stopped this" in merging.saved("comments")[0]
+    merging.pull(labels=[])
+    merging.track()
+    assert merging.pull()["merged"] is True and merging.issue() is None
 
 
 def test_a_stop_that_comes_after_the_verdict(merging):

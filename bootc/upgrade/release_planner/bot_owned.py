@@ -8,6 +8,7 @@ Each function gives the reasons against it, as texts; none is a yes. What it
 does not know is a reason: only what the bot writes is described here.
 """
 
+import datetime
 import itertools
 import re
 
@@ -31,6 +32,8 @@ REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 ACTIONS = "github-actions"
 # The label that stops the merge. The bot never adds or removes a label.
 HOLD = "hold"
+# How long the label or a draft can stop it before that is red: one run of the track.
+STOP = datetime.timedelta(days=14)
 # What GitHub calls the author of a review who cannot write to the repository.
 OUTSIDERS = ("CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "NONE")
 # A change of one of these on main, after the branch was made: the bump would
@@ -233,6 +236,26 @@ def stops(draft, labels, reviews):
             last[review["author"]] = review["state"]
     return found + ["%s asked for changes" % cell(author)
                     for author, state in last.items() if state == "CHANGES_REQUESTED"]
+
+
+def forgotten(pull, labels, events, now):
+    """Why a person has to look at the stop of ``pull``: the label or the draft is there
+    for longer than STOP, and all that comes later waits behind it. events: [{event,
+    label, at}] of GitHub, in any order. One that it does not name counts from when the
+    pull request was opened. ValueError, KeyError, TypeError."""
+    found = []
+    for there, event, how, undo in (
+            (any(label.lower() == HOLD for label in labels), "labeled",
+             "has the label `%s`" % HOLD, "Take the label away"),
+            (pull["draft"] is not False, "converted_to_draft", "is a draft",
+             "Mark it as ready for review")):
+        since = max([each["at"] for each in events if each["event"] == event
+                     and (each["label"] or HOLD).lower() == HOLD], default=pull["created"])
+        if there and in_flight.too_old(since, now, STOP):
+            found.append("#%d %s since %s. What it brings waits for that, and so does all that "
+                         "the release bot would put in later. %s, or close it"
+                         % (pull["number"], how, since[:10], undo))
+    return found
 
 
 # --- a release on its way ------------------------------------------------------------
