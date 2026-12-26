@@ -83,3 +83,32 @@ there can be as many as needed.
   window.
 - The lab's VM round stays for cluster patches until the rounds stop finding
   what CI misses.
+
+## Amendment, 2026-12-25: the lab test in CI is the lab round
+
+The lab is a runner of our CI now ([lab-runner.md](../lab-runner.md)), so for every
+release that waits as a candidate the lab test in CI replaces the round by hand
+([#259](https://github.com/gpillon/k4all/issues/259)):
+
+- Each candidate is tested in the lab on its published files, by itself, on three nodes
+  with Ceph and a guest that must stay alive. A cluster patch is synced through the
+  operator on its image release. A node patch and a minor are hopped to from the newest
+  release before them and from their `minFrom`.
+- The promotion waits for that test and reads its result. A release that no lab has tested
+  is not promoted, however long that takes.
+- Every class needs the lab today. A cluster patch that changes only cert-manager, MetalLB
+  or Traefik may go without once the maintainer says so. This is the end that the last
+  point above speaks of, component by component. The rule is there, and switched off.
+- A round by hand stays for what this test does not see: a fresh install of several nodes
+  when the installer changes, components that the lab's cluster does not have (Multus,
+  Argo CD), and a hop that starts from a cluster patch. It is a decision for each release,
+  and no gate.
+- Cilium is a gate. No automatic test runs it, so a release that moves `cilium` or
+  `cilium-cli`, or brings a k4all-operator or an image with changes about Cilium, is not
+  promoted by itself, also when the lab is green: a person gets an issue, tests it on a cluster with
+  Cilium and promotes it by hand. This ends when a lab can run Cilium
+  ([#408](https://github.com/gpillon/k4all/issues/408)).
+- Nobody reads the report of a green lab test any more. So what a person had to read there
+  until now stops the release: an update of Ceph or KubeVirt that did not finish, a guest
+  that stood still.
+- arm64 gets no lab test, as before.

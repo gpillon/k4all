@@ -3,6 +3,7 @@ the runner recipe of bootc/tests/lab/runner."""
 
 import contextlib
 import glob
+import hashlib
 import ipaddress
 import json
 import os
@@ -225,7 +226,7 @@ OTHER = "https://github.com/gpillon/k4all/releases/download/v2.7.7-rc.1/upgrade-
 def test_a_candidate_is_found_with_and_without_a_release(tmp_path, args, digest):
     proc, output, found = graph_step(tmp_path, **args)
     assert proc.returncode == 0, proc.stderr
-    assert output == ["version=v2.7.7", 'hops=[{"name":"hop","start":"v2.7.6"}]'] and found == digest
+    assert output[:2] == ["version=v2.7.7", 'hops=[{"name":"hop","start":"v2.7.6"}]'] and found == digest
 
 
 @pytest.mark.parametrize("args,hops", [
@@ -240,6 +241,17 @@ def test_one_dispatch_has_a_job_for_each_start_release(tmp_path, args, hops):
     assert proc.returncode == 0, proc.stderr
     assert json.loads(output[1].split("=", 1)[1]) == [{"name": n, "start": s} for n, s in hops]
 
+
+def test_a_hop_says_which_graph_the_lab_gets_and_which_one_that_is_from(tmp_path):
+    # the lab's one ends with the candidate; the promotion knows the published one
+    proc, output, _ = graph_step(tmp_path, version="v2.7.6", assets={OWN: "v2.7.7"}, url=OWN)
+    assert proc.returncode == 0, proc.stderr
+    files = json.loads(output[2].removeprefix("files="))
+    published, given = (hashlib.sha256(path.read_bytes()).hexdigest() for path in (
+        tmp_path / "web" / "0", tmp_path / "graph" / "upgrade-graph.json"))
+    assert files == {"graph": published, "given": given} and published != given
+
+
 def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
     jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
     lab, report = jobs["scenario"], jobs["report"]
@@ -252,7 +264,9 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
     script(tmp_path / "gh", "echo '{}'\n")
     script(tmp_path / "python3", 'echo "$*" >"%s/args"\n' % tmp_path)
     asked = {"SCENARIO": "scenario", "VERSION": "version", "SIZE": "size", "WORKLOADS": "workloads",
-             "FAULT": "fault", "VIA": "via"}
+             "FAULT": "fault", "VIA": "via", "START": "start"}
+    assert step["env"]["FILES"] == "${{ needs.release.outputs.files }}"
+    assert jobs["release"]["outputs"]["files"] == "${{ steps.graph.outputs.files }}"
     assert {name: value for name, value in step["env"].items() if name in asked} == {
         name: "${{ needs.release.outputs.version }}" if name == "VERSION" else "${{ inputs.%s }}" % key
         for name, key in asked.items()}
@@ -262,11 +276,13 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
                        ("", [("hop", "")])):       # the job Release failed
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
                        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
-                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
+                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", FILES="{}",
+                                START="both",
+                                GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
                                 GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
         assert (tmp_path / "args").read_text() == (
             "bootc/upgrade/release-planner.py lab --jobs jobs.json --scenario hop --version v3 --size s "
-            "--workloads w --fault f --via command" + "".join(
+            "--workloads w --fault f --via command --files {} --asked-start both --run run.json --check-result lab.json" + "".join(
                 " --job %s --start %s --result result/lab-%s/result.json" % (n, start, n) for n, start in want)
             + " --output o\n")
 

@@ -276,9 +276,10 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
 ```
 
 - Useful are the newest release and the `minFrom` of the next one. For the syncs of
-  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1. Run it again
-  after each release: it copies the sets that are still good, installs the
-  others, and drops those you do not name.
+  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1.
+  [The lab makes these by itself](#the-refresh-after-a-promotion). By hand you make other
+  ones: it copies the sets that are still good, installs the others, and drops those you do
+  not name.
 - [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
 - They become a VolumeSnapshot `k4all-lab-golden-TIME`. The newest one that is ready
   and not being deleted counts. Each job gets a thin copy of it as a second disk,
@@ -333,6 +334,35 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
   and addresses, which are the same in every lab. Two copies never meet, because
   each is alone on the private bridge of its VM.
 
+#### The refresh after a promotion
+
+The next test starts from the release that is Latest, so a promotion makes other golden
+disks useful. The CronJob `k4all-lab-golden`
+([`golden-refresh.yaml`](../bootc/tests/lab/runner/kubevirt/golden-refresh.yaml)) looks once
+a day, at 09:41 UTC, two hours after the hour of the promotion. It reads the upgrade graph
+of the Latest release, and wants the sets of the newest release with an image and of its
+`minFrom`, each as `/lab-3node/ceph-vm`. When one is missing it runs `build-golden.sh`.
+
+- It works only while the lab is idle: no VM in the namespace, no job, not
+  [paused](#keep-it-going). It waits up to 11 hours for that.
+- A job that comes during a build goes first: the build is stopped, its VM and its disks go,
+  and it begins again when the lab is idle.
+- It is a thing of the lab: GitHub does not know of it and gives it no credential, and it
+  turns nothing red there. When it fails, the next test installs its cluster and takes
+  longer. `kubectl -n k4all-lab logs job/NAME` says why. It tries again the next day.
+- It knows which sets there are from an annotation that `build-golden.sh` writes on the
+  snapshot. Golden disks from before that have none: the first run makes new ones, and
+  copies what is still good.
+- It does not look at the age of a set: after 180 days a job refuses it, and says so. Then
+  run `build-golden.sh` by hand.
+- `kubectl apply -k kubevirt` installs it, and brings a new version of it. To switch it off:
+  `kubectl -n k4all-lab patch cronjob k4all-lab-golden -p '{"spec": {"suspend": true}}'`.
+  Do that before you build a template or golden disks by hand.
+
+A lab with a plain VM has no such refresh: its golden disks are in the template.
+
+#### Golden disks of a plain VM
+
 With a plain VM, make them inside the VM before you take the template from it,
 as root, from the checkout. They are then a part of the template, whose disk needs
 the room:
@@ -374,7 +404,8 @@ the snapshot has no set for it. A job that looks for none says nothing, and its
   updates, and GitHub refuses a runner 63 days after a newer version is out.
   The launcher's log warns from day 55.
 - **Pause the lab** before you rebuild the template or upgrade the node, and
-  wait for a running job: a VM cannot move to another node. With Argo CD:
+  wait for a running job, or for golden disks that are being made: a VM cannot
+  move to another node. `kubectl -n k4all-lab get vm` is empty then. With Argo CD:
 
   ```bash
   kubectl -n argocd patch application k4all-lab-runners --type json -p \
@@ -581,7 +612,10 @@ hardest to upgrade:
   outside the quorum is not taken for a lost quorum. The line names the looks in which a
   mon was electing or joining, or the mons did not agree on their quorum; they have no
   limit. Slow operations or a clock skew
-  that pass are a WARN: they tell of the lab, not of the release;
+  that pass are a WARN: they tell of the lab, not of the release.
+  Whether a daemon of Ceph crashed has a line of its own, `ceph-crash`, also when it is back
+  and all is well. Ceph says it (`RECENT_CRASH`), but up to ten minutes later. So the lab
+  also reads the names of the crash dumps on each node, which have the time;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   It prefers the bootstrap node, which the operator drains first. KubeVirt's own update
   starts only once that node has the new release, so a drain has to move the guest at
@@ -721,27 +755,31 @@ report has the WARNs. The guest comes after it
 all the same, and what Ceph does during the hop is for the hop scenario to judge.
 
 In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
-the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. No lab has shown
-this yet, so only what is surely wrong is red:
+the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. Only what is surely
+wrong is red. For a release that is not enough: see
+["What a WARN means for a release"](#what-a-warn-means-for-a-release).
 
 | Check | Red | WARN |
 |---|---|---|
-| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
+| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | a crash or a slow operation in its history |
+| `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, Ceph counts more crashes than there are dumps from before that, or a node did not list its dumps |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
-| `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+| `ceph-sync` | what `ceph-hop` makes red, but for `FS_DEGRADED` | Ceph was slow for a while; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
-The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
-and then they can turn red.
+The first three good syncs, all of v2.8.1, were far inside the limits of a hop, so a sync that
+breaks one is red. The other two limits of `ceph-sync` are proposals: in those runs a mon was
+away for 96 s at a time and an OSD for 13 s, and there is no run yet of a cluster patch that
+leaves Ceph alone.
 
 What the checks do not see:
 
 - a component that the cluster does not have is a WARN, and `NOT TESTED` in the
   report of the run, also when it is green: "not installed, not
   compared". A lab cluster has Calico, and Rook only with `workloads` = `ceph-vm`: a new
-  Cilium is not tested here;
+  Cilium is not tested here. A hop writes the same lines, `component`;
 - the images of the pods are compared only for components whose image tag is
   their version (`IMAGES` in
   [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
@@ -812,6 +850,166 @@ image release only. To test the cluster patch, start `sync` with its version.
 A `version` that is a cluster patch is not replaced: `smoke`, `install` and `hop` are red
 before a lab is used.
 
+## The lab test of a candidate
+
+A release that waits as a [candidate](upgrades.md#promoting-a-candidate) is promoted only
+after a lab has tested its published files. Nobody has to start that test, and nobody has to
+copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
+
+1. [`lab-candidate.yaml`](../.github/workflows/lab-candidate.yaml) looks when the build of a tag
+   has ended, and every three hours, on a hosted runner, with the code of main. For the one
+   candidate it starts `lab.yaml` on main:
+
+   | The candidate | The run |
+   |---|---|
+   | a cluster patch | `sync`, `lab-3node`, `ceph-vm`, `via` = `operator`, from its image release |
+   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release before it, and from its `minFrom` when that is another one |
+
+2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
+   it, and the next look starts another one, for as long as the release waits.
+3. The job `report` of that run, on a hosted runner, compares what the lab says with what was
+   asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
+   published files that the lab used, and the inputs of the run.
+4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
+   the day of its publication. A lab that is off is no fault of the release. For a program, such
+   as the status page, the decision of `release-planner.py promote` says it in its field `lab`:
+   `waiting`, `running`, `red` or `green`, with the run.
+
+The rules and the table are in one place,
+[`lab_gate.py`](../bootc/upgrade/release_planner/lab_gate.py).
+
+**Which run counts.** A dispatch on main, with the inputs of the table and no other ones:
+
+- GitHub makes the name of the run from the scenario, the version, a graph and a fault:
+  `Lab: sync of v2.8.1`, or `Lab: sync of v2.8.1, broken on purpose: hold`. Only the first one
+  can count.
+- The name does not say the size, the workloads, `start` and `via`. The job `report` knows them
+  from GitHub, and writes them into the result.
+
+So a run on a branch, with a fault, with a graph of its own, on two nodes or without Ceph does
+not count, and is still good for everything else. You can start one that counts by hand, with the
+inputs of the table. A run counts only for the files that are published now, and the newest answer
+counts: that of the run that began last, also when an older one ends after it. While a newer run of
+the same test waits or runs, a green one does not count: somebody started it because of a doubt.
+The name does not say the size, so a run on two nodes holds the promotion too. Cancel it when
+nobody needs it.
+
+**What is no result.** A run that is green without a check that a release needs is red: a
+sync that compared no component, a sync without the check of the operator before it, a hop in
+which no drain moved the guest, an update of Ceph or KubeVirt that did not finish
+([the list](#what-a-warn-means-for-a-release)), or any check of `CHECKS` in `lab_gate.py` that is
+not there. What is only not installed in the lab (Cilium, when the lab's cluster has Calico) does
+not stop a release: the promotion lists it as "NOT TESTED in the lab". A sync and a hop both write
+these lines (`component`). Cilium itself is the exception:
+[a release that moves it waits for a person](#a-release-that-moves-cilium-waits-for-a-person).
+
+**When it starts again.**
+
+| The last run | Then |
+|---|---|
+| no lab took it in 24 hours | again, without a limit |
+| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up | once more, and then only by hand |
+| the test failed: the candidate had a part in what is red | never by itself. Read the run. Ship the fix as the next release or, when it was the lab's fault, start it by hand |
+
+The line between the last two is the check `start`: the lab writes it when the cluster of the
+older release, with Ceph and the guest, is ready, right before the candidate comes in. While a
+lab run for the release waits or runs, whoever started it, no other one starts.
+
+**What a lab could do that lies.** The lab is somebody's machine, and its word is the test. It
+can say that a test passed that it never ran, and then this release goes out when its other
+checks are green: those run on GitHub's runners. It can say that a good release failed, or give
+no answer, and hold that release. It can write any artifact of its own run while its job runs, and
+perhaps for a while after that: GitHub does not say when the job's token for artifacts ends.
+Nothing here depends on it.
+
+It cannot speak for another version, another scenario, or a run with a fault: the name of the
+run is GitHub's. It cannot make a red run green: the job `report` ends the run and writes the
+result after it. It cannot give the result of another check: the promotion takes only `lab`
+from a lab run, and `lab` from nowhere else. It cannot start another run, publish or push: its
+job has a token that only reads the repository.
+
+**The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
+that changes nothing but cert-manager, MetalLB or Traefik since the Latest release. It is built
+and switched off: today every release needs the lab. To switch it on, change one word of this
+line in `lab_gate.py`, `ALWAYS` of `cluster` to `BY_COMPONENT` (its test and this line go with
+it):
+
+```python
+NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
+```
+
+Which components they are is `lab: false` in
+[`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). A component without the field needs the
+lab, and so does every other change of the manifest. A release with an image always needs it.
+
+### What a WARN means for a release
+
+A test can be green with a WARN in it. Until the lab started by itself, a person read those
+lines before a release went out. Now nobody does. So for each line that can be a WARN the
+question is: did a person have to read it? Where the answer is yes, the run is no lab test of the
+release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run starts by itself.
+
+| WARN | Stops a release | Why |
+|---|---|---|
+| `ceph-rollout`: a daemon without the new Rook or Ceph after 30 minutes | yes | the update did not finish, and Ceph can be healthy all the same |
+| `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
+| `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for |
+| `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
+| `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
+| `component`: not on this cluster | no, but for Cilium | the promotion lists it as NOT TESTED |
+| `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
+| `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
+| `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
+| `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
+| `ceph`: a crash or a slow operation in its history | no | the operator lets an upgrade go with the same ones. The crash has its own line, `ceph-crash`. The slow operation says that a disk of the lab was slow |
+| `ceph-hop`: Ceph was slow, CephFS was degraded for more than 60 s, or Rook replaced a mon | no | each has a limit after which it is red, or heals by itself, and `ceph` looks at the end |
+| `ceph-sync`: slow, or one of its two proposed limits | no | what a hop may not do either is red. The rest is told until more runs show what is normal |
+| `no-drain`: a pod that the cluster patch does not change was replaced or restarted | no | every good run has some. What a drain leaves (a cordon, an eviction, a restarted node) is red |
+| `components`: not installed and not changed; or nothing changes at all | no | the first is no news; with the second `component` compares nothing, and that is no lab test |
+| `images`: no check compared them | no | it is there in every run, and names them |
+| `components` of a node: a status that is not in the manifest any more | no | a leftover in a status |
+| `node`: it has no release annotation | no | `release` and `image` read the node itself |
+| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
+| `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
+| `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
+| `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
+| `memory`, the golden disks, a stalled install | no | they tell of the lab |
+
+### A release that moves Cilium waits for a person
+
+No automatic test runs Cilium: the kind test and the lab have Calico. So a green lab test is
+needed and is not enough when, since the Latest release,
+
+- the release manifest changes `cilium` or `cilium-cli`; or
+- it has another k4all-operator, and GitHub's comparison of the two operators says "cilium"
+  somewhere, in the name of a file or in its change. The operator sets Cilium's values, so a new
+  one can restart every agent with other settings, as in v2.6.4 and v2.7.1. Tests, `docs/` and
+  Markdown files do not count. A comparison that cannot be read, has 300 files (GitHub lists no
+  more) or does not show the change of a file does count; or
+- it has an image, and k4all's own files for it (`bootc/overlay`, `bootc/systemd` and
+  `bootc/Containerfile`) changed something about Cilium: its name, or `lxc+`, the interfaces of its
+  pods. The scripts there open the firewall for Cilium and restart its agents: v2.7.4 let `lxc+`
+  through, and v2.6.5 changed the list of ports. The image is compared with the one that a cluster
+  on the Latest release runs. The rules are those of the operator. The release manifest is left out,
+  because its entries are the first point.
+
+The schedule does not promote such a release. That is not red, but on the first Thursday it opens
+the `ready-for-human` issue of the promotion, "the promotion waits for a person", with the reason
+and the names of the files, five at most. The field `lab` of the decision has `needsPerson`, and
+names the parts in `untested`. Test it on a cluster with Cilium, then promote it by its name. That
+closes the issue:
+
+```bash
+gh workflow run promotion.yaml --repo gpillon/k4all -f version=vX.Y.Z -f dry_run=false
+```
+
+The rule is `NEEDS_PERSON`, `OPERATOR` and `IN_THE_IMAGE` in `lab_gate.py`, next to `NEEDS_LAB`. It
+asks often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5
+and v2.7.6, Cilium was only in a comment or in a line beside the change. It does not see a change
+for Cilium that never says its name, such as one in the operator's code for all charts, or in the
+packages of the image. No lab run ends the wait: none has Cilium
+([#408](https://github.com/gpillon/k4all/issues/408)).
+
 ## The result of a run
 
 Each artifact has a `result.json`, which a job on a GitHub runner can read:
@@ -829,4 +1027,5 @@ The **report** job of the workflow runs on a GitHub runner and tells apart:
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
   it was switched off, or `result.json` is not of the scenario, version, start and
-  fault that were asked for.
+  fault that were asked for, or of another graph or manifest than the lab was given. The lab
+  test of a candidate is an error too when it is green without a check that a release needs.
