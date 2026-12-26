@@ -514,6 +514,41 @@ def test_a_persistent_runner_stops_after_its_first_job(vm):
     assert (vm / "run.log").read_text() == "stopped\n"
 
 
+@pytest.mark.parametrize("wanted,result,kept", [
+    (True, '{"passed": false}', True), (True, None, True), (True, "{", True),   # no verdict is no good one
+    (True, '{"passed": true}', False), (False, '{"passed": false}', False)])
+def test_the_disks_of_a_red_run_stay_when_the_lab_wants_them(vm, wanted, result, kept):
+    # GitHub's runner empties RUNNER_TEMP right after this hook
+    temp, red = vm / "temp", vm / "state" / "red"
+    (temp / "work" / "control").mkdir(parents=True)
+    (temp / "work" / "control" / "disk.qcow2").write_text("disk")
+    (temp / "out").mkdir()
+    if result is not None:
+        (temp / "out" / "result.json").write_text(result)
+    if wanted:
+        red.mkdir()
+    proc = in_vm(vm, "job-completed.sh", RUNNER_TEMP=str(temp))
+    assert proc.returncode == 0, proc.stderr
+    assert (vm / "state" / "job-done").exists()
+    assert (red / "work" / "control" / "disk.qcow2").exists() is kept
+    assert (red / "out").exists() is kept
+    assert (temp / "work").exists() is not kept
+    assert red.exists() is wanted
+
+
+def test_the_hook_after_a_job_never_fails_it(vm):
+    # a job that ended before its first step has no work, and may have no RUNNER_TEMP
+    (vm / "state" / "red").mkdir()
+    for env in ({"RUNNER_TEMP": str(vm / "none")}, {"RUNNER_TEMP": ""}):
+        assert in_vm(vm, "job-completed.sh", **env).returncode == 0
+        (vm / "state" / "job-done").unlink()
+    (vm / "temp" / "work").mkdir(parents=True)
+    (vm / "state" / "red" / "work" / "x").mkdir(parents=True)       # it cannot be moved there
+    proc = in_vm(vm, "job-completed.sh", RUNNER_TEMP=str(vm / "temp"))
+    assert proc.returncode == 0 and "not kept" in proc.stdout
+    assert (vm / "state" / "job-done").exists()
+
+
 def test_a_jit_runner_reads_its_one_job_config_from_the_attached_disk(vm):
     script(vm / "runner" / "run.sh",
            'echo "$ACTIONS_RUNNER_INPUT_JITCONFIG|$*" >>"%s/run.log"\n' % vm)
