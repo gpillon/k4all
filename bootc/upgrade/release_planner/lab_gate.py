@@ -458,6 +458,8 @@ def steps_to(graph, version, latest):
     """[(release, image)] that ``version`` is compared with, the oldest first: the oldest
     release from which a cluster takes ``version`` in one step, so with all that the ones
     between them changed, and ``latest``, which can have what ``version`` takes back.
+    One that is blocked counts too: a cluster that has it gets out of it with this step,
+    and the lab starts from it (lab_hops() of bootc/tests/vm/vm-graph.py).
     ``image``: the release whose image the nodes have there, or None for a cluster patch,
     which has none to compare. Which step a cluster takes is k4all-upgrade's own choice in
     ``graph``, the upgrade graph that ``version`` publishes. ValueError."""
@@ -476,9 +478,8 @@ def steps_to(graph, version, latest):
         except tool.NoPathError:
             return False
 
-    usable = [release for release in releases if not release.blocked]
-    oldest = next((release.version for release in usable if release.key < key and takes(release)), None)
-    if not oldest and version not in [release.version for release in usable]:
+    oldest = next((release.version for release in releases if release.key < key and takes(release)), None)
+    if not oldest and version not in [release.version for release in releases if not release.blocked]:
         raise ValueError("it offers no cluster %s" % version)
     return [(release, None if version in images else images.get(release, release))
             for release in sorted({oldest or latest, latest}, key=tool.parse_version)]

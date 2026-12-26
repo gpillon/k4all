@@ -28,7 +28,7 @@ price:
 # day cost up to 160 dollars a month, and only the limit of the Console holds.
 limits:
   perRun: 1           # questions of one run of the page
-  perMonth: 0         # questions of a calendar month: 0 is off, 40 is on
+  perMonth: 40        # questions of a calendar month: 0 is off, 40 is on
   tries: 2            # for one text, when the answer cannot be used
   notes: 16000        # characters of upstream's release notes in a question
   log: 12000          # characters of a log in a question

@@ -1285,8 +1285,9 @@ with two older ones, and one of them is enough to need the test with Cilium:
 
 - **the oldest release from which a cluster takes it in one step.** For a cluster patch that is its
   image release: v2.8.2 can follow v2.8.0 directly, so it brings the Cilium of v2.8.1 too, whatever
-  it changes itself. For a node patch it is the oldest release that is not blocked and has one hop
-  to it, as a rule its `minFrom`. For a minor it is the last node patch before it;
+  it changes itself. For a node patch it is the oldest release that has one hop to it, as a rule its
+  `minFrom`. For a minor it is the last node patch before it. A blocked release counts like any
+  other: a cluster that has it stays on it until it takes the next one;
 - **the Latest release.** Most clusters have it, and a release can take back what that one changed:
   the older one never had it.
 
@@ -1303,9 +1304,9 @@ bootc/upgrade/release-planner.py lab-since --graph upgrade-graph.json --version 
 
 The size, the workloads and `start` depend only on the class of the release, and the lab starts from
 the first of the two: a sync from the image release, and of the hops one from the oldest release with
-one hop. No lab starts from a cluster patch, which has no ISO. So when Latest is one, a cluster on
-Latest takes a way that no run takes. What moves on it moves in the lab too, except what the release
-takes back.
+one hop, blocked or not. No lab starts from a cluster patch, which has no ISO. So when Latest is one,
+a cluster on Latest takes a way that no run takes. What moves on it moves in the lab too, except what
+the release takes back.
 
 ## The result of a run
 
