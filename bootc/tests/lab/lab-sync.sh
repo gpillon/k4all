@@ -97,6 +97,8 @@ hop() { # the hop scenario's steps after the start; its result in OUT/hop
     else
         rc=1
     fi
+    mkdir -p "$OUT/hop/evidence/cluster"
+    "$HERE/lab-old-image-checks.py" check "$OUT/hop" | tee -a "$OUT/hop/evidence/cluster/checks.txt" || rc=1
     "$HERE/lab-result.py" "$OUT/hop" "$CLUSTER_DIR" --scenario hop --version "$IMAGE" \
         --size "$SIZE" --workloads "$have" --cni "${LAB_CNI:-calico}" --exit-code "$rc" --seconds "$((SECONDS - start))" --start "$START" \
         --graph "$graph" --path "$(jq -r '.hops | join(" ")' <<<"$PLAN")" || rc=1

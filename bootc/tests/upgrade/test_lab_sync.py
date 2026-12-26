@@ -680,7 +680,9 @@ case "$*" in
     cat "$C/state.json" 2>/dev/null || echo null
     [ ! -e "$C/state.next" ] || { mv "$C/state.next" "$C/state.json"; touch "$C/synced"; }
     exit ;;
-*boot_id*) [ ! -e "$C/no-boot-$SSH_HOST" ] || exit 255; [ ! -e "$C/empty-boot-$SSH_HOST" ] || exit 0; echo %s; exit ;;
+*boot_id*) [ ! -e "$C/no-boot-$SSH_HOST" ] || exit 255; [ ! -e "$C/empty-boot-$SSH_HOST" ] || exit 0
+    # before the hop each node has its own: the looks at the old image tell the nodes by it
+    if [ -e "$C/older" ] && [ ! -e "$C/hopped" ]; then echo "boot-0-${SSH_HOST##*.}"; else echo %s; fi; exit ;;
 *"bootc status"*) cat "$C/facts-$SSH_HOST/bootc-before.json"; exit ;;
 *"date -u"*) echo %d; exit ;;
 esac
@@ -807,12 +809,24 @@ def test_from_an_older_release_the_cluster_hops_with_its_checks_and_then_syncs(w
     assert sorted(cluster.calls(world, "fetch")) == ["bootstrap v2.7.8", "worker v2.7.8"]
     order = [c for c in cluster.calls(world, "ssh") if "targetRelease" in c or "k4all-upgrade run" in c]
     assert len(order) == 2 and "targetRelease" in order[0]
-    assert (world / "jobs").read_text().splitlines() == 2 * [
-        "hopped v2.8.0 v2.7.8 %s %s" % (DIGEST, BOOT)]
+    assert (world / "jobs").read_text().splitlines() == [
+        "hopped v2.8.0 v2.7.8 %s boot-0-%d" % (DIGEST, ip) for ip in (11, 21)]
     got = cluster.result(world)
     assert (got["start"], got["image"], got["passed"]) == (START, IMAGE, True)
     assert (got["hop"]["scenario"], got["hop"]["path"], got["hop"]["passed"]) == ("hop", [IMAGE], True)
     assert json.loads((world / "out" / "hop" / "result.json").read_text()) == got["hop"]
+    # somebody looked at the new components on the old image, as in the scenario hop
+    seen = {c["name"]: c["result"] for c in got["hop"]["checks"] if c["node"] == "cluster"}
+    assert (seen["old-image"], seen["old-image-avc"]) == ("PASS", "PASS")
+
+
+def test_a_component_that_does_not_run_on_the_old_image_makes_the_hop_before_a_sync_red(world):
+    (world / ("fault-" + WORKER1)).touch()
+    assert sync(world, START).returncode == 1
+    got = cluster.result(world)
+    assert len(runs(world)) == 1 and got["hop"]["passed"] is False
+    [failure] = got["failures"]
+    assert failure.startswith("hop: cluster: FAIL old-image ") and "worker1: nmstate" in failure
 
 
 def test_a_red_check_of_the_hop_makes_the_run_red_and_the_sync_still_runs(world):

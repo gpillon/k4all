@@ -30,6 +30,6 @@ case "$FAULT" in
     wrong-sha256) [ "$SCENARIO" = sync ] || no "$FAULT is for the scenario sync" ;;
     hold) [ "$SCENARIO $WORKLOADS" = "sync ceph-vm" ] || no "$FAULT is for the scenario sync with the workloads ceph-vm" ;;
     cilium-agent) [ "$SCENARIO $CNI" = "sync cilium" ] || no "$FAULT is for the scenario sync with the CNI cilium" ;;
-    ceph-unhealthy | lost-vmi) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
+    ceph-unhealthy | lost-vmi | old-image) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
 esac

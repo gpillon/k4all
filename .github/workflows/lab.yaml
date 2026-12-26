@@ -85,9 +85,9 @@ on:
         type: boolean
         default: false
       fault:
-        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down. Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down; old-image = the new virt-handler cannot start on the worker that hops last while that has the old image (needs two releases with another KubeVirt). Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, wrong-sha256, hold, cilium-agent]
+        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, old-image, wrong-sha256, hold, cilium-agent]
         default: none
 
 permissions:

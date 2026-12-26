@@ -862,7 +862,7 @@ case "$*" in
 true) [ ! -e "$C/golden-broken" ] ;;
 *boot_id*btime* | *btime*) case "$SSH_HOST" in *.11) n=b ;; *.21) n=w ;; *) n=x ;; esac; echo "$n boot-now 1000" ;;
 *boot_id*)      # the boot that a hop is counted from
-    if [ ! -e "$C/hopped" ] && grep -q "^qemu " "$C/calls"; then echo boot-cold
+    if [ ! -e "$C/hopped" ] && grep -q "^qemu " "$C/calls"; then echo "boot-cold-${SSH_HOST##*.}"
     else exec "$(dirname "$0")/vm-ssh.real" "$@"; fi ;;
 *"systemctl poweroff"*)
     echo "ssh $SSH_HOST $*" >>"$C/calls"
@@ -1010,7 +1010,8 @@ def test_a_hop_with_ceph_and_a_guest(world):
     got = result(world)
     assert (got["passed"], got["workloads"]) == (True, "ceph-vm")
     assert {"guest-before": "PASS", "ceph": "PASS", "guest": "PASS"}.items() <= cluster_checks(got).items()
-    assert {"ceph-hop": "PASS", "ceph-crash": "PASS", "kubevirt": "PASS", "memory": "PASS"}.items() <= cluster_checks(got).items()
+    assert {"ceph-hop": "PASS", "ceph-crash": "PASS", "kubevirt": "PASS", "memory": "PASS",
+            "old-image": "PASS", "old-image-avc": "PASS"}.items() <= cluster_checks(got).items()
     [seen] = [c["text"] for c in got["checks"] if c["name"] == "ceph-hop"]
     assert "never less than 2 mons and 2 OSDs of 3" in seen and "MON_DOWN" in seen
     assert got["least_memory_mb"] > 0
@@ -1028,6 +1029,7 @@ def test_a_hop_with_ceph_and_a_guest(world):
     assert claim["spec"]["accessModes"] == ["ReadWriteMany"]
     guest = guest["spec"]
     assert guest["runStrategy"] == "Always"
+    assert list(guest["template"]["spec"]["affinity"]["nodeAffinity"]) == ["preferredDuringSchedulingIgnoredDuringExecution"]
     assert guest["template"]["spec"]["evictionStrategy"] == "LiveMigrate"
     assert alive(world) == []
     # the logs of the mons and MDS, of each node that answers
@@ -1092,6 +1094,7 @@ def test_a_blocked_drain_is_one_line_of_a_hop_with_ceph_and_a_guest(world):
 @pytest.mark.parametrize("fault,red,want", [
     ("ceph-unhealthy", "ceph", "HEALTH_WARN: OSD_DOWN"),
     ("lost-vmi", "guest", "the guest is lost"),
+    ("old-image", "old-image", "worker2: nmstate (handler-x) was started again 3 times"),
 ])
 def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, red, want):
     proc = ceph_hop(world, LAB_FAULT=fault)
@@ -1107,7 +1110,18 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
     lines = [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"]
     assert [line for line in lines if line[1] == "FAIL"] == [(red, "FAIL")]
     if fault == "ceph-unhealthy":
-        assert ("ceph", "PASS") in lines and lines[-2:] == [("ceph", "FAIL"), ("memory", "PASS")]
+        assert ("ceph", "PASS") in lines and lines[-4:] == [
+            ("ceph", "FAIL"), ("old-image", "PASS"), ("old-image-avc", "PASS"), ("memory", "PASS")]
+    elif fault == "old-image":
+        # the guest can migrate, and to every node but the broken one
+        _, _, guest = yaml.safe_load_all((world / "applied").read_text())
+        guest = guest["spec"]["template"]["spec"]
+        required = guest["affinity"]["nodeAffinity"].pop("requiredDuringSchedulingIgnoredDuringExecution")
+        assert required == {"nodeSelectorTerms": [{"matchExpressions": [
+            {"key": "kubernetes.io/hostname", "operator": "NotIn", "values": ["kube-" + WORKER2]}]}]}
+        assert guest["evictionStrategy"] == "LiveMigrate" and len(guest["affinity"]["nodeAffinity"]) == 1
+        [broken] = [c for c in calls(world, "ssh") if "k4all-lab-fault" in c]
+        assert broken.startswith(WORKER2 + " sudo sh -c ")
     else:
         # KubeVirt moves no guest that cannot migrate, the operator lets None go, and
         # nothing starts it again
@@ -1115,6 +1129,18 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
         assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
         assert guest["spec"]["runStrategy"] == "Once"
         assert guest["spec"]["template"]["spec"]["evictionStrategy"] == "None"
+
+
+def test_the_worker_that_hops_last_is_the_one_whose_old_image_is_broken(world):
+    # the operator goes by the names of the nodes, which are random: worker1 may be the last.
+    # The other one may have too little time to be surely red
+    (world / ("hostname-" + WORKER1)).write_text("kube-z\n")
+    assert ceph_hop(world, LAB_FAULT="old-image").returncode == 1
+    [broken] = [c for c in calls(world, "ssh") if "k4all-lab-fault" in c]
+    assert broken.startswith(WORKER1 + " ")
+    assert "values: ['kube-z']" in (world / "applied").read_text()
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL old-image ") and "worker1: " in failure
 
 
 def test_a_guest_that_outlives_the_fault_is_red(world):
@@ -1380,7 +1406,8 @@ def test_a_hop_starts_from_golden_disks_and_installs_nothing(world):
     assert isinstance(got["boot_seconds"], int)
     # the hop's one boot is counted from the cold start, not from the install
     digest = "sha256:" + 32 * "07"
-    assert (world / "jobs").read_text().splitlines() == 3 * ["hopped v2.7.7 v2.7.6 %s boot-cold" % digest]
+    assert (world / "jobs").read_text().splitlines() == [
+        "hopped v2.7.7 v2.7.6 %s boot-cold-%d" % (digest, ip) for ip in (11, 21, 22)]
     assert got["install_seconds"] is None and got["download_seconds"] is None
     assert calls(world, "fetch") == calls(world, "install") == [] and (world / "joined").read_text() == ""
     # each node on a copy on write of its own disks, with its own address
@@ -1573,6 +1600,8 @@ def test_a_set_whose_ceph_is_not_healthy_is_never_used(world):
 @pytest.mark.parametrize("args,fits", [
     ("smoke lab-2node none none", True), ("smoke lab-2node none no-join", False), ("install lab-3node none no-join", True),
     ("hop lab-2node none stuck-pdb", True), ("hop lab-3node ceph-vm lost-vmi", True),
+    ("hop lab-3node ceph-vm old-image", True), ("hop lab-3node none old-image", False),
+    ("sync lab-3node ceph-vm old-image", False),
     ("hop lab-3node ceph-vm none", True), ("hop lab-2node ceph-vm none", False),
     ("install lab-3node ceph-vm none", False), ("hop lab-3node none ceph-unhealthy", False),
     ("install lab-3node none failed-unit", False), ("hop lab-3node none other", False),

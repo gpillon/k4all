@@ -1096,10 +1096,15 @@ GIVEN, SHA_MANIFEST = "1" * 64, "2" * 64
 OF_THIS = {"graph_sha256": GIVEN}
 
 
+SINCE_THEN = {"hop": ["old-image", "old-image-avc", "ceph-crash"], "sync": ["ceph-crash"]}
+
+
 def of_today(result):
-    """With the line that the lab writes since then, on whether a daemon of Ceph crashed."""
+    """With the lines that the lab writes since then: whether a daemon of Ceph crashed, and
+    after a hop whether the new components ran on the nodes with the old image."""
     return dict(result, checks=result["checks"] + [
-        {"node": "cluster", "name": "ceph-crash", "result": "PASS", "text": "crashes of Ceph: none, on 3 nodes"}])
+        {"node": "cluster", "name": name, "result": "PASS", "text": "crashes of Ceph: none, on 3 nodes"}
+        for name in SINCE_THEN[result["scenario"]]])
 
 
 def real_sync(**fields):
@@ -1256,7 +1261,8 @@ def test_what_the_lab_has_to_look_at():
         for name in ("boots", "image", "release", "pods", "systemd", "manifest", "node", "upgrade-status",
                      "up-to-date", "apiserver", "avc")}
     assert {"%s: %s" % place for place in needed("hop")} == both | {
-        "cluster: " + name for name in ("hop", "cluster-upgrade", "readiness-before", "ceph-hop")}
+        "cluster: " + name for name in ("hop", "cluster-upgrade", "readiness-before", "ceph-hop", "old-image",
+                                        "old-image-avc")}
     assert {"%s: %s" % place for place in needed("sync")} == both | {
         "cluster: " + name for name in ("sync", "sync-readiness", "cluster-release", "operator-release",
                                         "components", "no-drain", "evidence", "ceph-sync", "conditions")} | {
@@ -1466,9 +1472,10 @@ def test_a_hop_with_more_than_that_is_none(tmp_path, world, name, level, word):
     ("lab-hop-cilium-result-51924805907.json", "kube-vip")])            # no lab cluster has it
 def test_the_real_green_runs_with_cilium_have_what_a_release_needs(name, unseen):
     result = real(name)
-    # the line that these runs did not have yet
-    assert lab_gate.missing_checks(result, "cilium") == ["cluster: cni-agents"]
-    result["checks"].append({"node": "cluster", "name": "cni-agents", "result": "PASS", "text": "x"})
+    # the lines that these runs did not have yet
+    absent = ["cni-agents"] + SINCE_THEN[result["scenario"]][:-1]
+    assert set(lab_gate.missing_checks(result, "cilium")) == {"cluster: " + line for line in absent}
+    result["checks"] += [{"node": "cluster", "name": line, "result": "PASS", "text": "x"} for line in absent]
     assert result["passed"] and lab_gate.missing_checks(result, "cilium") == []
     assert [text.split()[0] for text in lab_gate.not_compared(result)] == [unseen]
 
@@ -1486,19 +1493,27 @@ def green_runs():
     ("51751438438", ["cluster: ceph-rollout"])])
 def test_the_real_green_runs_have_what_a_release_needs(run, gone):
     assert lab_gate.missing_checks(of_today(green_runs()[run])) == gone
-    # none of them had this line yet
-    assert lab_gate.missing_checks(green_runs()[run]) == gone + ["cluster: ceph-crash"]
+    # none of them had these lines yet: a run with older scripts did not look, and does not count
+    old = green_runs()[run]
+    assert set(lab_gate.missing_checks(old)) == set(gone) | {"cluster: " + name for name in SINCE_THEN[old["scenario"]]}
 
 
 @pytest.mark.parametrize("scenario, name", [
     # an update that did not end: "never red" in a sync, or in both. A person read it
     ("sync", "ceph-rollout"), ("hop", "ceph-rollout"), ("sync", "kubevirt"), ("hop", "kubevirt"),
     # the guest stood still, or a migration of it failed
-    ("sync", "guest"), ("hop", "guest")])
+    ("sync", "guest"), ("hop", "guest"),
+    # nobody looked at the new components on the old image, or SELinux denied them something
+    ("hop", "old-image"), ("hop", "old-image-avc")])
 def test_what_only_a_person_read_until_now_stops_a_release(scenario, name):
     result = turned(real_sync() if scenario == "sync" else real_hop(), "cluster", name, "WARN")
     [why] = lab_gate.missing_checks(result)
     assert why.startswith("cluster: %s: " % name)
+
+
+def test_a_component_that_ran_on_no_old_node_by_chance_stops_no_release():
+    line = {"node": "cluster", "name": "old-image-unseen", "result": "WARN", "text": "new, and seen on no node"}
+    assert lab_gate.missing_checks(dict(real_hop(), checks=real_hop()["checks"] + [line])) == []
 
 
 @pytest.mark.parametrize("result", [real_sync, real_hop])

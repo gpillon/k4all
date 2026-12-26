@@ -96,11 +96,12 @@ case "$*" in
 *"get nodes --no-headers"*)
     echo "kube-bootstrap-a Ready control-plane 5m v1.36.7"
     while read -r ip; do echo "kube-$ip Ready <none> 1m v1.36.7"; done <"$C/joined" ;;
-hostname) echo "kube-$SSH_HOST" ;;
+hostname) cat "$C/hostname-$SSH_HOST" 2>/dev/null || echo "kube-$SSH_HOST" ;;
 *"tee /etc/k4all-upgrade.yaml"*) cat >"$C/config-$SSH_HOST" ;;
 *k4all-lab-fault*) cat >"$C/fault-$SSH_HOST" ;;
 *"apply -f -"*) cat >"$C/applied" ;;
-*boot_id*) cat "$C/hopped" 2>/dev/null || echo boot-0 ;;
+*boot_id*) cat "$C/hopped" 2>/dev/null || echo "boot-0-${SSH_HOST##*.}" ;;
+*"get nodes,releasemanifests,pods"*) exec "$C/looks" "$(dirname "$0")/vm-ssh.sh" ;;
 *kubectl*) exec "$C/operator" "$@" ;;
 esac
 """,
@@ -109,14 +110,53 @@ echo "check $SSH_HOST cluster=$CLUSTER_SSH_HOST nodes=$VM_NODES" >>"$C/calls"
 echo "$VM_JOB $VM_CANDIDATE $VM_START $VM_CANDIDATE_DIGEST $VM_BOOT_BEFORE" >>"$C/jobs"
 curl -fsS "http://127.0.0.1:$GRAPH_PORT/upgrade-graph.json" | cmp - "$VM_GRAPH" || exit 1
 mkdir -p "$EVIDENCE_DIR"
+echo "## boot -1 ${VM_BOOT_BEFORE//-/} audit-lines=5" >"$EVIDENCE_DIR/avc.txt"
 if [ -e "$C/red-$SSH_HOST" ]; then
     echo "FAIL pods               x/y Pending" >"$EVIDENCE_DIR/checks.txt"; exit 1
 fi
 echo "PASS: 0 check(s) failed" >"$EVIDENCE_DIR/checks.txt"
 [ ! -e "$C/no-reboot-$SSH_HOST" ]
 """,
-    "vm/collect.sh": 'mkdir -p "$1"; echo "$SSH_HOST" >"$1/journal.txt.gz"\n',
+    "vm/collect.sh": r"""
+mkdir -p "$1"; echo "$SSH_HOST" >"$1/journal.txt.gz"
+before="$CLUSTER_DIR/$(basename "$1")/boot-before"
+[ ! -e "$before" ] || echo "## boot -1 $(tr -d - <"$before") audit-lines=5" >"$1/avc.txt"
+""",
 }
+
+# What lab-old-image.sh sees: the first time the cluster before the hop, then the first node
+# with the new image and the new release, and at the end all of them. $1: the connection.
+# With LAB_FAULT=old-image a pod on the broken worker starts again and again until then. That
+# fault sends no text, the unit of failed-unit is one.
+LOOKS = r"""#!/usr/bin/env python3
+import json, os, re, subprocess, sys
+C = os.environ["C"]
+there = lambda name: os.path.exists(os.path.join(C, name))
+empty = lambda name: there(name) and not os.path.getsize(os.path.join(C, name))
+names = json.loads(re.search(r"^names = (.*)", open(os.path.join(C, "operator")).read(), re.M).group(1))
+with open(os.path.join(C, "looks-made"), "a") as fh:
+    fh.write("x")
+    number = fh.tell()
+new = number > 1
+items = [{"kind": "ReleaseManifest", "spec": {"osImage": {"imageTag": "v2.7.7" if new else "v2.7.6"}, "components": {}}}]
+for name in names:
+    ip = "10.213.77.%d" % {"b": 11, "w": 21, "x": 22}[name]
+    done = there("hopped") or new and name == "b"
+    boot = "boot-1" if done else subprocess.run([sys.argv[1], "boot_id"], env=dict(os.environ, SSH_HOST=ip),
+                                                capture_output=True, text=True).stdout.strip()
+    items.append({"kind": "Node", "metadata": {"name": name, "annotations": {
+        "k4all.magesgate.com/release": "v2.7.7" if done else "v2.7.6"}}, "status": {
+            "nodeInfo": {"bootID": boot}, "conditions": [{"type": "Ready", "status": "True"}]}})
+    items.append({"kind": "Pod", "metadata": {
+        "namespace": "nmstate", "name": "handler-" + name, "uid": name, "creationTimestamp": "2026-12-24T01:00:00Z",
+        "ownerReferences": [{"kind": "DaemonSet", "name": "handler", "controller": True}]},
+        "spec": {"nodeName": name, "containers": [{"name": "c", "image": "x"}]}, "status": {
+            "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-12-24T01:00:00Z"}],
+            "containerStatuses": [{"name": "c", "restartCount": 3 * (number > 2 and empty("fault-" + ip))}]}})
+print(json.dumps({"items": items}))
+if number > 2:                  # now the hop may end: not while this look still asks
+    open(os.path.join(C, "looked"), "w").close()
+"""
 
 # The cluster's API, with an operator that upgrades it. $C has what is broken.
 OPERATOR = r"""#!/usr/bin/env python3
@@ -170,7 +210,7 @@ elif "get clusterupgrade" in args:
             status["nodes"] = [{"name": "b", "blockers": [
                 {"severity": "Blocks", "kind": "EvictionRefused", "message": "needs 1 healthy pods, poll %d" % status["polls"],
                  "object": {"kind": "PodDisruptionBudget", "namespace": "x", "name": "two"}}]}]
-        elif status["polls"] > 3 and not broken("slow"):
+        elif status["polls"] > 3 and not broken("slow") and (broken("looked") or broken("nobody-looks")):
             open(os.path.join(C, "hopped"), "w").write("boot-1")
             if broken("sequential"):
                 status["conditions"] = []
@@ -276,6 +316,8 @@ def make_lab(tmp_path):
     (tmp_path / "overlay").symlink_to(os.path.join(REPO, "bootc", "overlay"))
     (tmp_path / "operator").write_text(OPERATOR)
     (tmp_path / "operator").chmod(0o755)
+    (tmp_path / "looks").write_text(LOOKS)
+    (tmp_path / "looks").chmod(0o755)
     (tmp_path / "monitor").write_text(MONITOR)
     (tmp_path / "monitor").chmod(0o755)
     (tmp_path / "clock").write_text(CLOCK)
@@ -392,7 +434,7 @@ def test_an_install_whose_fault_broke_nothing_is_red(lab):
 FAULTS = {"no-join": None, "stuck-pdb": ("cluster", "readiness-before"), "failed-unit": ("worker2", "systemd"),
           "ceph-unhealthy": ("cluster", "ceph"), "lost-vmi": ("cluster", "guest"),
           "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync"),
-          "cilium-agent": ("cluster", "cni")}
+          "cilium-agent": ("cluster", "cni"), "old-image": ("cluster", "old-image")}
 
 
 def write_result(tmp_path, fault, lines, code=1, failures="", times=""):
@@ -418,7 +460,8 @@ def test_every_fault_of_the_workflow_has_a_check_that_it_must_turn_red():
 
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_fault_that_broke_nothing_is_red_and_says_so(tmp_path, fault):
-    checks = {node: "".join("PASS %-18s fine\n" % name for name in ("systemd", "ceph", "guest", "sync", "readiness-before", "cni"))
+    checks = {node: "".join("PASS %-18s fine\n" % name for name in (
+        "systemd", "ceph", "guest", "sync", "readiness-before", "cni", "old-image"))
               for node in ("control", "worker1", "worker2", "cluster")}
     code, got = write_result(tmp_path, fault, checks, code=0, times="install 5\n")
     assert code == 1 and got["passed"] is False
@@ -761,7 +804,7 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert [r["version"] for r in served["releases"]] == ["v2.7.6", "v2.7.7"]
     digest = "sha256:" + 32 * "07"
     assert (lab / "jobs").read_text().splitlines() == \
-        2 * ["hopped v2.7.7 v2.7.6 %s boot-0" % digest]
+        ["hopped v2.7.7 v2.7.6 %s boot-0-%d" % (digest, ip) for ip in (11, 21)]
     got = result(lab)
     assert (got["scenario"], got["fault"], got["version"], got["start"], got["digest"], got["path"],
             got["size"], got["nodes"], got["passed"], got["failures"]) == (
@@ -776,7 +819,7 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert [(c["name"], c["result"]) for c in got["checks"]
             if c["node"] == "cluster" and c["name"] != "component"] == [
         (name, "PASS") for name in ("start", "readiness-before", "drain-blocked", "hop", "readiness-after",
-                                    "cluster-upgrade", "nodes", "pdb", "memory")]
+                                    "cluster-upgrade", "nodes", "pdb", "old-image", "old-image-avc", "memory")]
     # what the release changes, and this cluster has or does not have
     assert [(c["result"], c["text"]) for c in got["checks"] if c["name"] == "component"] == [
         ("PASS", "headlamp v1 -> v2: installed"),
@@ -796,6 +839,24 @@ def test_a_hop_does_not_take_the_old_manifest_for_the_new_one(lab):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     [row] = [c for c in result(lab)["checks"] if c["name"] == "component"]
     assert row["result"] == "WARN" and "could not be read" in row["text"], row
+
+
+def test_a_hop_that_nobody_looked_at_is_green_and_says_so(lab):
+    # the hop itself went well: the gate of a release wants more (lab_gate.py)
+    (lab / "nobody-looks").touch()
+    (lab / "looks").write_text("#!/bin/sh\nexit 1\n")
+    proc = hop(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = {c["name"]: (c["result"], c["text"]) for c in result(lab)["checks"]}
+    assert rows["old-image"][0] == "WARN" and "nobody looked" in rows["old-image"][1]
+    assert rows["old-image-avc"][0] == "WARN"
+
+
+def test_a_component_that_does_not_run_on_the_old_image_makes_the_hop_red(lab):
+    (lab / ("fault-" + WORKER1)).touch()
+    assert hop(lab).returncode == 1
+    [failure] = result(lab)["failures"]
+    assert re.match(r"cluster: FAIL old-image +worker1: nmstate \(handler-w\) was started again 3 times", failure)
 
 
 def drain_blocked(lab):
@@ -886,6 +947,22 @@ def test_a_service_that_fails_at_boot_can_be_left_on_a_worker(lab):
     assert result(lab)["failures"] == ["the fault failed-unit proved nothing: there is no verdict of systemd"]
     assert result(lab)["fault"] == "failed-unit"
     assert "ExecStart=/usr/bin/false" in (lab / ("fault-" + WORKER1)).read_text()
+
+
+def test_the_new_virt_handler_can_be_kept_from_starting_on_a_worker(tmp_path):
+    """The command that lab-hop.sh sends, here on a directory: the pod that runs keeps what it
+    has, no container starts with it, and nothing of it is outside /run, which the reboot empties."""
+    with open(os.path.join(TESTS, "lab", "lab-hop.sh"), encoding="utf-8") as fh:
+        [command] = re.findall(r"sudo sh -c '(cd /run [^']*)'", fh.read().replace("\\\n", ""))
+    (tmp_path / "kubevirt-libvirt-runtimes").mkdir()
+    (tmp_path / "kubevirt-libvirt-runtimes" / "socket").touch()
+    subprocess.run(["sh", "-c", command.replace("/run ", str(tmp_path) + " ")], check=True)
+    assert (tmp_path / "k4all-lab-fault" / "socket").exists()
+    with pytest.raises(OSError, match="Too many levels of symbolic links"):
+        os.stat(tmp_path / "kubevirt-libvirt-runtimes")
+    # without the directory there is no KubeVirt, and the fault must not look as if it worked
+    assert subprocess.run(["sh", "-c", command.replace("/run ", str(tmp_path / "k4all-lab-fault") + " ")],
+                          check=False, capture_output=True).returncode != 0
 
 
 def test_a_hop_without_the_digest_of_the_candidate_is_not_checked(lab):

@@ -28,7 +28,13 @@
 # only pod go; the scenario must stop before the hop. failed-unit = a service on
 # a worker that fails at each boot; the hop must end, and a node check fail.
 # ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and only the
-# check of Ceph or of the guest fail.
+# check of Ceph or of the guest fail. old-image (with ceph-vm) = the new virt-handler cannot
+# start on the worker that hops last until that one has the new image: the hop must end, and only
+# "old-image" fail. It needs a START and a VERSION with another KubeVirt.
+#
+# From the sync of the bootstrap node on, the other nodes run the new components on the old
+# image, each until its own reboot. lab-old-image.sh looks at them during the hop, and
+# lab-old-image-checks.py says at the end whether all of them ran there.
 #
 # From the start on, lab-sampler.sh writes down this machine's free memory, and
 # with workloads Ceph and the guest's console.
@@ -65,9 +71,10 @@ LAB_HOPS=$(jq ".path | length" <<<"$PLAN")
 export LAB_HOPS
 echo "$START -> $(jq -r '.path | join(" -> ")' <<<"$PLAN"), $(jq -r .digest <<<"$PLAN")"
 
-break_it() { # on the last worker
+break_it() { # on the last worker, or on the one that hops last
     local worker node
     worker=$(tail -1 "$CLUSTER_DIR/nodes")
+    [ "${LAB_FAULT:-}" != old-image ] || worker=$(cut -d" " -f2 "$CLUSTER_DIR/last-to-hop")
     case "${LAB_FAULT:-none}" in
         stuck-pdb)
             node=$("$HERE/lab-cluster.sh" ssh "$worker" hostname </dev/null)
@@ -83,6 +90,11 @@ ExecStart=/usr/bin/false
 WantedBy=multi-user.target
 UNIT
             ;;
+        old-image)
+            # A link to itself: the pod that runs keeps what it has, and CRI-O makes no
+            # container with it. /run is empty again after the reboot.
+            "$HERE/lab-cluster.sh" ssh "$worker" "sudo sh -c 'cd /run && mv kubevirt-libvirt-runtimes \
+                k4all-lab-fault && ln -s kubevirt-libvirt-runtimes kubevirt-libvirt-runtimes'" </dev/null || return 1 ;;
         *) return 0 ;;
     esac
     echo "$worker: broken on purpose (LAB_FAULT=$LAB_FAULT)"
@@ -119,6 +131,8 @@ limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
 limited 300 workloads logs "$OUT" || true
 
 mkdir -p "$OUT/evidence/cluster"
+# Here, because a hop that did not end well has the nodes' denials only now.
+"$HERE/lab-old-image-checks.py" check "$OUT" | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
 "$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \
     | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
 
