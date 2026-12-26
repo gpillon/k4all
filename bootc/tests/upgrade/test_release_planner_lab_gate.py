@@ -473,6 +473,13 @@ def test_the_thursday_that_has_no_result_yet_says_when_the_release_goes_out(worl
     assert later not in str(stays(world, "It was try 2")["red"])
 
 
+def test_the_thursday_never_takes_a_minor_and_does_not_say_so(world):
+    world.node("v2.9.0", kind="minor", checks=OTHERS["node"])
+    code, decision, report = world.ask()
+    assert code == NOTHING and "start the promotion by hand" in report and "waiting for a lab" in report
+    assert "next Thursday" not in report + decision["lab"]["why"]
+
+
 def test_what_a_person_reads_of_the_second_test(world):
     moving(world, lab=None, cilium=MOVED)
     said = " ".join(stays(world)["red"])
@@ -1270,7 +1277,7 @@ def test_a_green_hop_without_a_check_is_no_lab_test(place):
     assert lab_gate.missing_checks(without(real_hop(), *place)) == ["%s: %s" % place]
 
 
-CNI = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod")
+CNI = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod", "cni-agents")
 
 
 def with_cilium(result):
@@ -1290,7 +1297,7 @@ def test_a_test_with_cilium_looked_at_cilium(result):
         # a probe that nobody could ask is a WARN
         missing = lab_gate.missing_checks(turned(good, "cluster", name, "WARN"), "cilium")
         assert missing == {
-            ("cni-new-pod", "hop"): [],
+            ("cni-new-pod", "hop"): [], ("cni-agents", "hop"): [],
             ("cni-new-pod", "sync"): ["cluster: cni-new-pod: x, and Cilium has a new version"],
         }.get((name, good["scenario"]), ["cluster: %s: x" % name])
     # each of the two has to have its own cluster
@@ -1325,6 +1332,54 @@ def test_a_test_with_cilium_that_did_not_compare_it_is_none(name):
     # Calico is the one that is not there
     result["checks"][-1]["text"] = text.replace(name, "calico")
     assert lab_gate.missing_checks(result, "cilium") == []
+
+
+def judged(tmp_path, gone, seen):
+    """{name: [level, text]} of the two lines about the agents, by lab-cni-checks.py: it is
+    named which nodes got a new agent, and at which of them somebody saw the old one go."""
+    def pods(new):
+        return {"items": [{"metadata": {"uid": node + ("-new" if node in new else ""), "labels": {"k8s-app": "cilium"}},
+                           "spec": {"nodeName": node}} for node in ("control", "worker1", "worker2")]}
+    facts = tmp_path / "facts"
+    facts.mkdir()
+    for name, text in (("cni-nodes.txt", "".join("%s %s\n" % (node, node) for node in ("control", "worker1", "worker2"))),
+                       ("cni-began.txt", "2026-12-26T02:00:00Z\n"),
+                       ("cni-agents-before.json", json.dumps(pods(()))), ("pods.json", json.dumps(pods(gone))),
+                       ("cni-agents.txt", "".join("agent %s %s 2026-12-26T02:01:00Z\nnew-pod %s %s 2026-12-26T02:01:00Z "
+                                                  "2026-12-26T02:02:00Z\n" % ((node,) * 4) for node in seen))):
+        (facts / name).write_text(text)
+    proc = subprocess.run([sys.executable, os.path.join(LAB, "lab-cni-checks.py"), "traffic", facts, "--probes", "service",
+                           "--now", "2026-12-26T02:05:00Z"], capture_output=True, text=True, check=False)
+    return {name: [level, text] for level, name, text in (line.split(None, 2) for line in proc.stdout.splitlines())
+            if name in ("cni-new-pod", "cni-agents")}
+
+
+ALL_THREE = ("control", "worker1", "worker2")
+
+
+@pytest.mark.parametrize("gone, seen, moved, word", [
+    (ALL_THREE, ALL_THREE, True, "passed"), (ALL_THREE, ALL_THREE, False, "passed"),
+    # nobody looked: that says nothing of the release, whoever restarted the agents
+    (ALL_THREE, (), True, "incomplete"), (ALL_THREE, (), False, "incomplete"),
+    (ALL_THREE, ALL_THREE[:2], True, "incomplete"), (ALL_THREE, ALL_THREE[1:], False, "incomplete"),
+    # no agent went. That is only good when Cilium stays the same
+    ((), (), False, "passed"), ((), (), True, "incomplete")])
+def test_an_agent_that_was_replaced_and_not_seen_is_tested_once_more(tmp_path, world, gone, seen, moved, word):
+    lines = judged(tmp_path, gone, seen)
+    assert len(lines) == 2
+    result = with_cilium(real_sync())
+    result["checks"] = [
+        dict(check, result=lines[check["name"]][0], text=lines[check["name"]][1]) if check["name"] in lines else check
+        for check in result["checks"] if moved or not str(check["text"]).startswith("cilium ")]
+    report = Report(tmp_path, dict(SYNC, version="v2.8.1", cni="cilium"), result)
+    assert report.left["result"] == word, report.said
+    moving(world, cilium=MOVED).lab_run("v2.8.1", word, cilium=True, after=90)
+    if word == "passed":
+        assert world.ask()[0] == PROMOTE
+        return
+    # one more starts by itself, and no person is asked
+    assert stays(world, "with Cilium since", "Another one starts by itself")["lab"]["needsPerson"] is False
+    assert lab_due(world)[1]["inputs"]["cni"] == "cilium"
 
 
 def test_a_green_sync_with_cilium_is_the_second_test(tmp_path, world):
@@ -1411,6 +1466,9 @@ def test_a_hop_with_more_than_that_is_none(tmp_path, world, name, level, word):
     ("lab-hop-cilium-result-51924805907.json", "kube-vip")])            # no lab cluster has it
 def test_the_real_green_runs_with_cilium_have_what_a_release_needs(name, unseen):
     result = real(name)
+    # the line that these runs did not have yet
+    assert lab_gate.missing_checks(result, "cilium") == ["cluster: cni-agents"]
+    result["checks"].append({"node": "cluster", "name": "cni-agents", "result": "PASS", "text": "x"})
     assert result["passed"] and lab_gate.missing_checks(result, "cilium") == []
     assert [text.split()[0] for text in lab_gate.not_compared(result)] == [unseen]
 

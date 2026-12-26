@@ -880,7 +880,8 @@ for as long as the test takes. These checks come from there, and from the cluste
 | `cni-policy` | the same for a pod behind an HTTP rule of a CiliumNetworkPolicy: that is the traffic that goes through Envoy. And a path that the rule forbids was answered, once is enough | the same, and how long Envoy did not refuse that path |
 | `cni-ingress` | the same for the ingress, asked from outside at the address of each node where Traefik runs. That is the control plane | the same, for these nodes |
 | `cni-guest` | the same for the guest | the same; WARN without a guest |
-| `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready. In a sync also: an agent was replaced and nobody saw it go | how long it waited from then on, on each node; WARN when no agent went away, and in a hop when nobody saw one go |
+| `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready | how long it waited from then on, on each node; WARN when no agent went away, or when nobody saw one go |
+| `cni-agents` | never | whether each agent that was replaced was seen going away; WARN when not, for each node |
 
 For the forbidden path only Envoy's own answer, 403, is good. No answer is no proof that the rule
 holds: it counts as a stop. Any other answer comes from the pod behind the rule, so the rule was
@@ -893,7 +894,9 @@ hop only a node that is away may leave a gap.
 The times have limits too (`LIMITS` and `HOP_LIMIT` in `lab-cni-checks.py`), and a longer one is
 red. In a hop a node that reboots takes its own traffic and its probe with it. So the limit there
 is 300 s for each of the four probes, and the time in which nobody looked on that node does not
-count. Without it, the first two hops had 28 to 58 s. How long a new pod waited is only told there.
+count. Without it, the first two hops had 28 to 58 s. That time may be 600 s at most. It is not the
+reboot alone: before the node's Cilium agent is back no pod starts there, and so no probe. In the
+first two hops it was 147 to 209 s. How long a new pod waited is only told there.
 
 The first two good syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the
 control plane, the first worker and the second one:
@@ -1085,8 +1088,8 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
 | `cni-service`, `cni-policy`, `cni-ingress`, `cni-guest`: not measured | yes | they are what the test with Cilium is for |
-| `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then, so nobody measured how long a new pod waits. Else a release that restarts no agent is a good one. An agent that was replaced and that nobody saw go is red in a sync |
-| `cni-new-pod`, in a hop: nobody saw an agent go away | no | the control plane, from where the lab looks, reboots too. `cni` says that the new agents run |
+| `cni-agents`: an agent was replaced, and nobody saw it go | in a sync | nobody measured how long a new pod waits on that node. It can be the fault of the lab, so the run is not red, and one more starts by itself. In a hop the control plane, from where the lab looks, reboots too, and `cni` says that the new agents run |
+| `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then. Else a release that restarts no agent is a good one |
 | `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
 | `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |

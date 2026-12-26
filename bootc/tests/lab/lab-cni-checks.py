@@ -37,17 +37,19 @@ traffic: a check for each probe, from the looks of a pod on each node once a sec
                  not longer than DOWNLOAD, in a sync that gives Traefik a new image
                  (pods-before.json, pods.json)
   cni-new-pod    how long a pod waited that was made on a node when its Cilium agent
-                 went away (cni-agents.txt, by lab-cni-agents.sh), from then on. An
-                 agent that is gone (cni-agents-before.json, pods.json) and that nobody
-                 saw go is red in a sync
+                 went away (cni-agents.txt, by lab-cni-agents.sh), from then on
+  cni-agents     whether each agent that is gone (cni-agents-before.json, pods.json) was
+                 seen going. A WARN when not: that can be the lab's own fault, and it
+                 means that cni-new-pod says nothing about that node
 
 A stop is the time from the first look without an answer to the next one with one, so
 up to two seconds too long. What came before every probe had its first answer
 (cni-began.txt) does not count. The longest of each node is told. Red: it has not come
 back at the end, it lasted longer than LIMITS, or nobody looked, from the first moment
 to T. With --hop a node that reboots takes its own traffic and its probe with it: the
-limit is HOP_LIMIT, and the time in which nobody looked there does not count. What this
-run does not have is a WARN, "not measured". Exit 10 while something may still come back.
+limit is HOP_LIMIT, and the time in which nobody looked there does not count, but that may
+not be longer than HOP_AWAY. What this run does not have is a WARN, "not measured". Exit
+10 while something may still come back.
 
 Every line is a check, as node-checks.py prints them: PASS, WARN or FAIL, name, text.
 """
@@ -75,6 +77,9 @@ LIMITS = {"service": 30, "policy": DOWNLOAD, "ingress": 30, "guest": 30, "new-po
 # In a hop, for each of the four. The first two had 28 to 58, without the time in which the
 # node was away. A new pod has the ten minutes of lab-cni-agents.sh.
 HOP_LIMIT = 300
+# So long a node may be away. No pod starts there before its agent of Cilium is back, so that
+# is not the reboot alone. The first two hops had 147 to 209.
+HOP_AWAY = 600
 # A look comes every second, and one without an answer takes one more. After so many
 # seconds without any the looker itself was away: its node, in a hop.
 UNSEEN = 30
@@ -251,8 +256,9 @@ def judge_probe(probe, seen, limit, began, now, down=None):
         if counted > limit:
             never.append("%d s on %s is more than %d" % (counted, node, limit))
         # A log that begins late, or that ends early, says nothing of the rest: in a hop too,
-        # where only a node that is away may leave a gap.
-        missing = away([(began, True), rows[0]]) + [gap for gap in gaps if looked(gap, gone) > UNSEEN]
+        # where only a node that is away may leave a gap, and not for ever.
+        missing = away([(began, True), rows[0]]) + [
+            gap for gap in gaps if looked(gap, gone) > UNSEEN or gap[0] > HOP_AWAY]
         if missing:
             never.append("nobody asked from %s for %d s from %s" % (node, max(missing)[0], clock(max(missing)[1])))
         if seconds(rows[-1][0], now) > UNSEEN:
@@ -274,9 +280,22 @@ def agents_of(pods):
             if (pod["metadata"].get("labels") or {}).get("k8s-app") == "cilium"}
 
 
+def judge_agents(text, names, before, after):
+    """(level, text). TEXT: cni-agents.txt. NAMES: {host: the lab's name}. BEFORE and AFTER:
+    agents_of() then and now"""
+    if not before or not after:
+        return "WARN", "it is not known which agents of Cilium there were"
+    seen = {row[1] for row in map(str.split, text.splitlines()) if len(row) == 4 and row[0] == "agent"}
+    replaced = {uid: names.get(host, host) for uid, (host, _) in before.items() if uid not in after}
+    missed = sorted(node for uid, node in replaced.items() if uid not in seen)
+    if missed:
+        return "WARN", "nobody saw the agent go away on %s, so nobody made a pod there" % ", ".join(missed)
+    return "PASS", "each agent of Cilium that was replaced was seen going away: %s" % ", ".join(
+        sorted(replaced.values())) if replaced else "no agent of Cilium was replaced"
+
+
 def judge_new_pods(text, names, hop, before, after):
-    """(exit code, level, text). TEXT: cni-agents.txt. NAMES: {host: the lab's name}.
-    BEFORE and AFTER: agents_of() then and now"""
+    """(exit code, level, text). The same as in judge_agents(), which says what is missing"""
     limit = None if hop else LIMITS["new-pod"]
     gone, made = {}, {}
     for row in map(str.split, text.splitlines()):
@@ -285,14 +304,10 @@ def judge_new_pods(text, names, hop, before, after):
             gone.setdefault(row[1], row[2:])
         elif len(row) == 5 and row[0] == "new-pod":         # new-pod UID HOST MADE READY
             made.setdefault(row[1], row[2:])
-    level = "WARN" if hop else "FAIL"       # in a hop the control plane, which looks, reboots
-    if not before or not after:
-        return NEVER * (not hop), level, "not measured: it is not known which agents of Cilium there were"
-    missed = sorted(names.get(host, host) for uid, (host, _) in before.items() if uid not in after and uid not in gone)
-    missed = "nobody saw the agent go away on %s, so nobody made a pod there" % ", ".join(missed) if missed else ""
+    seen, missing = judge_agents(text, names, before, after)
     if not gone:
-        return (NEVER * (not hop), level, "not measured: " + missed) if missed else (
-            0, "WARN", "not measured: no agent of Cilium went away")
+        return 0, "WARN", "not measured: %s" % (
+            missing if seen == "WARN" else "no agent of Cilium went away")
     later, never, waits, unseen = [], [], {}, set()
     for uid, (host, at) in gone.items():
         node = names.get(host, host)
@@ -320,13 +335,11 @@ def judge_new_pods(text, names, hop, before, after):
     stayed = sorted(names.get(host, host) for uid, (host, _) in before.items() if uid in after and uid not in gone)
     if stayed:
         said += ". The agent did not go away on %s" % ", ".join(stayed)
-    if missed and not hop:
-        never.append(missed)
-    elif missed:
-        said += ". But " + missed
+    if seen == "WARN":
+        said += ". But " + missing
     if later or never:
         return NEVER if never else LATER, "FAIL", "; ".join(never + later + [said])
-    return 0, "PASS" if waits and not missed else "WARN", said
+    return 0, "PASS" if waits and seen == "PASS" else "WARN", said
 
 
 def names_of(directory):
@@ -408,8 +421,11 @@ def cmd_traffic(args):
             code, level, text = 0, "WARN", "not measured: this run has no guest"
         line(level, "cni-" + probe, text)
         codes.append(code)
-    code, level, text = judge_new_pods(load(args.dir, "cni-agents.txt"), names, args.hop, *(
-        agents_of(load(args.dir, name)) for name in ("cni-agents-before.json", "pods.json")))
+    rows = load(args.dir, "cni-agents.txt")
+    before, after = (agents_of(load(args.dir, name)) for name in ("cni-agents-before.json", "pods.json"))
+    level, text = judge_agents(rows, names, before, after)
+    line(level, "cni-agents", text)
+    code, level, text = judge_new_pods(rows, names, args.hop, before, after)
     line(level, "cni-new-pod", text)
     codes.append(code)
     return NEVER if NEVER in codes else max(codes)

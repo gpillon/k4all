@@ -139,10 +139,11 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # "What a WARN means for a release".
 MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash"}
 # What a cluster with Cilium has too (lab-cni-checks.py). A probe that nobody could ask is
-# a WARN. For cni-new-pod that is good enough, but not in a sync that moves Cilium itself:
-# a release that restarts no agent has none, and in a hop the one who looks reboots too.
-WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod")
-MUST_PASS |= set(WITH_CILIUM) - {"cni-new-pod"}
+# a WARN. The last two may be one in a hop, where the one who looks reboots too. In a sync
+# cni-agents must PASS: each agent that was replaced was seen, or none was. And cni-new-pod
+# when Cilium itself moves. Else no agent has to restart, and then no pod had to wait.
+WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod", "cni-agents")
+MUST_PASS |= set(WITH_CILIUM[:-2])
 
 # word: PASSED, FAILED, or None without an answer. run: the run that says so, else
 # the last one that counts. ended: how that one ended. open: a run that did not
@@ -252,11 +253,12 @@ def missing_checks(result, cni=CALICO):
     if cni == CILIUM:
         gone += ["cluster: component: %s" % text for text in not_compared(result)
                  if _component(text) in OF_CILIUM]
-        if result["scenario"] == "sync" and any(
-                check.get("result") == "PASS" and _component(check.get("text")) == "cilium"
-                for check in found.get(("cluster", "component"), [])):
-            gone += ["cluster: cni-new-pod: %s, and Cilium has a new version" % check.get("text")
-                     for check in found.get(("cluster", "cni-new-pod"), []) if check.get("result") != "PASS"]
+    if cni == CILIUM and result["scenario"] == "sync":
+        moves = any(check.get("result") == "PASS" and _component(check.get("text")) == "cilium"
+                    for check in found.get(("cluster", "component"), []))
+        gone += ["cluster: %s: %s%s" % (name, check.get("text"), more)
+                 for name, more in [("cni-agents", "")] + [("cni-new-pod", ", and Cilium has a new version")] * moves
+                 for check in found.get(("cluster", name), []) if check.get("result") != "PASS"]
     return gone
 
 
