@@ -245,7 +245,7 @@ merges when all of this is true:
 - `main` did not change the release manifest, `bump-policy.yaml` or
   `releases.yaml` after the branch was made;
 - no release is on its way: no version tag is newer than the Latest release,
-  except one that was given up in `releases.yaml`
+  except one that is blocked or was given up in `releases.yaml`
   ([docs/upgrades.md](docs/upgrades.md#one-candidate-at-a-time));
 - nobody stopped it, and the switch is on.
 
