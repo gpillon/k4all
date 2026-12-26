@@ -2,8 +2,8 @@
 """The two places in the text of a final release that change when it is promoted
 (k4all#254). A comment marks each, and GitHub does not show comments:
 
-  in-test  after the title: no cluster takes the release yet. The promotion
-           removes it
+  in-test  after the title: no cluster takes the release yet, or that it failed
+           its tests. The promotion removes it
   tested   after the notes: what was tested (release_notes.py). Empty until the
            promotion
 
@@ -24,6 +24,11 @@ NOTICE = """\
 > **%s.** As long as GitHub shows this release
 > as a pre-release, no cluster is offered it. Its files are tested first.
 """ % SAID
+SAID_FAILED = "It failed its tests. Do not install it."
+FAILED = """\
+> [!CAUTION]
+> **%s**
+""" % SAID_FAILED
 
 
 def _marked(name, text=""):
@@ -49,6 +54,17 @@ def candidate(body):
                                _marked(TESTED))
 
 
+def failed(body):
+    """The text of a release that failed its tests. Without the place of the notice,
+    the warning comes after the title."""
+    mark = _marked(IN_TEST, FAILED)
+    text, there = _place(IN_TEST).subn(lambda _: mark.rstrip("\n"), _checked(body))
+    if there:
+        return text
+    title, rest = re.match(r"([^\r\n]*)(.*)", body, re.S).groups()
+    return "%s\n\n%s%s" % (title, mark, rest)
+
+
 def promoted(body, found=None):
     """The text of the release when it becomes Latest. ``found``: the results
     [{check, result, run}] of the checks, or None when nobody has them: then
@@ -68,6 +84,6 @@ def promoted(body, found=None):
 
 
 def still_in_test(text):
-    """Whether the notice, or a mark of it, is still in the text of a promoted
-    release: one of the two marks was gone."""
-    return SAID in text or "k4all:%s" % IN_TEST in text
+    """Whether the notice, the warning, or a mark of them is still in the text of a
+    promoted release: one of the two marks was gone, or both."""
+    return SAID in text or SAID_FAILED in text or "k4all:%s" % IN_TEST in text

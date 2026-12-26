@@ -340,6 +340,11 @@ EN = {
         "candidate-overtaken": {
             "title": "{version} superseded by {newer}",
             "text": "Published, never the current release. {newer} takes its place."},
+        "candidate-next": {
+            "title": "{version} waits for {older}",
+            "text": "Tagged, not published. Only one release is in progress at a time, so the build "
+                    "does not go on while {older} is in progress.",
+            "next": "{behindDo}"},
         "pull-waits": {
             "title": "Prepared component updates wait for {release}",
             "text": "All tests passed. No update is merged while a release is in progress. The next "
@@ -362,6 +367,12 @@ EN = {
                     "{checked}.",
             "next": "Manual assessment, then a documented exception. A new release does not close "
                     "this notice."},
+        "security-part": {
+            # not "affects": the notice stays while nobody can compare the versions
+            "title": ("1 security advisory for {names}", "{count} security advisories for {names}"),
+            "text": "Rated \"high\" in the security list of Kubernetes. Found by the weekly check of "
+                    "{checked}.",
+            "next": "A component release with the fixed version, or a documented exception."},
         "needs-lab": {
             "title": "{short}: scheduled, lab test required",
             "state": ("Scheduled", (" for {next}", ", lab test required"))},
@@ -422,7 +433,7 @@ EN = {
               "ready": ("Merged", (", next system image",)),
               "merged": ("Merged", (", next component release",))},
 
-    "never": "None",
+    "never": "Never",
     "noTicket": "The run left no ticket, so the job itself is defective.",
     "nextRun": "The next one is on {next}.",
     # why the progress of the upcoming release is not known
@@ -465,8 +476,16 @@ EN = {
     # image opens the firewall for it
     "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
     "labDo": {"now": "Result of the current run.",
-              "none": "A repeat of the lab test with an available lab. The last run has the cause of "
-                      "the missing result."},
+              "waits": "Activation of a lab. The test then starts automatically.",
+              "stuck": "A repeat of the lab test with an available lab. The last run has the cause of "
+                       "the missing result."},
+    # what a tag waits for, by the state of the release before it
+    "behindDo": {"waits": "After the promotion of {older}, a repeat of the stopped build.",
+                 "stopped": "The next step of {older} first. If {older} stays unused, {version} "
+                            "replaces it and needs a new tag.",
+                 # only the next minor can follow a minor that nobody uses
+                 "minor": "The next step of {older} first. If {older} stays unused, the next "
+                          "release is {minor}, not {version}."},
     "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
     # the updates of the system image, and its advisories that do not make a check red
     "systemTitle": {"soon": "Next system image due soon",
@@ -484,6 +503,7 @@ EN = {
     "highIn": {"Kubernetes": ("in Kubernetes", "{count} in Kubernetes"),
                "the kernel": ("in the Linux kernel", "{count} in the Linux kernel")},
     "advisory": ("Advisory", "Advisories"),
+    "affected": ("{name} {version}", ", fixed in {fixed}"),
     "merges": "All tests passed. The merge is automatic.",
     "testing": "The tests are running. The merge follows them.",
     # why a release is stopped: (title, cause, next step)
@@ -505,6 +525,9 @@ EN = {
                             "A test of the files as published failed.",
                             "One repeat of the failed test. After a second failure, a fix in the "
                             "next release."),
+        "refused-download": ("{version}: download refused during a test",
+                             "The only cause of the failure is a refused download: {refused}.",
+                             "A repeat of the failed jobs."),
         "no-lab": ("{version}: no lab available",
                    "The release requires a lab test, and no lab is online.",
                    "Activation of a lab, and a repeat of the lab test."),
@@ -596,10 +619,14 @@ EN = {
         "coupled-pins": "Consistency of coupled versions",
         "kind-e2e": "End-to-end test",
         "change-fragment": "Entry for the release notes",
+        "next-release": "Order of the releases",
         "release pins (report only)": "Availability of the referenced files",
         "published-kind-e2e": "End-to-end test of the published files",
         "published-vm-sync": "Cluster update with the published files",
         "published-vm-test": "Installation and upgrade with the published files",
+        "tests 1": "Unit tests, part 1", "tests 2": "Unit tests, part 2",
+        "tests 3": "Unit tests, part 3", "tests 4": "Unit tests, part 4",
+        "lint": "Linters, and the unit tests of the installer",
         "test": "Unit tests of the web console", "helm-template": "Chart of the web console",
     },
     # (its sign, a word of STATES), the worst first
