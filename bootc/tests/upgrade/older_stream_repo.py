@@ -36,7 +36,7 @@ def fragment(number, release_class):
 class Repository:
     def __init__(self, path, latest="v2.8.3", patch="v2.8.4", image=None, then=None):
         self.origin, self.path = path / "origin.git", path / "clone"
-        self.latest, self.patch, self.branch = latest, patch, "release/" + patch
+        self.latest, self.patch, self.image, self.branch = latest, patch, image, "release/" + patch
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.path)], check=True)
         self.git("remote", "add", "origin", str(self.origin))
@@ -89,21 +89,14 @@ class Repository:
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + branch, branch)
         return self.head()
 
-    def pull_a_revert(self, commit, *also, text=None, keep_fragments=False, then={}):
-        """A pull request that takes ``commit`` of main back, as GitHub's button does, and
-        ``also``, each in a commit of its own. text: what the file HOST has then, when it is
-        not just the revert. then: {title: files} of more commits in it. Its merge."""
+    def pull_a_revert(self, commit, keep_fragments=False):
+        """A pull request that takes ``commit`` of main back, as GitHub's button does. Its merge."""
         name = "revert-" + commit[:12]
         self.git("checkout", "-q", "-b", name)
-        for one in (commit, *also):
-            self.revert(one)
-            if text:
-                (self.path / HOST).write_text(text)
-            if keep_fragments:
-                self.git("checkout", "HEAD^1", "--", "bootc/upgrade/changes")
+        self.revert(commit)
+        if keep_fragments:
+            self.git("checkout", "HEAD^1", "--", "bootc/upgrade/changes")
             self.git("commit", "-q", "-a", "--amend", "--no-edit")
-        for title, files in then.items():
-            self.commit(title, files)
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + name, name)
         return self.head()

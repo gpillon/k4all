@@ -379,13 +379,12 @@ def overtaken(candidate, releases, entries):
 
 
 def _from_a_branch(facts, version, latest, entries):
-    """(red reasons, what to compare by hand, what it brings) of a patch of the stream before
-    a minor that was given up. The build asked the same, and main can have changed."""
-    wrong, by_hand, brings = older_stream.look(facts, "%s/branch.json" % version, version, latest,
-                                               entries)
+    """(red reasons, what a person looks at) of a patch of the stream before a minor that was
+    given up. The build asked the same, and main can have changed."""
+    wrong, look_at = older_stream.look(facts, "%s/branch.json" % version, version, latest, entries)
     return ["%s: %s. When that is not possible for %s, the next patch has the repair, and %s gets "
             "`fixedBy` (docs/upgrades.md, \"Giving up a minor\")"
-            % (problem.what, problem.edit, version, version) for problem in wrong], by_hand, brings
+            % (problem.what, problem.edit, version, version) for problem in wrong], look_at
 
 
 def _is_newer(tag, candidate):
@@ -509,10 +508,10 @@ def _decide(facts, name, kind, now, decision):
         return False
     # What the build of the candidate asked. This is main, which can have changed.
     once_latest = was_latest(facts, releases, latest)
-    wrong, by_hand_too, brings = _from_a_branch(facts, version, latest.tag, entries)
+    wrong, look_at = _from_a_branch(facts, version, latest.tag, entries)
     red += wrong
-    compare = candidates.compare_by_hand(version, entries, once_latest) + by_hand_too
-    lines += compare + brings
+    compare = candidates.compare_by_hand(version, entries, once_latest)
+    lines += compare + look_at
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
                 version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
@@ -558,10 +557,10 @@ def _decide(facts, name, kind, now, decision):
                      "A dispatch with dry_run=false does not wait"
                      % (version, WAIT.total_seconds() / 3600,
                         (published + WAIT).strftime("%Y-%m-%d %H:%M")))
-    if by_hand_too and not asked and not red and (early or not missing):
+    if look_at and not asked and not red and (early or not missing):
         # Nothing is broken, and no check can answer it. A person who asks for it did look.
         why = ("%s comes from a branch, and a person looks at it before it is Latest: %s. When all of it is "
-               "right: %s" % (version, "; ".join(by_hand_too), by_hand))
+               "right: %s" % (version, "; ".join(look_at), by_hand))
         decision["look"] = {"command": by_hand}
         decision["person"].append(why)
         waits.append(why)

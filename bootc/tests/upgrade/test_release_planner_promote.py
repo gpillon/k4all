@@ -789,26 +789,24 @@ def from_a_branch(world, **fields):
     world.give_up("v2.9.0")
     world.node("v2.8.1", checks=NODE)
     pins = {name: spec["version"] for name, spec in world.components.items()}
-    commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/x"], "sources": [
-        {"commit": "b" * 40, "onMain": True, "paths": ["bootc/x"], "fragments": [], "pull": [],
-         "undoes": [], "same": None}],
-        "reverts": [], "same": True}
+    commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/overlay/x"], "sources": [
+        {"commit": "b" * 40, "onMain": True, "fragments": [], "pull": []}], "reverts": [], "same": True}
     world.branches["v2.8.1"] = dict({"latest": "v2.8.0", "hasLatest": True, "fromMain": [], "own": [commit],
-                                     "image": None, "unshipped": [], "gaveUp": {
+                                     "image": None, "unshipped": [], "takenBack": [], "gaveUp": {
                                          "v2.9.0": {"before": pins, "own": pins}},
                                      "pins": {"own": pins, "main": pins, "latest": pins}}, **fields)
     return pins
 
 
 @pytest.mark.parametrize("prepares", [False, True])
-def test_a_patch_from_a_branch_is_promoted_below_a_given_up_minor(world, prepares):
+def test_a_person_promotes_a_patch_from_a_branch_below_a_given_up_minor(world, prepares):
     from_a_branch(world)
     if prepares:    # main is already on the way to the next minor, which has no tag
         world.graph["releases"].append(release("v2.10.0", "minor", "v2.7.0", "1.36.8", "1.36", 45,
                                                syncManifest=True))
-    code, decision, report = world.ask()
+    code, decision, report = world.ask("v2.8.1", kind="dispatch")
     assert (code, decision["version"]) == (PROMOTE, "v2.8.1"), report
-    assert "comes from a branch that starts at v2.8.0, with 1 change of main: `fix: the bug`" in report
+    assert "v2.8.1, to look at: `fix: the bug` (aaaaaaaaaaaa) is picked from main" in report
     assert rules.for_the_lab(Facts(str(world.facts), None, str(world.repo)))[0::3] == ("v2.8.1", None)
 
 
@@ -833,58 +831,6 @@ def test_a_cluster_patch_below_a_given_up_minor_is_not_promoted(world):
     world.give_up("v2.9.0")
     world.cluster("v2.8.1")
     stays(world, "v2.8.1 is a cluster patch, which only main can build")
-
-
-LOOK = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
-
-
-def moves_cilium(world, in_the_minor=True):
-    """v2.8.1 has a newer Cilium, and v2.9.0 had one too."""
-    pins = from_a_branch(world)
-    moved = dict(pins, cilium="1.0.1")
-    world.branches["v2.8.1"]["pins"].update(own=moved, main=moved)
-    world.branches["v2.8.1"]["gaveUp"] = {"v2.9.0": {
-        "before": pins, "own": dict(pins, cilium="1.1.0") if in_the_minor else dict(pins, multus="v9.9.9")}}
-
-
-@pytest.mark.parametrize("kind", ["schedule", "dry-run"])
-def test_what_git_cannot_tell_waits_for_a_person(world, kind):
-    moves_cilium(world)
-    code, decision, report = world.ask(kind=kind)
-    assert (code, decision["action"], decision["red"]) == (NOTHING, "nothing", [])
-    (why,) = decision["person"]
-    assert "v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium " \
-        "from 1.0.0 to 1.0.1, and v2.9.0 moved it too: check by hand" in why and why.endswith(LOOK)
-    assert decision["look"] == {"command": LOOK} and why in report
-
-
-def test_a_person_who_looked_promotes_it(world):
-    moves_cilium(world)
-    code, decision, report = world.ask(candidate="v2.8.1", kind="dispatch")
-    assert (code, decision["look"]) == (PROMOTE, None) and "and v2.9.0 moved it too" in report
-
-
-def test_a_component_that_the_minor_did_not_move_needs_nobody(world):
-    moves_cilium(world, in_the_minor=False)
-    code, decision, report = world.ask()
-    assert code == PROMOTE and decision["person"] == [] and "It moves cilium from 1.0.0 to 1.0.1" in report
-
-
-@pytest.mark.parametrize("complete", [True, False])
-def test_a_person_can_look_on_the_first_day(world, complete):
-    moves_cilium(world)
-    next(entry for entry in world.releases if entry["tagName"] == "v2.8.1")["publishedAt"] = "2026-12-31T01:00:00Z"
-    if not complete:        # a check did not end yet
-        world.results["v2.8.1"].popitem()
-    code, decision, report = world.ask()
-    assert code == NOTHING and len(decision["person"]) == 1 and "less than 24 hours ago" in report
-
-
-def test_what_is_red_or_missing_comes_before_the_look(world):
-    moves_cilium(world)
-    world.results["v2.8.1"].popitem()
-    decision = stays(world)
-    assert decision["look"] is None and decision["person"] == []
 
 
 @pytest.mark.parametrize("how", ["a record", "no prerelease"])
@@ -948,7 +894,8 @@ def test_git_is_asked_for_a_patch_of_the_older_stream(world, tmp_path):
     assert [row["subject"] for row in found["own"]] == ["fix: the bug", "release: v2.8.1"]
     assert not (out / "v2.9.0" / "branch.json").exists()
     world.facts = out
-    assert world.ask(write=False)[0] == PROMOTE
+    assert world.ask(write=False)[0] == NOTHING
+    assert world.ask("v2.8.1", kind="dispatch", write=False)[0] == PROMOTE
 
 
 def test_a_list_that_cannot_be_read_promotes_nothing(world):
@@ -1925,7 +1872,7 @@ def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
     assert proc.returncode == 1 and "no v2.8.1/since/v2.8.0/operator.json" in proc.stderr
     assert not (world.facts / "v2.8.1" / "since" / "v2.8.0" / "operator.json").exists()
     # and no text of a manifest gets into an address of GitHub
-    assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
+    assert len([call for call in calls if "k4all-operator/compare/" in " ".join(call)]) == (version == "1.0.1")
     # what nobody can read may be about Cilium: it is tested there, and nobody is asked
     decision = stays(world, "v2.8.1 is waiting for a lab with Cilium since", write=False)
     assert len(decision["red"]) == 1 and not decision["lab"]["needsPerson"]
