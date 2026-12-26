@@ -610,6 +610,27 @@ def test_a_new_pod_that_nobody_looks_at_any_more_is_told_and_is_not_red(tmp_path
     assert code == 0 and found["cni-agents"][0] == "PASS" and "worker2 30 s from 23:00:20" in found["cni-new-pod"][1]
 
 
+@pytest.mark.parametrize("letters", [19, 16, 15, 10, 1])
+@pytest.mark.parametrize("what", ["agent", "waits", "new-pod"])
+def test_a_row_that_was_cut_with_the_connection_is_no_word(tmp_path, what, letters):
+    # what is left of its time may still be one, but another: a minute, or a day
+    row, time = {"new-pod": "new-pod uid-worker2 kube-w2 %sZ " % at(20)}.get(what, what + " uid-worker2 kube-w2 "), at(70)[:letters]
+    before = agent("control", 10) + ("" if what == "agent" else agent("worker2", 20, None) + waits("worker2", 21, 69))
+    want = traffic(tmp_path, rows=before, gone={"control", "worker2"})
+    assert traffic(tmp_path, rows=before + row + time + "\n", gone={"control", "worker2"}) == want
+    assert set(want[1]) >= {"cni-new-pod", "cni-agents"}
+    # and the next connection says the rest
+    rows = before + row + time + "\n\n" + agent("worker2", 20, 55)
+    code, found = traffic(tmp_path, rows=rows, gone={"control", "worker2"})
+    assert (code, found["cni-agents"][0]) == (0, "PASS") and "worker2 55 s from 23:00:20" in found["cni-new-pod"][1]
+
+
+def test_a_pod_that_the_api_never_made_is_red_with_a_text(tmp_path):
+    rows = agent("control", 10) + agent("worker2", 20, None) + "new-pod uid-worker2 kube-w2 not-made never\n"
+    code, found = traffic(tmp_path, rows=rows)
+    assert code == 1 and "made on worker2 at 23:00:20 never got Ready" in found["cni-new-pod"][1]
+
+
 @pytest.mark.parametrize("last, now, code", [
     (320, 340, 10), (321, 340, 1),      # it waits still, and cannot get well any more
     (321, 600, 1), (320, 600, 0)])      # and nobody looks since
@@ -1025,6 +1046,26 @@ def test_a_pod_is_made_where_an_agent_goes_away_and_only_there(control):
     assert spec["nodeSelector"] == {"kubernetes.io/hostname": "kube-w1"} and doc["kind"] == "ReplicaSet"
     assert doc["spec"]["selector"]["matchLabels"] == doc["spec"]["template"]["metadata"]["labels"]
     assert (there / "calls").read_text().count("delete replicaset new-22222222") == 1
+
+
+def test_a_pod_that_nobody_could_ask_for_is_not_said_to_wait(control):
+    there, proc = control
+    asked = "get pods -l new=new-22222222"
+    assert next(proc.stdout) == next(proc.stdout) == "alive\n"       # it has looked once
+    (there / "pod").rename(there / "away")
+    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    wait_until(lambda: (there / "calls").read_text().count(asked) >= 2)
+    (there / "away").write_text("True 2026-12-25T23:01:18Z\n")
+    (there / "away").rename(there / "pod")
+    before = list(itertools.takewhile(lambda line: not line.startswith("new-pod"), proc.stdout))
+    assert {line.split()[0] for line in before} == {"alive", "agent"}
+
+
+def test_a_pod_that_is_not_there_yet_waits(control):
+    there, proc = control       # the API answers, and has none
+    (there / "pod").write_text("")
+    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    assert row(proc, "waits")[1:3] == ["22222222-b", "kube-w1"]
 
 
 def test_an_agent_that_went_between_two_looks_is_seen_too(control):

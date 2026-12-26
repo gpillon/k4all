@@ -5,7 +5,8 @@
 #
 #   agent UID HOST TIME             the agent's pod is being deleted, or is gone: it has one
 #                                   second to end, so nobody may see it go
-#   waits UID HOST TIME             the pod made for it was not Ready yet, about every second
+#   waits UID HOST TIME             the pod made for it was not Ready yet, about every second.
+#                                   Only when the API said so: without an answer nobody knows
 #   new-pod UID HOST MADE READY     of the pod made for it, by the API's own times; READY
 #                                   is "never" after WAIT seconds
 #   alive                           every second, else this would outlive its connection
@@ -37,13 +38,13 @@ spec:
         - {name: pause, image: "registry.k8s.io/e2e-test-images/agnhost:2.53", args: [pause]}
 YAML
         made=$(kubectl -n "$NAMESPACE" get replicaset "$name" -o 'jsonpath={.metadata.creationTimestamp}')
-        at=$(kubectl -n "$NAMESPACE" get pods -l "new=$name" -o \
-            'jsonpath={range .items[*].status.conditions[?(@.type=="Ready")]}{.status} {.lastTransitionTime}{"\n"}{end}' \
-            | sed -n 's/^True //p' | head -n 1)
-        if [ -n "$at" ]; then ready=$at; else
-            echo "waits $1 $2 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            sleep 1
+        if states=$(kubectl -n "$NAMESPACE" get pods -l "new=$name" -o \
+            'jsonpath={range .items[*].status.conditions[?(@.type=="Ready")]}{.status} {.lastTransitionTime}{"\n"}{end}'); then
+            at=$(echo "$states" | sed -n 's/^True //p' | head -n 1)
+            ready=${at:-never}
+            [ -n "$at" ] || echo "waits $1 $2 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
         fi
+        [ "$ready" != never ] || sleep 1
     done
     echo "new-pod $1 $2 ${made:-not-made} $ready"
     # One that never got ready stays: its events say why.

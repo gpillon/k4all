@@ -280,11 +280,20 @@ def agents_of(pods):
             if (pod["metadata"].get("labels") or {}).get("k8s-app") == "cilium"}
 
 
+def whole(stamp):
+    """Whether it is a time as lab-cni-agents.sh writes it. Not when the connection ended in the
+    middle of a row: what is left may be no time, or another one."""
+    return re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) is not None
+
+
 def rows_of(text):
     """({uid: (host, time)} of the agents that somebody saw go, {uid: (when its new pod was
-    made, when it was Ready)}, {uid: when somebody last saw it wait}). TEXT: cni-agents.txt"""
+    made or None, when it was Ready)}, {uid: when somebody last saw it wait}). A row that was
+    cut is no word of anybody. TEXT: cni-agents.txt"""
     gone, made, waited = {}, {}, {}
     for row in map(str.split, text.splitlines()):
+        if not row or not whole(row[-1]) and row[-1] != "never":
+            continue
         # The first word counts: who looks may begin again, and see the same one go once more.
         if len(row) == 4 and row[0] == "agent":             # agent UID HOST TIME
             gone.setdefault(row[1], (row[2], when(row[3])))
@@ -292,7 +301,7 @@ def rows_of(text):
         elif len(row) == 4 and row[0] == "waits":           # waits UID HOST TIME
             waited[row[1]] = when(row[3])
         elif len(row) == 5 and row[0] == "new-pod":         # new-pod UID HOST MADE READY
-            made.setdefault(row[1], row[3:])
+            made.setdefault(row[1], (row[3] if whole(row[3]) else None, row[4]))     # or "not-made"
     return gone, made, waited
 
 
