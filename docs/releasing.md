@@ -429,9 +429,9 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    runs a job again for 30 days only, so a minor that waits longer keeps the
    results that it has.
 6. The lab tests the published files, at the same time as step 5
-   ([the hop scenario](lab-runner.md#the-hop-scenario)). `lab-candidate.yaml` starts
+   ([the hop scenario](lab-tests.md#the-hop-scenario)). `lab-candidate.yaml` starts
    that run by itself when the build has ended, and keeps trying while no lab is on
-   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)). To
+   ([the lab test of a candidate](lab-tests.md#the-lab-test-of-a-candidate)). To
    start it at once, use these inputs and no other ones:
 
    ```bash
@@ -443,7 +443,7 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
 7. When the lab run and the whole run of the tag are green, the promotion makes it
    Latest on Thursday. A minor waits for a click: see
    ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
-   [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
+   [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
    `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
@@ -519,11 +519,11 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    The results, a red check and a re-run are as in step 5 of the section before.
 6. The lab tests the published files. `lab-candidate.yaml` starts that run by
    itself when the build has ended, and keeps trying while no lab is on
-   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)).
+   ([the lab test of a candidate](lab-tests.md#the-lab-test-of-a-candidate)).
    To start it at once, use these inputs and no other ones: the promotion counts
    no other run. Leave its input `graph` empty: the lab then takes the graph of
    this release, and the manifest that the graph names
-   ([the sync scenario](lab-runner.md#the-sync-scenario)):
+   ([the sync scenario](lab-tests.md#the-sync-scenario)):
 
    ```bash
    gh workflow run lab.yaml --repo gpillon/k4all --ref main \
@@ -535,7 +535,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    the release Latest on Thursday, at 07:37 UTC. A minor waits for a click:
    ["Approving a minor"](#approving-a-minor). A release
    that changes something about Cilium, also with a new k4all-operator or image only, gets
-   [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by
+   [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by
    itself, with `-f cni=cilium`, and needs both. The
    next command says what it would do, and changes nothing. With `-f dry_run=false`
    it promotes the release now, with the same checks: for a minor, or for one
@@ -921,7 +921,7 @@ rules make that enough, and tests hold them:
 
 What v2.8.3 moves is always counted from the Latest release. So when v2.8.2 moves
 Cilium, v2.8.3 does too, and
-[is tested twice](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
+[is tested twice](lab-tests.md#a-release-that-moves-cilium-is-tested-twice).
 
 What a new release cannot do:
 
@@ -998,10 +998,10 @@ not:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. A result that is missing or cannot be
   read is not green. The result of `lab` comes from the lab's own run and from no
-  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate).
+  other place: ["The lab test of a candidate"](lab-tests.md#the-lab-test-of-a-candidate).
   A release that changes something about Cilium, its version or its values in the release
   manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,
-  [the same test on a cluster with Cilium](lab-runner.md#a-release-that-moves-cilium-is-tested-twice);
+  [the same test on a cluster with Cilium](lab-tests.md#a-release-that-moves-cilium-is-tested-twice);
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
@@ -1125,26 +1125,10 @@ the API, and the environment cannot tell it from the person. So no agent and no 
 answers a real request, whatever it may do elsewhere. A trial can be answered that way:
 it changes nothing.
 
-**The setup**, once for a repository. The run asks nobody while the environment
-`release-approval` is not there, has no required reviewer, or lets an administrator go on
-without a review: a job in it would run without a yes. The issue of the promotion then says
-so. GitHub takes up to six reviewers, users or teams. Each needs read access to the
-repository. An administrator makes it, with the ids that `gh api users/NAME --jq .id` gives:
-
-```bash
-gh api --method PUT repos/OWNER/REPOSITORY/environments/release-approval --input - <<'EOF'
-{"wait_timer": 0, "prevent_self_review": false, "can_admins_bypass": false,
- "reviewers": [{"type": "User", "id": 1}, {"type": "User", "id": 2}],
- "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-EOF
-gh api --method POST repos/OWNER/REPOSITORY/environments/release-approval/deployment-branch-policies \
-  -f name=main -f type=branch
-gh api repos/OWNER/REPOSITORY/environments/release-approval     # read it back
-```
-
-`prevent_self_review` stays off: GitHub counts who last changed the schedule as the one who
-started a daily run, and that person could not approve it. After a move of the repository to
-an organization, look at the environment again.
+**The setup**, once for a repository, is in
+[release-automation.md](release-automation.md#the-environment-for-the-approval): the environment
+`release-approval` with its reviewers. While it is not right, the run asks nobody, and the issue of the
+promotion says so.
 
 ## Updates that need the maintainer
 
@@ -1194,7 +1178,7 @@ known, and what happens after the merge: also which release brings it. When a ch
 waits for a node patch or a minor already, that one does. "Not ready yet" means that a person has
 to add something first, for example an entry in `acceptances.yaml`. It was **not** tested in the
 lab. Its release is, before users get it, and one that moves Cilium
-[two times](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
+[two times](lab-tests.md#a-release-that-moves-cilium-is-tested-twice).
 
 A newer version of the same line updates the same pull request. When you push a commit to it,
 the bot leaves it to you: it writes nothing there any more, and does not close it, also not

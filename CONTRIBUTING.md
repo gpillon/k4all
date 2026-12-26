@@ -188,6 +188,9 @@ when that one gets the same number.
 
 ## Workflows
 
+What each workflow does, when it starts, and what it needs on GitHub:
+[docs/release-automation.md](docs/release-automation.md).
+
 A file in `.github/workflows/` says four things itself.
 [`test_workflow_rights.py`](bootc/tests/upgrade/test_workflow_rights.py) reads all of these files
 and is red for what it knows: these rules, and a table with each job that may write. It
