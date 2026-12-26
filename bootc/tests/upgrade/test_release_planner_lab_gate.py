@@ -1208,11 +1208,11 @@ def test_a_release_with_an_image_always_needs_the_lab(by_component, monkeypatch)
 
 
 def test_today_every_release_needs_the_lab():
-    # the maintainer decides when this changes: docs/lab-runner.md has the line
+    # the maintainer decides when this changes: docs/lab-tests.md has the line
     assert lab_gate.NEEDS_LAB == {"cluster": lab_gate.ALWAYS, "node": lab_gate.ALWAYS}
     with open(lab_gate.__file__, encoding="utf-8") as fh:
         [line] = [line for line in fh if line.startswith("NEEDS_LAB")]
-    with open(os.path.join(REPO, "docs", "lab-runner.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "lab-tests.md"), encoding="utf-8") as fh:
         assert line in fh.read()
 
 
@@ -1739,7 +1739,7 @@ def test_a_crash_of_ceph_stops_a_release_unless_it_is_from_before_it(result, lev
     ("sync", "ceph"), ("sync", "ceph-settled"), ("sync", "ceph-sync"), ("sync", "no-drain"), ("sync", "images"),
     ("sync", "memory"), ("hop", "ceph"), ("hop", "ceph-settled"), ("hop", "ceph-hop"), ("hop", "memory")])
 def test_what_is_only_told_does_not_stop_a_release(scenario, name):
-    # the list with the reasons: "What a WARN means for a release" in docs/lab-runner.md
+    # the list with the reasons: "What a WARN means for a release" in docs/lab-tests.md
     result = turned(real_sync() if scenario == "sync" else real_hop(), "cluster", name, "WARN")
     assert lab_gate.missing_checks(result) == []
 

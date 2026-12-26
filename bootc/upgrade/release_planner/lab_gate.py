@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The lab test of a candidate (k4all#259): which release needs it, what it
 runs, and which run of lab.yaml is one. Used by `promote`, `lab-due` and `lab`.
-For people: docs/lab-runner.md, "The lab test of a candidate".
+For people: docs/lab-tests.md, "The lab test of a candidate".
 
 The lab's result comes from the lab's own run and from nowhere else. The lab
 machine belongs to somebody else, and every job of a run can upload an artifact
@@ -144,7 +144,7 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # a crash of Ceph; a label that the policy does not know (selinux-label is there only when it
 # found one); or, in a hop, nobody knows whether the new components run on the nodes that
 # still have the old image, or SELinux denied them something there.
-# Every other WARN of the lab, and why it does not stop a release: docs/lab-runner.md,
+# Every other WARN of the lab, and why it does not stop a release: docs/lab-tests.md,
 # "What a WARN means for a release".
 MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash",
              "old-image", "old-image-avc"}

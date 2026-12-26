@@ -349,7 +349,7 @@ def test_a_crash_loop_with_long_lives_is_no_pass(life):
 
 @pytest.mark.parametrize("life,level", [(30, "FAIL"), (70, "WARN"), (80, "WARN"), (100, "WARN"), (120, "WARN"),
                                         # fewer than three restarts in the nine minutes of worker1.
-                                        # docs/lab-runner.md says so
+                                        # docs/lab-tests.md says so
                                         (150, "PASS"), (190, "PASS")])
 def test_a_crash_loop_on_the_first_worker_only(life, level):
     found, text = judge(rows(dies_after(life, ("w1",))))["old-image"]

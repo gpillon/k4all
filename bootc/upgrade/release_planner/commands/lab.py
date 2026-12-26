@@ -43,7 +43,7 @@ from release_planner import lab_gate, verdict
 HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
 
-# What each fault must turn red, and nothing else (docs/lab-runner.md).
+# What each fault must turn red, and nothing else (docs/lab-tests.md).
 MUST_BE_RED = {
     "no-join": "the start of the cluster, and no check runs",
     "stuck-pdb": "readiness-before, and there is no hop",

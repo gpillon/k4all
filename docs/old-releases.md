@@ -4,20 +4,21 @@ For who runs a cluster on a release before v2.8.0: what to do by hand, and befor
 needs no step from this page. `k4all-upgrade status` says which release a node runs. A node without that command is on
 v2.2.3 or older.
 
-Find your cluster in the first two columns, and do the step **before** the hop into the release of the third.
+Find your cluster in the first two columns, and do the step before what the third one names. More than one line can be
+yours.
 
-| You are on | And your cluster | Before the hop into | Do this |
+| You are on | And your cluster | Before | Do this |
 |---|---|---|---|
-| v2.0 to v2.2.3 | any | v2.2.4 | [The bridge](#the-bridge-from-v20-to-v223) |
-| v2.0 to v2.2.3 | has kube-vip | v2.2.4, and best at once | [kube-vip on HA clusters](#kube-vip-on-ha-clusters) |
-| v2.0 to v2.3 | has Virtualization on, and you changed its StorageProfile | v2.4.0 | [Save the StorageProfile](#save-the-storageprofile-the-hop-into-v240) |
-| v2.0 to v2.3 | any | v2.4.0 | nothing, but the routes are down for some minutes: [Traefik takes over](#traefik-takes-over-the-hop-into-v240) |
-| before v2.6.4 | has KubeVirt, and one control plane with workers | v2.6.4 or later | [KubeVirt with one control plane](#kubevirt-with-one-control-plane-the-hop-into-v264) |
-| v2.6.0 to v2.6.3 | has Cilium and the OVS bridge, and nodes that are not Ready after a reboot | v2.6.4 or later | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
-| v2.7.0 or v2.7.1 | any | v2.7.2, and before each change of `spec.nodes` | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
-| before v2.7.2 | has Cilium, and one control plane with workers | v2.7.2 | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
-| before v2.8.0 | has keepalived | v2.8.0 | [keepalived](#keepalived-not-supported-from-v280) |
-| before v2.8.0 | has Cilium, MetalLB and a CiliumLoadBalancerIPPool | v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
+| v2.0 to v2.2.3 | any | everything else: no other release can follow | [The bridge](#the-bridge-from-v20-to-v223) |
+| v2.0 to v2.3 | has kube-vip | the bridge, best at once | [kube-vip on HA clusters](#kube-vip-on-ha-clusters) |
+| v2.0 to v2.3 | has Virtualization on, and you changed its StorageProfile | the hop into v2.4.0 | [Save the StorageProfile](#save-the-storageprofile-the-hop-into-v240) |
+| v2.0 to v2.3 | any | the hop into v2.4.0 | nothing. The routes are down for some minutes: [Traefik takes over](#traefik-takes-over-the-hop-into-v240) |
+| before v2.6.4 | has KubeVirt, and one control plane with workers | each hop, up to the one into v2.6.4 or later | [KubeVirt with one control plane](#kubevirt-with-one-control-plane-the-hop-into-v264) |
+| v2.6.0 to v2.6.3 | has Cilium and the OVS bridge, and nodes that are not Ready after a reboot | the hop into v2.6.4 or later | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
+| v2.7.0 or v2.7.1 | any | the hop into v2.7.2, and each change of `spec.nodes` | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
+| v2.7.0 or v2.7.1 | has Cilium, and one control plane with workers | the hop into v2.7.2 | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
+| v2.7 or older | has keepalived | the hop into v2.8.0, on any v2.7 release | [keepalived](#keepalived-not-supported-from-v280) |
+| v2.7 or older | has Cilium, MetalLB and a CiliumLoadBalancerIPPool | the hop into v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
 
 How a hop works, and what to do when one stops, is in [upgrades.md](upgrades.md).
 
@@ -64,7 +65,7 @@ On a cluster with more nodes:
 ## kube-vip on HA clusters
 
 On HA clusters with kube-vip, `/etc/kubernetes/manifests/kube-vip.yaml` belongs
-to the host: `setup-k8s-ph3.sh` writes it. Up to v2.2.3 the ReleaseManifest
+to the host: `setup-k8s-ph3.sh` writes it. Up to v2.3.0 the ReleaseManifest
 also lists kube-vip as a component the k4all-operator manages, and operators
 v0.1.x to v0.4.x apply it by writing that file with the image alone: no
 `manager` argument, no settings. kube-vip exits and the API VIP is gone. They
@@ -73,8 +74,9 @@ new kube-vip release, and at the latest at the first manifest sync (v2.4.0).
 
 The bridge sets kube-vip to `management: Unmanaged` on the bootstrap node, and
 every operator leaves an Unmanaged component alone; from v2.4.0 the release
-manifest says the same. On a cluster that has not taken the bridge yet, do it
-now, on the bootstrap node:
+manifest says the same. On a cluster that has not taken the bridge yet, or was
+installed with v2.2.4 or v2.3.0, do it at once, on the bootstrap node. Where it is
+set already, the command changes nothing:
 
 ```bash
 sudo kubectl --kubeconfig /etc/kubernetes/admin.conf patch releasemanifest k4all \

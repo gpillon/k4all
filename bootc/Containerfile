@@ -147,6 +147,8 @@ COPY overlay/usr/lib/systemd/system/ovs-delete-transient-ports.service.d/ \
      /usr/lib/systemd/system/ovs-delete-transient-ports.service.d/
 COPY overlay/usr/lib/systemd/system/fstrim.service.d/ \
      /usr/lib/systemd/system/fstrim.service.d/
+# The default route stays on k4all's main bridge when a NIC is added.
+COPY overlay/usr/lib/NetworkManager/conf.d/ /usr/lib/NetworkManager/conf.d/
 # The QEMU guest agent of nodes that run as VMs, without guest-exec (the
 # drop-in says what it blocks). udev starts it: no systemctl enable.
 COPY overlay/usr/lib/systemd/system/qemu-guest-agent.service.d/ \
