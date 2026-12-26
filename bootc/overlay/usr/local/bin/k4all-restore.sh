@@ -18,6 +18,9 @@ RESTORE_DIR="/var/opt/k4all/restore"
 # Files restore_node_customizations wrote, for restore_selinux_contexts.
 RESTORED_PATHS=()
 RESTORE_DONE="/opt/k4all/restore.done"
+# k4all-role-dispatcher.sh reads it: /etc/k8s-config.yaml is the backup's.
+KUBEADM_CONFIG_RESTORED="/opt/k4all/k8s-config-restored"
+OVERRIDES_BASE="${OVERRIDES_BASE:-/usr/local/bin/overrides}"
 RESTORE_MARKER="K4ALL_BACKUP_V2"
 
 RED='\033[0;31m'
@@ -120,10 +123,14 @@ restore_etcd_snapshot_podman() {
 # LAST_ERROR and in the log. It does not go on to another one: that may be
 # older, or of another node, and nobody would know. Not for $(...), which would
 # lose both variables.
+# Only these two folders: the installer copies the backup that a person chose
+# into the first one. A backup on a USB drive or a data partition is chosen
+# there, on the Restore page. A search for one here would restore it also when
+# the person chose a new installation (#429).
 find_backup_archive() {
     local dir names reason
     ARCHIVE=""
-    for dir in "$RESTORE_DIR" /var/opt/k4all/backups /run/media /mnt; do
+    for dir in "$RESTORE_DIR" /var/opt/k4all/backups; do
         [ -d "$dir" ] || continue
         ARCHIVE="$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null \
             | sort | tail -n 1)" || true
@@ -260,6 +267,31 @@ pin_node_ip() {
         echo "KUBELET_KUBEADM_ARGS=\"--node-ip=${node_ip}\"" >> "$flags_file"
     fi
     log "  + kubelet --node-ip=${node_ip} (the node's InternalIP in the backup)"
+}
+
+# The kubeadm configuration of the old node: its networks, certSANs and
+# endpoint, which enable-cluster.sh and phase 3 read. A file of k4all 1.x is in
+# v1beta3, which kubeadm 1.37 cannot read: the cluster's values from it go into
+# the image's template, and the old file stays next to it.
+restore_kubeadm_config() {
+    local saved="$1" target="$2" role="$3"
+    local template="$OVERRIDES_BASE/$role/k8s-config-$role.yaml" key value
+    if ! grep -q '^apiVersion: kubeadm\.k8s\.io/v1beta3' "$saved" || [ ! -f "$template" ]; then
+        cp -f "$saved" "$target"
+        log "  + $target"
+        return 0
+    fi
+    cp -f "$saved" "$target.v1beta3.bak"
+    cp -f "$template" "$target"
+    for key in networking.podSubnet networking.serviceSubnet networking.dnsDomain \
+               clusterName controlPlaneEndpoint apiServer.certSANs; do
+        value="$(yq e -o=json -I=0 \
+            "select(.kind == \"ClusterConfiguration\") | .$key // \"\"" "$saved")"
+        [ -n "$value" ] && [ "$value" != '""' ] || continue
+        VALUE="$value" yq e -i \
+            "(select(.kind == \"ClusterConfiguration\") | .$key) = (strenv(VALUE) | from_json)" "$target"
+    done
+    log "  + $target (kubeadm v1beta4, with the cluster's values; the old file is $target.v1beta3.bak)"
 }
 
 # Mount units, drop-ins, dispatcher scripts, sysctl and extra fstab lines
@@ -471,9 +503,11 @@ only_copy() {
     echo "If the backup on this node is the only copy, first copy it to another place. The file: $ARCHIVE"
 }
 
-# The end of the script. fck8s-k8s-setup-ph3 and fck8s-auto-join require this
-# unit, so a restore that fails stops the first boot: say so at the login
-# prompt, with what to do. The unit runs again at every boot until it succeeds.
+# The end of the script. Every later step of the first boot requires this unit
+# (the role, the proxy, phases 2 and 3, the join), so a restore that fails stops
+# the first boot before anything is set up from the installer's choices: say so
+# at the login prompt, with what to do. The unit runs again at every boot until
+# it succeeds, and the steps then run for the first time, with the backup's data.
 finish() {
     local rc="$1" failed="$2" todo what="The restore of the backup ${ARCHIVE##*/} failed"
     [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
@@ -495,7 +529,7 @@ finish() {
 A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
     else
         todo="$(only_copy)
-Nothing was restored. The safe way to a full restore: fix the cause, then install the node again with a good copy of the backup. If you only fix the cause (or put a good copy in the place of the file) and reboot, the backup's data comes back, but the firewall and role settings of the installer can stay. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
+Nothing was restored. Fix the cause, or put a good copy of the backup in the place of the file, and reboot: every boot tries the restore again. If that does not help, install the node again with a good copy of the backup. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
     fi
     echo "[k4all-restore] $todo" >&2
     report_first_boot_error "$what: ${LAST_ERROR:-this command failed: $failed}
@@ -549,16 +583,24 @@ BACKUP_VERSION="$(jq -r '.k4all_version' "$WORK_DIR/metadata/backup-info.json")"
 log "Restoring backup from: ${BACKUP_HOSTNAME} (${BACKUP_NODE_TYPE} node, K4All ${BACKUP_VERSION})"
 
 RESTORE_STARTED=1
+rm -f "$KUBEADM_CONFIG_RESTORED"     # of an earlier try
 
 # --- Restore configuration files ---
 log "Restoring K4All configuration files..."
 if [ -d "$WORK_DIR/config" ]; then
-    for f in k4all-config.json k4all-config.yaml k4all-upgrade.yaml node-type k4all-release.yaml k8s-config.yaml; do
+    for f in k4all-config.json k4all-config.yaml k4all-upgrade.yaml node-type k4all-release.yaml; do
         if [ -f "$WORK_DIR/config/$f" ]; then
             cp -f "$WORK_DIR/config/$f" "/etc/$f"
             log "  + /etc/$f"
         fi
     done
+
+    if [ -f "$WORK_DIR/config/k8s-config.yaml" ]; then
+        restore_kubeadm_config "$WORK_DIR/config/k8s-config.yaml" /etc/k8s-config.yaml \
+            "$(tr -d '[:space:]' < /etc/node-type 2>/dev/null || echo "$BACKUP_NODE_TYPE")"
+        mkdir -p /opt/k4all
+        touch "$KUBEADM_CONFIG_RESTORED"
+    fi
 
     if [ -f "$WORK_DIR/config/hostname" ]; then
         cp -f "$WORK_DIR/config/hostname" /etc/hostname

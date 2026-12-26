@@ -2473,11 +2473,21 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
   certificates, and without the archive it would make a new cluster with them.
-- For a full restore after a stop, the safe way is to fix the cause and then to
-  install the node again with a good copy of the backup. If you only fix the
-  cause, or put a good copy in the place of the file, and reboot, the backup's
-  data comes back, but the firewall and role settings of the installer can stay
-  on the node.
+- From v2.8.3 the node waits as it is after a stop: it takes no role, no proxy
+  and no firewall settings from the installer, and does not reboot by itself.
+  After the cause is fixed, or with a good copy in the place of the file, a
+  reboot gives a full restore. Before v2.8.3 the firewall and role settings of
+  the installer could stay on the node
+  ([#431](https://github.com/gpillon/k4all/issues/431)): there, install the node
+  again with a good copy of the backup.
+- From v2.8.3 a restored node keeps the `/etc/k8s-config.yaml` of its backup, with
+  the cluster's networks and the names in `certSANs`. Before v2.8.3 it got the
+  template of a new node
+  ([#432](https://github.com/gpillon/k4all/issues/432)). To repair such a node,
+  take the file from the backup:
+  `tar -xzf BACKUP -O ./config/k8s-config.yaml`. Compare it with the one on the
+  node first, and keep a copy of that one. A file of k4all 1.x is converted: the
+  old one stays as `/etc/k8s-config.yaml.v1beta3.bak`.
 - From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
   cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
   node was set up as a new one, and the only sign was the line "No backup
@@ -2487,7 +2497,11 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   puts the one you chose, and then in `/var/opt/k4all/backups`. The first
   folder with such a file decides, and in it the last path by name: of one
   node's backups next to each other the newest. When that file is not good, the
-  node takes no other one by itself, also not from the next folder.
+  node takes no other one by itself, also not from the next folder. It does not
+  look on USB drives and data partitions: choose a backup that is there on the
+  installer's Restore page. `k4all-backup.sh` still names both as places where the
+  node finds it, which never worked
+  ([#429](https://github.com/gpillon/k4all/issues/429)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
