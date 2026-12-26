@@ -98,8 +98,9 @@ def download(path):
 
 def last_kept():
     """kept.json of the newest run that has one, or None: none of the last ones
-    has, or it is of another format. ApiError: nobody knows. A run that failed counts too: it may have asked.
-    The branch of a fork can be named main, but these events are never a fork's."""
+    has, or it is of another format. ApiError: nobody knows. A run that failed
+    counts too: it may have asked. The branch of a fork can be named main, but
+    these events are never a fork's."""
     base = "repos/%s/actions" % REPOSITORY
     rows = get(base + "/workflows/status-page.yaml/runs?branch=main&status=completed&per_page=50")
     runs = [row["id"] for row in rows["workflow_runs"]

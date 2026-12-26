@@ -32,7 +32,7 @@ To try the access:
 
     gh workflow run status-page.yaml --repo gpillon/k4all --ref main -f trial=true
 
-This asks one small question, for about one cent. The summary of the run has the outcome, the use
+This asks one small question, for one or two cents. The summary of the run has the outcome, the use
 and the cost, and the answer when it passed the check. The answer is not on the page.
 
 | The summary says | Meaning |
