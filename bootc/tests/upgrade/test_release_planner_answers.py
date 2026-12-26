@@ -564,6 +564,10 @@ def test_an_answer_that_only_waits_for_its_tests_is_not_red(merging, change, wai
     assert decision["merge"] is False and decision["waits"] is waits
     assert proc.returncode == (0 if waits else 1), proc.stdout
     assert "the required check" in proc.stdout and "the required check" in decision["text"]
+    # the job with the key takes that no as it is: it only writes the comment
+    decision, proc = merging.confirm()
+    assert decision["merge"] is False and proc.returncode == 0
+    assert "the required check" in decision["comment"]["body"]
     # nor when it happens after the yes of the first look: nothing is merged, and red the same way
     merging.files["checks.json"] = Merging(merging.path).files["checks.json"]
     assert merging.judge()[0]["merge"] is True
