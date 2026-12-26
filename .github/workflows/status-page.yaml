@@ -145,8 +145,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: true
-    # The images are built with what is in the cache of GitHub Actions, and this job
-    # runs packages of others.
+    # A build of main takes layers from the cache of GitHub Actions, and any job on
+    # main can write there. This one runs packages of others.
     cache-mode: none
     # No environment: with one, GitHub gives this job another name than the one
     # that the federation rule in the Claude Console accepts.
