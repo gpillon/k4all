@@ -1,0 +1,30 @@
+# The answer "Later" to an update of the release bot (docs/upgrades.md, "Updates that need
+# the maintainer"). The bot's links fill this in. bootc/upgrade/release_planner/answers.py
+# reads the labels: change them there too.
+name: "Later: ask me again about an update"
+description: For the maintainers of k4all. From anybody else this does nothing.
+title: "Later: "
+body:
+  - type: input
+    id: update
+    attributes:
+      label: Update to postpone
+      description: The component and its version, as the pull request names them.
+      placeholder: topolvm 17.4.0
+    validations:
+      required: true
+  - type: input
+    id: date
+    attributes:
+      label: Ask again on
+      description: The day, as year-month-day. At most one year from now.
+      placeholder: "2027-03-01"
+    validations:
+      required: true
+  - type: input
+    id: reason
+    attributes:
+      label: Why (optional)
+      description: One short sentence. It becomes public in the file of the updates on hold.
+    validations:
+      required: false

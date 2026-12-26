@@ -12,12 +12,13 @@ import pytest
 import yaml
 
 from conftest import REPO, release
-from planner import UPGRADE
+from planner import UPGRADE, run
 from release_planner import given_up
 from release_planner.versions import release_key
 from test_graph import RELEASE_MANIFEST_PATH, missing_tag, rp, shipped_tool
 
 BUILD_GRAPH = os.path.join(UPGRADE, "build-graph.py")
+VM_GRAPH = os.path.join(REPO, "bootc", "tests", "vm", "vm-graph.py")
 RELEASES = "bootc/upgrade/releases.yaml"
 WHY = "Cilium 1.21 loses the routes of a node that restarts."
 
@@ -74,6 +75,41 @@ def test_a_date_is_a_text_in_the_graph_with_and_without_quotes(tmp_path):
         proc = build(tmp_path, text)
         assert proc.returncode == 0, proc.stderr
         assert json.loads(proc.stdout)["givenUp"] == [gave_up(reason="One sentence.")]
+
+
+V284, V2100 = of_28("v2.8.4"), of_137("v2.10.0", "v2.8.0")
+
+
+@pytest.mark.parametrize("doc, latest, since", [
+    # nobody gave v2.9.0 up: every way to v2.10.0 goes through it
+    (doc_of(more=[V284, of_137("v2.9.0", "v2.8.0"), of_137("v2.10.0", "v2.9.0")]), "v2.8.4",
+     ["v2.8.4", "v2.9.0"]),
+    # it was given up: the last node patch before the minor takes its place
+    (doc_of(gave_up(replacedBy="v2.10.0"), more=[V284, V2100]), "v2.8.4", ["v2.8.4"]),
+    (doc_of(gave_up(wasLatest=True, replacedBy="v2.10.0"), more=[V284, V2100]), "v2.8.4", ["v2.8.4"]),
+    # it stays a prerelease, and its own graph does not know the patch that came after it
+    (doc_of(more=[of_137("v2.9.0", "v2.8.0")]), "v2.8.4", ["v2.8.0", "v2.8.4"]),
+    # two in a row
+    (doc_of(gave_up(replacedBy="v2.11.0"), gave_up("v2.10.0", replacedBy="v2.11.0"),
+            more=[V284, of_137("v2.11.0", "v2.8.4")]), "v2.8.4", ["v2.8.4"]),
+    # the urgent patch, and a patch that was given up
+    (doc_of(gave_up(), more=[V284]), "v2.8.1", ["v2.8.0", "v2.8.1"]),
+    (doc_of(gave_up("v2.8.4", replacedBy="v2.8.5"), more=[of_28("v2.8.5")]), "v2.8.0", ["v2.8.0"])])
+def test_the_lab_does_not_ask_what_changed_since_a_given_up_release(tmp_path, doc, latest, since):
+    rows = [dict(row, indexDigest="sha256:" + "a" * 64) for row in doc["releases"]]
+    proc = build(tmp_path, dict(doc, releases=rows))
+    assert proc.returncode == 0, proc.stderr
+    graph, new = tmp_path / "upgrade-graph.json", doc["releases"][-1]["version"]
+    graph.write_text(proc.stdout)
+    said = run("lab-since", "--graph", graph, "--version", new, "--latest", latest)
+    assert said.returncode == 0, said.stderr
+    assert [line.split()[0] for line in said.stdout.splitlines()] == since
+    # and no hop of the lab starts there
+    hops = subprocess.run([sys.executable, VM_GRAPH, "hops", str(graph), new, "--from", "both"],
+                          capture_output=True, text=True, check=False)
+    assert hops.returncode == 0, hops.stderr
+    starts = {hop["start"] for hop in json.loads(hops.stdout)}
+    assert starts & set(since) and not starts & {row["version"] for row in doc["givenUp"]}
 
 
 @pytest.mark.parametrize("doc", [{}, {"givenUp": None}, {"givenUp": []}])

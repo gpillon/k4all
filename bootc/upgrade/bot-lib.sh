@@ -57,3 +57,54 @@ signed_commit() {
   git fetch --quiet --no-tags origin "$commit"
   git reset --quiet --soft "$commit"
 }
+
+# The names of the bot's branches of which there can be more than one: a closed pull request
+# leaves its branch, and a commit of a person on it stays (release_planner/bot_branches.py).
+# shellcheck disable=SC2034 # for the scripts that source this
+UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$'
+
+# pulls_from NAMES
+# Prints [{number, branch, author, title, body}]: the open pull requests into main from the
+# branches of this repository that match NAMES. A fork can name its branch like that too, and
+# is not in the list.
+pulls_from() {
+  gh api --paginate "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100" |
+    jq -s --arg names "$1" '[.[][] | select(.head.repo.full_name == .base.repo.full_name)
+      | select(.head.ref | test($names))
+      | {number, branch: .head.ref, author: .user.login, title, body}]'
+}
+
+# bot_branches NAMES
+# What GitHub has of the branches that match NAMES:
+#   $WORK/all-pulls.json  the open pull requests from them, as open_pulls gives them, each with
+#                         its branch, title and body
+#   $WORK/branches.json   [{branch, head, commits}] of the branches without one. commits: those
+#                         that main does not have, as open_pulls gives them
+bot_branches() {
+  local branch head
+  pulls_from "$1" > "$WORK/named.json"
+  echo '[]' > "$WORK/all-pulls.json"
+  for branch in $(jq -r '.[].branch' "$WORK/named.json"); do
+    open_pulls "$branch"        # nothing when it closed since
+    jq --arg branch "$branch" --slurpfile named "$WORK/named.json" --slurpfile pulls "$WORK/pulls.json" \
+      '. + [$pulls[0][] | ($named[0][] | select(.branch == $branch)) + .]' "$WORK/all-pulls.json" \
+      > "$WORK/next.json"
+    mv "$WORK/next.json" "$WORK/all-pulls.json"
+  done
+  gh api --paginate "repos/{owner}/{repo}/git/matching-refs/heads/bot/" |
+    jq -s --arg names "$1" --slurpfile named "$WORK/named.json" '[.[][]
+      | {branch: (.ref | ltrimstr("refs/heads/")), head: .object.sha}
+      | select(.branch | test($names)) | select(.branch | IN($named[0][].branch) | not)]' \
+      > "$WORK/left.json"
+  echo '[]' > "$WORK/branches.json"
+  for head in $(jq -r '[.[].head] | unique[]' "$WORK/left.json"); do
+    gh api --paginate "repos/{owner}/{repo}/compare/main...${head}?per_page=100" |
+      jq -s '[.[].commits[] | {sha, email: .commit.author.email, committer: .commit.committer.email,
+                               parents: (.parents | length),
+                               verified: .commit.verification.verified}]' > "$WORK/commits.json"
+    jq --arg head "$head" --slurpfile left "$WORK/left.json" --slurpfile commits "$WORK/commits.json" \
+      '. + [$left[0][] | select(.head == $head) | . + {commits: $commits[0]}]' \
+      "$WORK/branches.json" > "$WORK/next.json"
+    mv "$WORK/next.json" "$WORK/branches.json"
+  done
+}
