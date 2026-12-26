@@ -10,7 +10,8 @@ or a Kubernetes cluster with KubeVirt, which makes a new VM for each job: see
 [On Kubernetes](#on-kubernetes).
 
 This page is for lab owners. The recipe is in
-[`bootc/tests/lab/runner`](../bootc/tests/lab/runner).
+[`bootc/tests/lab/runner`](../bootc/tests/lab/runner). What the tests do, and how to read a result:
+[lab-tests.md](lab-tests.md).
 
 ## Minimum size
 
@@ -41,7 +42,7 @@ sudo NODE_MEM_MB=8192 bootc/tests/lab/runner/install.sh ~/settings.env
 
 The VM's system must then see twice that and 6 GiB more. Give the VM a bit more
 than this sum, because its kernel takes a part: 24 GiB for nodes of 8192,
-16 GiB for nodes of 4608. The smaller of the two is not proven. Less than 4096,
+16 GiB for nodes of 4608. The smaller of the two is not tested. Less than 4096,
 what k4all itself needs, is refused. A job that finds too little memory ends
 red at its first check, which says how much is needed.
 
@@ -85,8 +86,8 @@ are both needed:
 3. **A test of the repository** checks that no workflow on `main` brings a
    pull request to a lab runner.
 
-A template made before `end-machine.sh` existed does not have the second
-barrier: build it again.
+The second barrier is a part of the template: after a change of these two scripts,
+build the template again.
 
 ## Set it up
 
@@ -285,11 +286,10 @@ at the check of the size:
   `--set-json 'scaleSetLabels=["self-hosted","k4all-lab","lab-2node"]'` to
   every install and upgrade.
 
-The cluster needs memory of its own next to the VM. Measured on a node with 78
-GiB, 20 threads and one rotating volume, which used 7 GiB without a job: while
-three nodes were installed, at least 26 GiB stayed free, etcd waited 34 ms for
-a flush on average (1 ms when idle, 36 ms with two nodes), and it kept its
-leader.
+The cluster needs memory of its own next to the VM. One node with 78 GiB, 20 threads
+and one rotating disk is enough for `lab-3node`: 26 GiB stay free. The disk is the
+slow part: while the nodes are installed, etcd on that disk waits 34 ms for a flush
+in place of 1 ms, and keeps its leader.
 
 ARC does not send a later change of the labels to GitHub. While no job runs,
 delete the scale set and install it again:
@@ -393,20 +393,17 @@ and then for those with Cilium.
 
 - It works only while the lab is idle: no VM in the namespace, no job, not
   [paused](#keep-it-going). It waits up to 11 hours for that, for both builds together.
-- The four sets of v2.7.8 and v2.8.0 hold about 160 GiB of the thin disk, 40 GiB a set. The two
-  with Calico alone had 84. While a build works, the old snapshot is there too, so keep room for
-  twice as much.
-- To add the two with Cilium took 3 hours and 22 minutes, on 26 December 2026: 36 minutes to copy
-  the two with Calico, then 70 and 89 minutes to make one each. Of these about 27 are the packing of
-  the disks, and 42 to 60 the install with Ceph and KubeVirt.
+- A set holds about 40 GiB of the thin disk, so the four hold about 160. While a build works, the old
+  snapshot is there too, so keep room for twice as much.
+- To make a set takes 70 to 90 minutes, and to copy one that is still good about 20.
 - A job that comes during a build goes first: the build is stopped, its VM and its disks go,
   and it begins again when the lab is idle. The sets of a build that ended stay.
 - It is a thing of the lab: GitHub does not know of it and gives it no credential, and it
   turns nothing red there. When it fails, the next test installs its cluster and takes
   longer. `kubectl -n k4all-lab logs job/NAME` says why. It tries again the next day.
 - It knows which sets there are from an annotation that `build-golden.sh` writes on the
-  snapshot. Golden disks from before that have none: the first run makes new ones, and
-  copies what is still good.
+  snapshot. For golden disks without it the first run makes new ones, and copies what is
+  still good.
 - It does not look at the age of a set: after 180 days a job refuses it, and says so. Then
   run `build-golden.sh` by hand.
 - `kubectl apply -k kubevirt` installs it, and brings a new version of it. To switch it off:
