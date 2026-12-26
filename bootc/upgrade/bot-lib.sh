@@ -3,6 +3,9 @@
 # in a checkout of main, with $WORK, a directory for its files, and GH_TOKEN.
 # shellcheck disable=SC2154
 
+# The verdict is moved to $VERDICT. With /dev/null there, root would replace the device.
+if [ -e "${VERDICT:-}" ] && [ ! -f "$VERDICT" ]; then echo "::error::not a plain file: $VERDICT"; exit 1; fi
+
 # open_pulls BRANCH
 # The open pull requests from BRANCH into main, with their commits and reviews, as
 # $WORK/pulls.json: what the planner decides on.
