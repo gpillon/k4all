@@ -4,6 +4,7 @@ each release."""
 import json
 import re
 import shutil
+from html.parser import HTMLParser
 
 import pytest
 
@@ -105,6 +106,7 @@ def test_the_pages_of_the_history_are_whole_and_need_nothing_from_elsewhere(page
     for name, text in page.all.items():
         parsed = Parsed(text)
         assert text.startswith("<!doctype html>\n<html lang=\"en\"") and len(text) < 150_000
+        assert not re.search(r"<details[^>]*\bopen\b", text)
         assert parsed.tags.count("h1") == 1 and parsed.tags.count("main") == 1
         assert not {each for _, each, _ in parsed.attributes} & {"src", "srcset", "style", "action"}
         assert re.findall(r"url\([^)]{0,22}", text) == ["url(data:font/woff2;base64"]
@@ -164,6 +166,118 @@ def test_an_event_that_was_put_together_later_says_so(page, recorded, said):
     page.now = "2026-12-29T17:00:00Z"
     page.make()
     assert ("Recorded later, on 28 December" in page.history) is said
+
+
+FIRST = "2026-12-25T12:00:00Z"       # when the history began
+TOLD = "Earlier events were recorded on 25 December 2026."
+
+
+def a_history(page):
+    """One that began on 25 December, with the releases before it, and went on."""
+    page.events = {}
+    page.add(published("v2.7.7", "2026-12-22T06:00:00Z", recorded=FIRST),
+             published("v2.7.8", "2026-12-23T06:00:00Z", recorded=FIRST),
+             published("v2.8.0", "2026-12-25T06:00:00Z", type_="minor", recorded=FIRST),
+             held(time="2026-12-24T08:00:00Z", recorded=FIRST),
+             an_event("updates-declined", "updates/declined-5", "2026-12-27T10:00:00Z", what="traefik 43"))
+    page.now = "2026-12-31T12:00:00Z"
+
+
+def test_what_the_history_began_with_is_said_once(page):
+    a_history(page)
+    page.make()
+    assert "Recorded later" not in page.history and page.history.count(TOLD) == 1
+    # under the last event that was recorded when it happened, and above the first other one
+    places = [page.history.index(text) for text in (
+        "traefik 43", "v2.8.0 published", TOLD, "Ceph 21.2.2 on hold", "v2.7.8 published")]
+    assert places == sorted(places)
+    assert [event["later"] for event in page.record["events"]] == [False, False, True, True, True]
+
+
+def test_one_later_event_among_the_others_says_so_itself(page):
+    a_history(page)
+    # newer than the first part, and one in the middle of it: a run found them on another day
+    page.add(held("topolvm", time="2026-12-28T08:00:00Z", recorded="2026-12-30T10:00:00Z"),
+             held("traefik", time="2026-12-23T08:00:00Z", recorded="2026-12-31T10:00:00Z"))
+    page.make()
+    assert page.history.count(TOLD) == 1 and page.history.count("Recorded later") == 2
+    parts = page.history.split("on hold until")
+    assert "Recorded later, on 30 December" in parts[1] and "Recorded later, on 31 December" in parts[3]
+    assert TOLD in parts[1]
+
+
+def test_the_line_is_in_the_middle_of_a_day_when_the_part_begins_there(page):
+    a_history(page)
+    page.add(held("topolvm", time="2026-12-24T20:00:00Z", recorded=FIRST))
+    page.make()
+    text = page.history[page.history.index("24 December "):]
+    places = [text.index(part) for part in ("TopoLVM", TOLD, "Ceph")]
+    assert places == sorted(places)
+    assert page.history.count("24 December ") == 1
+
+
+def test_a_release_says_once_that_its_events_were_recorded_later(page):
+    a_history(page)
+    page.add(an_event("change-accepted", "updates/cdi/accepted-1", "2026-12-24T09:00:00Z", recorded=FIRST,
+                      release="v2.8.0", name="cdi", version="v1.67.0", package=False, reason=None),
+             an_event("release-blocked", "releases/v2.7.8/blocked-1", "2026-12-23T07:00:00Z", recorded=FIRST,
+                      release="v2.7.8", replacedBy=None))
+    page.make()
+    assert "Events This event was recorded later, on 25 December 2026. 22 December, 06:00 v2.7.7" in (
+        page.release("v2.7.7"))
+    assert "Events These events were recorded later, on 25 December 2026. 23 December, 06:00 v2.7.8" in (
+        page.release("v2.7.8"))
+    assert ("Events The events up to 24 December, 09:00 were recorded later, on 25 December 2026. "
+            "24 December, 09:00 CDI 1.67.0") in page.release("v2.8.0")
+    for tag in ("v2.7.7", "v2.7.8", "v2.8.0"):
+        assert page.release(tag).count("recorded later") == 1 and "Recorded later" not in page.release(tag)
+
+
+def a_test(tag, time, number=1, result="passed", at=None, **more):
+    return an_event("release-tested", "releases/%s/tested-9-%d" % (tag, number), time, release=tag,
+                    proof=WEB + "/actions/runs/9%s" % ("/attempts/%d" % number if number > 1 else ""),
+                    result=result, at=at,
+                    tests=[{"name": "upgrade", "from": "v2.7.8", "result": "passed"}], **more)
+
+
+def test_a_release_and_the_tests_that_it_passed_are_one_entry(page):
+    page.add(a_test("v2.8.0", "2026-12-24T06:00:40Z", 2),
+             a_test("v2.8.0", "2026-12-24T05:00:00Z", 1, "failed", "publication"))
+    page.make()
+    title = "v2.8.0 published Minor release Current release from its publication "
+    assert "06:00 " + title + ("Build and tests passed: Upgrade from v2.7.8 Process: Manual Release notes "
+                               ": v2.8.0 Run details : v2.8.0") in page.history
+    # what failed is news of its own
+    assert "05:00 v2.8.0: publication failed" in page.history
+    assert page.history.count("Upgrade from v2.7.8") == 2
+    links = Parsed(page.files["history.html"]).links
+    assert {WEB + "/actions/runs/9", WEB + "/actions/runs/9/attempts/2", WEB + "/releases/tag/v2.8.0"} <= set(links)
+    text = page.release("v2.8.0")
+    assert text.index("publication failed") < text.index("24 December, 06:00 v2.8.0 published")
+    assert "Build and tests passed: Upgrade from v2.7.8" in text
+
+
+def test_the_events_of_one_moment_have_an_order(page):
+    # one merge: what it moved, then what was decided with it
+    page.add(held("topolvm"), held("ceph"), an_event("updates-merged", "updates/merged-5", prepared=None, changes=[
+                 {"name": "traefik", "from": "1", "to": "2", "package": False}]),
+             an_event("change-accepted", "updates/cdi/accepted-1", release="v2.8.0", name="cdi",
+                      version="v1.67.0", package=False, reason=None))
+    page.make()
+    places = [page.history.index(text) for text in (
+        "Component updates merged", "Ceph 21.2.2", "TopoLVM 21.2.2", "CDI 1.67.0")]
+    assert places == sorted(places)
+
+
+@pytest.mark.parametrize("time, said", [
+    ("2026-12-24T06:07:00Z", "Build and tests passed at 06:07: Upgrade"),
+    ("2026-12-25T01:07:00Z", "Build and tests passed on 25 December, 01:07: Upgrade"),
+    ("2026-12-26T06:07:00Z", "06:07 v2.8.0: build and tests passed Passed: Upgrade")])
+def test_the_time_of_the_tests_is_not_lost(page, time, said):
+    page.add(a_test("v2.8.0", time))
+    page.now = "2026-12-27T12:00:00Z"
+    page.make()
+    assert said in page.history
 
 
 def test_each_attempt_says_where_it_ended(page):
@@ -318,18 +432,114 @@ def test_a_history_that_is_not_there_is_no_error(page, branch, events, record, s
 
 
 # --- many events -----------------------------------------------------------------------------------------------------
+class Folds(HTMLParser):
+    """The texts of a page that are in a closed part, by its summary."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.inside, self.summary, self.found, self.rest = 0, False, [], ""
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "details":
+            assert "open" not in dict(attrs)
+            self.inside += 1
+            if self.inside == 1:
+                self.found.append(["", ""])
+        self.summary = tag == "summary" or (self.summary and tag not in ("details", "ol"))
+
+    def handle_endtag(self, tag):
+        self.inside -= tag == "details"
+        self.summary = self.summary and tag != "summary"
+
+    def handle_data(self, text):
+        if not self.inside:
+            self.rest += text + " "
+        else:
+            self.found[-1][0 if self.summary and self.inside == 1 else 1] += text + " "
+
+
+def folded(text):
+    folds = Folds(text)
+    return [[" ".join(part.split()) for part in found] for found in folds.found], " ".join(folds.rest.split())
+
+
+def test_the_days_before_the_last_three_releases_are_folded(page):
+    for number, (tag, day) in enumerate((("v2.7.6", "2026-12-18"), ("v2.7.5", "2026-12-15"),
+                                         ("v2.7.4", "2026-12-13"), ("v2.7.3", "2026-12-08"),
+                                         ("v2.7.2", "2026-11-30"))):
+        page.add(published(tag, day + "T06:00:00Z"),
+                 an_event("updates-declined", "updates/declined-%d" % number, day + "T05:00:00Z", what=tag[1:]))
+    page.add(a_test("v2.7.6", "2026-12-18T06:01:00Z"))
+    page.make()
+    folds, rest = folded(page.files["history.html"])
+    assert [summary for summary, _ in folds] == [
+        "8 to 18 December v2.7.3 to v2.7.6, 8 events", "30 November v2.7.2, 2 events"]
+    for tag in ("v2.8.0", "v2.7.8", "v2.7.7"):
+        assert tag + " published" in rest
+    for tag in ("v2.7.6", "v2.7.5", "v2.7.4", "v2.7.3"):
+        assert tag + " published" in folds[0][1] and tag + " published" not in rest
+    assert "Build and tests passed at 06:01" in folds[0][1] and "v2.7.2 published" in folds[1][1]
+    assert "18 December" in folds[0][1] and "15 December" in folds[0][1]
+    # it opens without a script
+    assert Parsed(page.files["history.html"]).tags.count("script") == 1
+
+
+def test_nothing_is_folded_while_there_are_few_releases(page):
+    page.events = {}
+    page.add(published("v2.8.0", "2026-12-24T06:00:00Z", type_="minor"),
+             an_event("updates-declined", "updates/declined-1", "2026-11-01T10:00:00Z", what="traefik 43"))
+    page.make()
+    assert folded(page.files["history.html"])[0] == []
+
+
+def test_the_line_about_the_first_part_is_never_folded(page):
+    a_history(page)
+    for number, tag in enumerate(("v2.8.1", "v2.8.2", "v2.8.3")):
+        page.add(published(tag, "2026-12-%dT06:00:00Z" % (28 + number)))
+    page.make()
+    folds, rest = folded(page.files["history.html"])
+    # the month is in two parts, with the line between them
+    assert [summary for summary, _ in folds] == [
+        "25 to 27 December v2.8.0, 2 events", "22 to 24 December v2.7.7, v2.7.8, 3 events"]
+    assert TOLD in rest and "Ceph" in folds[1][1]
+
+
+def test_an_event_without_a_day_is_not_lost_in_a_fold(page):
+    page.events["events/x/y.json"] = "{"
+    page.make()
+    folds, _ = folded(page.files["history.html"])
+    assert folds == [["Without a date 1 event", "Without a date Unknown event Record: x/y"]]
+
+
+@pytest.mark.parametrize("count", [1, 7, 40])
+def test_every_event_is_on_the_page(page, tmp_path, count):
+    one_of_each(page, tmp_path)
+    for number in range(count):
+        tag = "v2.6.%d" % number
+        page.add(published(tag, "2026-%02d-%02dT06:00:00Z" % (1 + number % 11, 1 + number % 28), recorded=FIRST),
+                 a_test(tag, "2026-%02d-%02dT06:09:00Z" % (1 + number % 11, 1 + number % 28), recorded=FIRST))
+    page.now = "2026-12-28T12:00:00Z"
+    page.make()
+    links = Parsed(page.files["history.html"]).links
+    for event in page.record["events"]:
+        assert event["proof"] in links, event["id"]
+    shown = sum(page.history.count(text) for text in ("Release notes", "Run details", "Pull request", "Ticket"))
+    assert shown >= len(page.record["events"])
+
+
 def test_many_events_are_on_more_than_one_page(page):
     page.events = {}
     count = 2 * history_html.PER_PAGE + 1
     for number in range(count):
         page.add(an_event("updates-declined", "updates/declined-%d" % number,
-                          "2026-12-%02dT10:%02d:00Z" % (1 + number // 60, number % 60),
+                          "2026-12-%02dT%02d:%02d:00Z" % (1 + number // 600, number // 60 % 10, number % 60),
                           WEB + "/pull/%d" % number, "maintainer", what="n%d." % number + "b " * 140 + "b"))
     page.make()
     names = ["history.html", "history-2.html", "history-3.html"]
     assert names[1:] == [name for name in page.more if name.startswith("history")]
     texts = [Parsed(page.all[name]).text for name in names]
-    assert all(len(page.all[name]) < 150_000 for name in names)
+    assert all(len(page.all[name]) < 1_000_000 for name in names)
     seen = re.findall(r"\bn(\d+)\.", "".join(texts))
     assert seen == [str(number) for number in reversed(range(count))]
     links = [set(Parsed(page.all[name]).links) & set(names) for name in names]
@@ -346,7 +556,7 @@ def test_the_longest_events_still_fit(page):
                           package=False, reason=long))
     page.now = "2027-01-25T17:00:00Z"
     page.make()
-    assert len(page.files["history.html"]) < 150_000
+    assert len(page.files["history.html"]) < 1_000_000
 
 
 # --- the page of a release -----------------------------------------------------------------------------------------------

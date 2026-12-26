@@ -30,7 +30,7 @@ ticket), never from when somebody looked, so the same event has the same file wh
   "package": false,
   "also": [],
   "until": "2027-03-31",
-  "reason": "a new major of Ceph never goes back"
+  "reason": "An update to a new major version of Ceph cannot be undone, and this one has not been tested with k4all yet."
  },
  "ai": null
 }
@@ -42,8 +42,22 @@ ticket), never from when somebody looked, so the same event has the same file wh
 - `later` is `true` when the file was made more than 24 hours after the event.
 - `ai` is the place of the text of [#397](https://github.com/gpillon/k4all/issues/397). It is `null`
   until that has a format.
+- `reason` is the field `public` of the entry in `holds.yaml`, `acceptances.yaml` or
+  `acknowledgements.yaml`: one plain sentence for everybody. The `reason` of the entry itself is a
+  note among the people who work on k4all, and is never in an event. Without `public` it is `null`,
+  and the page shows the link and no reason.
 - `data` has what the kind needs. All kinds and their fields are in
   `bootc/upgrade/release_planner/history.py`, which also refuses everything else.
+
+## How the page shows it
+
+- A release and the tests that it passed within 24 hours of its publication are one entry. An
+  attempt that failed has its own.
+- The days before the last three releases are folded, by month. Everything is in the page: it opens
+  without a script. After 400 entries a second page follows.
+- The history began on one day, with events that were older. The page says that once, where they
+  begin, and the page of a release says it above its events. An event that was recorded later on
+  another day says so itself.
 
 A file that the page cannot read, or a kind that it does not know, is shown as "Unknown event". So a
 newer format never makes an older page fail, and never disappears from it.
@@ -67,6 +81,9 @@ them while the branch has no event, then those of the last 45 days.
 Two things leave no time behind on GitHub: that a release became the current one without a record of
 its promotion, and that it is the current one no more. The time of these is when they were seen, and
 the page says that.
+
+An entry that got its `public` after its pull request still brings it into the event, as long as
+the event is not recorded. After that it stays as it is.
 
 A run of the lab counts for a release when its name says what it tested. One that was broken on
 purpose, or had another upgrade graph, says nothing about a release and is no event.

@@ -404,6 +404,15 @@ margin-right:.65rem;border-radius:50%;background:var(--edge);vertical-align:.15e
 .events li div{min-width:0}
 .told{display:flex;flex-wrap:wrap;gap:0 1.5rem;padding-left:1.7rem;font-size:1rem;max-width:52rem}
 .told ul{columns:16rem 2;column-gap:2rem}
+.events>.note{display:block;color:var(--quiet)}
+.release.note{display:block;padding-bottom:1.75rem}
+.release.fold{display:block;padding:0 0 1.5rem}
+.fold>.sign{top:.2rem}
+.fold>details>summary{margin-left:3rem;font-size:1.0625rem}
+.fold>details>summary b{font-size:1.25rem;letter-spacing:-.01em;margin-right:.6rem}
+.fold .releases{margin-top:1.5rem}
+.fold:last-child:not(:has(>details[open]))::before{display:none}
+.truth{margin-top:1rem}
 .differences{margin-top:.6rem}
 section>.changes{margin-top:1.25rem}
 
@@ -492,6 +501,8 @@ dl div{grid-template-columns:7.5rem 1fr}
 .highlights>div+div{margin-top:.5rem}
 .release.day{padding-bottom:1.25rem}
 .events.dated>li{display:block}
+.release.note{padding-bottom:1.25rem}
+.fold>details>summary{margin-left:2.35rem;font-size:1rem}
 .events>li{grid-template-columns:2.6rem 1fr;gap:0 .5rem;padding-block:.35rem}
 .told{gap:0 .9rem;padding-left:0;font-size:.9375rem;line-height:1.4}
 .updates,.machines{font-size:.9375rem;border-top:2px solid var(--text)}

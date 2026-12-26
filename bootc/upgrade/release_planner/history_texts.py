@@ -36,6 +36,16 @@ EN = {
 
     # --- an event ---
     "recorded": "Recorded later, on {recorded}",
+    # the ones that the record began with: once, where they begin on the page
+    "began": "Earlier events were recorded on {recorded}.",
+    # the days that open: "2 to 23 December", and what is in them
+    "days": "{first} to {last}",
+    "within": ("{releases}, 1 event", "{releases}, {count} events"),
+    "withinNoRelease": ("1 event", "{count} events"),
+    "releases": "{first} to {last}",
+    # the tests that a release passed, in its entry
+    "built": ("Build and tests passed", "Build and tests passed at {time}",
+              "Build and tests passed on {moment}"),
     "result": {"passed": "passed", "failed": "failed", "no-result": "ended without a result"},
     # {kind: (its title, the facts under it)}
     "events": {
@@ -87,5 +97,8 @@ EN = {
                 "events": "Events", "brings": "Content", "facts": "Release",
                 "about": {"current": "Current release", "upcoming": "Upcoming release",
                           "previous": "Previous release", "unknown": "No release of this version on GitHub"},
-                "date": "Published", "noEvents": "No events recorded for this release."},
+                "date": "Published", "noEvents": "No events recorded for this release.",
+                "began": ("This event was recorded later, on {recorded}.",
+                          "These events were recorded later, on {recorded}."),
+                "beganUntil": "The events up to {until} were recorded later, on {recorded}."},
 }
