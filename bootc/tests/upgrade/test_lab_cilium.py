@@ -234,6 +234,8 @@ def test_the_limits_have_room_for_what_the_good_runs_had(tmp_path):
     agents = "".join(agent(node, 10, wait) for node, wait in zip(NODES, (113, 139, 87)))
     code, found = traffic(tmp_path, change, agents=agents)
     assert code == 0 and {level for level, _ in found.values()} == {"PASS"}, found
+    assert {name[4:]: int(text.split("(limit: ")[1].split()[0]) for name, (_, text) in found.items()} == {
+        "service": 30, "policy": 300, "ingress": 30, "guest": 30, "new-pod": 300}
     # twice as long, as with a slower line for the images
     change = {"cni-probe-worker1.txt": looks("service") + looks("policy", stop=range(10, 282), length=400) + looks("guest")}
     assert traffic(tmp_path, change, agents=agent("worker1", 10, 278))[0] == 0
