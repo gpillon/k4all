@@ -126,7 +126,11 @@ find_backup_archive() {
             local found
             found=$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null | sort -r | head -1)
             if [ -n "$found" ]; then
-                if tar -tzf "$found" 2>/dev/null | grep -Eq '(^|/)metadata/backup-info\.json$'; then
+                # Not grep -q: it stops at the match, tar then dies of SIGPIPE,
+                # and with pipefail the backup counts as none.
+                if tar -tzf "$found" 2>/dev/null | awk '
+                        /(^|\/)metadata\/backup-info\.json$/ { found = 1 }
+                        END { exit !found }'; then
                     echo "$found"
                     return 0
                 fi

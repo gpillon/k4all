@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tarfile
 import textwrap
 
 import pytest
@@ -198,6 +199,18 @@ def test_the_backup_saves_the_node_customizations():
 def test_ph2_keeps_a_restored_dispatcher_script():
     script = read(BIN, "setup-k8s-ph2.sh")
     assert "if [ ! -e /etc/NetworkManager/dispatcher.d/90-ovs-arp.sh ]; then" in script
+
+
+def test_a_backup_is_found_whatever_its_archive_lists_after_the_marker(tmp_path):
+    # more names than a pipe holds: what lists them is still writing when the marker
+    # is found. A backup that is not found makes a new, empty cluster.
+    with tarfile.open(tmp_path / "k4all-backup-x.tar.gz", "w:gz") as tar:
+        for name in ["./metadata/backup-info.json"] + ["./pki/%0100d" % n for n in range(2000)]:
+            tar.addfile(tarfile.TarInfo(name))
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1"; RESTORE_DIR="$2"; find_backup_archive', "bash", RESTORE,
+         str(tmp_path)], capture_output=True, text=True, check=False)
+    assert proc.stdout == "%s/k4all-backup-x.tar.gz\n" % tmp_path, proc.stderr
 
 
 # --- components of a restored 1.x cluster ------------------------------------
