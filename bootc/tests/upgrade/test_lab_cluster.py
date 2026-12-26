@@ -158,7 +158,7 @@ for name in names:
             "containerStatuses": [{"name": "c", "restartCount": 0, "state": {"waiting": {
                 "reason": "CreateContainerError", "message": "no such device"}} if down else {"running": {}}}]}})
 print(json.dumps({"items": items}))
-if number > 3:                  # now the hop may end: not while this look still asks
+if number > 4:                  # now the hop may end: three looks saw it for sure, 200 s
     open(os.path.join(C, "looked"), "w").close()
 """
 
@@ -214,6 +214,8 @@ elif "get clusterupgrade" in args:
             status["nodes"] = [{"name": "b", "blockers": [
                 {"severity": "Blocks", "kind": "EvictionRefused", "message": "needs 1 healthy pods, poll %d" % status["polls"],
                  "object": {"kind": "PodDisruptionBudget", "namespace": "x", "name": "two"}}]}]
+        elif broken("sequential") and not (broken("looked") or broken("nobody-looks")):
+            status["conditions"] = []       # who looks is slower than the budget
         elif status["polls"] > 3 and not broken("slow") and (broken("looked") or broken("nobody-looks")):
             open(os.path.join(C, "hopped"), "w").write("boot-1")
             if broken("sequential"):
@@ -242,11 +244,12 @@ if answer:
 CLOCK = r"""
 unset SECONDS; SECONDS=0
 sleep() { local s=${1%.*}; SECONDS=$((SECONDS + (${s:-0} > 0 ? s : 1))); command sleep 0.05; }
-# For who looks at the old image 100 s go by from one look to the next.
+# For who looks at the old image 100 s go by from one row to the next. A look that is stopped
+# while it asks has no row, and takes no time.
 date() {
     case "$0 $*" in
     */"lab-old-image.sh -u +%FT%TZ")
-        command date -u -d "+$((100 * $(cat "$C/looks-made" 2>/dev/null | wc -c))) seconds" +%FT%TZ ;;
+        command date -u -d "@$(($(stat -c %Y "$C/looks") + 100 * $(cat "$FACTS/old-image.jsonl" 2>/dev/null | wc -l)))" +%FT%TZ ;;
     *) command date "$@" ;;
     esac
 }
