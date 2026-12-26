@@ -14,6 +14,7 @@ import glob
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -55,6 +56,23 @@ def unpack(val):
     return val
 
 
+def _block_value(text, path):
+    """The value at *path* (a tuple of keys) of a YAML file in block style,
+    as the installer writes the node config; None when it is not there."""
+    above = []      # (indent, key) of the lines that this one is below
+    for line in text.splitlines():
+        found = re.match(r"""( *)(["']?)([\w.-]+)\2:(?:\s+(.*))?$""", line)
+        if not found:
+            continue
+        indent, _quote, key, value = found.groups()
+        while above and above[-1][0] >= len(indent):
+            above.pop()
+        above.append((len(indent), key))
+        if tuple(k for _indent, k in above) == path:
+            return re.sub(r"\s+#.*", "", value or "").strip().strip("\"'")
+    return None
+
+
 def _refusal(read):
     """Why k4all-restore.sh would refuse the backup, "" when it would not.
 
@@ -65,9 +83,11 @@ def _refusal(read):
     try:
         text = read("config/k4all-config.yaml")
         if text is not None:
+            # The installer's system has no PyYAML (#494).
             if yaml is None:
-                return ""
-            ha_type = yaml.safe_load(text)["spec"]["cluster"]["ha"]["type"]
+                ha_type = _block_value(text.decode(), ("spec", "cluster", "ha", "type"))
+            else:
+                ha_type = yaml.safe_load(text)["spec"]["cluster"]["ha"]["type"]
         else:       # k4all 1.x
             ha_type = json.loads(
                 read("config/k4all-config.json"))["cluster"]["ha"]["type"]

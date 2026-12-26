@@ -1,12 +1,16 @@
 """Backup discovery shared by the Storage & Backup spokes."""
 
+import copy
 import io
 import json
 import tarfile
 from types import SimpleNamespace
 
+import pytest
+
 from com_k4all_installer import backup_scan
-from com_k4all_installer.constants import KEEPALIVED_GONE
+from com_k4all_installer.constants import DEFAULT_CLUSTER_CONFIG, KEEPALIVED_GONE
+from com_k4all_installer.service import installation
 
 
 def make_backup(path, marker="K4ALL_BACKUP_V2", files=None):
@@ -160,6 +164,40 @@ def test_a_backup_of_a_keepalived_cluster_is_marked_refused(tmp_path):
     # the YAML counts when both are there, as in k4all-migrate-config.sh
     assert refused(yaml=yaml_of("kubevip"), json=json_of("keepalived")) == ""
     assert refused(yaml="spec: [") == ""
+
+
+@pytest.mark.parametrize("ha_type", ["keepalived", "kubevip"])
+@pytest.mark.parametrize("writer", ["the installer", "PyYAML"])
+def test_the_installer_reads_the_node_config_without_pyyaml(tmp_path, monkeypatch, writer, ha_type):
+    # The installer's system has no PyYAML (#494).
+    if writer == "PyYAML":
+        pytest.importorskip("yaml")
+    else:
+        monkeypatch.setattr(installation, "yaml", None)
+    monkeypatch.setattr(backup_scan, "yaml", None)
+    config = copy.deepcopy(DEFAULT_CLUSTER_CONFIG)
+    config["cluster"]["ha"]["type"] = ha_type
+    out = io.StringIO()
+    installation._dump_yaml({"apiVersion": "v1", "spec": config}, out)
+    path = make_backup(tmp_path / "k4all-backup-n.tar.gz",
+                       files={"config/k4all-config.yaml": out.getvalue()})
+    said = backup_scan.validate_backup(str(path))["refused"]
+    assert (KEEPALIVED_GONE in said) == (ha_type == "keepalived")
+
+
+@pytest.mark.parametrize("text, refused", [
+    ("spec:\n  cluster:\n    ha:\n      type: keepalived   # the old way\n", True),
+    ("spec:\n  cluster:\n    ha:\n      interface: auto\n      type: 'keepalived'\n", True),
+    # "type: keepalived" of something else
+    ("spec:\n  cluster:\n    ha:\n      type: none\n  other:\n    ha:\n      type: keepalived\n", False),
+    ("spec:\n  cluster:\n    ha:\n      x:\n        type: keepalived\n      type: none\n", False),
+    ("# type: keepalived\nspec: [\n", False),
+])
+def test_a_config_edited_by_hand_is_read_without_pyyaml(tmp_path, monkeypatch, text, refused):
+    monkeypatch.setattr(backup_scan, "yaml", None)
+    path = make_backup(tmp_path / "k4all-backup-n.tar.gz", files={"config/k4all-config.yaml": text})
+    said = backup_scan.validate_backup(str(path))["refused"]
+    assert (KEEPALIVED_GONE in said) if refused else said == ""
 
 
 def test_scan_finds_the_backup_on_an_lv_and_restores_the_vg_state(tmp_path):
