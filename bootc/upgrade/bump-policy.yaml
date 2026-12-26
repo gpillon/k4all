@@ -89,7 +89,8 @@
 #                bot-owned or not, and a human merges
 #   bot-owned    when the pull request is bot-owned, main's required checks
 #                are green, and nobody stopped it
-# What counts is the value on main at the moment of the merge.
+# What counts is the value on main at the moment of the merge. Change the line
+# itself: with a second one the bot merges nothing, and the run is red.
 autoMerge: report-only
 
 # autoCut: whether the cluster track cuts a cluster patch by itself
@@ -100,6 +101,7 @@ autoMerge: report-only
 #                  pull request, merges it and tags the merge
 # It does not need autoMerge. What counts is the value on main: the bot reads it
 # there each time before it writes. The maintainer turns it on (k4all#260).
+# Change the line itself: with a second one nothing is cut, and the run is red.
 autoCut: report-only
 
 components:

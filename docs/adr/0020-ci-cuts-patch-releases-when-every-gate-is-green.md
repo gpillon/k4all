@@ -17,7 +17,8 @@ track will cut the node patches the same way. A minor stays a person's decision.
 - **A person's release goes first.** A tag, a rehearsal, a draft, an open release pull
   request, a release branch or an entry that is not the bot's holds the track. It never
   changes or closes any of them. But nothing holds it in silence for ever: after 8 days, or
-  after four weeks for a branch, the run is red. Only a draft has no date. Only who can write
+  after four weeks for a branch, the run is red. So it is after two weeks when a person
+  stopped the bot's own pull request. Only a draft release has no date. Only who can write
   to the repository can hold it: a pull request from a fork never does.
 - **The files of the release go to `main` through a pull request.** The bot opens a second
   one, after the one with the pins. It has three files: the graph entry, the notes and the
@@ -98,7 +99,7 @@ And a release often ships only what people merged, when there is no pin to move.
 - `main` can pin an operator that no release has brought to the clusters yet. The release that
   ships it has to name it, and `next-release` checks that. Before, the pin and the release had
   to come in one pull request, so no release could be cut from it by itself.
-- A release that failed and was given up holds the track until its entry says which release
+- A release that failed and is blocked holds the track until its entry says which release
   follows it. A person writes that, because only a person knows whether the failure is
   repaired.
 

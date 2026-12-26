@@ -2,8 +2,8 @@
 """Whether a release is being made, so that the release automation cuts none now.
 
 Prints one line for each thing that stands in the way:
-  - a final version that is tagged, newer than the Latest release and not given up: a
-    candidate that waits for its promotion, or whose release job did not end;
+  - a final version that is tagged, newer than the Latest release and neither blocked
+    nor given up: a candidate that waits for its promotion, or whose release job did not end;
   - the tag of a rehearsal (v2.9.0-rc.1) that is newer than every final release;
   - a draft release, an entry of releases.yaml with no tag, a release branch
     (release/..., release-...), and an open pull request that adds a version to

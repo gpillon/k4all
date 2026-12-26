@@ -498,7 +498,7 @@ and what a person can do:
 | the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed; only the last one counts | 8 days |
 | an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
 | an entry on `main` that a person wrote and that has no tag | 8 days |
-| the label `hold` on the release pull request of the bot, or when somebody made it a draft | 2 weeks |
+| the label `hold` on the release pull request of the bot, a review that asks for changes, or when somebody made it a draft | 2 weeks |
 | a branch `release/v2.8.3` or `release-v2.8.3` with no pull request, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
 | a draft release on GitHub: it has no date | never |
@@ -515,20 +515,21 @@ and since when. The same is in `decision.json` of the run's artifact `release`, 
 
 - a change of the release manifest that has no class;
 - a fact that cannot be read. That is never the same as "nothing is in the way";
-- a release that was given up, when its entry does not say which release follows it
+- a blocked release, when its entry does not say which release follows it
   (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the
   merge. The run says what to do. It is red at once, also when a person changed the entry
   or the notes since;
-- a switch that only the planner understands: write `autoCut: cluster-patch` or
-  `autoCut: report-only`, without quotes and with one space;
+- a switch that is not exactly one line, `autoCut: cluster-patch` or
+  `autoCut: report-only`, without quotes and with one space. Change that line: with a
+  second one the bot writes nothing;
 - something that holds the cut for too long, as above.
 
 **To hold one release**, add the label `hold` to the release pull request, make it a draft,
-or ask for changes in a review. The run stays green; with the label or a draft only for two
-weeks, because a forgotten one also holds all that comes later. With the commit of a person on
+or ask for changes in a review. The run stays green for two weeks. Then it is red, because a
+forgotten stop also holds all that comes later, and the issue says who can end it. With the commit of a person on
 `bot/release` the pull request is not the bot's any more. The run is red and says so. Then
 that person merges it and tags the version on `main`, or closes it. The same is true for a
 person's change of the entry or of the notes on `main`, also when it was squashed into the
