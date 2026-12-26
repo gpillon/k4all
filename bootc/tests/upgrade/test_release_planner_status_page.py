@@ -20,7 +20,7 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
-from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
+from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
 import test_release_planner_feed_text as feed_tests
@@ -1298,6 +1298,59 @@ def test_a_weekly_job_is_late_after_eight_days(page, key, day, late):
     page.make()
     assert (page.machine(key)["result"] == "late") is late
     assert page.kinds() == (["late"] if late else [])
+
+
+DECISIONS = pytest.mark.parametrize("key, name", [
+    ("ready-updates", "Decision preparation"), ("update-answers", "Decision processing")])
+
+
+def decides(page, *days):
+    """The two workflows for the updates that need a decision run each morning."""
+    page.crons.update({"ready-updates": ["41 4 * * *", "41 7 * * *"], "update-answers": "23 5 * * *"})
+    for key in ("ready-updates", "update-answers"):
+        page.runs[key] = [a_run(day) for day in days or ("2026-12-25",)]
+
+
+def test_the_jobs_for_the_decisions_are_there_and_green(page):
+    decides(page)
+    page.make()
+    assert page.state["answer"] == "nothing"
+    for key in ("ready-updates", "update-answers"):
+        machine = page.machine(key)
+        assert (machine["result"], machine["colour"], machine["next"]) == ("fine", "green", "2026-12-26")
+    # of two times a day the next one counts, in any order
+    page.now = "2026-12-26T06:00:00Z"
+    for _ in range(2):
+        page.make()
+        assert page.machine("ready-updates")["next"] == "2026-12-26"
+        assert page.machine("update-answers")["next"] == "2026-12-27"
+        page.crons["ready-updates"].reverse()
+
+
+@DECISIONS
+def test_a_red_job_for_the_decisions_is_told_with_its_ticket(page, key, name):
+    decides(page)
+    page.runs[key].insert(0, a_run("2026-12-25T08:00:00Z", "failure"))
+    page.make()
+    assert page.kinds("red") == ["run-failed"] and name + " failed" in text_of(page)
+    page.issues = [an_issue(key, "close #7 and delete its branch")]
+    page.make()
+    [item] = [item for item in page.state["items"] if item["colour"] == "red"]
+    assert item["link"].endswith("/issues/289")
+    text = text_of(page)
+    assert name in text and EN["again"][key] in text
+    # the page speaks to nobody
+    said = " ".join([*EN["machines"][key], EN["again"][key]])
+    assert not re.search(r"\b(you|your|we|our|maintainer)\b", said, re.I)
+
+
+@DECISIONS
+@pytest.mark.parametrize("day, late", [("2026-12-24", False), ("2026-12-23", True)])
+def test_a_job_for_the_decisions_is_late_after_two_days(page, key, name, day, late):
+    decides(page)
+    page.runs[key] = [a_run(day)]
+    page.make()
+    assert (page.machine(key)["result"] == "late") is late
 
 
 def test_the_weekly_test_of_an_older_release_says_that(page):
@@ -4404,7 +4457,12 @@ def test_the_page_is_made_after_each_machine_and_every_day():
     listed = set(on["workflow_run"]["workflows"])
     for _, file in status.MACHINES:
         if file in WORKFLOWS:
-            assert yaml.safe_load(WORKFLOWS[file])["name"] in listed, file
+            # an issue of anybody must not start a page: a job that any issue starts is not listed
+            workflow = yaml.safe_load(WORKFLOWS[file])
+            assert (workflow["name"] in listed) is ("issues" not in triggers(workflow)), file
+    # what that one merges starts another one that is listed
+    ready = yaml.safe_load(WORKFLOWS["ready-updates.yaml"])
+    assert HOLDS in ready[True]["push"]["paths"] and ready["name"] in listed
     # and after a release was built: a failed one has to be told
     assert yaml.safe_load(WORKFLOWS["build.yaml"])["name"] in listed
     # a workflow that was renamed is not waited for in vain

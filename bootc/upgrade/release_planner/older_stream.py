@@ -90,7 +90,8 @@ def check(branch, latest):
         right = (branch["latest"] == latest and isinstance(branch["hasLatest"], bool)
                  and commits(branch["fromMain"]) and commits(branch["own"])
                  and all(isinstance(path, str) for row in branch["own"] for path in row["paths"])
-                 and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
+                 and all(shas([source["commit"], source["merge"], *source["reverts"]])
+                         and isinstance(source["onMain"], bool)
                          and isinstance(source["paths"], list)
                          and brought(source["fragments"]) and brought(source["pull"])
                          for row in branch["own"] for source in row["sources"])
@@ -162,12 +163,15 @@ def _taken_back(branch):
         for other in took[commit]:
             undo(other)
 
+    def named(changes, reverts):
+        """Those of ``changes`` that ``reverts`` name: on main, or all that they merged."""
+        return [old for old in changes if old["commit"] in reverts
+                or set(old["commits"]) - {old["commit"]} and set(old["commits"]) - {old["commit"]} <= reverts]
+
     before = []
     for change in branch["unshipped"]:
         reverts = set(change["reverts"])
-        # by its name on main, or by all that it merged
-        found = [old for old in before if old["commit"] in reverts
-                 or set(old["commits"]) - {old["commit"]} and set(old["commits"]) - {old["commit"]} <= reverts]
+        found = named(before, reverts)
         took[change["commit"]] = [old["commit"] for old in found]
         for old in found:
             undo(old["commit"])
@@ -175,11 +179,17 @@ def _taken_back(branch):
             exact.add(change["commit"])
             gone.add(change["commit"])
         before.append(change)
+    by_pick = {}        # {a commit of main that the branch picked: what it took back}
     for row in branch["own"]:
-        picked = {source["commit"] for source in row["sources"]}
+        picked = {name for source in row["sources"] for name in (source["commit"], source["merge"])}
+        reverts = set(row["reverts"]).union(*(source["reverts"] for source in row["sources"]))
+        for commit in {commit for name in reverts & set(by_pick) for commit in by_pick[name]}:
+            redo(commit)
+        found = [change["commit"] for change in named(branch["unshipped"], reverts)]
+        for commit in found:
+            undo(commit)
+        by_pick.update(dict.fromkeys(picked, found))
         for change in branch["unshipped"]:
-            if change["commit"] in row["reverts"]:
-                undo(change["commit"])
             if picked & set(change["commits"]):
                 redo(change["commit"])
     return gone
@@ -187,12 +197,17 @@ def _taken_back(branch):
 
 def _class_of(brought):
     """The latest class of the change fragments ``brought``, or None when nobody can tell: a
-    pull request that collects others has theirs too."""
-    try:
-        found = [fragments.parse(each["text"], each["path"]).release_class for each in brought]
-    except fragments.FragmentError:
+    pull request that collects others has theirs too. One that cannot be read can say any
+    class, but no later one than `minor`."""
+    found, latest = [], fragments.CLASSES[-1]
+    for each in brought:
+        try:
+            found.append(fragments.parse(each["text"], each["path"]).release_class)
+        except fragments.FragmentError:
+            found.append(None)
+    if None in found and latest not in found:
         return None
-    return max(found, key=fragments.CLASSES.index, default=None)
+    return max(filter(None, found), key=fragments.CLASSES.index, default=None)
 
 
 def _first_shipped(branch):
@@ -207,19 +222,23 @@ def _first_shipped(branch):
 
 def _picked_of_a_minor(branch):
     """([the own commits that pick a change of `class: minor`], [those that pick one commit
-    of such a pull request]), of those that change the host. What a cluster patch has in its
-    tree is in _first_shipped()."""
+    of such a pull request], [those with a fragment that nobody can read]), of those that
+    change something for a cluster. What a cluster patch has in its tree is in
+    _first_shipped()."""
     there = {commit for change in branch["unshipped"] for commit in change["commits"]}
-    whole, part = [], []
+    whole, part, unread = [], [], []
     for row in branch["own"]:
         sources = [source for source in row["sources"] if source["commit"] not in there]
-        if "host" not in fragments.touched(REPO, row["paths"]):
+        if not fragments.touched(REPO, row["paths"]):
             continue
         if any(_class_of(source["fragments"]) == "minor" for source in sources):
             whole.append(row)
         elif any(_class_of(source["pull"]) == "minor" for source in sources):
             part.append(row)
-    return whole, part
+        elif any(brought and _class_of(brought) is None
+                 for source in sources for brought in (source["fragments"], source["pull"])):
+            unread.append(row)
+    return whole, part, unread
 
 
 def _says_why(row, branch):
@@ -256,9 +275,10 @@ def problems(version, latest, listed, branch):
             "%s would ship %s of `class: minor`: %s is a cluster patch, its tag is on main, and no image "
             "has %s yet: %s" % (version, _many(minor, "change", "changes"), latest,
                                 "it" if len(minor) == 1 else "them", _commits(minor)),
-            "take each of them back on the branch with git revert (a merge needs -m 1), and keep the line "
-            "\"This reverts commit SHA\"", branch=True))
-    picked, _ = _picked_of_a_minor(branch)
+            "take each of them back on the branch: pick the commit of main that reverted it, if there is "
+            "one, or use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"",
+            branch=True))
+    picked, _, _ = _picked_of_a_minor(branch)
     if picked:
         found.append(Problem(
             "%s picks %s of `class: minor` from main, which only a minor can bring: %s" % (
@@ -309,9 +329,11 @@ def compare_by_hand(version, listed, branch):
             "%s is the first image of its stream with %s of the host, which %s, a cluster patch, has in its "
             "tree, and which went out in %s: %s. Check by hand that none of this is why %s was given up"
             % (version, _many(first, "change", "changes"), branch["latest"], gone, _commits(first), gone))
+    _, part, unread = _picked_of_a_minor(branch)
     found += ["%s: its commit %s is a part of a pull request of `class: minor`: check by hand that this "
-              "part does not need a minor" % (version, _commits([row]))
-              for row in _picked_of_a_minor(branch)[1]]
+              "part does not need a minor" % (version, _commits([row])) for row in part]
+    found += ["%s: its commit %s has a change fragment on main that has no readable class: check by hand "
+              "that it does not need a minor" % (version, _commits([row])) for row in unread]
     for row in branch["own"]:
         if row["same"] is not False:
             continue

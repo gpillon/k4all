@@ -114,13 +114,14 @@ real='select((.display_title // "") | endswith(", dry run") | not)'
 
 # runs WORKFLOW: since when it is on main, and its last runs there. A run of
 # another branch is somebody's experiment, and a dry run of the cluster track did
-# none of its work.
+# none of its work. As many as GitHub gives at once: every new issue is a run of
+# "Update answers", and the one of the morning must not fall out of the list.
 runs() {
   local since test=''
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
   [ -n "${since}" ] || return 1
   if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
-  get "actions/workflows/$1/runs?branch=main&per_page=50" | jq -e --arg since "${since}" \
+  get "actions/workflows/$1/runs?branch=main&per_page=100" | jq -e --arg since "${since}" \
     "{since: \$since,
       runs: [.workflow_runs[] | ${real}
              | {id, created_at, event, status, conclusion} ${test}]}" |
@@ -230,6 +231,8 @@ while read -r key workflow; do
 done << 'MACHINES'
 watch release-watch.yaml
 cluster cluster-track.yaml
+ready-updates ready-updates.yaml
+update-answers update-answers.yaml
 node node-track.yaml
 promotion promotion.yaml
 vm-weekly vm-test-weekly.yaml
