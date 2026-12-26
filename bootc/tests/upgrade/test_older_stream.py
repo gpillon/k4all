@@ -448,6 +448,14 @@ def test_a_number_that_a_commit_only_names_does_not_count(repo):
     assert said_of(repo) == ([], [])
 
 
+def test_nor_does_the_one_of_a_merge_at_the_end_of_another_title_on_main(repo):
+    a_change_of_the_host(repo, "minor")
+    fix = repo.commit("fix(host): what #450 forgot (#450)", {FIX: "repaired twice\n"})
+    repo.push("main")
+    repo.start().pick(repo.fix).pick(fix).release()
+    assert said_of(repo) == ([], [])
+
+
 def test_a_later_fragment_counts_in_the_tree_of_a_cluster_patch_too(tmp_path):
     def then(repo):
         repo.git("checkout", "-q", "main")

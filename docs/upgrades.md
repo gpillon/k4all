@@ -984,7 +984,8 @@ promotion ask the same questions. They are red when v2.8.4:
 - picks a change with `class: minor` from main, of the host or of the release manifest, such as a
   new major version of a component. The class is the one that the change fragment has on main at
   that moment, also when the fragment came in a later pull request: it has the number of the pull
-  request of the change;
+  request of the change. A title that ends with `(#450)`
+  counts as the squash of #450, unless main has a merge of #450;
 - has a commit that names no source on main, and no such change that it takes back. A commit that
   changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
 - pins a component newer than main does, because v2.10.0 would take it back;

@@ -63,7 +63,8 @@ MAIN = "refs/remotes/origin/main"
 RELEASES = "bootc/upgrade/releases.yaml"
 FRAGMENT = re.compile(r"bootc/upgrade/changes/[1-9][0-9]*\.yaml")
 # The number of its own pull request in a title: of a merge, and of a squash on main itself.
-# Elsewhere a number at the end is often the one of an issue. A rebase leaves none.
+# Elsewhere a number at the end is often the one of an issue, and so it is on main when that
+# pull request has a merge there. A rebase leaves none.
 MERGED = re.compile(r"^Merge pull request #([1-9][0-9]*)\b")
 SQUASHED = re.compile(r"\(#([1-9][0-9]*)\)$")
 REVERT = re.compile(r"^This reverts commit ([0-9a-f]{40})\b", re.M)
@@ -112,16 +113,25 @@ def title(repo, commit):
     return git(repo, "log", "-1", "--format=%s", commit).strip()
 
 
+def number_of(repo, commit, line):
+    """The number of the pull request that ``commit`` is, or None. line: as in source()."""
+    named = title(repo, commit)
+    merge, squash = MERGED.search(named), commit in line and SQUASHED.search(named)
+    if merge or not squash:
+        return merge and merge.group(1)
+    merges = map(MERGED.search, git(repo, "log", "--first-parent", "--format=%s", MAIN).splitlines())
+    return squash.group(1) if squash.group(1) not in {one.group(1) for one in merges if one} else None
+
+
 def brought(repo, commit, paths, line, *refs):
     """The change fragments among ``paths``, what ``commit`` changes, and the one of its own
     pull request. One that it deletes is none. The text is the one of the first of ``refs``
     that has it, or of ``commit``, or the last one that main had. line: as in source()."""
     found = {path: commit for path in paths if FRAGMENT.fullmatch(path)
              and git(repo, "ls-tree", "--name-only", commit, "--", path)}
-    named = title(repo, commit)
-    number = MERGED.search(named) or commit in line and SQUASHED.search(named)
+    number = number_of(repo, commit, line)
     if number:
-        path = fragments.path_of(int(number.group(1)))
+        path = fragments.path_of(int(number))
         last = git(repo, "log", "-1", "--format=%H", "--diff-filter=AM", MAIN, "--", path).strip()
         if last:
             found.setdefault(path, last)
