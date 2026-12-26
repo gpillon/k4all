@@ -66,6 +66,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: TEMP(#396) three holds end, in this work tree only
+        run: |
+          for name in topolvm gateway-api ceph; do
+            sed -i "/component: ${name}\$/,/expires:/s/expires: .*/expires: 2026-12-20/" bootc/upgrade/holds.yaml
+          done
+          git diff --stat
+
       - name: Which Helm the image ships
         id: helm
         run: echo "version=$(sed -n 's/^ARG HELM_VERSION=//p' bootc/Containerfile)" >> "$GITHUB_OUTPUT"
