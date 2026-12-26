@@ -867,7 +867,7 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
-| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. A WARN too: the sync is over an hour old, and its first events are gone |
+| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. With a new k4all-operator in the cluster patch the line says that it can have replaced the pod: the operator's own manifests can change a component that keeps its version. A WARN too: the sync is over an hour old, and its first events are gone |
 | `images` | always a WARN: the images that no check compared, by name |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
