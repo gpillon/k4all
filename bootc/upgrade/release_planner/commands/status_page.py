@@ -7,6 +7,9 @@ Writes the site to --output, from the facts alone:
     status.json   the state, for programs: codes and dates, no sentence
     index.html    the overview, made from status.json, as releases.html,
                   components.html and automation.html are. They load nothing
+    history.json  the events of the releases, the updates and the decisions
+                  (k4all#399), and where they and GitHub do not say the same
+    history.html  made from both, as the page of each release is
 
 It prints the condition of k4all, and always exits 0 when the files are there: a
 fact that is missing is on the pages as "Not available".
@@ -45,6 +48,9 @@ Facts (status-facts.sh fetches them; no fact stops the others):
     advisories.json  of the last weekly check: {run, day, lines: what it says of
                      the security problems that it does not call red}
 
+    history/         of history-read.sh. Without it the pages say that the record of
+                     the events is not available, and are complete without it
+
 and four that need not be there. Without them the page is complete:
 
     promotion.json   what `promote` decides about the release that waits, for its
@@ -79,7 +85,8 @@ reads it would break.
 import json
 import os
 
-from release_planner import REPO, site, status, status_html, status_texts
+from release_planner import (REPO, history_doc, history_html, site, status, status_html,
+                             status_texts)
 from release_planner.facts import Facts
 
 HELP = "write the status page of the release automation"
@@ -96,13 +103,17 @@ def add_arguments(parser):
 
 
 def run(args):
-    state = status.State(Facts(args.facts, args.now.date(), args.repo), args.now).doc
+    facts = Facts(args.facts, args.now.date(), args.repo)
+    state = status.State(facts, args.now).doc
     text = json.dumps(state, indent=1, ensure_ascii=False) + "\n"
+    record = history_doc.document(facts, args.now)
     os.makedirs(args.output, exist_ok=True)
     # the pages are made from what others can read, and from nothing else
     state = json.loads(text)
     texts = status_texts.EN
-    for name, content in {"status.json": text, **status_html.pages(state, texts)}.items():
+    for name, content in {"status.json": text, **status_html.pages(state, texts),
+                          "history.json": json.dumps(record, indent=1, ensure_ascii=False) + "\n",
+                          **history_html.pages(state, record, texts)}.items():
         with open(os.path.join(args.output, name), "w", encoding="utf-8") as fh:
             fh.write(content)
     print("%s. %s" % (site.made_at(texts, args.now), status_html.answer(state, texts)))

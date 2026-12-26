@@ -391,9 +391,21 @@ background:repeating-linear-gradient(var(--edge) 0 .5rem,transparent .5rem 1rem)
 margin-right:.65rem;border-radius:50%;background:var(--edge);vertical-align:.15em}
 .what>details,.what>.quiet{margin-top:.75rem}
 .what summary{font-weight:600}
-.what .about summary{font-weight:400}
+.what .about summary,.told summary{font-weight:400}
 .changes{max-width:44rem;color:var(--text)}
 .c-part{width:46%}
+
+.release.day{padding-bottom:1.75rem}
+.release.day h3{font-size:1.25rem;font-weight:700;letter-spacing:-.01em;line-height:1.75}
+.day>.sign{top:.4rem}
+.events>li{display:grid;grid-template-columns:3.25rem 1fr;gap:0 .75rem;padding-block:.45rem}
+.events>li+li{border-top:1px solid var(--rule)}
+.events.dated>li{grid-template-columns:13rem 1fr}
+.events li div{min-width:0}
+.told{display:flex;flex-wrap:wrap;gap:0 1.5rem;padding-left:1.7rem;font-size:1rem;max-width:52rem}
+.told ul{columns:16rem 2;column-gap:2rem}
+.differences{margin-top:.6rem}
+section>.changes{margin-top:1.25rem}
 
 .button{display:inline-block;padding:.5rem 1.1rem;font-weight:600;line-height:1.4;
 text-decoration:none;color:var(--link);border:2px solid var(--link);border-radius:.25rem}
@@ -478,6 +490,10 @@ dl div{grid-template-columns:7.5rem 1fr}
 .about{gap:0 1.2rem}
 .highlights{display:block;margin-top:.5rem}
 .highlights>div+div{margin-top:.5rem}
+.release.day{padding-bottom:1.25rem}
+.events.dated>li{display:block}
+.events>li{grid-template-columns:2.6rem 1fr;gap:0 .5rem;padding-block:.35rem}
+.told{gap:0 .9rem;padding-left:0;font-size:.9375rem;line-height:1.4}
 .updates,.machines{font-size:.9375rem;border-top:2px solid var(--text)}
 :is(.updates,.machines) :is(tbody,th,td){display:block;width:auto;padding:0}
 :is(.updates,.machines) thead{display:none}
@@ -499,7 +515,8 @@ main>.wide>section{margin-top:2.1rem}
 .mast .made{font-size:.9375rem;order:1}
 .links{gap:.6rem .95rem}
 .button{padding-inline:1rem}
-nav{order:2;flex-basis:100%;gap:0 1.1rem;margin-top:.35rem}
+nav{order:2;flex-basis:100%;gap:0 .5rem;margin-top:.35rem;font-size:.9rem;
+justify-content:space-between}
 .next dl{margin-top:.6rem}
 .next dl div{display:flex;flex-wrap:wrap;gap:0 .75rem}
 }

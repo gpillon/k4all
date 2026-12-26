@@ -17,7 +17,7 @@ import yaml
 
 import planner      # finds release_planner
 from release_planner.commands import status_page
-from release_planner.status_html import PAGES
+from release_planner.status_texts import EN
 
 assert planner.UPGRADE in sys.path
 NOW = "2026-12-25T17:00:00Z"        # a Friday
@@ -139,6 +139,8 @@ class Status:
         self.dockerfile = []    # more lines of it
         self.merged = []        # [(day, pins)]: how main changed since Latest, newest first
         self.missing = []       # facts that could not be fetched
+        # what history-read.sh fetched: whether the branch is there, its files, the tags
+        self.branch, self.events, self.commits = None, {}, {}
 
     # --- what a test says about the world --------------------------------------
     def a_patch(self, version="v2.8.1"):
@@ -282,11 +284,16 @@ class Status:
                 write_pins(self.facts / "tags" / tag, pins, self.dockerfile)
         for at, (_, pins) in enumerate(self.merged):
             write_pins(self.facts / "merged" / str(at), pins, self.dockerfile)
+        if self.branch is not None:
+            write(self.facts / "history/known.json", json.dumps({"branch": self.branch}))
+            write(self.facts / "history/tags.json", json.dumps(self.commits))
+        for path, text in self.events.items():
+            write(self.facts / "history/known" / path, text)
         self.facts.mkdir(exist_ok=True)
 
     def make(self, output=None):
-        """Makes the site; afterwards state is what it says, files its pages, and
-        html all of them."""
+        """Makes the site; afterwards state is what it says, files the pages that the
+        others lead to, html all of them, and more the pages under them."""
         self.write()
         output = output or self.path / "page"
         parser, said = argparse.ArgumentParser(), io.StringIO()
@@ -300,10 +307,15 @@ class Status:
         with open(os.path.join(output, "status.json"), encoding="utf-8") as fh:
             self.state = json.load(fh)
         self.files = {}
-        for name in PAGES:
+        for name in EN["pages"]:
             with open(os.path.join(output, name), encoding="utf-8") as fh:
                 self.files[name] = fh.read()
         self.html = "".join(self.files.values())
+        self.more = {}
+        for name in sorted(set(os.listdir(output)) - set(self.files)):
+            with open(os.path.join(output, name), encoding="utf-8") as fh:
+                if name.endswith(".html"):
+                    self.more[name] = fh.read()
         return self
 
     # --- what the page says ----------------------------------------------------------

@@ -3156,7 +3156,7 @@ ADDRESS = re.compile(r"\b(you|your|yours|yourself|we|our|ours|us|me|my|I|somebod
 def test_each_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
     scenario(page)
     page.make()
-    assert list(page.files) == list(status_html.PAGES) == list(EN["pages"])
+    assert list(page.files) == list(status_html.PAGES) + ["history.html"] == list(EN["pages"])
     for text in page.files.values():
         parsed = Parsed(text)
         assert text.startswith("<!doctype html>\n<html lang=\"en\"")
@@ -3177,7 +3177,7 @@ def test_each_page_leads_to_the_others(page):
     page.make()
     for name, text in page.files.items():
         parsed = Parsed(text)
-        assert [link for link in parsed.links if link in page.files] [:4] == list(page.files)
+        assert [link for link in parsed.links if link in page.files][:5] == list(page.files)
         [current] = re.findall(r'<a href="([^"]*)" aria-current="page">', text)
         assert current == name
 
@@ -3329,7 +3329,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = set(page.files) | {"data:,", "status.json", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links

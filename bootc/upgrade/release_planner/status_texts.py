@@ -21,6 +21,8 @@ is not in STATES. The reason of a hold is shown as holds.yaml has it.
 left out, so a sentence needs no "if". A pair is (for one, for {count}).
 """
 
+from release_planner import history_texts
+
 STATES = (
     # the condition of k4all, and of each thing on the page: the four colours
     "Problem", "Action pending", "Notice", "Normal",
@@ -80,12 +82,15 @@ EN = {
 
     # --- the pages ---
     "pages": {"index.html": "Overview", "releases.html": "Releases",
-              "components.html": "Components", "automation.html": "Automation"},
+              "components.html": "Components", "automation.html": "Automation",
+              "history.html": history_texts.EN["page"]},
     "navigation": "Pages",
     "aboutPage": {"releases.html": "The upcoming release, the current one and the ones before it.",
                   "components.html": "Newer versions of the components of k4all, and when they "
                                      "enter a release.",
-                  "automation.html": "The jobs that check, prepare, test and publish the releases."},
+                  "automation.html": "The jobs that check, prepare, test and publish the releases.",
+                  "history.html": history_texts.EN["about"]},
+    "history": history_texts.EN,
 
     # --- the headings ---
     "headings": {"previous": "Previous releases", "current": "Current release",

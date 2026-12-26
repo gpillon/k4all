@@ -9,9 +9,12 @@ index.html        the condition of k4all in one line, the release line with the
                   that are no update)
 releases.html     the upcoming release and all the others, with what they brought
 components.html   the updates of the components
-automation.html   the jobs"""
+automation.html   the jobs
+
+history.html and the page of each release are in history_html.py."""
 
 import datetime
+import re
 import string
 
 from release_planner import site
@@ -283,6 +286,16 @@ def _opens(link, texts):
 
 def _notes(version, texts, button=None):
     return _link(texts["notes"], "%s/releases/tag/%s" % (site.OURS, version), version, button)
+
+
+def release_file(version):
+    """The page of a release (history_html.py), or None: no page has this name."""
+    return "release-%s.html" % version if re.fullmatch(r"v\d+\.\d+\.\d+", version, re.A) else None
+
+
+def _details(version, texts):
+    file = release_file(version)
+    return _link(texts["history"]["release"]["details"], file, version) if file else None
 
 
 def _test_names(rows, texts):
@@ -561,6 +574,7 @@ def _releases(state, words, texts):
             (texts["columns"]["state"], item and _link(
                 [sign(item["colour"]), tag("span", _title(item, words))], "index.html#upcoming")),
             (None, _notes(version, texts) if item and item["kind"] in PUBLISHED else None),
+            (None, _details(version, texts)),
             (texts["validation"], _validation(item["tests"], texts) if item else None),
         ], "ring", "coming"))
     for release in state["history"] or ():
@@ -575,6 +589,7 @@ def _releases(state, words, texts):
             (texts["columns"]["kind"], ", ".join(kind) if kind else texts["notKnown"]),
             (texts["columns"]["by"], texts["by"].get(release["by"], texts["notKnown"])),
             (None, _notes(version, texts)),
+            (None, _details(version, texts)),
             (texts["validation"], _validation(release["tests"], texts, current)),
         ], "ring", *(("current",) if current else ())))
     return rows
