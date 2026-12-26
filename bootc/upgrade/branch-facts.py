@@ -15,18 +15,21 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      [{commit, subject, paths, sources}]. paths: what it changes, and of a
                      merge only what it has from no side. sources: the commits that its
                      message names, in the line of `git cherry-pick -x`:
-                     [{commit, onMain, paths}]. reverts: the commits that its message
-                     names, in the line of `git revert`. same: whether its patch
+                     [{commit, onMain, paths, fragments, pull}]. reverts: the commits that
+                     its message names, in the line of `git revert`. same: whether its patch
                      is the one of its sources, or, when it has none, the opposite of what it
                      reverts, by `git patch-id`; null when it names none. The lines around a
                      change count, and whitespace too. What each release writes for itself
                      does not
+                     fragments: [{path, text}] of the change fragments that a commit brings,
+                     as main has them. pull: those of the pull request that the source is
+                     one commit of, or [] when main got it alone
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
                      first: the commits on the first-parent line of main from `image` to
                      LATEST, [{commit, subject, paths, commits, fragments, reverts, same}].
-                     commits: it and those that it merged. fragments: [{path, text}] of
-                     the change fragments that it brings, as main has them, or else LATEST. reverts: what the messages of `commits` name, and is not
+                     commits: it and those that it merged. fragments: as main has them, or
+                     else LATEST. reverts: what the messages of `commits` name, and is not
                      one of them
     pins             {own, main, latest}: {component: version} of the three release
                      manifests
@@ -181,11 +184,18 @@ def is_same(repo, commit, sources, reverts, there):
         repo, [(one + "^1", one) for one in sources] or [(one, one + "^1") for one in reverts])
 
 
-def source(repo, commit, on_main):
+def source(repo, commit, on_main, line):
+    """line: the first-parent line of main, the newest first."""
     if commit not in on_main:
-        return {"commit": commit, "onMain": False, "paths": []}
+        return {"commit": commit, "onMain": False, "paths": [], "fragments": [], "pull": []}
     # what a merge brings is what somebody picks of it
-    return {"commit": commit, "onMain": True, "paths": changed(repo, commit)}
+    paths, pull = changed(repo, commit), []
+    if commit not in line:
+        after = set(git(repo, "rev-list", "--ancestry-path", "%s..%s" % (commit, MAIN)).split())
+        merge = [one for one in line if one in after][-1]
+        pull = brought(repo, merge, changed(repo, merge), MAIN)
+    return {"commit": commit, "onMain": True, "paths": paths,
+            "fragments": brought(repo, commit, paths, MAIN), "pull": pull}
 
 
 def facts(repo, latest, commit):
@@ -193,6 +203,7 @@ def facts(repo, latest, commit):
     new = git(repo, "rev-parse", "--verify", commit + "^{commit}").strip()
     # everything that main has, by any way: also the commits of a merged branch
     on_main = set(git(repo, "rev-list", MAIN).split())
+    line = git(repo, "rev-list", "--first-parent", MAIN).split()
     from_main, own = [], []
     for one in git(repo, "rev-list", "--topo-order", new, "^" + old).split():
         message = git(repo, "log", "-1", "--format=%B", one)
@@ -203,7 +214,7 @@ def facts(repo, latest, commit):
             sources, reverts = SOURCE.findall(message), REVERT.findall(message)
             own.insert(0, dict(
                 row, paths=own_paths(repo, one), reverts=reverts,
-                sources=[source(repo, name, on_main) for name in sources],
+                sources=[source(repo, name, on_main, line) for name in sources],
                 same=is_same(repo, one, sources, reverts, on_main)))
     image = image_of(repo, latest, old)
     return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,

@@ -92,6 +92,7 @@ def check(branch, latest):
                  and all(isinstance(path, str) for row in branch["own"] for path in row["paths"])
                  and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
                          and isinstance(source["paths"], list)
+                         and brought(source["fragments"]) and brought(source["pull"])
                          for row in branch["own"] for source in row["sources"])
                  and all(compared(row, row["sources"] or row["reverts"]) for row in branch["own"])
                  and (isinstance(branch["image"], str) if branch["unshipped"]
@@ -204,6 +205,23 @@ def _first_shipped(branch):
     return minor, other
 
 
+def _picked_of_a_minor(branch):
+    """([the own commits that pick a change of `class: minor`], [those that pick one commit
+    of such a pull request]), of those that change the host. What a cluster patch has in its
+    tree is in _first_shipped()."""
+    there = {commit for change in branch["unshipped"] for commit in change["commits"]}
+    whole, part = [], []
+    for row in branch["own"]:
+        sources = [source for source in row["sources"] if source["commit"] not in there]
+        if "host" not in fragments.touched(REPO, row["paths"]):
+            continue
+        if any(_class_of(source["fragments"]) == "minor" for source in sources):
+            whole.append(row)
+        elif any(_class_of(source["pull"]) == "minor" for source in sources):
+            part.append(row)
+    return whole, part
+
+
 def _says_why(row, branch):
     """Whether an own commit says where its change comes from: a commit that it picked, or
     one that it takes back."""
@@ -240,6 +258,13 @@ def problems(version, latest, listed, branch):
                                 "it" if len(minor) == 1 else "them", _commits(minor)),
             "take each of them back on the branch with git revert (a merge needs -m 1), and keep the line "
             "\"This reverts commit SHA\"", branch=True))
+    picked, _ = _picked_of_a_minor(branch)
+    if picked:
+        found.append(Problem(
+            "%s picks %s of `class: minor` from main, which only a minor can bring: %s" % (
+                version, _many(picked, "change", "changes"), _commits(picked)),
+            start + ". When a change needs no minor, correct the `class` of its change fragment on main",
+            branch=True))
     unnamed = [row for row in branch["own"]
                if not _says_why(row, branch) and not all(map(_is_own, row["paths"]))]
     if unnamed:
@@ -284,6 +309,9 @@ def compare_by_hand(version, listed, branch):
             "%s is the first image of its stream with %s of the host, which %s, a cluster patch, has in its "
             "tree, and which went out in %s: %s. Check by hand that none of this is why %s was given up"
             % (version, _many(first, "change", "changes"), branch["latest"], gone, _commits(first), gone))
+    found += ["%s: its commit %s is a part of a pull request of `class: minor`: check by hand that this "
+              "part does not need a minor" % (version, _commits([row]))
+              for row in _picked_of_a_minor(branch)[1]]
     for row in branch["own"]:
         if row["same"] is not False:
             continue
