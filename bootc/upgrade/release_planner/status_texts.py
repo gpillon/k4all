@@ -428,7 +428,7 @@ EN = {
               "ready": ("Merged", (", next system image",)),
               "merged": ("Merged", (", next component release",))},
 
-    "never": "None",
+    "never": "Never",
     "noTicket": "The run left no ticket, so the job itself is defective.",
     "nextRun": "The next one is on {next}.",
     # why the progress of the upcoming release is not known
@@ -470,8 +470,9 @@ EN = {
     # what these are tested with: the operator sets the values of Cilium
     "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium"},
     "labDo": {"now": "Result of the current run.",
-              "none": "A repeat of the lab test with an available lab. The last run has the cause of "
-                      "the missing result."},
+              "waits": "Activation of a lab. The test then starts automatically.",
+              "stuck": "A repeat of the lab test with an available lab. The last run has the cause of "
+                       "the missing result."},
     "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
     # the updates of the system image, and its advisories that do not make a check red
     "systemTitle": {"soon": "Next system image due soon",

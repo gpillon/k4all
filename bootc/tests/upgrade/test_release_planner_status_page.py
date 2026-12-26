@@ -1088,6 +1088,44 @@ def test_a_machine_that_never_ran_has_the_time_of_one_run(page):
     assert page.item("late")["data"]["last"] is None
 
 
+def last_run(page, key):
+    """The cell "Last run" of a job."""
+    text = page.files["automation.html"]
+    row = text[text.index("<b>%s</b>" % EN["machines"][key][0]):].partition("</tr>")[0]
+    return re.search(r'class="c-last".*?<div>(.*?)</div>', row)[1]
+
+
+def test_a_job_says_never_only_when_it_never_ran(page):
+    page.runs["watch"], page.since["watch"] = [], "2026-12-02T10:00:00+01:00"
+    page.make()
+    assert last_run(page, "watch") == "Never" and "Last run Never" in overview(page)
+    # it ran, and had no result
+    page.runs["watch"] = [a_run("2026-12-22", "cancelled")]
+    page.make()
+    assert last_run(page, "watch") == "22 December" and "Never" not in text_of(page)
+    # nobody looked
+    page.missing.append("runs-watch")
+    page.make()
+    assert last_run(page, "watch") == "Not available" and "Never" not in text_of(page)
+
+
+def test_the_last_run_of_a_job_that_is_off_is_not_known(page):
+    red_off(page)
+    page.make()
+    assert last_run(page, "cluster") == "Not available"
+
+
+def test_a_repeat_of_the_lab_test_needs_a_first_one(page):
+    orange_waits_three_days_for_the_lab(page)
+    page.make()
+    text = overview(page)
+    assert page.kinds() == ["candidate-no-lab"] and EN["labDo"]["waits"] in text
+    assert "repeat" not in text.lower() and "The last run" not in text
+    orange_no_other_test_starts_by_itself(page)
+    page.make()
+    assert page.kinds() == ["candidate-no-lab"] and EN["labDo"]["stuck"] in overview(page)
+
+
 def test_a_run_that_nobody_scheduled_or_that_was_cancelled_is_no_run(page):
     page.runs["watch"] = [a_run("2026-12-24", event="pull_request"),
                           a_run("2026-12-23", "cancelled"), a_run("2026-12-20")]
@@ -2514,7 +2552,7 @@ def test_how_long_a_release_may_wait_for_the_lab(page, published, kind, state):
     assert lab == {"step": "lab", "mark": "now" if state == "in_progress" else "waits" if
                    kind == "candidate-no-lab" else "waits-by-itself"}
     # nobody starts a second one while one runs
-    assert ("A repeat of the lab test with an available lab." in text) is (
+    assert ("Activation of a lab. The test then starts automatically." in text) is (
         kind == "candidate-no-lab" and state != "in_progress")
 
 
