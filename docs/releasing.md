@@ -770,7 +770,7 @@ tag with a release is ever deleted: v2.8.2 stays a prerelease.
 No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
 hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
 a component back when the repair does: the update stops on HOLD, and the message names
-the annotation that allows it (["Things to know"](upgrades.md#things-to-know)). So say on the
+the annotation that allows it ([No component goes back](upgrades.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
 release that it failed. Its text still says that it is in test, and this command puts
 the warning in the place of that. It changes only a prerelease:
 
