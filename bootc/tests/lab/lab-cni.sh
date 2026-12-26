@@ -113,9 +113,21 @@ cluster_state() { # [NAME of the check]
     checks cluster "$FACTS" --nodes "$(nodes | wc -l)" --name "${1:-cni}"
 }
 
+# What the agents that do not run said last: no pod's state has room for it.
+agent_logs() {
+    local pod
+    { jq -r '.items[] | select(.metadata.labels["k8s-app"] == "cilium")
+        | select([.status.containerStatuses[]?.ready] | all | not) | .metadata.name' \
+        "$FACTS/pods.json" 2>/dev/null || true; } | while read -r pod; do
+        echo "## $pod"
+        kc "-n kube-system logs $pod --previous --tail=200" </dev/null 2>/dev/null \
+            || kc "-n kube-system logs $pod --tail=200" </dev/null 2>&1 || true
+    done >"$FACTS/cilium-agents.log"
+}
+
 first() {
     local rc=0
-    until_done "$FIRST_TIMEOUT" cluster_state cni-first || rc=1
+    until_done "$FIRST_TIMEOUT" cluster_state cni-first || { rc=1; agent_logs; }
     echo "$LAST_TEXT" >>"$FACTS/checks.txt"
     return "$rc"
 }
@@ -127,7 +139,7 @@ traffic_state() { # [--hop]
 
 after() { # [--hop]
     local rc=0
-    until_done "$CILIUM_TIMEOUT" cluster_state || rc=1
+    until_done "$CILIUM_TIMEOUT" cluster_state || { rc=1; agent_logs; }
     echo "$LAST_TEXT" >>"$FACTS/checks.txt"
     sleep "$QUIET"
     until_done "$BACK_TIMEOUT" traffic_state "$@" || rc=1

@@ -449,6 +449,9 @@ hostname) echo "kube-$name" ;;
 *"get clusterconfig "*) cat "$C/facts/clusterconfig.json" ;;
 *"get releasemanifest "*) cat "$C/facts/releasemanifest.json" ;;
 *"cilium-dbg status --brief"*) cat "$C/brief" 2>/dev/null || echo OK ;;
+*"logs cilium-bad --previous"*) echo "invalid routing mode" ;;
+*"logs cilium-new --previous"*) exit 1 ;;
+*"logs cilium-new "*) echo "it starts" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
@@ -546,6 +549,25 @@ def test_a_first_look_at_a_cilium_that_does_not_run_is_red(three):
     assert proc.returncode == 1 and "waiting: cni-first: " in proc.stdout
     level, text = of_cluster(three)["cni-first"]
     assert level == "FAIL" and "no DaemonSet cilium" in text
+
+
+@pytest.mark.parametrize("command", ["first", "after"])
+def test_the_last_words_of_an_agent_that_does_not_run_are_kept(three, command):
+    assert cni(three, "before").returncode == 0
+    kept = three / "out/evidence/cluster/cilium-agents.log"
+    # not when all is well
+    assert cni(three, command).returncode == 0 and not kept.exists()
+    path = three / "facts" / "pods.json"
+    pods = json.loads(path.read_text())
+    for name, ready in (("cilium-bad", [False]), ("cilium-new", [False]), ("cilium-fine", [True]), ("cilium-late", [])):
+        pods["items"].append(dict(pod(name, "x"), metadata={
+            "namespace": "kube-system", "name": name, "labels": {"k8s-app": "cilium"}}, status={
+                "containerStatuses": [{"ready": word} for word in ready]}))
+    pods["items"].append(dict(pod("web", "x"), status={"containerStatuses": [{"ready": False}]}))
+    path.write_text(json.dumps(pods))
+    (three / "facts" / "daemonsets.json").write_text('{"items": []}')
+    assert cni(three, command, FIRST_TIMEOUT="1", CILIUM_TIMEOUT="1").returncode == 1
+    assert kept.read_text() == "## cilium-bad\ninvalid routing mode\n## cilium-new\nit starts\n"
 
 
 def test_a_cluster_without_a_guest_has_no_probe_of_it(three):
