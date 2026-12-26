@@ -24,7 +24,8 @@ from test_lab_workloads import world as ceph_world  # noqa: F401
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
 CHECKS = os.path.join(LAB, "lab-cni-checks.py")
 ALL = "service,policy,ingress,guest"
-BEGIN = datetime.datetime(2026, 12, 25, 23, 0, 0, tzinfo=datetime.timezone.utc)
+# In the years to come: lab-cni.sh counts nothing from before it began.
+BEGIN = datetime.datetime(2099, 12, 25, 23, 0, 0, tzinfo=datetime.timezone.utc)
 NODES = {"control": "kube-b", "worker1": "kube-w1", "worker2": "kube-w2"}
 
 
@@ -168,7 +169,8 @@ def looks(probe, stop=(), length=100, gap=(), log=True):
 
 
 def traffic(directory, change=None, agents="", args=(), probes=ALL, **kwargs):
-    names = {"cni-nodes.txt": "".join("%s %s\n" % item for item in NODES.items()), "cni-agents.txt": agents}
+    names = {"cni-nodes.txt": "".join("%s %s\n" % item for item in NODES.items()), "cni-agents.txt": agents,
+             "cni-traefik.txt": "".join(host + "\n" for host in NODES.values())}
     for node in NODES:
         names["cni-probe-%s.txt" % node] = "".join(looks(probe) for probe in ("service", "policy", "guest"))
         names["cni-ingress-%s.txt" % node] = looks("ingress", log=False)
@@ -228,6 +230,28 @@ def test_what_does_not_come_back_is_red_in_a_hop_too(tmp_path, args):
     # it may still come
     assert code == 10 and found["cni-service"][0] == "FAIL"
     assert "it has not come back on control since 23:01:00" in found["cni-service"][1]
+
+
+@pytest.mark.parametrize("args", [(), ("--hop",)])
+def test_what_a_probe_waited_for_at_its_own_start_is_no_stop(tmp_path, args):
+    change = {"cni-probe-worker1.txt": looks("service", stop=range(21)) + looks("policy", stop=range(40, 45)) + looks("guest"),
+              "cni-ingress-control.txt": looks("ingress", stop=range(21), log=False), "cni-began.txt": at(21) + ".000Z\n"}
+    _, found = traffic(tmp_path, change, args=args)
+    assert "worker1 0 s" in found["cni-service"][1] and "control 0 s" in found["cni-ingress"][1]
+    assert "worker1 5 s from 23:00:40" in found["cni-policy"][1]
+
+
+def test_the_ingress_is_asked_where_traefik_runs(tmp_path):
+    change = {"cni-traefik.txt": NODES["control"] + "\n", "cni-ingress-worker1.txt": "", "cni-ingress-worker2.txt": ""}
+    code, found = traffic(tmp_path, change)
+    assert (code, found["cni-ingress"][0]) == (0, "PASS")
+    assert "for at most: control 0 s (no limit" in found["cni-ingress"][1]
+    proc = checks("answers", tmp_path, "--probes", ALL)
+    assert proc.returncode == 0 and said(proc)["cni-before"][1].endswith("Traefik runs on: control")
+    code, found = traffic(tmp_path, {"cni-traefik.txt": ""})
+    assert code == 1 and found["cni-ingress"][0] == "FAIL" and "no node to ask" in found["cni-ingress"][1]
+    proc = checks("answers", tmp_path, "--probes", ALL)
+    assert proc.returncode == 10 and said(proc)["cni-before"] == ("FAIL", "no answer yet: ingress: Traefik runs on no node")
 
 
 @pytest.mark.parametrize("args, code", [((), 1), (("--hop",), 0)])
@@ -353,6 +377,7 @@ name=$2; shift 2
 echo "$name $*" >>"$C/calls"
 case "$*" in
 hostname) echo "kube-$name" ;;
+*"-n traefik get pods"*) echo '{"items": [{"spec": {"nodeName": "kube-control"}}]}' ;;
 *"get vmi guest"*) [ -e "$C/guest" ] ;;
 *"apply -f -"*) cat >>"$C/applied"; echo --- >>"$C/applied" ;;
 *"sudo sh -s"*) cat >/dev/null; echo alive; cat "$C/agents" 2>/dev/null; while echo alive; do sleep 0.1; done ;;
@@ -402,7 +427,7 @@ def three(tmp_path):
 def cni(lab, *args, **env):  # noqa: F811
     return subprocess.run([lab / "lab" / "lab-cni.sh", args[0], lab / "out", *args[1:]], capture_output=True, text=True,
                           check=False, timeout=HANG, env=dict(os.environ, **dict(
-                              {"ANSWER_TIMEOUT": "30", "CILIUM_TIMEOUT": "30", "BACK_TIMEOUT": "30", "QUIET": "0"}, **env),
+                              {"ANSWER_TIMEOUT": "30", "CILIUM_TIMEOUT": "30", "BACK_TIMEOUT": "30", "QUIET": "1.5"}, **env),
                               C=str(lab), CLUSTER_DIR=str(lab / "state"), POLL="0.1",
                               PATH="%s:%s" % (lab / "bin", os.environ["PATH"])))
 
@@ -423,12 +448,17 @@ def test_what_looks_is_there_before_the_test_and_ends_after_it(three):
     (three / "agents").write_text(agent("control", 5).replace("kube-b", "kube-control"))
     proc = cni(three, "before")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert of_cluster(three)["cni-before"] == ("PASS", "every node gets an answer from: service, policy, ingress, guest")
+    assert of_cluster(three)["cni-before"] == (
+        "PASS", "every node gets an answer from: service, policy, ingress, guest. Traefik runs on: control")
     assert probes((three / "applied").read_text()) == probes()
-    # each node's own ingress, for both of its ports: Traefik may send the first to the second
+    # the ingress where Traefik runs, for both of its ports: Traefik may send the first to the second
     asked = (three / "curls").read_text()
-    for ip in (cluster.CONTROL, cluster.WORKER1, cluster.WORKER2):
-        assert "--resolve web.k4all.lab:80:%s --resolve web.k4all.lab:443:%s" % (ip, ip) in asked
+    assert "--resolve web.k4all.lab:80:%s --resolve web.k4all.lab:443:%s" % ((cluster.CONTROL,) * 2) in asked
+    assert cluster.WORKER1 not in asked and cluster.WORKER2 not in asked
+    # what the probes waited for until now is no stop
+    began = (three / "out/evidence/cluster/cni-began.txt").read_text()
+    assert abs((datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(
+        began.strip().replace("Z", "+00:00"))).total_seconds()) < 60
     assert "alive" not in (three / "out/evidence/cluster/cni-agents.txt").read_text()
     pid = int((three / "state" / "watch" / "pid").read_text())
     os.killpg(pid, 0)

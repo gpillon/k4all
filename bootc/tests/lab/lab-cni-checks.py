@@ -26,13 +26,15 @@ traffic: a check for each probe, from the looks of a pod on each node once a sec
   cni-service    a Service with two pods somewhere, asked from each node
   cni-policy     the pod of that node behind an HTTP rule of a CiliumNetworkPolicy:
                  that is the traffic that goes through Cilium's own Envoy
-  cni-ingress    Traefik at the address of each node, asked from outside
+  cni-ingress    Traefik, asked from outside at the address of each node where it runs
+                 (cni-traefik.txt, the names of the hosts)
   cni-guest      the guest, asked from each node
   cni-new-pod    how long a pod waited that was made on a node when its Cilium agent
                  went away (cni-agents.txt, by lab-cni-agents.sh)
 
 A stop is the time from the first look without an answer to the next one with one, so
-up to two seconds too long. The longest of each node is told. Red: it has not come
+up to two seconds too long. What came before every probe had its first answer
+(cni-began.txt) does not count. The longest of each node is told. Red: it has not come
 back at the end, it lasted longer than LIMITS, or nobody looked. With --hop there is
 no limit: a node that reboots takes its own traffic with it. What this run does not
 have is a WARN, "not measured". Exit 10 while something has not come back.
@@ -51,7 +53,7 @@ LATER, NEVER = 10, 1
 PROBES = {
     "service": "a Service",
     "policy": "a pod behind an HTTP rule, through Cilium's Envoy,",
-    "ingress": "the ingress of each node",
+    "ingress": "the ingress, at the nodes where Traefik runs,",
     "guest": "the guest",
 }
 # Seconds. None: no good run has shown yet what is normal, and the number is only told.
@@ -174,11 +176,11 @@ def cmd_cluster(args):
 # ---------------------------------------------------------------------------
 # The traffic
 # ---------------------------------------------------------------------------
-def looks(directory, node, probe):
-    """[(time, whether it got an answer)] of a probe on a node, oldest first"""
+def looks(directory, node, probe, began=None):
+    """[(time, whether it got an answer)] of a probe on a node, oldest first, from BEGAN on"""
     name = "cni-%s-%s.txt" % ("ingress" if probe == "ingress" else "probe", node)
     return sorted((when(at), word == "ok") for at, said, word in LOOK_RE.findall(load(directory, name))
-                  if said == probe)
+                  if said == probe and (began is None or when(at) >= began))
 
 
 def stops(seen):
@@ -204,6 +206,8 @@ def away(seen):
 def judge_probe(probe, seen, hop):
     """(exit code, level, text). SEEN: {node: looks()}"""
     later, never, told, limit = [], [], [], None if hop else LIMITS[probe]
+    if not seen:
+        never.append("there is no node to ask")
     for node, rows in seen.items():
         if not rows:
             never.append("nobody asked from %s" % node)
@@ -271,22 +275,33 @@ def names_of(directory):
     return {host: node for node, host in map(str.split, load(directory, "cni-nodes.txt").splitlines())}
 
 
+def nodes_of(directory, probe):
+    """The nodes from which the probe is asked, or, for the ingress, at which"""
+    hosts = load(directory, "cni-traefik.txt").split()
+    return [node for host, node in names_of(directory).items() if probe != "ingress" or host in hosts]
+
+
 def cmd_answers(args):
-    waits = ["%s from %s" % (probe, node) for node in names_of(args.dir).values() for probe in args.probes
+    waits = ["%s from %s" % (probe, node) for probe in args.probes for node in nodes_of(args.dir, probe)
              if not (looks(args.dir, node, probe) or [(0, False)])[-1][1]]
+    if "ingress" in args.probes and not nodes_of(args.dir, "ingress"):
+        waits.append("ingress: Traefik runs on no node")
     if waits or not names_of(args.dir):
         line("FAIL", "cni-before", "no answer yet: %s" % (", ".join(waits) or "the nodes are not known"))
         return LATER
-    line("PASS", "cni-before", "every node gets an answer from: %s" % ", ".join(args.probes))
+    line("PASS", "cni-before", "every node gets an answer from: %s. Traefik runs on: %s" % (
+        ", ".join(args.probes), ", ".join(nodes_of(args.dir, "ingress"))))
     return 0
 
 
 def cmd_traffic(args):
     names, codes = names_of(args.dir), []
+    began = load(args.dir, "cni-began.txt").strip()
+    began = when(began) if began else None
     for probe in PROBES:
         if probe in args.probes:
             code, level, text = judge_probe(
-                probe, {node: looks(args.dir, node, probe) for node in names.values()}, args.hop)
+                probe, {node: looks(args.dir, node, probe, began) for node in nodes_of(args.dir, probe)}, args.hop)
         else:
             code, level, text = 0, "WARN", "not measured: this run has no guest"
         line(level, "cni-" + probe, text)

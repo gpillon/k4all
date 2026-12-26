@@ -872,7 +872,7 @@ for as long as the test takes. These checks come from there, and from the cluste
 | `cni` | 15 minutes after the hop or the sync: an agent or an Envoy does not run on every node with its newest version, one of the two pods of cilium-operator does not run, an agent's own `cilium-dbg status` is not OK, the component `cilium` is not Installed or `calico` not Skipped, or there is a pod or a DaemonSet of Calico | the version of the agents, and whether kube-proxy runs |
 | `cni-service` | a Service does not answer on a node at the end | how long it stood still, on each node |
 | `cni-policy` | the same for a pod behind an HTTP rule of a CiliumNetworkPolicy: that is the traffic that goes through Envoy | the same |
-| `cni-ingress` | the same for the ingress, asked from outside at the address of each node | the same |
+| `cni-ingress` | the same for the ingress, asked from outside at the address of each node where Traefik runs. That is the control plane | the same, for these nodes |
 | `cni-guest` | the same for the guest | the same; WARN without a guest |
 | `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready | how long it waited, on each node; WARN when no agent went away |
 

@@ -15,7 +15,7 @@
 # OUT/evidence/cluster gets the facts and checks.txt; lab-cni-checks.py judges them and
 # says what each probe is. The guest of lab-workloads.sh is one of them, when it runs.
 # From before until after a process of its own, CLUSTER_DIR/watch/pid, asks the ingress
-# of each node, and makes a pod on a node whose agent goes away (lab-cni-agents.sh).
+# where Traefik runs (on the control plane), and makes a pod on a node whose agent goes away (lab-cni-agents.sh).
 # lab-cluster.sh down ends it too. Exit 0 when all is well.
 # shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
 set -euo pipefail
@@ -51,8 +51,10 @@ ingress() { # NAME: ask Traefik on that node, from outside, for ever
 }
 
 watch() {
-    local name
-    for name in $(nodes); do ingress "$name" & done
+    local name host
+    while read -r name host; do
+        ! grep -qxF "$host" "$FACTS/cni-traefik.txt" || ingress "$name" &
+    done <"$FACTS/cni-nodes.txt"
     while :; do     # the control plane reboots in a hop
         "$HERE/lab-cluster.sh" ssh control sudo sh -s <"$HERE/lab-cni-agents.sh" 2>/dev/null \
             | grep --line-buffered -v '^alive$' >>"$FACTS/cni-agents.txt" || true
@@ -84,11 +86,13 @@ before() {
     for name in $(nodes); do
         echo "$name $(on "$name" hostname </dev/null)"
     done >"$FACTS/cni-nodes.txt"
+    kc "-n traefik get pods -o json" </dev/null | jq -r '.items[].spec.nodeName' | sort -u >"$FACTS/cni-traefik.txt"
     # In the file the Service of the guest comes last, after a line that says so.
     sed ${without:+-e "/^# guest only/,\$d"} -e "$without" "$HERE/cni-probes.yaml" | kc "apply -f -"
     setsid "$0" watch "$OUT" >"$WATCH/watch.log" 2>&1 </dev/null &
     echo $! >"$WATCH/pid"
     until_done "$ANSWER_TIMEOUT" answers_state || rc=1
+    date -u +%FT%T.%3NZ >"$FACTS/cni-began.txt"
     echo "$LAST_TEXT" >>"$FACTS/checks.txt"
     return "$rc"
 }
