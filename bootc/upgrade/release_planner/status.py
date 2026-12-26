@@ -168,7 +168,7 @@ REASONS = (
     ("refused", r".* is left to a human, it does not pass the chart pin check: "),
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
-    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab is not green: "),
+    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
@@ -181,7 +181,7 @@ LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green"
 COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\d+\.\d+\.\d+) "
                      r"-f dry_run=false$")
 # Its start, when a test passed and another one did not end yet.
-AGAIN = re.compile(r"v\S+ is waiting for a lab since \S+: it has a green test \(")
+AGAIN = re.compile(r"v\S+ is waiting for a lab( with Cilium)? since \S+: it has a green test \(")
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # A line of the weekly check about a security problem that it does not call red
 # (watch_checks/advisories.py), of the system image or, with its name in the bump
@@ -203,7 +203,7 @@ WHY = {"component major": "major", "component minor": "feature", "chart major": 
 
 # The jobs of build.yaml that test a release, and what a release of each kind
 # must have.
-TESTS = (("code", r"test( / |$)"), ("install", r"vm-test / fresh$"),
+TESTS = (("code", r"test( / lint-and-test)?$"), ("install", r"vm-test / fresh$"),
          ("upgrade", r"vm-test / hop from (?P<from>v[\d.]+)$"),
          ("sync", r"vm-sync / sync from (?P<from>v[\d.]+)$"))
 # The ones of the files that it published (k4all#254): each may be many jobs.
@@ -226,6 +226,10 @@ RESULTS = {"success": "passed", "failure": "failed", "timed_out": "failed", "can
 REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 ACTIONS = "github-actions"
 HOLD = "hold"           # the label with which a person stops the merge
+# The unit tests run in parts (checks.yaml). GitHub lists their last job, which
+# has the word for all, only when the jobs before it have ended.
+UNIT_TESTS = "lint-and-test"
+BEFORE_IT = re.compile(r"(test / )?(tests \d+|lint)$")
 
 # The test in the lab that a release of each kind needs. It is the one of the
 # published files, on several computers.
@@ -337,11 +341,12 @@ def _time(time):
 
 
 def _lab_test(given):
-    """What a run of the lab tested, {scenario, version, fault, graph}, or None:
+    """What a run of the lab tested, {scenario, version, fault, graph, cni}, or None:
     its name does not say it. version: "latest" is the one of that day."""
     if not isinstance(given, dict) or given.get("scenario") not in SCENARIOS \
             or not isinstance(given.get("version"), str) \
             or not isinstance(given.get("graph"), bool) \
+            or given.get("cni") not in ("calico", "cilium") \
             or not isinstance(given.get("fault", 0), (str, type(None))):
         return None
     if given["version"] != "latest" and not versions.tool().is_version(given["version"]):
@@ -661,21 +666,21 @@ class State:
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag and run.time >= release["time"]:
-                newest.setdefault(run.test["scenario"], run)
+                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
         if not all(run.good for run in newest.values()):
             return "failed"
         needed = LAB_TEST.get(kind)
         if any(self._tested(run) == tag and run.test["scenario"] == needed
                for run in self.lab_now):
             return "running"
-        return "passed" if needed in newest else None
+        return "passed" if (needed, "calico") in newest else None    # each release needs that one
 
     def _failed_in_the_lab(self, tag):
         """The newest test of a release that failed, and was not good since."""
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag:
-                newest.setdefault(run.test["scenario"], run)
+                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
         return next((run for run in newest.values() if not run.good), None)
 
     def _lab(self):
@@ -754,7 +759,7 @@ class State:
             soon = (state.hold.expires - self.today).days <= HOLD_ENDS_DAYS
             return ("hold-ends" if soon else "on-hold", update,
                     {"since": update["since"][:10], "until": _iso(state.hold.expires),
-                     "reason": state.hold.reason})
+                     "reason": state.hold.public})
         return "decision", update, {
             "since": update["since"][:10], "overdue": state.red, "redFrom": _iso(state.red_from),
             "ended": _iso(state.hold and state.hold.expires),
@@ -1028,6 +1033,9 @@ class State:
             tests = [{"name": _name(name), "from": None,
                       "result": _check(newest[name]) if name in newest else "not-run"}
                      for name in names]
+            if UNIT_TESTS not in newest and any(
+                    BEFORE_IT.match(name) and check["app"] == ACTIONS for name, check in newest.items()):
+                tests[REQUIRED.index(UNIT_TESTS)]["result"] = "running"
             held = {"label": any(label.lower() == HOLD for label in pull["labels"]),
                     "draft": pull["draft"] is not False,
                     "changes": pull["changesAsked"] is not False}
@@ -1069,8 +1077,10 @@ class State:
             rows = [row for row in rows if row["result"] != "not-needed"]
             if not rows and name in EXPECTED.get(self.graph.get(tag, (None,))[0], ()):
                 by_hand = versions.release_key(tag) < versions.release_key(VM_TESTS_FROM)
-                rows = [{"name": name, "from": None,
-                         "result": "not-known" if by_hand else "not-run"}]
+                runs = name == "code" and build["status"] != "completed" \
+                    and any(BEFORE_IT.match(job["name"]) for job in build["jobs"])
+                rows = [{"name": name, "from": None, "result":
+                         "running" if runs else "not-known" if by_hand else "not-run"}]
             found += rows
         for name in PUBLISHED:
             results = {_result(job["conclusion"] if job["status"] == "completed" else None)
@@ -1265,13 +1275,15 @@ class State:
             raise FactError("it does not say it")
         said, needed = LAB_STATES[found.lab["state"]], found.lab.get("needsPerson") is not False
         why = str(found.lab.get("why"))
+        # The second one of a test, or the test of the other network?
+        others = [one for one in found.lab.get("tests") or [] if one["state"] in ("waiting", "running")][1:]
         command = COMMAND.search(why)
         return Said("stuck" if said == "waits" and needed else said,
                     self.links.safe(found.lab.get("run")),
                     [name for name in found.lab.get("untested") or [] if PART.fullmatch(name)],
                     said in ("passed", "not-needed") and needed,
                     command.group() if command and command["version"] == version else None,
-                    said in ("waits", "running") and bool(AGAIN.match(why)))
+                    said in ("waits", "running") and not others and bool(AGAIN.match(why)))
 
     def _promotion(self):
         """The Decision of promotion.json; red is without the reason for

@@ -218,6 +218,15 @@ def test_the_printed_entry_keeps_what_was_decided(pr):
     assert yaml.safe_load(block) == [dict(ENTRY, crdChanges=[NOTE, COLOR])]
 
 
+def test_the_printed_entry_keeps_the_public_sentence(pr):
+    pr.drop_color()
+    edit_crd(pr.case, lambda crd: spec_of(crd)["required"].append("note"))
+    entry = dict(ENTRY, public="No release of widgets reads the removed setting.")
+    pr.entries(pr.repo, entry)
+    [block] = re.findall(r"```yaml\n(.*?)```", pr.check().stdout, re.DOTALL)
+    assert yaml.safe_load(block) == [dict(entry, crdChanges=[NOTE, COLOR])]
+
+
 def test_a_green_check_prints_no_entry(pr):
     assert "```" not in pr.check().stdout
 
@@ -561,6 +570,14 @@ def test_the_entries_are_listed(pr):
         assert text in proc.stdout
 
 
+def test_an_entry_may_have_a_sentence_for_the_status_page(pr):
+    pr.entries(pr.repo, dict(ENTRY, public="No release of widgets reads the removed setting."))
+    proc = command(pr)
+    assert proc.returncode == 0, proc.stderr
+    # the release notes keep the reason
+    assert ENTRY["reason"] in command(pr, "--notes", "v2.8.0").stdout
+
+
 @pytest.mark.parametrize("fields, message", [
     ({"component": ""}, "component"), ({"version": "1.4"}, "1.4"),
     ({"release": "v2.8.1"}, "v2.8.1"), ({"release": "2.8.0"}, "2.8.0"),
@@ -569,6 +586,7 @@ def test_the_entries_are_listed(pr):
     ({"crdChanges": [{"crd": CRD}]}, "crdChanges"), ({"crdChanges": [" "]}, "crdChanges"),
     ({"reason": " "}, "reason"), ({"reason": "WHY"}, "WHY"), ({"decidedBy": "WHO"}, "WHO"),
     ({"decidedBy": None}, "decidedBy"), ({"expires": "2027-01-01"}, "expires"),
+    ({"public": ""}, "public"), ({"public": "nobody sets .spec.color"}, "public"),
 ])
 def test_an_entry_that_is_not_complete_fails_and_says_why(pr, fields, message):
     entry = {key: value for key, value in dict(ENTRY, **fields).items() if value is not None}

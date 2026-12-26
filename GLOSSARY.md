@@ -88,11 +88,11 @@ An urgent release that does not wait for the candidate: the candidate never beco
 _Avoid_: superseding, replacing, skipping a candidate
 
 **Promotion**:
-Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, a release that moves Cilium, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has, also for a green release that waits because it moves Cilium.
+Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
 _Avoid_: publishing (a candidate is already published), release (as a verb), go-live
 
 **Lab test of a candidate**:
-The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. Another run in the lab, by hand with other inputs, is a lab run and not this.
+The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. A release that may change something about Cilium needs two, first with Calico and then with Cilium. Another run in the lab, by hand with other inputs, is a lab run and not this.
 _Avoid_: lab round (the test by hand before it), lab gate
 
 ## Moving a node
@@ -382,6 +382,10 @@ _Avoid_: ignore, waiver, exception, suppression, dismissal
 **Acceptance**:
 A recorded "this may ship in the next minor release" for the CRD changes of one component update that are not additive: the component, the version, the minor release, each change, a reason and who decided, reviewed in the pull request that moves the version. It never counts in a patch, and the release commit of its minor removes it, or the next pull request when the release moves the version itself. It is not an **Acknowledgement**, which is about a security advisory, nor a **Hold**, which keeps an update out.
 _Avoid_: waiver, exception, override, allowlist
+
+**History**:
+The record, kept in git on a branch of its own, of what happened to the releases, the component updates and the decisions about them: one file for each **event**, only ever added. An event that was put together afterwards says so. The tags and the releases on GitHub are the truth, and the history is not.
+_Avoid_: log, changelog, audit trail, timeline
 
 **Lab runner**:
 A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template, or made anew for each job on a Kubernetes lab. It holds no credential that can publish.
