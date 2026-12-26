@@ -663,6 +663,19 @@ hardest to upgrade:
   to the end of the test. It writes new bytes to its disk each time, and must read
   them back from Ceph, twice. A guest that was shut down and started again is red.
 
+  The node's log can get the lines of the console late, while the guest runs. So each line
+  has the guest's uptime too, and a silence counts only when both know of it: the times of
+  the log and the uptime. When lines came late the check `guest` says how many, by how many seconds
+  and when, and it stays a PASS. What else can happen to the two clocks:
+
+  | What | `guest` in a hop |
+  |---|---|
+  | the guest is paused, or its disk hangs, for more than 45 s | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
+  | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
+  | from some line on, the log is behind until the end | red: it looks like a pause |
+  | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
+  | the guest boots again, so its uptime starts at 0 | red, by its boot id |
+
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
 sample, also of the free disk, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
