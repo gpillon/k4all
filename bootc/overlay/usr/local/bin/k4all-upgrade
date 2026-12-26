@@ -3258,12 +3258,12 @@ def cluster_patch_manifest_problem(doc, version, kube_vip):
 
 
 def cluster_line(state, node_release, cluster_release, syncer=None, me=None,
-                 hopped=False):
+                 ahead="patch"):
     """The Cluster: line of `status`: the cluster's release, the cluster
     patch this node waits to sync or syncs, and who syncs when it is another
-    node. ``hopped``: another node runs the cluster's release, so it is the
-    one of a hop that this node has not done. None when there is nothing to
-    say."""
+    node. ``ahead``: what a release newer than this node's is: a cluster
+    "patch", the release of a "hop" that this node has not done, or "" when
+    that is not sure. None when there is nothing to say."""
     sync = cluster_sync_of(state)
     if not cluster_release and not cluster_sync_open(state):
         return None
@@ -3274,9 +3274,9 @@ def cluster_line(state, node_release, cluster_release, syncer=None, me=None,
         text += " (cluster patch, synced %s)" % str(sync.get("at") or "")[:10]
     elif is_version(cluster_release) and is_version(str(node_release or "")) \
             and parse_version(cluster_release) > parse_version(node_release):
-        if hopped:
+        if ahead == "hop":
             text += " (this node is still on %s)" % node_release
-        else:
+        elif ahead == "patch":
             text += " (cluster patch)"
             patched = True
     sync = cluster_sync_open(state)
@@ -7425,18 +7425,23 @@ def cmd_status(host, cfg, args, upgrader):
     # Outside a plan, any verdict for a release after the one booted. After a
     # cluster patch, any for a release after that one: this node has no hop to
     # it. A newer release of the cluster can also be the one of a hop that the
-    # bootstrap node did first. A patch is synced only when every node runs the
-    # same release, so while one does not, the verdict stays as it is.
-    done, hopped = version, False
+    # bootstrap node does first: it syncs the manifest before it reports the
+    # release. A patch is synced only when every node runs the same release and
+    # none is at work, so until then the verdict stays as it is.
+    done, ahead = version, ""
     runs = (cluster or {}).get("release")
     if is_version(str(runs or "")) and is_version(version) \
             and parse_version(runs) > parse_version(version):
         nodes = upgrader._cluster_nodes() or []
         reported = [str(_annotations_of(n).get(ANNOTATION_RELEASE) or "")
                     for n in nodes]
-        hopped = any(is_version(r) and parse_version(r) >= parse_version(runs)
-                     for r in reported)
-        if nodes and not nodes_not_on(nodes, version):
+        in_work = upgrade_in_work(nodes, upgrader._node_name())
+        if any(is_version(r) and parse_version(r) >= parse_version(runs)
+               for r in reported):
+            ahead = "hop"
+        elif all(reported) and not in_work:
+            ahead = "patch"
+        if nodes and not in_work and not nodes_not_on(nodes, version):
             done = runs
     readiness = status_readiness(upgrader, plan_releases(state), done)
     if readiness is not None:
@@ -7447,7 +7452,7 @@ def cmd_status(host, cfg, args, upgrader):
     print("Release:   %s" % version)
     line = cluster_line(state, version, (cluster or {}).get("release"),
                         (cluster or {}).get("syncNode"),
-                        upgrader._node_name() if cluster else None, hopped) \
+                        upgrader._node_name() if cluster else None, ahead) \
         or status_worker_line(upgrader)
     if line:
         print(line)

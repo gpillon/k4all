@@ -1939,15 +1939,28 @@ def test_status_keeps_the_check_of_a_hop_that_the_bootstrap_node_did_first(clust
     assert readiness["state"] == "fresh" and "upToDate" not in readiness
 
 
-@pytest.mark.parametrize("node", [
-    other("worker-2", "v2.7.8"), other("worker-2", None), other("worker-2", ready=False)],
-    ids=["older", "no release", "not Ready"])
-def test_status_is_not_sure_of_a_cluster_patch_while_a_node_differs(cluster, node):
+@pytest.mark.parametrize("phase", ["SYNC", "HOLD"])
+def test_status_keeps_the_check_while_the_bootstrap_node_is_in_its_hop(cluster, phase):
+    # Its hop writes the manifest in SYNC, and reports the release at the end.
+    host = cluster(version="v2.7.8", role="control", mode="manual", runs=R)
+    host.extra_nodes = [other("kube-bootstrap-0", "v2.7.8", "bootstrap", **{PHASE: phase})]
+    checked_for(host, R)
+    out = printed(host, "status")[1]
+    assert "Cluster:   v2.8.0\n" in out, "a hop or a cluster patch: not sure yet"
+    assert "the drain shuts" in out and "up to date" not in out
+
+
+@pytest.mark.parametrize("node,line", [
+    (other("worker-2", "v2.7.8"), "v2.8.1 (cluster patch)"),
+    (other("worker-2", None), "v2.8.1\n"),
+    (other("worker-2", ready=False), "v2.8.1 (cluster patch)"),
+], ids=["older", "no release", "not Ready"])
+def test_status_is_not_sure_of_a_cluster_patch_while_a_node_differs(cluster, node, line):
     host = cluster(mode="manual", runs=C)
     host.extra_nodes = [node]
     checked_for(host, C)
     out = printed(host, "status")[1]
-    assert "Cluster:   v2.8.1 (cluster patch)" in out
+    assert "Cluster:   " + line in out
     assert "the drain shuts" in out and "up to date" not in out
 
 
