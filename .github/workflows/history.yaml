@@ -27,6 +27,8 @@ on:
     - cron: "53 3 * * *"
     - cron: "53 15 * * *"
   workflow_dispatch:
+  push:   # TEMP(#399): the reading job on this branch
+    branches: [ra/399-history]
 
 permissions:
   contents: read
@@ -46,6 +48,7 @@ jobs:
       actions: read         # the runs
       issues: read          # the tickets of the tracks
       pull-requests: read   # who merged
+      checks: read          # TEMP(#399)
     outputs:
       new: ${{ steps.find.outputs.new }}
       branch: ${{ steps.find.outputs.branch }}
@@ -88,27 +91,20 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  write:
-    name: write
-    needs: events
-    if: ${{ needs.events.outputs.new == 'true' && needs.events.outputs.branch == 'true' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write   # GitHub has nothing smaller to push one branch
-    steps:
-      - name: Check out main
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      # TEMP(#399): the page with these events, as status-page.yaml makes it
+      - name: The page
+        run: |
+          mkdir -p facts2
+          bash bootc/upgrade/status-facts.sh facts2 || echo "::warning::a fact is missing"
+          bash bootc/upgrade/history-read.sh facts2/history || echo "::warning::the history is missing"
+          cat facts2/history/known.json
+          cp -r new facts2/history/known && echo '{"branch": true}' > facts2/history/known.json
+          python3 bootc/upgrade/release-planner.py status-page --facts facts2 \
+            --now "$(date -u +%FT%TZ)" --output site
+          ls -l site; jq .differences site/history.json
+      - name: Keep the page
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          fetch-depth: 0   # the writer refuses a branch that has commits of main
-
-      - name: Take the new events
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
-        with:
-          name: history-events
-          path: new
-
-      - name: Add them to the history
-        # python3-yaml is on GitHub's runners. When it is not, this is red, and loses
-        # nothing: no package from elsewhere is installed in the job that may write.
-        run: bash bootc/upgrade/history-write.sh new
+          name: history-page
+          path: site/
+          retention-days: 3
