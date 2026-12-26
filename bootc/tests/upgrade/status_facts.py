@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import sys
@@ -16,6 +17,7 @@ import sys
 import yaml
 
 import planner      # finds release_planner
+from release_planner import ai_texts
 from release_planner.commands import status_page
 from release_planner.status_html import PAGES
 
@@ -266,7 +268,7 @@ class Status:
                               for name in self.only_on_a_branch],
             "candidate": self.candidate, "promotion": self.promotion,
             "previous": {"unread": self.unread}, "advisories": self.advisories,
-            "merged": [when(day) for day, _ in self.merged], "choices": self.choices, "ai": self.ai}
+            "merged": [when(day) for day, _ in self.merged], "choices": self.choices}
         facts.update({"runs-" + key: {"since": self.since.get(key, "2026-06-01T10:00:00+02:00"),
                                       "runs": runs} for key, runs in self.runs.items()})
         facts.update({"builds/" + tag: build for tag, build in self.builds.items()})
@@ -299,6 +301,10 @@ class Status:
         self.said = said.getvalue()
         with open(os.path.join(output, "status.json"), encoding="utf-8") as fh:
             self.state = json.load(fh)
+        if self.ai:         # what ai-texts.py does afterwards
+            for name, content in ai_texts.pages(self.state, self.ai).items():
+                write(pathlib.Path(output, name), content)
+            self.state = ai_texts.attach(self.state, self.ai)
         self.files = {}
         for name in PAGES:
             with open(os.path.join(output, name), encoding="utf-8") as fh:

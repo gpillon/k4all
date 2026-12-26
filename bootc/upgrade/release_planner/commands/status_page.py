@@ -45,7 +45,7 @@ Facts (status-facts.sh fetches them; no fact stops the others):
     advisories.json  of the last weekly check: {run, day, lines: what it says of
                      the security problems that it does not call red}
 
-and four that need not be there. Without them the page is complete:
+and three that need not be there. Without them the page is complete:
 
     promotion.json   what `promote` decides about the release that waits, for its
                      next Thursday (k4all#254): {action, version, red, lab: its
@@ -67,8 +67,9 @@ and four that need not be there. Without them the page is complete:
                      link to a pull request, two links to a prefilled new
                      issue, and the checks [{name, conclusion}]. A button is
                      there only when its link is
-    ai.json          {item id: text} written by an AI. It is shown as that, it is
-                     cut to a length, and it never changes a colour
+
+The texts of an AI, "ai" at an item, are no fact: ai-texts.py puts them on the
+pages afterwards.
 
 The state has the items with their colours (release_planner/status.py has the
 rules), the release that users have, the one on its way, the machines, and all

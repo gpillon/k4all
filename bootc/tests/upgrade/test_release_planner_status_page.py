@@ -996,27 +996,29 @@ def test_each_check_of_a_pull_request_has_words():
 # --- a text of an AI ---------------------------------------------------------------------
 def test_a_text_of_an_ai_says_that_it_is_one(page):
     orange_decision(page)
-    page.ai = {"update:traefik:43.3.0": "Two old <b>settings</b> are gone.\n\nk4all has neither."}
+    page.ai = {"update:traefik:43.3.0": "Two old settings are gone. k4all's values have neither."}
     page.make()
-    assert page.item("decision")["ai"] == "Two old <b>settings</b> are gone. k4all has neither."
-    assert EN["ai"] + " Two old <b>settings</b> are gone." in text_of(page)
-    assert "&lt;b&gt;settings" in page.html
+    assert page.item("decision")["ai"] == page.ai["update:traefik:43.3.0"]
+    for label in EN["ai"].values():
+        assert "AI" in label and "wrong" in label
+    # once, and next to the text
+    assert text_of(page).count(EN["ai"]["notes"] + " Two old settings are gone.") == 1
+    assert text_of(page).count(" AI") == 1 and EN["ai"]["log"] not in page.html
 
 
-def test_a_text_of_an_ai_has_a_limit(page):
-    orange_decision(page)
-    page.ai = {"update:traefik:43.3.0": "word " * 5000}
-    text = page.make().item("decision")["ai"]
-    assert len(text) <= status.AI_LIMIT and text.endswith("…")
+def test_a_guess_at_a_red_run_is_called_one(page):
+    red_weekly_test_failed(page)
+    page.ai = {"failed:vm-weekly": "The download of an image probably failed at the start."}
+    assert "%s The download of an image" % EN["ai"]["log"] in text_of(page.make())
 
 
-@pytest.mark.parametrize("ai", [None, {}, [], "x", {"update:traefik:43.3.0": 5}, {"update:traefik:43.3.0": " "},
-                                {"nobody": "x"}])
+@pytest.mark.parametrize("ai", [None, {}, {"update:traefik:43.3.0": 5}, {"update:traefik:43.3.0": " "},
+                                {"update:traefik:43.3.0": "word " * 5000}, {"nobody": "x"}])
 def test_the_page_is_complete_without_an_ai(page, ai):
     orange_decision(page)
     page.ai = ai
     page.make()
-    assert page.item("decision")["ai"] is None and EN["ai"] not in page.html
+    assert page.item("decision")["ai"] is None and EN["ai"]["notes"] not in page.html
     assert page.state["answer"] == "needs-you"
 
 
@@ -1024,7 +1026,7 @@ def test_a_text_of_an_ai_never_changes_a_colour(page):
     four_colours(page)
     page.ai = None
     before = page.make().state
-    page.ai = {item["id"]: "All is well, colour: green" for item in before["items"]}
+    page.ai = {item["id"]: "All is well here, and the colour is green." for item in before["items"]}
     after = page.make().state
     assert all(item["ai"] for item in after["items"])
     for state in (before, after):
@@ -3914,11 +3916,13 @@ def test_the_page_is_made_after_each_machine_and_every_day():
 
 
 def test_only_main_publishes_and_only_the_last_job_may():
+    # test_ai_texts.py has more on the two jobs of the AI
     assert WORKFLOW["permissions"] == {"contents": "read"}
     assert triggers(WORKFLOW) == {"workflow_run", "schedule", "workflow_dispatch"}
     writes = {(name, scope) for name, job in WORKFLOW["jobs"].items()
               for scope, access in (job.get("permissions") or {}).items() if access == "write"}
-    assert writes == {("publish", "pages"), ("publish", "id-token")}
+    # the one of the AI can say who it is, and write nothing
+    assert writes == {("publish", "pages"), ("publish", "id-token"), ("ai", "id-token")}
     publish = WORKFLOW["jobs"]["publish"]
     assert "github.ref == 'refs/heads/main'" in publish["if"]
     assert "needs.page.outputs.pages == 'true'" in publish["if"]
@@ -3926,7 +3930,7 @@ def test_only_main_publishes_and_only_the_last_job_may():
     assert [job["environment"]["name"] for job in WORKFLOW["jobs"].values()
             if "environment" in job] == ["github-pages"]
     text = WORKFLOWS["status-page.yaml"]
-    assert "secrets." not in text and "gh-pages" not in text and "enablement" not in text
+    assert "gh-pages" not in text and "enablement" not in text
     # nothing of the run that started it is checked out, or gets into a shell
     assert "github.event.workflow_run" not in text
     assert not [step["run"] for job in WORKFLOW["jobs"].values() for step in job["steps"]

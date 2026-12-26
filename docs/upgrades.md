@@ -129,7 +129,7 @@ maintainer. The newest run of
 file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. No other job
 watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
 old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
-`status_texts.py`.
+`status_texts.py`. An AI writes a few short texts on it: see [status-page-ai-texts.md](status-page-ai-texts.md).
 
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in

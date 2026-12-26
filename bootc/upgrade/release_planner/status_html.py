@@ -329,7 +329,8 @@ def _facts(rows):
 def _ai(item, texts):
     if not item["ai"]:
         return None
-    return tag("blockquote", tag("b", texts["ai"]), " ", item["ai"])
+    about = "notes" if item["kind"] == "decision" else "log"
+    return tag("blockquote", tag("b", texts["ai"][about]), " ", item["ai"])
 
 
 def _rows(kind, facts):

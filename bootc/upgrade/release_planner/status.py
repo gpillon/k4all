@@ -122,7 +122,6 @@ SYSTEM_SOON_DAYS = 14
 MERGED_DAYS = 14
 HISTORY_FROM = "v2.7.0" # the oldest release on the page; status-facts.sh has it too
 NOTES = "docs/release-notes/%s.md"
-AI_LIMIT = 400          # characters
 TEXT_LIMIT = 300        # of any other text from outside; the longest reason of a hold has 204
 
 # How long something may take, in hours. After that it is not green any more.
@@ -1462,10 +1461,9 @@ class State:
 
     # --- what others add ---
     def _attach(self):
-        """The choices of the orange items, and the texts of an AI. Both come
-        after the colours, and cannot change them."""
+        """The choices of the orange items. They come after the colours, and
+        cannot change them. The texts of an AI come later still (ai_texts.py)."""
         choices = self._optional(self.facts.json, "choices.json")
-        ai = self._optional(self.facts.json, "ai.json")
         for item in self.items:
             given = choices.get(item["id"]) if isinstance(choices, dict) else None
             if item["colour"] == "orange" and isinstance(given, dict):
@@ -1474,9 +1472,6 @@ class State:
                     if link and form.fullmatch(link):
                         item["choices"][name] = link
                 item["tests"] = self._optional(_checks, given.get("tests")) or item["tests"]
-            text = ai.get(item["id"]) if isinstance(ai, dict) else None
-            if isinstance(text, str) and text.strip():
-                item["ai"] = _short(site.without_secrets(" ".join(text.split())), AI_LIMIT)
 
     # --- the last releases ---
     def _pins(self, tag):

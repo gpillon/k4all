@@ -6,9 +6,15 @@ name: Status page
 # page calls itself too old after 26 hours.
 #
 # The rules, the sentences and the layout are in the release planner, not here
-# (release-planner.py status-page). Two jobs:
+# (release-planner.py status-page). The jobs:
 #   page      reads the facts and makes the page. It can only read, so on
 #             another branch than main it is the dry run
+#   ai, texts only on main, and only when a short text of an AI is missing
+#             (k4all#397, bootc/upgrade/ai-texts.py). `ai` asks the service and
+#             hands over a small file with text. It has no other right than to
+#             say who it is. `texts` can only read: it checks that file, and
+#             makes the pages again with what it lets through. Whatever goes
+#             wrong in them, the page of the first job is published
 #   publish   the only job that may write, and only to GitHub Pages. It runs on
 #             main alone, and not while GitHub Pages is off
 # The page is always in the artifact status-page of the run too: index.html, and
@@ -28,6 +34,11 @@ on:
     - cron: "23 4 * * *"
     - cron: "23 16 * * *"
   workflow_dispatch:
+    inputs:
+      trial:
+        description: "Ask the AI service one more question, to try the access. The answer is only in the summary of the run"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -50,6 +61,8 @@ jobs:
       checks: read          # and its tests
     outputs:
       pages: ${{ steps.pages.outputs.pages }}
+      # not before the store that counts the questions is safe
+      asks: ${{ steps.stored.outcome == 'success' && steps.ai.outputs.asks }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -71,6 +84,28 @@ jobs:
           set -o pipefail
           python3 bootc/upgrade/release-planner.py status-page --facts facts \
             --now "$(date -u +%FT%TZ)" --output site | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Put the texts of the AI on the page
+        id: ai
+        # The ones that are kept from the runs before. It also writes the questions
+        # for the ones that are missing. The page is there without it.
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          TRIAL: ${{ inputs.trial }}
+        run: python3 bootc/upgrade/ai-texts.py ask site ai
+
+      - name: Keep the texts
+        id: stored
+        if: ${{ steps.ai.outputs.kept == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ai-texts
+          path: ai/
+          retention-days: 60
+          overwrite: true
+          if-no-files-found: error
 
       - name: Keep the page
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -99,10 +134,129 @@ jobs:
         with:
           path: site/
 
+  ai:
+    name: ai
+    needs: page
+    if: ${{ needs.page.outputs.asks == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    # No environment: with one, GitHub gives this job another name than the one
+    # that the federation rule in the Claude Console accepts.
+    permissions:
+      contents: read
+      id-token: write   # how Anthropic knows who asks. There is no key
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install the package of the service
+        run: |
+          python3 -m pip install --user --quiet \
+            --require-hashes --only-binary :all: --no-deps -r bootc/upgrade/ai-requirements.txt
+
+      - name: Fetch the questions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ai-texts
+          path: ai
+
+      - name: Ask the AI service
+        # The four IDs are no keys, only not for the public log. Without one of
+        # them there is no text.
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+        run: python3 bootc/upgrade/ai-texts.py call ai
+
+      - name: Hand over the answers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ai-answers
+          path: ai/answers.json
+          retention-days: 14
+          overwrite: true
+
+  texts:
+    name: texts
+    needs: [page, ai]
+    if: ${{ !cancelled() && needs.page.outputs.asks == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      site: ${{ steps.ready.outputs.site }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch the page
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: status-page
+          path: site
+
+      - name: Fetch the texts and the questions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ai-texts
+          path: ai
+
+      - name: Fetch the answers
+        continue-on-error: true     # without them the questions still count
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ai-answers
+          path: ai
+
+      - name: Check the answers
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
+          python3 bootc/upgrade/ai-texts.py keep site ai
+          rm -f ai/answers.json
+
+      - name: Keep the texts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ai-texts
+          path: ai/
+          retention-days: 60
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Keep the page
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: status-page
+          path: site/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Upload the pages for GitHub Pages
+        if: ${{ needs.page.outputs.pages == 'true' }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          name: github-pages-with-texts
+          path: site/
+
+      - name: Say which pages to publish
+        id: ready
+        run: echo "site=github-pages-with-texts" >> "$GITHUB_OUTPUT"
+
   publish:
     name: publish
-    needs: page
-    if: ${{ needs.page.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
+    needs: [page, texts]
+    # not `success()`: the pages of the first job are complete
+    if: ${{ !cancelled() && needs.page.result == 'success' && needs.page.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -115,3 +269,5 @@ jobs:
       - name: Publish on GitHub Pages
         id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+        with:
+          artifact_name: ${{ needs.texts.outputs.site || 'github-pages' }}
