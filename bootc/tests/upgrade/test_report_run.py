@@ -107,14 +107,15 @@ def test_a_job_that_left_no_reason_is_told(report):
     _, [create] = report("update-answers", "updateAnswers",
                          read=job("failure"), wait=job("cancelled"), reply=job("failure", verdict=""),
                          merge=job("failure", verdict='{"red": []}'), pull_request=job("failure", "why"),
-                         last=job("failure", verdict="no JSON"), other=job("failure", verdict="[]"))
+                         last=job("failure", verdict="no JSON"), other=job("failure", verdict="[]"),
+                         text=job("failure", verdict='{"red": "x"}'))
     body = create[create.index("--body-file") + 1]
     reasons = [line for line in body.splitlines() if line.startswith("- ")]
     assert reasons == ["- the job `%s` ended with `%s` and left no reason: the run has more" % each
                        for each in (("read", "failure"), ("wait", "cancelled"), ("reply", "failure"),
                                     ("merge", "failure"))] + ["- why"] + [
         "- the job `%s` ended with `failure` and left no reason: the run has more" % name
-        for name in ("last", "other")]
+        for name in ("last", "other", "text")]
 
 
 def test_an_answer_that_waits_neither_opens_nor_closes_the_issue(report):

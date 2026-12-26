@@ -26,7 +26,7 @@ if [ "$ON" != true ]; then
 fi
 jq --arg track "$TRACK" '{$track, red: [to_entries[]
   | select(.value.result | IN("success", "skipped") | not) | .key as $job | .value.result as $result
-  | ((.value.outputs.verdict // "" | fromjson? | .red) // []) as $red
+  | [.value.outputs.verdict | strings | fromjson? | objects | .red | arrays | .[] | strings] as $red
   | if $red == [] then "the job `\($job)` ended with `\($result)` and left no reason: the run has more"
     else $red[] end]}' \
   <<< "${NEEDS:?}" > "$VERDICT"
