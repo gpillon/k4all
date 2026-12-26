@@ -414,8 +414,8 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
 operator that main pins (`k4all-operator v0.8.2`): the unit tests ask that of the
-newest release that syncs. Only while that release is withdrawn, and nothing has
-followed it, the pin may be the one that the withdrawn release names.
+newest release that syncs. Only while that release is blocked, and nothing has
+followed it, the pin may be the one that the blocked release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
