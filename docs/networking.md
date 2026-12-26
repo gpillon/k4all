@@ -407,13 +407,14 @@ kubectl -n kube-system delete pods -l io.cilium/app=operator --timeout=2m && \
   `exceeded its progress deadline` before anything restarted. Run the command
   above: it also repairs that.
 
-k4all restarts an agent by itself in two cases:
+There is nothing to run for these changes, which come from k4all itself:
 
-- when all that changed is a bridge of the Network page among the devices: the
-  agent of each node that needs it, one at a time;
-- when the sync of a release changed the configuration: the agent of the
-  bootstrap node, then Multus there. The other nodes read it when they reboot into
-  the release.
+- a bridge of the Network page among the devices, when nothing else changed: k4all
+  restarts the agent of each node that needs it, one at a time;
+- a release that changes the configuration: in the hop k4all restarts the agent of
+  the bootstrap node, then Multus there. The other nodes read it when they reboot
+  into the release;
+- a release with a new Cilium: its DaemonSet restarts all agents.
 
 ### Where Cilium is `Unmanaged`
 
