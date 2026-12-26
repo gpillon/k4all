@@ -12,6 +12,8 @@
 set -uo pipefail
 
 mkdir -p "$1" && facts="$(cd "$1" && pwd)" && cd "$(dirname "$0")/../.." || exit 1
+# shellcheck source=bootc/upgrade/bot-lib.sh
+. bootc/upgrade/bot-lib.sh || exit 1
 export GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 repository="repos/${GITHUB_REPOSITORY}"
 work="$(mktemp -d)" && trap 'rm -rf "${work}"' EXIT || exit 1
@@ -57,14 +59,19 @@ issues() {
             {number, title, body, bot: (.user.login == "github-actions[bot]")}]'
 }
 
-# The open pull request of the bot: how a person can stop it, and its checks.
+# The open pull request of the bot from one of its branches of the cluster track: how a
+# person can stop it, and its checks. Anybody can open one from a branch that is there.
 # changesAsked: the last word of somebody who can write here is "changes
 # requested"; a comment takes nothing back.
 pulls() {
   local open number head pull checks reviews commit found='[]'
-  open="$(get "pulls?state=open&base=main&head=${GITHUB_REPOSITORY%%/*}:bot/cluster-track")" ||
-    return 1
+  open="$(get "pulls?state=open&base=main&per_page=100" |
+    jq -r --arg names "${CLUSTER_BRANCHES}" '.[]
+      | select(.head.repo.full_name == .base.repo.full_name and (.head.ref | test($names))
+               and (.user.login // "" | endswith("[bot]")))
+      | "\(.number) \(.head.sha)"')" || return 1
   while read -r number head; do
+    [ -n "${number}" ] || continue
     pull="$(get "pulls/${number}")" && commit="$(get "commits/${head}")" &&
       checks="$(get "commits/${head}/check-runs?filter=latest&per_page=100")" &&
       reviews="$(get "pulls/${number}/reviews?per_page=100")" || return 1
@@ -79,7 +86,7 @@ pulls() {
           | group_by(.user.login) | any(.[]; last.state == "CHANGES_REQUESTED")),
         checks: [$checks.check_runs[] | {id, name, app: .app.slug, status, conclusion,
                                          completed: .completed_at}]}]')" || return 1
-  done < <(jq -r '.[] | "\(.number) \(.head.sha)"' <<< "${open}")
+  done <<< "${open}"
   jq . <<< "${found}"
 }
 

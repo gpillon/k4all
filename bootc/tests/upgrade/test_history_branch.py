@@ -405,9 +405,15 @@ ANSWERS = {
         {"number": 7, "created_at": "2026-12-23T03:54:39Z", "closed_at": None, "closed_by": None,
          "title": "of no track", "body": None, "user": {"login": "github-actions[bot]"}},
         {"number": 6, "pull_request": {}, "user": {"login": "github-actions[bot]"}}],
-    "/pulls?state=closed": [
-        {"number": 400, "merged_at": None, "closed_at": "2026-12-20T10:00:00Z", "title": "chore(pins): x"},
-        {"number": 401, "merged_at": "2026-12-20T10:00:00Z", "closed_at": "2026-12-20T10:00:00Z", "title": "y"}],
+    "/pulls?state=all&base=main&head=gpillon:bot/cluster-track&": [
+        {"number": 402, "state": "open", "merged_at": None, "closed_at": None, "title": "z", "user": BOT},
+        {"number": 400, "state": "closed", "merged_at": None, "closed_at": "2026-12-20T10:00:00Z",
+         "title": "chore(pins): x", "user": BOT},
+        {"number": 666, "state": "closed", "merged_at": None, "closed_at": "2026-12-20T10:00:00Z",
+         "title": "from the bot's branch", "user": PERSON},
+        {"number": 401, "state": "closed", "merged_at": "2026-12-20T10:00:00Z",
+         "closed_at": "2026-12-20T10:00:00Z", "title": "y", "user": BOT}],
+    "/pulls?state=all": [],
     "/issues/400": {"closed_by": PERSON},
     "number=289": first_text("- the first\n\nLast red run: %s/actions/runs/51\n" % WEB),
     "number=280": first_text("- a trial\n\nLast red run: %s/actions/runs/52\n" % WEB),
@@ -479,6 +485,17 @@ def test_the_facts_are_the_ones_the_planner_reads(github):
                                        "title": "chore(pins): x", "by": "person"}]
     # no name of a person or of a machine
     assert not re.search(r"somebody-by-name|login|pve1", json.dumps(files))
+
+
+def test_the_history_knows_the_later_branches_of_the_bot(github):
+    # the bot uses the next name only when the one before has a pull request
+    there = {"/pulls?state=all&base=main&head=gpillon:bot/cluster-track.%d&" % n: [
+        {"number": 500 + n, "state": "closed", "merged_at": None, "closed_at": "2026-12-21T10:00:00Z",
+         "title": "chore(pins): %d" % n, "user": BOT}] for n in (2, 3, 5)}
+    there.update({"/issues/50%d" % n: {"closed_by": PERSON} for n in (2, 3, 5)})
+    proc, files = github.fetch(dict(there, **ANSWERS))
+    assert proc.returncode == 0, proc.stderr
+    assert [row["number"] for row in files["declined.json"]] == [400, 502, 503]
 
 
 def test_the_runs_in_which_somebody_approved_a_release_are_facts(github):
@@ -585,7 +602,8 @@ def test_what_the_history_has_is_not_fetched_again(github):
 @pytest.mark.parametrize("word, gone", [
     ("/releases/latest", "releases.json"), ("/releases?", "releases.json"),
     ("lab.yaml/runs?branch=main", "lab.json"), ("/issues?state=all", "tickets.json"),
-    ("/pulls?state=closed", "declined.json"), ("/issues/400", "declined.json"),
+    ("/pulls?state=all&base=main&head=gpillon:bot/cluster-track&", "declined.json"),
+    ("/pulls?state=all", "declined.json"), ("/issues/400", "declined.json"),
     ("number=289", "tickets.json"), ("/actions/runs/51", "tickets.json"),
     ("/actions/runs/9/attempts/1", "builds/v2.8.0.json"),
     ("/actions/runs/10/attempts/1/jobs", "builds/v2.8.1.json"),
