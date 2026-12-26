@@ -16,7 +16,7 @@
 # GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, GITHUB_SERVER_URL and GITHUB_RUN_ATTEMPT.
 set -euo pipefail
 
-PLAN="$(realpath "$1")"
+PLAN="$(cd "$1" && pwd -P)"
 TODAY="$(date -u +%F)"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
@@ -28,6 +28,13 @@ trap 'rm -rf "$WORK"' EXIT
 MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
 MAIN="$(git rev-parse HEAD)"
 
+for file in plan.json upstream.json; do
+  # A link could name the .git/config of this checkout, which has the bot's token.
+  if [ "$(realpath "$PLAN/$file")" != "$PLAN/$file" ]; then
+    echo "::error::${file} of the job plan is not a plain file"
+    exit 1
+  fi
+done
 bash "$UPGRADE/ready-facts.sh" "$WORK/facts"
 cp "$PLAN/upstream.json" "$WORK/facts/"
 python3 "$UPGRADE/release-planner.py" ready-updates decide --plan "$PLAN/plan.json" \

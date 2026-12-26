@@ -817,6 +817,18 @@ def test_with_the_switch_off_on_main_the_script_writes_nothing(hub):
     assert proc.returncode != 0 and hub.writes() == [] and hub.pulls() == []
 
 
+@pytest.mark.parametrize("name", ["plan.json", "upstream.json"])
+def test_a_link_in_the_facts_of_the_other_job_is_not_followed(hub, name):
+    # the checkout next to them has the token in its .git/config
+    folder = hub.plan()
+    (folder / name).rename(hub.path / name)
+    (folder / name).symlink_to(hub.path / name)
+    hub.plan = lambda: folder
+    proc = hub.run_plan()
+    assert proc.returncode == 1 and name + " of the job plan is not a plain file" in proc.stdout
+    assert hub.writes() == [] and hub.pulls() == []
+
+
 # --- the bot never merges one ----------------------------------------------------------------------------
 def test_nothing_of_the_bot_merges_one(hub):
     # not the scripts: the only words with "merge" take a person's yes away
