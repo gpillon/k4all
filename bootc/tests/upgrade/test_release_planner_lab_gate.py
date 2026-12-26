@@ -1,6 +1,8 @@
 """The lab test of a candidate (#259): which run of lab.yaml counts for the
 promotion, when a new one starts, and what the workflows hand to each other."""
 
+import collections
+import itertools
 import json
 import os
 import re
@@ -17,8 +19,9 @@ from test_lab_workflow import WORKFLOWS, script, triggers
 from test_release_planner_promote import (
     API, GRAPH, LAB_INPUTS, LAB_RUNS, LAB_TITLES, NOTHING, PROMOTE, STAY, THURSDAY, GitHub, World, digest_of,
     promotion, sha, stays, value, verbs, writes_of)
+from test_vm_test import published_graph, release_list, vm_graph
 
-from release_planner import lab_gate, promotion as rules    # planner.py has put it on the path
+from release_planner import lab_gate, promotion as rules, versions    # planner.py has put it on the path
 from release_planner.facts import FactError, Facts
 
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
@@ -469,12 +472,20 @@ def test_an_operator_is_compared_with_that_of_each_of_the_two(world, since, more
             % old[since] + SECOND + more) in decision["lines"]
 
 
-def test_a_release_that_was_taken_back_is_no_start(world):
-    moving(world, "v2.8.1", kind="node", cilium=MOVED)
+def test_a_cluster_can_still_be_on_a_release_that_was_taken_back(world):
+    moving(world, "v2.8.1", kind="node")
+    world.latest("v2.8.1")
     world.block("v2.8.1", fixedBy="v2.8.2")
-    world.node("v2.8.2", min_from="v2.8.1")
-    # nobody else goes there in one step: what is left is Latest
-    assert lab_gate.steps_to(json.loads(world.graphs["v2.8.2"]), "v2.8.2", "v2.8.0") == [("v2.8.0", "v2.8.0")]
+    moving(world, "v2.8.2", kind="node", cilium=MOVED)
+    world.latest("v2.8.2")
+    # it leaves v2.8.1 with one hop, and gets the Cilium of v2.8.2 on the way
+    world.node("v2.8.3", min_from="v2.8.1", checks=OTHERS["node"])
+    world.lab_run("v2.8.3")
+    decision = stays(world, "v2.8.3 is waiting for a lab with Cilium since")
+    assert "v2.8.3 moves cilium: " + IN_ONE_STEP % "v2.8.1" in decision["lines"]
+    # nobody knows what it brings to such a cluster
+    (world.facts / "v2.8.1" / MANIFEST).unlink()
+    assert "could not check: no v2.8.1/k4all-release.yaml" in "\n".join(world.ask(write=False)[1]["red"])
 
 
 @pytest.mark.parametrize("change", [
@@ -519,6 +530,27 @@ def test_the_lab_starts_from_the_oldest_release_that_takes_it_in_one_step(tmp_pa
         command = [os.path.join(LAB, "..", "vm", "vm-graph.py"), "hops", graph, version, "--from", start]
     said = json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
     assert since in ([said["start"]] if kind == "cluster" else [hop["start"] for hop in said])
+
+
+def test_the_lab_and_the_gate_have_the_same_start_whatever_is_blocked():
+    """Each way to block some of three patches, and each minFrom of the release after them."""
+    patches, seen = ["v2.8.1", "v2.8.2", "v2.8.3"], collections.Counter()
+    for blocked in itertools.chain.from_iterable(itertools.combinations(patches, n) for n in range(4)):
+        for version, kind in (("v2.8.4", "patch"), ("v2.9.0", "minor")):
+            for min_from in ["v2.8.0"] + patches:
+                rows = [("v2.8.0", "minor", "v2.7.8")] + [(tag, "patch", "v2.8.0") for tag in patches] + [
+                    (version, kind, min_from)]
+                graph = published_graph(release_list(*rows, blocked=blocked))
+                since = lab_gate.steps_to(graph, version, version)[0][0]
+                try:
+                    hops = vm_graph.lab_hops(versions.tool(), graph, version, "both")
+                except ValueError as exc:       # the lab takes no such release
+                    assert "no path from" in str(exc) and min_from in blocked
+                    seen["refused"] += 1
+                    continue
+                assert since in [hop["start"] for hop in hops], (blocked, version, min_from)
+                seen["blocked" if since in blocked else "not blocked"] += 1
+    assert seen == {"not blocked": 45, "blocked": 5, "refused": 14}
 
 
 def test_what_a_release_took_over_is_moved_by_it(world):
