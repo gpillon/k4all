@@ -65,7 +65,7 @@ For whoever cuts the releases:
   that its release commit deleted, because those changes wait again. Not when the
   same pull request adds the node patch or the minor that takes it over: that
   release ships them. The pull request that gives a release up does the same
-  ([docs/upgrades.md](docs/upgrades.md#giving-up-a-minor)).
+  ([docs/releasing.md](docs/releasing.md#giving-up-a-minor)).
 - A patch of the stream before a minor that was given up comes from a branch. The
   pull request that lists it on `main` deletes no fragments, because the content
   of `main` waits for the next minor.
@@ -259,7 +259,7 @@ merges when all of this is true:
   `releases.yaml` after the branch was made;
 - no release is on its way: no version tag is newer than the Latest release,
   except one that is blocked or was given up in `releases.yaml`
-  ([docs/upgrades.md](docs/upgrades.md#one-candidate-at-a-time));
+  ([docs/releasing.md](docs/releasing.md#one-candidate-at-a-time));
 - nobody stopped it, and the switch is on.
 
 It looks at all but upstream's versions once more right before the merge, and
@@ -298,7 +298,7 @@ moment of the merge counts.
 After the merge the same run can cut a cluster patch, with a second pull request of
 the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
 the same ways to stop it:
-[docs/upgrades.md](docs/upgrades.md#the-cluster-track-cuts-a-cluster-patch).
+[docs/releasing.md](docs/releasing.md#the-cluster-track-cuts-a-cluster-patch).
 
 The bot has two more kinds of pull requests:
 
@@ -310,4 +310,4 @@ The bot has two more kinds of pull requests:
 When such a branch has a commit of a person and no open pull request, the bot leaves it alone and
 uses the next name, for example `bot/answers.2`. Both kinds have a switch of their own. How to
 answer, and how to stop them:
-[docs/upgrades.md](docs/upgrades.md#updates-that-need-the-maintainer).
+[docs/releasing.md](docs/releasing.md#updates-that-need-the-maintainer).

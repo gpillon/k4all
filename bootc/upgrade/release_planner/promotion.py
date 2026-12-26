@@ -374,7 +374,7 @@ def overtaken(candidate, releases, entries):
     if not newer:
         return None
     return ("%s is published, is newer than %s, and never becomes Latest: %s does not either. "
-            "Let the next release take it over (docs/upgrades.md, \"One candidate at a time\")"
+            "Let the next release take it over (docs/releasing.md, \"One candidate at a time\")"
             % (max(newer, key=lambda other: other.key).tag, candidate.tag, candidate.tag))
 
 
@@ -384,7 +384,7 @@ def _from_a_branch(facts, version, latest, entries):
     wrong, by_hand, brings = older_stream.look(facts, "%s/branch.json" % version, version, latest,
                                                entries)
     return ["%s: %s. When that is not possible for %s, the next patch has the repair, and %s gets "
-            "`fixedBy` (docs/upgrades.md, \"Giving up a minor\")"
+            "`fixedBy` (docs/releasing.md, \"Giving up a minor\")"
             % (problem.what, problem.edit, version, version) for problem in wrong], by_hand, brings
 
 
@@ -409,7 +409,7 @@ def _not_blocked_in(version, graph, blocked, latest, entries):
     if graph.get(latest) and latest not in blocked:
         return ("the graph of %s blocks %s, which is the Latest release, and main does not block "
                 "it: %s was built to take it over. Let the next release take %s over "
-                "(docs/upgrades.md, \"One candidate at a time\")"
+                "(docs/releasing.md, \"One candidate at a time\")"
                 % (version, latest, version, version))
     late = sorted((other for other in blocked if graph.get(other) is False),
                   key=versions.release_key)
@@ -418,11 +418,11 @@ def _not_blocked_in(version, graph, blocked, latest, entries):
     gone = [other for other in late if other in entries and entries[other].given_up]
     if gone:
         return ("%s was built before %s was given up: its graph offers it to the nodes. Let the next "
-                "release take %s over (docs/upgrades.md, \"One candidate at a time\")"
+                "release take %s over (docs/releasing.md, \"One candidate at a time\")"
                 % (version, " and ".join(gone), version))
     names = " and ".join(late)
     return ("%s was built before %s %s blocked: its graph does not have the block, and it has the "
-            "content of %s. Let the next release take %s over (docs/upgrades.md, \"One candidate at "
+            "content of %s. Let the next release take %s over (docs/releasing.md, \"One candidate at "
             "a time\")" % (version, names, "were" if len(late) > 1 else "was", names, version))
 
 
@@ -468,7 +468,7 @@ def _decide(facts, name, kind, now, decision):
         # Without a record it would look like a candidate that waits for a person.
         red.append("%s is newer than the Latest release %s, and is neither a prerelease nor "
                    "Latest. If somebody took it back: leave the record `%s` on it if it has none, "
-                   "then gh release edit %s --prerelease, and %s (docs/upgrades.md, \"To take a "
+                   "then gh release edit %s --prerelease, and %s (docs/releasing.md, \"To take a "
                    "promotion back\"). If nobody did, make it Latest by hand"
                    % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0],
                       candidates.after_taking_back(lost[0])))
@@ -480,7 +480,7 @@ def _decide(facts, name, kind, now, decision):
         # To block the older one now changes nothing in the graph of the newer.
         red.append("%s are both candidates, and only one may wait: the newer one was built "
                    "without a block of the older one, and its graph offers it. Let the next "
-                   "release take both over (docs/upgrades.md, \"One candidate at a time\")"
+                   "release take both over (docs/releasing.md, \"One candidate at a time\")"
                    % " and ".join(entry.tag for entry in waiting))
         return False
     (candidate,) = waiting
@@ -495,8 +495,8 @@ def _decide(facts, name, kind, now, decision):
         before = "%s was promoted before (it has the asset %s)" % (version, records[-1])
         if not asked:
             red.append("%s, and was taken back, or that promotion stopped halfway: a human "
-                       "decides. If it was taken back: %s (docs/upgrades.md, \"To take a promotion "
-                       "back\"). To make it Latest: %s, or by hand (docs/upgrades.md, \"Cutting a "
+                       "decides. If it was taken back: %s (docs/releasing.md, \"To take a promotion "
+                       "back\"). To make it Latest: %s, or by hand (docs/releasing.md, \"Cutting a "
                        "cluster patch\")"
                        % (before, candidates.after_taking_back(version), by_hand))
             return False
@@ -594,7 +594,7 @@ def _changed_since(facts, latest):
         return None
     return ("the Latest release %s does not have the assets that were tested before its promotion "
             "(%s): %s. Nodes read it now. Take the promotion back or, if the change is right, "
-            "leave a new record (docs/upgrades.md, \"Promoting a candidate\")"
+            "leave a new record (docs/releasing.md, \"Promoting a candidate\")"
             % (latest, records[-1], ", ".join(other)))
 
 

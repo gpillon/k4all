@@ -627,8 +627,8 @@ def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
 
 
 def part_of_the_docs(title="Approving a minor"):
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        return fh.read().partition("\n### %s\n" % title)[2].partition("\n### ")[0]
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
+        return fh.read().partition("\n## %s\n" % title)[2].partition("\n## ")[0]
 
 
 @pytest.mark.parametrize("notes", ["```\nnot closed", "<!-- not closed", "</details>\n\n# Approved"])

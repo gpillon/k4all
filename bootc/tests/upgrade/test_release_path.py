@@ -1858,7 +1858,7 @@ def test_only_a_final_release_says_that_it_is_in_test(tmp_path, name, prerelease
 def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     text = " ".join(rp.make_latest_steps(ku, "v2.8.1", "gpillon/k4all").replace(
         "\\\n", " ").split())
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         docs = " ".join(fh.read().replace("\\\n", " ").split())
     # the lab run, the highest tag, the file that the lab used, Latest, the proof
     commands = [
@@ -1918,11 +1918,11 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     # a red lab run: before the steps, and with the way out in the docs
     assert text.index("wait until all of it is green") < text.index(commands[0])
     assert text.index("If one of the two is red, stop: never do step 4") < text.index(commands[1])
-    assert 'docs/upgrades.md, "To take a promotion back"' in text
+    assert 'docs/releasing.md, "To take a promotion back"' in text
     assert "**To take a promotion back**" in docs
     assert "3. Leave the record" in text and "4. Make it Latest" in text
     assert "If not, do step 4 again" in text and "after step 5" in text
-    assert "docs/upgrades.md says what to do then" in text
+    assert "docs/releasing.md says what to do then" in text
     assert "**When the lab run is red**, never make v2.8.1 Latest" in docs
 
 
@@ -1944,7 +1944,7 @@ def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does()
     commands = [[line for line in text.splitlines() if re.match(r" *(&& )?(gh|git|curl|echo) ", line)
                  and "lab.yaml" not in line] for text in (image, patch)]
     assert commands[0] == commands[1] and len(commands[0]) == 9
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         assert lab % asked["node"] in " ".join(fh.read().replace("\\\n", " ").split())
 
 

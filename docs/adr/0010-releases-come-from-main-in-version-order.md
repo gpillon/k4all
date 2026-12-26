@@ -138,4 +138,4 @@ release manifest pins must be at most the one in S's.
   ([ADR-0009](0009-graph-pins-images-as-index-digest.md)). So streams before
   2.6 cannot get an exit patch until their tags get a safe release job
   ([#79](https://github.com/gpillon/k4all/issues/79)). The steps are in
-  docs/upgrades.md (How releases are cut).
+  docs/releasing.md (How releases are cut).

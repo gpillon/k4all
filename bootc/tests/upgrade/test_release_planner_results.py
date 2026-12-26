@@ -513,7 +513,7 @@ esac
 
 
 def the_docs(stage="failed"):
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         (command,) = [block for block in re.findall(r"^ *```bash\n(.*?)```", fh.read(), re.S | re.M)
                       if "release-text " + stage in block]
     return command

@@ -471,10 +471,10 @@ def test_the_scripts_tag_and_publish_nothing():
 
 # --- the docs ----------------------------------------------------------------------------------------
 def test_the_docs_describe_the_three_answers_and_how_to_stop():
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         text = fh.read()
     # the text of each pull request links to this heading
-    section = text.split("\n### Updates that need the maintainer\n")[1].split("\n### ")[0]
+    section = text.split("\n## Updates that need the maintainer\n")[1].split("\n## ")[0]
     with open(os.path.join(UPGRADE, "release_planner", "ready.py"), encoding="utf-8") as fh:
         assert "#updates-that-need-the-maintainer" in fh.read()
     for said in ("| **Accept** |", "| **Later** |", "| **No** |", "a hold of one year",
@@ -482,6 +482,6 @@ def test_the_docs_describe_the_three_answers_and_how_to_stop():
                  "close its issue before the bot has merged it", "`bot/update/metallb.2`",
                  "**never merges**", "`updateAnswers: merge`", "`readyUpdates: pull-requests`",
                  "gh workflow run ready-updates.yaml", "gh workflow run update-answers.yaml",
-                 "gh workflow disable", "the label `hold`", "#### When a run is red",
-                 "#### Before a switch is turned on"):
+                 "gh workflow disable", "the label `hold`", "### When a run is red",
+                 "### Before a switch is turned on"):
         assert said in section, said

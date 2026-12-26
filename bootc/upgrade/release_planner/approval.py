@@ -53,7 +53,7 @@ ENVIRONMENT = "release-approval"
 WORKFLOW = ".github/workflows/approval.yaml"
 EVENTS = ("schedule", "workflow_dispatch")
 ASK = "gh workflow run approval.yaml"       # as a person does it
-DOCS = "docs/upgrades.md, \"Approving a minor\""
+DOCS = "docs/releasing.md, \"Approving a minor\""
 DAYS = 30           # GitHub ends a run that waited longer
 REMEMBERED = 90     # days that GitHub keeps a request: retention-days in approval.yaml
 
@@ -198,7 +198,7 @@ def look(facts, request, ready):
             "files. Until it is approved or given up, no patch is promoted, an urgent one included. "
             "What can be done: ask once more with `%s`, and approve it. Or give it up: then an urgent "
             "patch of the stream before it can go out, and the next minor, %s, takes its place "
-            "(docs/upgrades.md, \"%s\"). Do not block it: no node can go past a blocked minor (%s)"
+            "(docs/releasing.md, \"%s\"). Do not block it: no node can go past a blocked minor (%s)"
             % (version, last.day, last.url, ASK, candidates.minor_after(version), given_up.DOCS, DOCS))
     return state(DUE, None, None, request), (
         "every check is green. The next run of approval.yaml asks for the approval")
@@ -248,7 +248,7 @@ Open **Review deployments** on this page, tick `{environment}`, then:
 | **Approve and deploy** | Every check is asked again. When all are green and nothing changed, {version} becomes the Latest release, and clusters are offered it. A node takes it by itself only with `autoAllow: minor` |
 | **Reject** | {version} stays a prerelease, and no cluster is offered it. Nobody is asked again for these files, for {remembered} days from this request |
 
-**Until {version} is approved or given up, no patch goes out, an urgent one included.** That is so while it waits, and also after **Reject**. There are two ways on. Approve it: after a rejection, ask once more with `{ask}`. Or give it up: then an urgent patch of the stream before it can go out, and the next minor, {next}, takes its place. ["{up}"]({url}/blob/main/docs/upgrades.md#{part}) has the steps. Do not block it: no node can go past a blocked minor.
+**Until {version} is approved or given up, no patch goes out, an urgent one included.** That is so while it waits, and also after **Reject**. There are two ways on. Approve it: after a rejection, ask once more with `{ask}`. Or give it up: then an urgent patch of the stream before it can go out, and the next minor, {next}, takes its place. ["{up}"]({url}/blob/main/docs/releasing.md#{part}) has the steps. Do not block it: no node can go past a blocked minor.
 
 Do not approve from Friday 12:30 to Saturday 16:30 UTC: somewhere clusters update by themselves then. Without an answer the request ends after {days} days, and a new one comes.
 

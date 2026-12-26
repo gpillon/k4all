@@ -321,9 +321,9 @@ def world(tmp_path):
 
 def says_where_to_look(reason, title):
     """A red reason names a part of the docs, and the part is there."""
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         assert title in fh.read()
-    assert 'docs/upgrades.md, "%s"' % title in reason
+    assert 'docs/releasing.md, "%s"' % title in reason
 
 
 def stays(world, *whys, candidate="", **kwargs):
@@ -551,7 +551,7 @@ def test_a_block_that_the_candidates_graph_does_not_have_stops_it(world, kind, l
     (reason,) = stays(world, candidate="v2.8.2", kind=kind)["red"]
     assert reason == ("v2.8.2 was built before v2.8.1 was blocked: its graph does not have the "
                       "block, and it has the content of v2.8.1. Let the next release take v2.8.2 "
-                      "over (docs/upgrades.md, \"One candidate at a time\")")
+                      "over (docs/releasing.md, \"One candidate at a time\")")
     # the next release has it, and blocks both
     world.block("v2.8.2", takenOverBy="v2.8.3")
     world.cluster("v2.8.3")
@@ -1269,7 +1269,7 @@ def test_a_promotion_that_went_wrong_stays_red_when_nothing_waits(world):
     for candidate, kind in (("", "schedule"), ("v2.8.0", "dispatch"), ("", "dry-run")):
         (reason,) = stays(world, "v2.8.0", candidate=candidate, kind=kind)["red"]
         assert GRAPH in reason and RECORD in reason
-        assert "docs/upgrades.md" in reason
+        assert "docs/releasing.md" in reason
 
 
 def two_candidates(world):

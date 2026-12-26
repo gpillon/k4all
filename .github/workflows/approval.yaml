@@ -33,7 +33,7 @@ run-name: ${{ inputs.trial == true && 'A trial of the approval, nothing is publi
 # A run waits up to 30 days. It has no concurrency group while it waits, and no runner,
 # so it holds no other run up. But the minor that waits does: only one candidate may
 # wait, so until it is approved no patch is promoted, also not after Reject. The other
-# way is to give it up (docs/upgrades.md, "Giving up a minor"). The job `promote` alone
+# way is to give it up (docs/releasing.md, "Giving up a minor"). The job `promote` alone
 # takes the group of promotion.yaml.
 #
 # A re-run promotes nothing and asks nobody: GitHub's list of reviews is of the run and
