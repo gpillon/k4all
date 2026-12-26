@@ -203,7 +203,7 @@ WHY = {"component major": "major", "component minor": "feature", "chart major": 
 
 # The jobs of build.yaml that test a release, and what a release of each kind
 # must have.
-TESTS = (("code", r"test( / |$)"), ("install", r"vm-test / fresh$"),
+TESTS = (("code", r"test( / lint-and-test)?$"), ("install", r"vm-test / fresh$"),
          ("upgrade", r"vm-test / hop from (?P<from>v[\d.]+)$"),
          ("sync", r"vm-sync / sync from (?P<from>v[\d.]+)$"))
 # The ones of the files that it published (k4all#254): each may be many jobs.
@@ -226,6 +226,10 @@ RESULTS = {"success": "passed", "failure": "failed", "timed_out": "failed", "can
 REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 ACTIONS = "github-actions"
 HOLD = "hold"           # the label with which a person stops the merge
+# The unit tests run in parts (checks.yaml). GitHub lists their last job, which
+# has the word for all, only when the jobs before it have ended.
+UNIT_TESTS = "lint-and-test"
+BEFORE_IT = re.compile(r"(test / )?(tests \d+|lint)$")
 
 # The test in the lab that a release of each kind needs. It is the one of the
 # published files, on several computers.
@@ -1029,6 +1033,9 @@ class State:
             tests = [{"name": _name(name), "from": None,
                       "result": _check(newest[name]) if name in newest else "not-run"}
                      for name in names]
+            if UNIT_TESTS not in newest and any(
+                    BEFORE_IT.match(name) and check["app"] == ACTIONS for name, check in newest.items()):
+                tests[REQUIRED.index(UNIT_TESTS)]["result"] = "running"
             held = {"label": any(label.lower() == HOLD for label in pull["labels"]),
                     "draft": pull["draft"] is not False,
                     "changes": pull["changesAsked"] is not False}
@@ -1070,8 +1077,10 @@ class State:
             rows = [row for row in rows if row["result"] != "not-needed"]
             if not rows and name in EXPECTED.get(self.graph.get(tag, (None,))[0], ()):
                 by_hand = versions.release_key(tag) < versions.release_key(VM_TESTS_FROM)
-                rows = [{"name": name, "from": None,
-                         "result": "not-known" if by_hand else "not-run"}]
+                runs = name == "code" and build["status"] != "completed" \
+                    and any(BEFORE_IT.match(job["name"]) for job in build["jobs"])
+                rows = [{"name": name, "from": None, "result":
+                         "running" if runs else "not-known" if by_hand else "not-run"}]
             found += rows
         for name in PUBLISHED:
             results = {_result(job["conclusion"] if job["status"] == "completed" else None)
