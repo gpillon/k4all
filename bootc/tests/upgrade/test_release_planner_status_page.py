@@ -2048,7 +2048,7 @@ def test_a_security_problem_in_a_part_of_the_cluster_is_a_notice_of_its_own(page
     item, text = page.item("security-part"), overview(page)
     assert item["data"]["parts"] == [{"name": "metrics-server", "from": "0.9.1", "to": "0.9.2",
                                       "link": "https://github.com/kubernetes/kubernetes/issues/9"}]
-    assert "1 security advisory affects metrics-server" in text and "1 notice" in text
+    assert "1 security advisory for metrics-server" in text and "1 notice" in text
     assert "Advisory metrics-server 0.9.1, fixed in 0.9.2" in text
     assert "Next step A component release with the fixed version" in text
     assert "system image" not in text
@@ -2062,7 +2062,7 @@ def test_a_security_problem_in_a_part_of_the_cluster_is_a_notice_of_its_own(page
     assert page.kinds() == ["security-part", "system-soon"]
     assert page.item("system-soon")["data"]["high"] == {"Kubernetes": 1}
     text = overview(page)
-    assert "2 security advisories affect metrics-server" in text
+    assert "2 security advisories for metrics-server" in text
     assert "Advisories metrics-server 0.9.1, fixed in 0.9.2 metrics-server 0.9.1, fixed in 0.9.3" in text
 
 

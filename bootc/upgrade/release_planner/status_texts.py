@@ -363,8 +363,8 @@ EN = {
             "next": "Manual assessment, then a documented exception. A new release does not close "
                     "this notice."},
         "security-part": {
-            "title": ("1 security advisory affects {names}",
-                      "{count} security advisories affect {names}"),
+            # not "affects": the notice stays while nobody can compare the versions
+            "title": ("1 security advisory for {names}", "{count} security advisories for {names}"),
             "text": "Rated \"high\" in the security list of Kubernetes. Found by the weekly check of "
                     "{checked}.",
             "next": "A component release with the fixed version, or a documented exception."},
