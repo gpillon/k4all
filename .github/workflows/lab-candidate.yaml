@@ -37,6 +37,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 concurrency:
   # Two real runs wait for each other, or both would start the same test. A dry

@@ -168,6 +168,9 @@ jobs:
         with:
           go-version-file: operator/go.mod
           cache-dependency-path: operator/go.sum
+          # More than a minute faster for each push to a pull request after the first. Not
+          # for a run by hand, which could leave it to everybody, nor after a release.
+          cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Create the kind cluster
         if: steps.decide.outputs.run == 'true'

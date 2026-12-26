@@ -46,6 +46,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 concurrency:
   # Only a run that may write waits for the one before it. In the same group, any issue of

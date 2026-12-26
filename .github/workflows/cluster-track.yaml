@@ -81,6 +81,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 concurrency:
   # A dry run has a group of its own: it would cancel a real run that waits.
