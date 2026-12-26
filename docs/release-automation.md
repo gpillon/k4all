@@ -73,7 +73,7 @@ nothing. So does a dry run, which is what a start by hand gives where the table 
 `headlamp-plugin.yaml` tests and builds the Headlamp plugin, and has no part in this.
 
 A part that needs a person opens one issue with the label `ready-for-human`, and its next good run closes it.
-These are the promotion, the cluster track and the watch.
+These are the promotion with the approval, the cluster track, the ready updates, the answers and the watch.
 
 A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
 cluster track says it of the watch. No other job looks at the status page: the page itself says, after 26
