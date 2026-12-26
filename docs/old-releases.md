@@ -85,8 +85,8 @@ the other control planes, then the workers.
    It checks the node, and changes nothing when a check fails. Then it downloads the bridge for the next reboot. The
    pods go on.
 
-   On a control plane that is drained already it stops with `nodes not Ready: <node>`. Then run
-   `kubectl uncordon <node>`, and start again. Do not use `--force` for it: that lets a node pass that is really not
+   The script of v2.8.2 and older stops on a control plane that is drained already, with `nodes not Ready: <node>`. Then
+   run `kubectl uncordon <node>`, and start again. Do not use `--force` for it: that lets a node pass that is really not
    Ready.
 
 2. Drain the node, from a control plane:
