@@ -302,6 +302,14 @@ def test_a_revert_of_a_part_takes_nothing_back(tmp_path, before_the_tag):
     assert reasons(repo.revert(repo.two + "^2^").path) == []
 
 
+def test_a_minor_of_which_nothing_is_left_is_not_refused(tmp_path):
+    # somebody wrote the old file again before the tag, and no message names what that takes back
+    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.commit(
+        "fix(host): as it was", {HOST: repo.git("show", "v2.8.2:" + HOST) + "\n"}))
+    assert said_of(repo.start().pick(repo.fix).release()) == (
+        [], ["%s %s" % (own(repo), NO_CLASS), is_in_the_tree(repo, repo.big)])
+
+
 def test_the_tree_can_be_shallow_too(tmp_path):
     repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.pull_a_revert(repo.big))
     repo.start().pick(repo.fix).release()
