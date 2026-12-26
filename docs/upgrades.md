@@ -1362,7 +1362,8 @@ moves to v2.8.1. So a cluster has two releases:
   `Release:`, and the Node shows in its `release` annotation. A cluster
   patch never changes it;
 - the cluster's release, `spec.osImage.imageTag` of the cluster's
-  ReleaseManifest. `status` shows it as `Cluster:` on a control plane.
+  ReleaseManifest. `status` shows it as `Cluster:` on a control plane. A worker
+  may not read it, and its `status` says so from v2.8.3.
 
 ```text
 Release:   v2.8.0
@@ -2101,14 +2102,20 @@ Readiness: 1 blocks, 12 disrupts (k4all-operator, checked 2026-11-24T01:12:25Z, 
 ```
 
 Up to 3 findings follow, the ones that block first. A stale verdict has
-`(stale)` after its time. Without one the line is `Readiness: not reported
-by the k4all-operator`; an unreadable one is `Readiness: unreadable
-annotation`, with why. `status --json` has it under `readiness`: the
+`(stale)` after its time. Without one the line is `Readiness: no check yet; the
+k4all-operator makes one before it upgrades this node, and k4all-upgrade run uses
+its own` (before v2.8.3 `Readiness: not reported by the k4all-operator`); an
+unreadable one is `Readiness: unreadable annotation`, with why. A cluster patch
+drains nothing, so from v2.8.3 `plan` shows for it only a check that was made for
+that patch, and only on the node that syncs it. `status --json` has it under `readiness`: the
 verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
 `unknown` when the Node cannot be read).
 
 From v2.7.3, outside a plan, `status` reads a verdict for the release the
-node runs, or for an older one, as up to date, not stale (k4all#191). The
+node runs, or for an older one, as up to date, not stale (k4all#191). From
+v2.8.3 a control plane does the same after a cluster patch, for the release the
+cluster runs, when every node is Ready and on this node's release, and none is
+in an upgrade. The
 k4all-operator checks the newest release it can reach, every 30 minutes
 while there is one. After the last hop it has nothing newer to check, so
 its last verdict stays, for a release that is not ahead of the node, and
