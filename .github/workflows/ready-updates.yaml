@@ -84,8 +84,8 @@ jobs:
         run: |
           python3 -m pip install --user --quiet pyyaml 'jsonschema>=4.18'
           mkdir -p facts/charts
-          echo "TODAY=$(date -u +%F)" >> "$GITHUB_ENV"
           TODAY="$(date -u +%F)"
+          echo "TODAY=$TODAY" >> "$GITHUB_ENV"
           bash bootc/upgrade/watch-facts/upstream.sh facts || echo "::warning::upstream.sh failed"
           python3 bootc/upgrade/release-planner.py ready-updates candidate \
             --today "$TODAY" --facts facts --manifest facts/candidate.yaml &&
