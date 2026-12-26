@@ -11,6 +11,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import time
 
 import pytest
@@ -29,6 +30,39 @@ def wait_until(condition):
     while not condition():
         assert time.monotonic() < end, "it never happened"
         time.sleep(0.02)
+
+
+# What a unit test never runs for real: they need a network or a registry.
+NETWORK_COMMANDS = ("crane", "curl", "docker", "gh", "kind", "oras", "podman", "skopeo", "wget")
+
+
+@pytest.fixture(scope="session")
+def failing_commands(tmp_path_factory):
+    """A folder with a stand-in for each of NETWORK_COMMANDS: it writes its call
+    down and fails. "not found" keeps download.sh from trying it again. A server
+    that the test itself runs on this machine may be asked for real."""
+    folder = tmp_path_factory.mktemp("no-network")
+    for command in NETWORK_COMMANDS:
+        real = shutil.which(command)
+        local = ('case " $*" in *" http://127.0.0.1:"*) exec "%s" "$@" ;; esac\n' % real
+                 if command == "curl" and real else "")
+        (folder / command).write_text(
+            '#!/bin/bash\n%secho "%s $*" >> "$CALLS_WITHOUT_STAND_IN"\n'
+            'echo "%s: not found: this test has no stand-in for it" >&2\nexit 127\n'
+            % (local, command, command))
+        (folder / command).chmod(0o755)
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def no_network_commands(failing_commands, tmp_path, monkeypatch):
+    """The test's own stand-ins come first on the PATH. A command that has none
+    fails, and then the test does too, even if the script goes on without it."""
+    log = tmp_path / "calls-without-a-stand-in"
+    monkeypatch.setenv("CALLS_WITHOUT_STAND_IN", str(log))
+    monkeypatch.setenv("PATH", "%s:%s" % (failing_commands, os.environ["PATH"]))
+    yield
+    assert not log.exists(), "this test has no stand-in for: " + log.read_text()
 
 
 def _load_tool():

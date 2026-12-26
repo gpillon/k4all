@@ -326,6 +326,7 @@ components:
         for work on the nodes, and `ghcr.io/gpillon/k4all-tools:latest`, to test
         an NFS server
       "0.8.1": *operator-0-8
+      "0.8.2": *operator-0-8
     nodeImage: true
     byHand: >-
       a release in bootc/upgrade/releases.yaml that syncs the release manifest

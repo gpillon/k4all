@@ -401,6 +401,30 @@ def orange_a_minor_waits_for_a_person(page):
     page.candidate = {"version": "v2.9.0", "step": "waiting", "lab": True, "stopped": None}
 
 
+def a_minor(page, state, red=(), **fields):
+    """v2.9.0 is green, and the promotion says what its request is."""
+    orange_a_minor_waits_for_a_person(page)
+    page.promotion = {"action": "stay" if red else "nothing", "version": "v2.9.0", "red": list(red),
+                      "approval": dict({"state": state, "run": None, "since": None}, **fields)}
+
+
+def orange_a_request_waits(page):
+    a_minor(page, "waiting", run=WEB + "/actions/runs/901", since="2026-12-24")
+
+
+REJECTED = ("v2.9.0 was rejected on 2026-12-24 (https://github.com/gpillon/k4all/actions/runs/901), "
+            "and stays a prerelease")
+NO_REVIEWER = "v2.9.0 is green, and nobody can be asked to approve it: the environment"
+
+
+def orange_the_maintainer_said_no(page):
+    a_minor(page, "rejected", run=WEB + "/actions/runs/901", since="2026-12-24")
+
+
+def orange_nobody_can_say_yes(page):
+    a_minor(page, "not-set-up", [NO_REVIEWER])
+
+
 def orange_only_the_issue_knows(page):
     page.missing.append("upstream")
     page.runs["watch"] = [a_run("2026-12-20", "failure")]
@@ -514,6 +538,9 @@ COLOUR_RULES = [
     ("orange", "candidate-lab", orange_the_promotion_waits_for_the_lab),
     ("orange", "candidate-ready", orange_candidate_ready),
     ("orange", "candidate-big", orange_a_minor_waits_for_a_person),
+    ("orange", "candidate-big", orange_a_request_waits),
+    ("orange", "candidate-rejected", orange_the_maintainer_said_no),
+    ("orange", "candidate-no-review", orange_nobody_can_say_yes),
     ("orange", "by-hand", orange_by_hand), ("orange", "system-due", orange_system_is_due),
     ("orange", "system-due", orange_a_system_update_is_merged_for_two_weeks),
     ("orange", "merged-long", orange_merged_for_two_weeks),
@@ -549,7 +576,7 @@ def test_the_colour_of_each_thing(page, colour, kind, change):
 def test_every_kind_has_a_colour_a_rule_and_its_sentences():
     from_the_issue = {kind for kind, _ in status.REASONS} - {
         "decision", "late", "by-hand", "end-of-life", "waits-for-lab", "for-a-person",
-        "required-check", "release-hangs"}
+        "required-check", "release-hangs", "approval"}
     tested = {kind for _, kind, _ in COLOUR_RULES} | from_the_issue | {
         "decisions", "asked", "together"}
     # these have other sentences in a special case
@@ -779,6 +806,19 @@ def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
     data = page.item("on-hold")["data"]
     assert (data["to"], data["also"], data["until"]) == ("v1.23.1", ["v1.22.0"], "2027-06-30")
     assert "waits for the summer" in text_of(page) and "30 June 2027" in text_of(page)
+
+
+@pytest.mark.parametrize("public", ["The new version is not tested yet.", None])
+def test_only_the_public_sentence_of_a_hold_is_on_the_page(page, public):
+    green_on_hold(page)
+    page.holds.clear()
+    page.hold("topolvm", "17.4.0", "2027-02-15", public)
+    page.make()
+    assert page.item("on-hold")["data"]["reason"] == public
+    assert ("Reason The new version is not tested yet." in text_of(page)) is bool(public)
+    assert "On hold until 15 February 2027" in text_of(page)
+    assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
+    assert "colleagues" not in page.html + json.dumps(page.state)
 
 
 def test_a_new_version_counts_when_seven_days_are_over(page):
@@ -1466,6 +1506,65 @@ def test_the_words_of_what_comes_later_are_known(module, words):
         assert any(word in text for word in each), (
             "%s does not write %r any more: the status page looks for it (REASONS and LAB_STATES "
             "in release_planner/status.py)" % (module, each))
+
+
+def test_a_request_that_waits_is_where_the_page_leads_to(page):
+    orange_a_request_waits(page)
+    page.make()
+    item = page.item("candidate-big")
+    assert item["link"] == WEB + "/actions/runs/901" and page.state["answer"] == "needs-you"
+    text = overview(page)
+    assert "Approval request open since 24 December" in text
+    assert "Approval or rejection of the request on GitHub." in text
+
+
+def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
+    a_minor(page, "due")
+    page.make()
+    assert page.item("candidate-big")["link"] == WEB + "/actions/workflows/approval.yaml"
+    assert "open since" not in overview(page)
+
+
+@pytest.mark.parametrize("change, reason, run, colour, kind, title, link", [
+    # a rejection is no fault of the run
+    (orange_the_maintainer_said_no, REJECTED, "success", "green", "candidate-rejected",
+     "v2.9.0 rejected", "/actions/workflows/approval.yaml"),
+    (orange_nobody_can_say_yes, NO_REVIEWER, "failure", "orange", "candidate-no-review",
+     "v2.9.0: approval not possible", "/blob/main/docs/upgrades.md#approving-a-minor")])
+def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, reason, run, colour, kind,
+                                                               title, link):
+    change(page)
+    page.issues = [an_issue("promotion", reason)]
+    page.runs["promotion"] = [a_run("2026-12-24", run)]
+    page.make()
+    assert page.kinds() == [kind] and page.item(kind)["link"] == WEB + link
+    assert ("v2.8.0 remains the current release" in overview(page)) is (kind == "candidate-rejected")
+    assert title in overview(page) and page.machine("promotion")["colour"] == colour
+    # somebody was asked again since
+    a_minor(page, "waiting", run=WEB + "/actions/runs/902", since="2026-12-25")
+    page.make()
+    assert page.kinds() == ["candidate-big"]
+
+
+def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):
+    orange_the_maintainer_said_no(page)
+    page.issues = [an_issue("promotion", REJECTED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "success")]
+    page.make()
+    assert page.item("candidate-rejected")["colour"] == "orange" and page.kinds("red") == []
+    assert "Rejected 24 December" in overview(page)
+    assert "no component update and no system image becomes the current release" in overview(page)
+    # also when the lab's result is not there any more
+    page.promotion["lab"] = {"state": "waiting", "needsPerson": False, "run": None, "why": "x"}
+    page.make()
+    assert page.kinds() == ["candidate-rejected"]
+    # a check that turned red since
+    page.promotion.update(action="stay", red=["the check vm-test is not green: failed"], lab=None)
+    page.issues = [an_issue("promotion", *page.promotion["red"], REJECTED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["colour"] == "red"
+    assert page.machine("promotion")["colour"] == "red"
 
 
 def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
@@ -3425,7 +3524,7 @@ ADDRESS = re.compile(r"\b(you|your|yours|yourself|we|our|ours|us|me|my|I|somebod
 def test_each_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
     scenario(page)
     page.make()
-    assert list(page.files) == list(status_html.PAGES) == list(EN["pages"])
+    assert list(page.files) == list(status_html.PAGES) + ["history.html"] == list(EN["pages"])
     for text in page.files.values():
         parsed = Parsed(text)
         assert text.startswith("<!doctype html>\n<html lang=\"en\"")
@@ -3446,7 +3545,7 @@ def test_each_page_leads_to_the_others(page):
     page.make()
     for name, text in page.files.items():
         parsed = Parsed(text)
-        assert [link for link in parsed.links if link in page.files] [:4] == list(page.files)
+        assert [link for link in parsed.links if link in page.files][:5] == list(page.files)
         [current] = re.findall(r'<a href="([^"]*)" aria-current="page">', text)
         assert current == name
 
@@ -3598,7 +3697,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = set(page.files) | {"data:,", "status.json", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links
@@ -3896,7 +3995,7 @@ def a_row(number, day, conclusion="success", event="schedule", branch="main"):
 ANSWERS = {
     "/releases/latest": {"tag_name": "v2.8.0"},
     "/releases?": [{"tag_name": "v2.8.0", "draft": False, "prerelease": False, "body": "long",
-                    "published_at": "2026-12-24T17:49:47Z"},
+                    "published_at": "2026-12-24T17:49:47Z", "updated_at": "2026-12-24T23:16:09Z"},
                    {"tag_name": "v2.7.8", "draft": False, "prerelease": False,
                     "published_at": "2026-12-24T00:41:50Z"}],
     "/git/matching-refs/tags/v": [{"ref": "refs/tags/v2.7.8"}, {"ref": "refs/tags/v2.8.0"}],
@@ -3980,7 +4079,7 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     proc, files, _ = fetch(tmp_path, ANSWERS)
     assert files["releases.json"][0] == {
         "tagName": "v2.8.0", "isDraft": False, "isPrerelease": False, "isLatest": True,
-        "publishedAt": "2026-12-24T17:49:47Z"}
+        "publishedAt": "2026-12-24T17:49:47Z", "updatedAt": "2026-12-24T23:16:09Z"}
     assert files["tags.json"] == ["v2.7.8", "v2.8.0"]
     assert files["runs-watch.json"]["runs"] == [
         {"id": 1, "created_at": "2026-12-20T06:00:00Z", "event": "schedule",
@@ -4082,6 +4181,7 @@ def test_the_decision_about_the_waiting_release_is_a_fact(tmp_path):
     assert "promotion.json" not in files
     # the options that the script gives to the planner are there (k4all#254)
     assert "{action, version, red, lab}" in facts_script()
+    assert "{state, run, since}" in facts_script()      # of the request for a minor (k4all#434)
     if os.path.exists(os.path.join(UPGRADE, "promote-facts.sh")):
         offered = run("promote", "--help").stdout
         for option in ("--facts", "--kind", "--now", "--output"):

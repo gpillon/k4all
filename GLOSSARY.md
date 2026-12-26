@@ -79,6 +79,14 @@ _Avoid_: withdrawn, yanked, deprecated release
 A release whose manifest sync applies its own ReleaseManifest to the cluster: at the end of its hop, or alone for a cluster patch.
 _Avoid_: syncing release, "sync" alone
 
+**Latest release**:
+The one release that GitHub marks as Latest. Nodes and operators read its upgrade graph, so a cluster takes nothing newer by itself. It need not be the newest one published: a candidate is newer, and so is a taken-back release.
+_Avoid_: current release (a node has its committed release, and a cluster the cluster's release), newest release, stable release
+
+**Cut**:
+Making a release from `main`: its entry in `releases.yaml` and its notes, then its tag. The build of the tag publishes it as a candidate. No cluster takes a release because it was cut.
+_Avoid_: publishing (the build does that), promotion, releasing
+
 **Candidate**:
 A published release that waits for its promotion: it has its final name, and GitHub shows it as a prerelease. No node and no operator reads its upgrade graph by itself. Only one waits at a time. One that fails its tests is never promoted: the next release has the fix, and blocks it. A version with a suffix (`v2.8.1-rc.1`) is a rehearsal, never a candidate. In the inputs of the test workflows (`candidate_version`) and in the lab's docs it is any release under test.
 _Avoid_: release candidate, rc (a rehearsal), dark release, staged release
@@ -88,12 +96,32 @@ An urgent release that does not wait for the candidate: the candidate never beco
 _Avoid_: superseding, replacing, skipping a candidate
 
 **Promotion**:
-Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
+Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor waits for the maintainer: an approval request, or a start by hand. A release that was taken back is promoted only by hand. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
 _Avoid_: publishing (a candidate is already published), release (as a verb), go-live
+
+**Approval request**:
+A run of `approval.yaml` that shows a green minor and waits for one of its reviewers to approve or reject it, with GitHub's review of a deployment. Approve stands for the maintainer's yes to what the page shows and makes no check green. One waits at a time. A trial is a request for the Latest release, to see one that can change nothing.
+_Avoid_: approval alone (also an approval of a fix, on a cluster), deployment, sign-off
 
 **Lab test of a candidate**:
 The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. A release that may change something about Cilium needs two, first with Calico and then with Cilium. Another run in the lab, by hand with other inputs, is a lab run and not this.
 _Avoid_: lab round (the test by hand before it), lab gate
+
+**Check result**:
+What one check of a candidate's published files says: the check, the release, the run, the sha256 of the files that it tested, and one word. Only `passed`, for the files that the release has at that moment, is green. A check without a result is not green.
+_Avoid_: verdict (that is the release planner's), test report
+
+**Release gate**:
+A condition without which a release goes no further. The gates of a cut are the class of each change and the required checks; those of a promotion are the check results, and for a minor the maintainer's yes too. The age and the day hold only the schedule. A person can start a promotion sooner, but cannot make a gate green.
+_Avoid_: "gate" alone where a **Pause gate**, KubeVirt's feature gates or a gate among the remediations can be meant
+
+**Taken-back release**:
+A release that was Latest until a person made the one before it Latest again. Clusters that have it keep it. The schedule never promotes it again.
+_Avoid_: rolled back (a node's rollback is something else), withdrawn, demoted
+
+**Rehearsal**:
+A run of a release's build and tests before the release, which no cluster takes by itself: a dispatch on the branch `test/vX.Y.Z` for a release with an image, or a prerelease with a suffix for a **Rehearsal cluster patch**. It is never a candidate and never promoted.
+_Avoid_: release candidate, dry run (a workflow that decides and changes nothing), trial (of an approval request)
 
 ## Moving a node
 
@@ -281,7 +309,7 @@ _Avoid_: legacy bridge, default bridge, management bridge
 
 **Take-over**:
 The one time a cluster's network machinery becomes the owner of a main bridge that `features.ovsBridge` made. The bridge and the main address stay where they are. From then on a network bridge describes it, and it is no longer Adopted.
-_Avoid_: adoption (an Adopted bridge is left as it is), migration, import
+_Avoid_: takeover (a release takes a candidate over), adoption (an Adopted bridge is left as it is), migration, import
 
 **Uplink**:
 What connects a network bridge to the physical network on a node: one free NIC, a bond of two or more, or the node's main interface. The same NICs on every node unless the bridge sets them per node; a bridge without one is internal to each node.
@@ -339,8 +367,16 @@ _Avoid_: rollback (a node's rollback is something else), revert
 
 ## Release automation
 
+**Release planner**:
+The program with all the rules of the release automation. It reads facts from files, never from the network, and answers each question with a **verdict**: green, or red with the reasons. A fact that is missing is red. The workflows fetch the facts and do what the verdict says.
+_Avoid_: "planner" alone (also the part of the upgrade tool that draws a path), rules engine
+
+**Release bot**:
+The GitHub App that writes for the release automation: it opens the bump pull request and, when that is switched on, merges it. Its key is used only in runs on GitHub's own machines, never in a lab.
+_Avoid_: automation user, `github-actions` (what the token of any workflow writes as)
+
 **Track**:
-One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
+One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches; planned, it does not run yet) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
 _Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, stream (a stream is the releases that share `vX.Y`)
 
 **Automatic patch**:
@@ -375,6 +411,30 @@ _Avoid_: ignore, waiver, exception, suppression, dismissal
 A recorded "this may ship in the next minor release" for the CRD changes of one component update that are not additive: the component, the version, the minor release, each change, a reason and who decided, reviewed in the pull request that moves the version. It never counts in a patch, and the release commit of its minor removes it, or the next pull request when the release moves the version itself. It is not an **Acknowledgement**, which is about a security advisory, nor a **Hold**, which keeps an update out.
 _Avoid_: waiver, exception, override, allowlist
 
+**History**:
+The record, kept in git on a branch of its own, of what happened to the releases, the component updates and the decisions about them: one file for each **event**, only ever added. An event that was put together afterwards says so. The tags and the releases on GitHub are the truth, and the history is not.
+_Avoid_: log, changelog, audit trail, timeline
+
+**Status page**:
+The public page that says how the releases are doing and what waits for a person. A program makes it from facts, and it changes nothing itself: its links lead to GitHub. It is for readers who do not know this glossary, so it has words of its own: "current release" for the **Latest release**, "upcoming release" for a **Candidate**, "withdrawn" for a **Blocked release**, "exception" for an **Acknowledgement**.
+_Avoid_: dashboard, release page (the page of one release)
+
 **Lab runner**:
 A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template, or made anew for each job on a Kubernetes lab. It holds no credential that can publish.
 _Avoid_: lab (the place it runs in), self-hosted runner, lab node (a node is a k4all node)
+
+**Nested node**:
+A k4all node that runs as a VM inside a lab runner, for one job.
+_Avoid_: lab node, test VM, guest (a guest is a KubeVirt VM on such a node)
+
+**Lab run**:
+One run of `lab.yaml`, with one **scenario**: `smoke` (one node), `install` (a cluster), `hop` (a cluster goes to a node release) or `sync` (a cluster takes a cluster patch). The one that starts by itself for a candidate, and counts for its promotion, is a **Lab test of a candidate**.
+_Avoid_: lab job (a lab run can have several), lab round
+
+**Lab round**:
+A test of a release by hand on several nodes, for what no lab run tests. It is a decision for each release, and no release gate.
+_Avoid_: VM round, lab run
+
+**Golden disks**:
+The disks of a whole cluster that a lab keeps, installed, settled and shut down, so that a lab run need not install it. One cluster is one **set**, named by its release, size, workloads and network. They save time and decide nothing: a lab run without them installs the cluster.
+_Avoid_: golden image, template (that one is the lab runner's own disk), snapshot
