@@ -26,7 +26,7 @@ holds_nothing() {
     if ! kind=$(blkid -p -o value -s PART_ENTRY_TYPE "$1" 2>/dev/null) \
             || ! found=$(wipefs -n "$1" 2>/dev/null) \
             || ! start=$(head -c 1048576 "$1" 2>/dev/null | tr -d '\0' | wc -c); then
-        why="it cannot be read"
+        why="it cannot be read, or has more than one signature"
     elif ! [[ "${kind,,}" =~ ^(0fc63daf-8483-4772-8e79-3d69d8477de4|e6d6d379-f507-44c2-a23c-238f2a3df928|0x83|0x8e)$ ]]; then
         why="its type is not Linux data or Linux LVM"
     elif [ -n "$found" ]; then

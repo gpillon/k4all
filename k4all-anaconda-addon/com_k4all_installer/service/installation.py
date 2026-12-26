@@ -297,7 +297,7 @@ class K4AllInstallationTask(Task):
         found = out("wipefs", "-n", partition)
         start = out("head", "-c", "1048576", partition)
         if kind is None or found is None or not start:
-            why = "it cannot be read"
+            why = "it cannot be read, or has more than one signature"
         elif kind.decode().strip().lower() not in FREE_PARTITION_TYPES:
             why = "its type is not Linux data or Linux LVM"
         elif found.strip():
