@@ -18,7 +18,7 @@ import test_lab_workloads as hop
 from test_lab_sync import (CONTROL, IMAGE, PATCH, START, WORKER1, WORKER2, lab, live, manifest,  # noqa: F401
                            runs, world, write)
 from test_lab_workloads import (BOOT, LATER, NEVER, NOW, OTHER_BOOT, REBOOT, WORKLOADS, ceph, console, daemons,
-                                fresh_console, look, osds, rollout, samples, vmi, vmim)
+                                fresh_console, look, osds, rollout, samples, steady, vmi, vmim)
 
 CHANGED = {"rook-ceph": "1.21.5", "cert-manager": "v1.22.0"}
 
@@ -44,6 +44,10 @@ SAME = with_rook(PATCH, "1.21.4", "v20.2.5", **{"cert-manager": "v1.22.0"})
     ([vmi()], [vmim()], console(), 0, "WARN", "a drain"),
     ([vmi()], [vmim("")], console(), 0, "WARN", "cause unknown"),
     ([vmi()], [vmim(None, phase="Failed")], console(), 0, "WARN", "a migration failed"),
+    # nor does the operator drain one too early (k4all-operator #205)
+    ([vmi()], [vmim(phase="Failed", uid="refused"), vmim(None)], console(), 0, "WARN", "a migration failed"),
+    ([vmi()], [vmim(None)] * 4, console(), 0, "PASS", "KubeVirt's update"),
+    ([vmi()], [vmim(None)] * 5, console(), 0, "WARN", "an older one may be gone"),
     ([vmi()], [vmim(None, phase="Running")], console(), LATER, "WARN", "has not ended"),
     # how long Ceph may hold a write in a sync is not known yet
     ([vmi()], [], console(times=[300, 290, 200, *range(190, -1, -10)]), 0, "WARN", "silent for 90 s"),
@@ -55,10 +59,10 @@ SAME = with_rook(PATCH, "1.21.4", "v20.2.5", **{"cert-manager": "v1.22.0"})
     ([vmi()], [], console(disk="failed", bad=1), NEVER, "FAIL", "did not read back"),
     ([vmi()], [], console(times=range(300, 45, -10)), LATER, "FAIL", "says nothing on its console"),
     ([vmi(phase="Paused")], [], console(), LATER, "FAIL", "the guest is Paused"),
-])
+], ids=steady)
 def test_the_guest_of_a_sync_need_not_move_and_must_not_stop(now, moved, said, code, level, want):
     got = WORKLOADS.judge_guest(vmi(), WORKLOADS.newest(WORKLOADS.spoken(console())), {"items": now},
-                                {"items": moved}, WORKLOADS.spoken(said), NOW, sync=True)
+                                {"items": moved}, WORKLOADS.spoken(said), NOW, 3, sync=True, refused={"refused"})
     assert got[:2] == (code, level) and want in got[2], got
     assert BOOT not in got[2]
 

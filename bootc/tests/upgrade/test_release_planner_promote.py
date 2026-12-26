@@ -44,10 +44,18 @@ THURSDAY = "2026-12-31T07:37:00Z"
 # the hosted job of the run writes them.
 LAB_URL = "https://github.com/gpillon/k4all/actions/runs/501"      # of the first one
 LAB_TITLES = {"cluster": "Lab: sync of %s", "node": "Lab: hop of %s"}
+CILIUM = ", with Cilium"
 LAB_INPUTS = {"cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "start": "",
                           "via": "operator"},
               "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both",
                        "via": "command"}}
+
+
+COMMIT = "c" * 40
+# The environment in which a job waits for the yes to a release (#434).
+ENVIRONMENT = "release-approval"
+PROTECTED = {"name": ENVIRONMENT, "can_admins_bypass": False, "protection_rules": [
+    {"type": "required_reviewers", "reviewers": ["User", "User"]}, {"type": "branch_policy"}]}
 
 
 def patch(version, **fields):
@@ -74,6 +82,9 @@ class World:
         self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
         self.compared = {}      # {tag: GitHub's comparison of its operator with Latest's}
         self.changed = {}       # {tag: fields of GitHub's comparison of its image with Latest's}
+        self.commits = {}       # {tag: its commit, when it is not COMMIT}
+        self.environment = PROTECTED        # None: GitHub does not have it
+        self.requests = []      # [(a run of approval.yaml, what it asked for, its reviews)]
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
             "calico", "cilium", "cilium-cli", "cert-manager", "multus-cni", "k4all-operator")}
         self.node("v2.7.8", prerelease=False)
@@ -120,11 +131,11 @@ class World:
             entry["isPrerelease"] = entry["isPrerelease"] and not entry["isLatest"]
 
     def lab_run(self, tag, left="passed", after=20, took=45, title=None, result=None, machine=None,
-                **fields):
+                cilium=False, **fields):
         """A run of lab.yaml, and what its job `report` left: ``left`` is the word of
         the result, or None. It began ``after`` minutes after the publication of
         ``tag`` and took ``took``. ``result``: other fields of the result.
-        ``machine``: the lab that took its job."""
+        ``machine``: the lab that took its job. ``cilium``: the test on a cluster with it."""
         published = next(entry["publishedAt"] for entry in self.releases if entry["tagName"] == tag)
         kind = "cluster" if any(entry["version"] == tag
                                 for entry in self.graph["clusterPatches"]) else "node"
@@ -138,7 +149,7 @@ class World:
             {"name": "Release", "labels": ["ubuntu-24.04"], "runner_name": "GitHub Actions 1"},
             {"name": "sync", "labels": ["self-hosted", "k4all-lab", "lab-3node"],
              "runner_name": machine}]
-        this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag,
+        this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag + CILIUM * cilium,
                     "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
                     "conclusion": "success" if left == "passed" else "failure", "run_attempt": 1,
                     "run_started_at": began.isoformat(),
@@ -185,6 +196,16 @@ class World:
         return dict({"from": images.get(latest, latest), "to": tag, "status": "ahead", "files": []},
                     **self.changed.get(tag, {}))
 
+    def write_requests(self):
+        shutil.rmtree(self.facts / "approval", ignore_errors=True)
+        requests = self.facts / "approval" / "requests"
+        requests.mkdir(parents=True)
+        (self.facts / "approval" / "environment.json").write_text(json.dumps(self.environment))
+        (requests / "runs.json").write_text(json.dumps([row for row, _, _ in self.requests]))
+        for row, request, reviews in self.requests:
+            (requests / ("%d-request.json" % row["id"])).write_text(json.dumps(request))
+            (requests / ("%d-reviews.json" % row["id"])).write_text(json.dumps(reviews))
+
     def write(self):
         """The facts, as files. A result that is a text is written as it is."""
         (self.repo / "bootc" / "upgrade").mkdir(parents=True, exist_ok=True)
@@ -192,12 +213,15 @@ class World:
         self.facts.mkdir(exist_ok=True)
         (self.facts / "releases.json").write_text(json.dumps(self.releases))
         (self.facts / "tags.json").write_text(json.dumps(self.tags))
+        self.write_requests()
         for tag in self.assets:
             results = self.facts / tag / "results"
             shutil.rmtree(results, ignore_errors=True)
             results.mkdir(parents=True, exist_ok=True)
             (self.facts / tag / "release.json").write_text(
                 json.dumps({"assets": self.listed(tag)}))
+            (self.facts / tag / "commit.json").write_text(
+                json.dumps({"sha": self.commits.get(tag, COMMIT)}))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
             (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
             (self.facts / tag / "operator.json").unlink(missing_ok=True)
@@ -243,7 +267,7 @@ class World:
         # a red verdict opens the issue, or one that waits for a person; only a
         # promotion has assets
         assert bool(decision["red"]) == (proc.returncode == STAY)
-        assert not decision["person"] or proc.returncode == NOTHING
+        assert not decision["person"] or proc.returncode != PROMOTE
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
         assert bool(decision["results"]) == (proc.returncode == PROMOTE)
         # the state of the lab says the same as the reasons, in every test here
@@ -253,7 +277,12 @@ class World:
             assert lab["state"] in ("waiting", "running", "red", "green", "not-needed")
             fine = lab["state"] in ("green", "not-needed")
             assert fine or proc.returncode != PROMOTE
-            assert (fine and not lab["needsPerson"]) == (lab["why"] is None)
+            assert fine == (lab["why"] is None) and not (fine and lab["needsPerson"])
+            # and of its tests: all are green, or the worst one speaks for all
+            states = [test["state"] for test in lab["tests"]]
+            assert lab["state"] == next((state for state in ("red", "running", "waiting", "green")
+                                         if state in states), "not-needed")
+            assert not states or lab["run"] in [test["run"] for test in lab["tests"]]
             assert lab["why"] is None or lab["why"] in decision["red"] + decision["lines"]
         return proc.returncode, decision, proc.stdout
 
@@ -433,6 +462,15 @@ def test_a_newer_tag_without_a_release_waits_for_the_candidate(world, make, tag)
         assert code == PROMOTE, report
         assert "%s is tagged too, and its build does not go on while v2.8.1 waits" % tag in report
         assert "re-run the failed jobs" in report
+
+
+def test_a_newer_draft_is_no_published_release(world):
+    # its release job did not end: nobody can tell yet that it is there
+    world.cluster("v2.8.1")
+    world.cluster("v2.8.2", isDraft=True, prerelease=False)
+    code, decision, report = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.1"), report
+    assert "v2.8.2 is tagged and has no published release" in report
 
 
 @pytest.mark.parametrize("kind", ["patch", "minor"])
@@ -875,7 +913,7 @@ def test_a_dispatch_has_to_name_the_release(world):
 
 
 # --- a minor ----------------------------------------------------------------------
-BY_HAND = "a minor waits for the maintainer: start the promotion by hand"
+BY_HAND = "a minor waits for the maintainer: "
 
 
 @pytest.mark.parametrize("checks", [NODE, (), ("kind-e2e",)])
@@ -1261,6 +1299,8 @@ def answer(key):
         save()
     if found is None:
         sys.exit("HTTP 502: " + key)
+    if found == "404":
+        sys.exit("gh: Not Found (HTTP 404)")
     return found
 def option(name):
     return args[args.index(name) + 1]
@@ -1328,10 +1368,13 @@ elif args[:3] == ["workflow", "run", "lab.yaml"]:
     assert args[3:] == ["--repo", "gpillon/k4all", "--ref", "main", "--json"], args
     world["started"].append(json.load(sys.stdin))
     save()
+elif args[:2] == ["run", "cancel"]:
+    assert args[3:] == ["--repo", "gpillon/k4all"], args
+    answer("cancel")
 elif args[:2] == ["run", "download"]:
     root = option("--dir")
-    found = answer("lab.json " + args[2]) if "--name" in args else answer("artifacts")
-    assert "--name" not in args or option("--name") == "check-result-lab"
+    found = answer("artifacts") if "--name" not in args else answer(
+        {"check-result-lab": "lab.json ", "release-request": "request.json "}[option("--name")] + args[2])
     for path, text in found.items():
         path = os.path.join(root, path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1353,6 +1396,8 @@ else:
     sys.exit("unknown: %r" % args)
 """
 API = "repos/gpillon/k4all/"
+ENVIRONMENTS = API + "environments/release-approval"
+REQUESTS = API + "actions/artifacts?name=release-request&per_page=100"
 LAB_RUNS = API + "actions/workflows/lab.yaml/runs?created=%%3E%%3D%s&per_page=100"
 
 
@@ -1363,7 +1408,7 @@ class GitHub:
         self.path, self.repo = world.path, world.repo
         world.write()
         api = {"releases": world.releases, "edit": "", "upload": "", "records": [],
-               "issues": [], "bodies": [],
+               "issues": [], "bodies": [], "cancel": "",
                "tags": "".join("%040d\trefs/tags/%s\n" % (1, tag) for tag in world.tags)}
         for number, tag in enumerate(world.tags, 100):
             names = ["check-result-" + check for check in world.results.get(tag, {})]
@@ -1398,8 +1443,35 @@ class GitHub:
         api["artifacts"] = {
             "check-result-%s/%s.json" % (check, check): json.dumps(result)
             for results in world.results.values() for check, result in results.items()}
+        for tag in world.assets:
+            api[API + "commits/refs/tags/" + tag] = {
+                "sha": world.commits.get(tag, COMMIT), "commit": {"message": "m"}}
+        api[ENVIRONMENTS] = "404" if world.environment is None else dict(
+            world.environment, id=1, protection_rules=[
+                dict(rule, id=2, **({"reviewers": [
+                    {"type": kind, "reviewer": {"login": "somebody"}} for kind in rule["reviewers"]]}
+                    if "reviewers" in rule else {})) for rule in world.environment["protection_rules"]])
+        api[REQUESTS] = {"artifacts": []}
+        for row, request, reviews in world.requests:
+            self.asked(api, row, request, reviews)
         self.api = api
         self.log = self.path / "gh.log"
+
+    @staticmethod
+    def asked(api, row, request, reviews):
+        """The run ``row`` of approval.yaml left ``request``."""
+        api[REQUESTS]["artifacts"].append({"name": "release-request", "expired": False, "workflow_run": {
+            "id": row["id"], "head_branch": row["head_branch"]}})
+        run = API + "actions/runs/%d" % row["id"]
+        # The first attempt asked. What the run itself says is of the last one.
+        api[run + "/attempts/1"] = {
+            key: value for key, value in dict(row, name="Approval").items() if key != "own"}
+        api[run + "/approvals"] = [
+            {"state": review["state"], "comment": "$(id)",
+             "user": {"login": "somebody", "type": review["by"]},
+             "environments": [{"id": 1, "name": name} for name in review["environments"]]}
+            for review in reviews]
+        api["request.json %d" % row["id"]] = {"request.json": json.dumps(request)}
 
     def release(self, world, tag, **fields):
         return dict({"tag_name": tag, "draft": False, "prerelease": True,
@@ -1445,7 +1517,8 @@ def test_the_facts_are_the_ones_the_planner_reads(world):
                             "v2.8.0/k4all-release.yaml", "v2.8.1/release.json",
                             "v2.8.1/k4all-release.yaml", "v2.8.1/upgrade-graph.json",
                             "v2.8.1/results/kind-e2e.json", "v2.8.1/results/vm-sync.json",
-                            "v2.8.1/lab/runs.json", "v2.8.1/lab/501.json"}
+                            "v2.8.1/lab/runs.json", "v2.8.1/lab/501.json", "v2.8.1/commit.json",
+                            "approval/environment.json", "approval/requests/runs.json"}
     assert fetched["tags.json"] == world.tags
     world.facts = out
     assert world.ask(write=False)[0] == PROMOTE
@@ -1601,9 +1674,9 @@ def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
     assert not (world.facts / "v2.8.1" / "operator.json").exists()
     # and no text of a manifest gets into an address of GitHub
     assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
-    # what nobody can read is a question for a person, and nothing is wrong with the release
-    code, decision, _ = world.ask(write=False)
-    assert (code, decision["red"], len(decision["person"])) == (NOTHING, [], 1)
+    # what nobody can read may be about Cilium: it is tested there, and nobody is asked
+    decision = stays(world, "v2.8.1 is waiting for a lab with Cilium since", write=False)
+    assert len(decision["red"]) == 1 and not decision["lab"]["needsPerson"]
 
 
 @pytest.mark.parametrize("gone, why", [
@@ -2006,36 +2079,18 @@ def test_the_issue_keeps_the_fault_of_latest_while_another_candidate_is_red(gree
     assert "the Latest release v2.8.0 does not have the assets" in body
 
 
-def test_a_green_candidate_that_waits_for_a_person_is_an_issue_until_it_is_promoted(world):
-    # nobody would know: the run is green, and the next Thursday is the same
+def test_a_release_that_moves_cilium_becomes_latest_and_nobody_is_asked(world):
     world.components = dict(world.components, cilium={"version": "1.0.1"})
     world.cluster("v2.8.1")
     first = Actions(world)
-    assert first.results == {"plan": "success", "promote": "skipped", "report": "success"}
-    assert first.did == ["issue create"]
-    title = first.writes[0][first.writes[0].index("--title") + 1]
-    assert title == "Release automation: the promotion waits for a person"
-    (body,) = first.github.api["bodies"]
-    assert "v2.8.1 moves Cilium" in body and "red" not in body
-    assert "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false" in body
-    # a week later: the same issue, and nobody gets a mail for nothing
-    issues = [{"number": 7, "title": title, "body": body}]
-    second = Actions(world, now="2027-01-07T07:37:00Z", github=before(world, issues=issues))
-    assert second.did == ["issue edit"] and second.writes[0][3] == "7"
-    # a dry run by its name changes nothing, and the promotion closes the issue
-    assert Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1",
-                   dry_run=True).did == []
-    last = Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1")
+    assert first.results["promote"] == "skipped"
+    assert "waiting for a lab with Cilium" in first.github.api["bodies"][0]
+    world.lab_run("v2.8.1", cilium=True, after=120)
+    last = Actions(world, now="2027-01-07T07:37:00Z", github=before(world))
     assert last.results["promote"] == "success"
-    assert last.did == ["release upload", "release edit", "issue comment", "issue close"]
-
-
-def test_a_minor_that_waits_is_no_issue(world):
-    # a person made it, and knows
-    world.components = dict(world.components, cilium={"version": "1.0.1"})
-    world.node("v2.9.0", kind="minor", checks=NODE)
-    run = Actions(world)
-    assert run.results["plan"] == "success" and run.did == []
+    # "What was tested" has both
+    assert "| Several nodes in a lab | [passed](" in last.github.api["notes"]
+    assert "| Several nodes in a lab: with Cilium as the network | [passed](" in last.github.api["notes"]
 
 
 def test_a_promotion_that_failed_is_a_red_run_and_an_issue(green):

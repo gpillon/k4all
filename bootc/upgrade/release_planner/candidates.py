@@ -88,11 +88,11 @@ def failed(doc):
 
 
 # --- what is on its way --------------------------------------------------------------
-def _is_minor(version):
+def is_minor(version):
     return versions.release_key(version)[2] == 0
 
 
-def _minor_after(version):
+def minor_after(version):
     return "v%d.%d.0" % (versions.release_key(version)[0], versions.release_key(version)[1] + 1)
 
 
@@ -100,7 +100,7 @@ def _left_out(version, listed):
     """Whether ``version`` is a minor that was given up. Its entry goes away,
     because no node can pass a blocked minor, so what says it is a newer one."""
     key = versions.release_key(version)
-    return version not in listed and _is_minor(version) and any(
+    return version not in listed and is_minor(version) and any(
         versions.release_key(other) > key for other in listed)
 
 
@@ -156,7 +156,7 @@ def _minor(old, version, listed, was_latest, state):
     and the next minor follows it, also when it was Latest: see compare_by_hand()."""
     edits = ([_without(old, "`releases`")] if old in listed else []) + (
         [] if listed[version].minor else ["make this release the next minor, %s"
-                                          % _minor_after(old)])
+                                          % minor_after(old)])
     if not edits:
         return None
     wait = None
@@ -195,7 +195,7 @@ def _blocked(old, version, tagged, listed, was_latest):
             ways.append("when neither is possible, set %s" % _sync(entry.next))
         return Problem("%s cannot take over %s: %s" % (entry.next, old, why), ", or ".join(ways))
     if entry.next != version:
-        if entry.next in tagged and entry.next in listed and not _is_minor(entry.next):
+        if entry.next in tagged and entry.next in listed and not is_minor(entry.next):
             return None     # that one has the problem, if there is one
         # The line ends at a minor that was given up: what it took over is nobody's.
         how = _say(old, version, listed)
@@ -275,7 +275,7 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
                 "%s is listed before %s and has no tag, so nobody ever had it" % (old, version),
                 "%s, %s" % (_without(old), NOTES),
                 None if version in tagged else _latest(old)))
-        elif _is_minor(old):
+        elif is_minor(old):
             found.append(_minor(old, version, listed, was_latest, state))
         elif old in listed and listed[old].why:
             found.append(_blocked(old, version, tagged, listed, was_latest))
@@ -322,9 +322,9 @@ def compare_by_hand(version, listed, was_latest):
 
 def after_taking_back(version):
     """What a person does with a release that was Latest and was taken back."""
-    if _is_minor(version):
+    if is_minor(version):
         return ("make the next release the next minor, %s, and take the entry of %s out of "
-                "releases.yaml in the same pull request" % (_minor_after(version), version))
+                "releases.yaml in the same pull request" % (minor_after(version), version))
     return "set `blocked: true` for %s in releases.yaml on main" % version
 
 

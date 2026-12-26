@@ -1,0 +1,674 @@
+{
+ "scenario": "hop",
+ "version": "v2.8.0",
+ "fault": "none",
+ "size": "lab-3node",
+ "nodes": 3,
+ "passed": true,
+ "seconds": 4870,
+ "failures": [],
+ "checks": [
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "release",
+   "text": "the node runs v2.8.0"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "upgrade-status",
+   "text": "no HOLD, no first-boot error, no pending sync, no plan in progress (committed v2.8.0, last hop {'at': '2026-12-26T09:52:12', 'from': 'v2.7.8', 'result': 'ok', 'to': 'v2.8.0'})"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "up-to-date",
+   "text": "v2.8.0 is already the latest reachable release"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "upgrade-config",
+   "text": "mode manual, graphUrl http://10.213.77.1:8099/upgrade-graph.json"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-bootstrap-wkhkd Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-worker-g79nx Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-worker-sn6xv Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "apiserver",
+   "text": "v1.36.8"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "components",
+   "text": "33 components, each Installed at its version, or Skipped, Unmanaged or Removed as the manifest says"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "conditions",
+   "text": "none of DowngradeRefused, ValuesDropRefused, MigrationsAhead, PodNetworkOverlap is True"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "manifest",
+   "text": "the cluster's ReleaseManifest has the versions of the image's (33 components, osImage v2.8.0, operator v0.8.0)"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "pods",
+   "text": "104 pods, each Running and ready, or Succeeded"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "crio-bridge",
+   "text": "no pod on CRI-O's bridge 10.85.0.0/16"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "boots",
+   "text": "1 hop (v2.7.8 -> v2.8.0), 1 boot since 531bb37a2e27: 004900eb960d"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "selinux",
+   "text": "Enforcing"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -2 (4fd89f613ed1), before the candidate, not gated: 1433 audit/kernel lines, 1 denials, 1 allowed"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -1 (531bb37a2e27), before the candidate, not gated: 26145 audit/kernel lines, 20 denials, 20 allowed"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot 0 (004900eb960d): 19242 audit/kernel lines, 14 denials, 14 allowed"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "systemd",
+   "text": "no failed unit"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "cni-switch",
+   "text": "the node runs cilium, nothing of another CNI is left"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "image",
+   "text": "booted ghcr.io/gpillon/k4all-bootc@sha256:6a2c6714cc68d3764c060bd5bed87dc3976a67ed889ed68391f6b0dfff7ee96e"
+  },
+  {
+   "node": "control",
+   "result": "PASS",
+   "name": "image-prune",
+   "text": "59 images, 12 unused, 12 of them due (asked for now); the filesystem is 22 % used, images go from 0 %"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "release",
+   "text": "the node runs v2.8.0"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "upgrade-status",
+   "text": "no HOLD, no first-boot error, no pending sync, no plan in progress (committed v2.8.0, last hop {'at': '2026-12-26T10:13:13', 'from': 'v2.7.8', 'result': 'ok', 'to': 'v2.8.0'})"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "up-to-date",
+   "text": "v2.8.0 is already the latest reachable release"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "upgrade-config",
+   "text": "mode manual, graphUrl http://10.213.77.1:8099/upgrade-graph.json"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-bootstrap-wkhkd Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-worker-g79nx Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-worker-sn6xv Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "apiserver",
+   "text": "v1.36.8"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "components",
+   "text": "33 components, each Installed at its version, or Skipped, Unmanaged or Removed as the manifest says"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "conditions",
+   "text": "none of DowngradeRefused, ValuesDropRefused, MigrationsAhead, PodNetworkOverlap is True"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "manifest",
+   "text": "the cluster's ReleaseManifest has the versions of the image's (33 components, osImage v2.8.0, operator v0.8.0)"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "pods",
+   "text": "104 pods, each Running and ready, or Succeeded"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "crio-bridge",
+   "text": "no pod on CRI-O's bridge 10.85.0.0/16"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "boots",
+   "text": "1 hop (v2.7.8 -> v2.8.0), 1 boot since deea342b1590: a012f7ef81ec"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "selinux",
+   "text": "Enforcing"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -3 (d24fcdfc1983), before the candidate, not gated: 1366 audit/kernel lines, 2 denials, 2 allowed"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -2 (810a5f1a4866), before the candidate, not gated: 914 audit/kernel lines, 0 denials, 0 allowed"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -1 (deea342b1590), before the candidate, not gated: 18073 audit/kernel lines, 22 denials, 22 allowed"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot 0 (a012f7ef81ec): 5450 audit/kernel lines, 0 denials, 0 allowed"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "systemd",
+   "text": "no failed unit"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "cni-switch",
+   "text": "the node runs cilium, nothing of another CNI is left"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "image",
+   "text": "booted ghcr.io/gpillon/k4all-bootc@sha256:6a2c6714cc68d3764c060bd5bed87dc3976a67ed889ed68391f6b0dfff7ee96e"
+  },
+  {
+   "node": "worker1",
+   "result": "PASS",
+   "name": "image-prune",
+   "text": "42 images, 23 unused, 23 of them due (asked for now); the filesystem is 19 % used, images go from 0 %"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "release",
+   "text": "the node runs v2.8.0"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "upgrade-status",
+   "text": "no HOLD, no first-boot error, no pending sync, no plan in progress (committed v2.8.0, last hop {'at': '2026-12-26T10:03:25', 'from': 'v2.7.8', 'result': 'ok', 'to': 'v2.8.0'})"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "up-to-date",
+   "text": "v2.8.0 is already the latest reachable release"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "upgrade-config",
+   "text": "mode manual, graphUrl http://10.213.77.1:8099/upgrade-graph.json"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-bootstrap-wkhkd Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-worker-g79nx Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "node",
+   "text": "kube-worker-sn6xv Ready, kubelet v1.36.8, release annotation v2.8.0"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "apiserver",
+   "text": "v1.36.8"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "components",
+   "text": "33 components, each Installed at its version, or Skipped, Unmanaged or Removed as the manifest says"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "conditions",
+   "text": "none of DowngradeRefused, ValuesDropRefused, MigrationsAhead, PodNetworkOverlap is True"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "manifest",
+   "text": "the cluster's ReleaseManifest has the versions of the image's (33 components, osImage v2.8.0, operator v0.8.0)"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "pods",
+   "text": "104 pods, each Running and ready, or Succeeded"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "crio-bridge",
+   "text": "no pod on CRI-O's bridge 10.85.0.0/16"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "boots",
+   "text": "1 hop (v2.7.8 -> v2.8.0), 1 boot since 726180daa7cf: dee671f5a4ed"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "selinux",
+   "text": "Enforcing"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -3 (b13c18dcbc13), before the candidate, not gated: 1361 audit/kernel lines, 2 denials, 2 allowed"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -2 (831eec6b2366), before the candidate, not gated: 907 audit/kernel lines, 0 denials, 0 allowed"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot -1 (726180daa7cf), before the candidate, not gated: 14802 audit/kernel lines, 20 denials, 20 allowed"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "avc",
+   "text": "boot 0 (dee671f5a4ed): 9232 audit/kernel lines, 0 denials, 0 allowed"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "systemd",
+   "text": "no failed unit"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "cni-switch",
+   "text": "the node runs cilium, nothing of another CNI is left"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "image",
+   "text": "booted ghcr.io/gpillon/k4all-bootc@sha256:6a2c6714cc68d3764c060bd5bed87dc3976a67ed889ed68391f6b0dfff7ee96e"
+  },
+  {
+   "node": "worker2",
+   "result": "PASS",
+   "name": "image-prune",
+   "text": "42 images, 13 unused, 13 of them due (asked for now); the filesystem is 19 % used, images go from 0 %"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni-first",
+   "text": "Cilium v1.20.5: 3 agents and 3 Envoys run, and each agent says OK. Nothing of Calico. kube-proxy runs beside them"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "guest-before",
+   "text": "runs on kube-bootstrap-wkhkd and can migrate"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni-before",
+   "text": "every node gets an answer from: service, policy, ingress, guest. Traefik runs on: control"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "start",
+   "text": "3 nodes, each on v2.7.8"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "readiness-before",
+   "text": "nothing stops a drain on 3 nodes: nothing will stop the upgrade"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "drain-blocked",
+   "text": "21 s (+/- 10 s, limit 900 s) DrainBlocked: kube-bootstrap-wkhkd: EvictionRefused k4all-lab-guest/virt-launcher-guest-dk9ms: the eviction of pod k4all-lab-guest/virt-launcher-guest-dk9ms is refused: ad ..."
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "drain-blocked",
+   "text": "12 s (+/- 10 s, limit 900 s) DrainBlocked: kube-worker-g79nx: EvictionRefused k4all-lab-guest/virt-launcher-guest-vk6hz: the eviction of pod k4all-lab-guest/virt-launcher-guest-vk6hz is refused: admis ..."
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "drain-blocked",
+   "text": "10 s (+/- 10 s, limit 900 s) DrainBlocked: kube-worker-g79nx: EvictionRefused k4all-lab-guest/virt-launcher-guest-vk6hz: the eviction of pod k4all-lab-guest/virt-launcher-guest-vk6hz is refused: admis ..."
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "hop",
+   "text": "to v2.8.0 through the ClusterUpgrade in 1941 s"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni",
+   "text": "Cilium v1.20.5: 3 agents and 3 Envoys run, and each agent says OK. Nothing of Calico. kube-proxy runs beside them"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni-service",
+   "text": "a Service stood still at a time for at most: control 218 s from 09:46:46, and nobody looked there for 189 s from 09:47:15, worker1 184 s from 10:10:59, and nobody looked there for 154 s from 10:11:29, ..."
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni-policy",
+   "text": "a pod behind an HTTP rule, through Cilium's Envoy, stood still at a time for at most: control 223 s from 09:46:46, and nobody looked there for 189 s from 09:47:15, worker1 185 s from 10:11:00, and nob ..."
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni-ingress",
+   "text": "the ingress, at the nodes where Traefik runs, stood still at a time for at most: control 229 s from 09:46:48 (no limit: only told)"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cni-guest",
+   "text": "the guest stood still at a time for at most: control 218 s from 09:46:46, and nobody looked there for 189 s from 09:47:16, worker1 184 s from 10:10:59, and nobody looked there for 155 s from 10:11:28, ..."
+  },
+  {
+   "node": "cluster",
+   "result": "WARN",
+   "name": "cni-new-pod",
+   "text": "not measured: no agent of Cilium went away"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "ceph-rollout",
+   "text": "16 daemons have Rook 1.21.4 and Ceph 20.2.5"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "ceph-settled",
+   "text": "at most 116 s after the lab saw the end of the hop every daemon had its version and Ceph was healthy, by Rook's next look at it"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "ceph",
+   "text": "HEALTH_OK, 3 OSDs"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "kubevirt",
+   "text": "KubeVirt v1.10.0 and CDI v1.67.0 are rolled out, no guest has an old virt-launcher"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "guest",
+   "text": "migrated live and never stopped: kube-bootstrap-wkhkd -> kube-worker-g79nx (a drain), kube-worker-g79nx -> kube-worker-sn6xv (a drain), kube-worker-sn6xv -> kube-bootstrap-wkhkd (KubeVirt's update); u ..."
+  },
+  {
+   "node": "cluster",
+   "result": "WARN",
+   "name": "ceph-hop",
+   "text": "Rook replaced mon b by d (d first seen at 10:05:42, b last seen at 09:53:22); 4 looks while the mons elected or one joined: 10:05:42 (a, c, d electing), 10:06:50 (c, d electing), 10:15:08 (a probing), ..."
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "ceph-crash",
+   "text": "crashes of Ceph: none, on 3 nodes"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "readiness-after",
+   "text": "nothing stops a drain on 3 nodes: nothing will stop the upgrade"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "cluster-upgrade",
+   "text": "Succeeded, 3 nodes, each Done on v2.8.0"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "nodes",
+   "text": "3 nodes, each Ready and not cordoned"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "pdb",
+   "text": "9 PodDisruptionBudgets, none would hold a drain"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "component",
+   "text": "cdi v1.66.1 -> v1.67.0: installed"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "component",
+   "text": "k4all-metadata v0.7.5 -> v0.8.0: installed"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "component",
+   "text": "k4all-operator v0.7.5 -> v0.8.0: installed"
+  },
+  {
+   "node": "cluster",
+   "result": "WARN",
+   "name": "component",
+   "text": "kube-vip v1.3.1 -> v1.3.3: not installed on this cluster (Unmanaged), not compared"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "component",
+   "text": "kubevirt v1.9.1 -> v1.10.0: installed"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "component",
+   "text": "traefik 42.4.3 -> 43.3.1: installed"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "component",
+   "text": "virtctl v1.9.1 -> v1.10.0: installed"
+  },
+  {
+   "node": "cluster",
+   "result": "PASS",
+   "name": "memory",
+   "text": "at least 6986 MB of the nodes' machine stayed free (at 10:10:13)"
+  }
+ ],
+ "install_stalls": [],
+ "cni": "cilium",
+ "download_seconds": 590,
+ "install_seconds": 854,
+ "boot_seconds": null,
+ "workloads_seconds": 1012,
+ "hop_seconds": 1941,
+ "golden": {
+  "used": false,
+  "set": "v2.7.8/lab-3node/ceph-vm-cilium",
+  "reason": "there are no golden disks of v2.7.8/lab-3node/ceph-vm-cilium",
+  "warn": false,
+  "built": null
+ },
+ "graph_sha256": "c2f0546be8f1430f122b7ee2484a1149d7a1ef8c00b042e14788b028e5fee3b2",
+ "workloads": "ceph-vm",
+ "migrations": [
+  {
+   "by": "drain",
+   "seconds": 8
+  },
+  {
+   "by": "drain",
+   "seconds": 4
+  },
+  {
+   "by": "update",
+   "seconds": 6
+  }
+ ],
+ "least_memory_mb": 6986,
+ "start": "v2.7.8",
+ "path": [
+  "v2.8.0"
+ ],
+ "node_hops": [
+  {
+   "role": "bootstrap",
+   "seconds": 675
+  },
+  {
+   "role": "worker",
+   "seconds": 603
+  },
+  {
+   "role": "worker",
+   "seconds": 408
+  }
+ ],
+ "digest": "sha256:6a2c6714cc68d3764c060bd5bed87dc3976a67ed889ed68391f6b0dfff7ee96e"
+}

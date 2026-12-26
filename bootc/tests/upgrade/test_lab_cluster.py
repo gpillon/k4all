@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -227,10 +228,33 @@ GRAPH = {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc", "releases": [
                                      ("v2.7.8", "v2.7.6", "08"))]}
 
 
+TAKEN = []      # sockets that hold, until this process ends, the ports it was given
+
+
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return str(sock.getsockname()[1])
+    """A port for a script that listens later. Tests run next to each other, so no
+    other process may get it until then: the kernel by itself gives out higher ones
+    (from 32768 on), and here the same UDP port says that it is taken."""
+    for port in range(20000, 32000):
+        mark = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            mark.bind(("127.0.0.1", port))
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", port))
+        except OSError:
+            mark.close()
+            continue
+        TAKEN.append(mark)
+        return str(port)
+    raise AssertionError("no free port")
+
+
+def test_no_two_tests_get_the_same_port():
+    ask = [sys.executable, "-c", "from test_lab_cluster import free_port; print(free_port())"]
+    mine = [free_port(), free_port()]
+    other = subprocess.run(ask, cwd=os.path.dirname(__file__), capture_output=True, text=True,
+                           check=True).stdout.strip()
+    assert len({*mine, other}) == 3
 
 
 def children(lab):
@@ -391,7 +415,8 @@ def test_an_install_whose_fault_broke_nothing_is_red(lab):
 
 FAULTS = {"no-join": None, "stuck-pdb": ("cluster", "readiness-before"), "failed-unit": ("worker2", "systemd"),
           "ceph-unhealthy": ("cluster", "ceph"), "lost-vmi": ("cluster", "guest"),
-          "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync")}
+          "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync"),
+          "cilium-agent": ("cluster", "cni")}
 
 
 def write_result(tmp_path, fault, lines, code=1, failures="", times=""):
@@ -417,7 +442,7 @@ def test_every_fault_of_the_workflow_has_a_check_that_it_must_turn_red():
 
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_fault_that_broke_nothing_is_red_and_says_so(tmp_path, fault):
-    checks = {node: "".join("PASS %-18s fine\n" % name for name in ("systemd", "ceph", "guest", "sync", "readiness-before"))
+    checks = {node: "".join("PASS %-18s fine\n" % name for name in ("systemd", "ceph", "guest", "sync", "readiness-before", "cni"))
               for node in ("control", "worker1", "worker2", "cluster")}
     code, got = write_result(tmp_path, fault, checks, code=0, times="install 5\n")
     assert code == 1 and got["passed"] is False

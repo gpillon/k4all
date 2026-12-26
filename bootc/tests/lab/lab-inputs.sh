@@ -1,9 +1,9 @@
 #!/bin/bash
-# lab-inputs.sh SCENARIO SIZE WORKLOADS FAULT [VIA]: do these inputs of the lab
+# lab-inputs.sh SCENARIO SIZE WORKLOADS FAULT [VIA [CNI]]: do these inputs of the lab
 # workflow fit together? Exit 1 and why not: before a lab waits or works for
 # nothing.
 set -euo pipefail
-SCENARIO=${1:?} SIZE=${2:?} WORKLOADS=${3:?} FAULT=${4:?} VIA=${5:-command}
+SCENARIO=${1:?} SIZE=${2:?} WORKLOADS=${3:?} FAULT=${4:?} VIA=${5:-command} CNI=${6:-calico}
 no() { echo "$*" >&2; exit 1; }
 case "$WORKLOADS" in
     none) ;;
@@ -18,12 +18,18 @@ case "$VIA" in
     operator | timer) [ "$SCENARIO" = sync ] || no "via $VIA is for the scenario sync" ;;
     *) no "no such way to ask for a sync: $VIA" ;;
 esac
+case "$CNI" in
+    calico) ;;
+    cilium) [ "$SCENARIO" != smoke ] || no "Cilium is for the scenarios install, hop and sync, not smoke" ;;
+    *) no "no such CNI: $CNI" ;;
+esac
 case "$FAULT" in
     none) ;;
     no-join) [ "$SCENARIO" != smoke ] || no "$FAULT is not for the scenario smoke" ;;
     stuck-pdb | failed-unit) [ "$SCENARIO" = hop ] || no "$FAULT is for the scenario hop" ;;
     wrong-sha256) [ "$SCENARIO" = sync ] || no "$FAULT is for the scenario sync" ;;
     hold) [ "$SCENARIO $WORKLOADS" = "sync ceph-vm" ] || no "$FAULT is for the scenario sync with the workloads ceph-vm" ;;
+    cilium-agent) [ "$SCENARIO $CNI" = "sync cilium" ] || no "$FAULT is for the scenario sync with the CNI cilium" ;;
     ceph-unhealthy | lost-vmi) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
 esac

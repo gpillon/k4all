@@ -10,7 +10,8 @@
 # are deleted only once the new one is, so an interruption at any point leaves
 # one that jobs can use. What a kill -9 leaves behind: see the docs.
 #
-# SET...: all the sets the lab shall have, as v2.7.7/lab-3node/ceph-vm. The good
+# SET...: all the sets the lab shall have, as v2.7.7/lab-3node/ceph-vm, or
+# v2.7.7/lab-3node/ceph-vm-cilium for a cluster with Cilium in place of Calico. The good
 # ones it has already are copied; those you do not name are gone afterwards.
 # LAB_REF: the commit or branch whose scripts install them (default main).
 # KUBECTL: the command to use, for example "sudo kubectl".
@@ -18,7 +19,7 @@
 # and its disks when that pod is gone.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[ $# -gt 0 ] || { echo "usage: build-golden.sh RELEASE/SIZE/WORKLOADS..." >&2; exit 1; }
+[ $# -gt 0 ] || { echo "usage: build-golden.sh RELEASE/SIZE/WORKLOADS[-cilium]..." >&2; exit 1; }
 GOLDEN=k4all-lab-golden       # the label of the snapshots, and how their names start
 LAB_REF="${LAB_REF:-main}"
 TIMEOUT="${TIMEOUT:-28800}"
@@ -28,8 +29,8 @@ VM="$GOLDEN-$(date -u +%Y%m%d%H%M%S)"
 
 [[ "$LAB_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "LAB_REF is no branch or commit" >&2; exit 1; }
 for SET in "$@"; do
-    [[ "$SET" =~ ^v[0-9]+\.[0-9]+\.[0-9]+/lab-[23]node/(none|ceph-vm)$ ]] \
-        || { echo "not RELEASE/SIZE/WORKLOADS: $SET" >&2; exit 1; }
+    [[ "$SET" =~ ^v[0-9]+\.[0-9]+\.[0-9]+/lab-[23]node/(none|ceph-vm)(-cilium)?$ ]] \
+        || { echo "not RELEASE/SIZE/WORKLOADS[-cilium]: $SET" >&2; exit 1; }
 done
 # The newest that is ready: from one that is not, no disk ever comes.
 OLD="" BEFORE=()
