@@ -15,6 +15,26 @@ The reasons are in [ADR-0025](adr/0025-an-ai-writes-short-texts-on-the-status-pa
 `bootc/upgrade/release_planner/ai_texts.py`, the program is `bootc/upgrade/ai-texts.py`, and the
 jobs `ai` and `texts` of `.github/workflows/status-page.yaml` run it.
 
+## On, off and trial
+
+`perMonth` in `ai-texts.yaml` is the switch. It changes by pull request:
+
+| `perMonth` | A run of the page | A run with `trial=true` |
+|---|---|---|
+| `0`: off | asks nothing | asks one invented question |
+| `40`: on | asks for one text that is missing | asks for that text, and the invented question |
+
+**A trial shows whether the access works and what the model writes.** Its answer is only in the
+summary of the run, never on the page. The question is about release notes that do not exist.
+
+    gh workflow run status-page.yaml --repo gpillon/k4all --ref main -f trial=true
+
+It costs one or two cents, and 10 cents at most. Only a person can start one. Before somebody
+switches the texts on, a person reads the answer of a trial.
+
+A text that is kept stays on the page as long as its update or its failed run is there, also after
+the switch is off.
+
 ## Access
 
 There is no key. GitHub tells Anthropic which job is asking, and a federation rule in the Claude
@@ -38,12 +58,8 @@ Four secrets of the repository say which rule it is. They are no keys, only not 
 When one is missing there is no text, and nothing is red. When the repository moves to another
 owner, or the workflow gets another file name, the condition needs the new name.
 
-To try the access:
-
-    gh workflow run status-page.yaml --repo gpillon/k4all --ref main -f trial=true
-
-This asks one small question, for one or two cents. The summary of the run has the outcome, the use
-and the cost, and the answer when it passed the check. The answer is not on the page.
+The summary of a run that asked has the outcome, the use and the cost. A [trial](#on-off-and-trial)
+is the way to see whether the access works:
 
 | The summary says | Meaning |
 |---|---|
@@ -57,15 +73,12 @@ and the cost, and the answer when it passed the check. The answer is not on the 
 
 ## What a text can cost
 
-A run asks one question at most, a month has 40, and a text is asked for twice at most, after a
-refusal of the model once. So a month costs less than 6 dollars. Each question counts before it is
-asked, also when the job then fails before it could ask. The artifact `ai-texts` of the run has the
-count and the texts. When it cannot be read, nothing is asked. The limit of the Claude Console comes
-on top. It is the only one that holds when the count is wrong: one question in each of 35 runs a day
-can cost 160 dollars a month.
-
-`perMonth: 0` in `ai-texts.yaml` switches the questions off. A kept text stays on the page as
-long as its update or its failed run is there.
+A run asks for one text at most, a month has 40 questions, and a text is asked for twice at most,
+after a refusal of the model once. So a month costs less than 6 dollars. Each question counts before
+it is asked, that of a trial too, and also when the job then fails before it could ask. The artifact
+`ai-texts` of the run has the count and the texts. When it cannot be read, nothing is asked. The
+limit of the Claude Console comes on top. It is the only one that holds when the count is wrong: one
+question in each of 35 runs a day can cost 160 dollars a month.
 
 ## What is not trusted
 
@@ -73,10 +86,11 @@ Anybody may have written a part of the release notes or of a log, also an order 
 
 **The text.** The job `texts` checks it, and refuses what it does not like; it does not repair a
 text. No markup, link or IP address gets through. For orders, commands, verdicts, words about risk,
-words in the name of the project, addresses in other words and other languages it has lists of
-words, and a list has holes. **The check cannot tell whether a text is true.** A wrong sentence in
-plain words, a blame with a name or an insult can get through, when the model was fooled. That is
-why the page says that nobody checked it, and links the source.
+words that the page has for a state, words in the name of the project, addresses in other words and
+other languages it has lists of words, and a list has holes.
+**The check cannot tell whether a text is true.** A wrong sentence in plain words, a blame with a
+name or an insult can get through, when the model was fooled. That is why the page says that nobody
+checked it, and links the source.
 
 **The job that asks.** It can write nothing in the repository and nothing in the cache of GitHub
 Actions, and one small file leaves it. It runs packages of others, each with its hash

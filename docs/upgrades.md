@@ -130,7 +130,7 @@ maintainer. The newest run of
 file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. No other job
 watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
 old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
-`status_texts.py`. An AI writes a few short texts for it: see [status-page-ai-texts.md](status-page-ai-texts.md).
+`status_texts.py`. An AI can add a few short texts to it: see [status-page-ai-texts.md](status-page-ai-texts.md).
 
 What happened to the releases, the updates and the decisions stays in git, on a branch of its own,
 and the status page shows it: see [release-history.md](release-history.md).

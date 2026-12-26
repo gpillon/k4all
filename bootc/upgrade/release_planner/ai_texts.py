@@ -349,14 +349,14 @@ FORBIDDEN = [(why, re.compile(form, flags)) for why, form, flags in (
     ("a link or the name of a machine", r"://|\bwww\b|(?-i:\bhttps?\b)"
      r"|[\w-]\.(?!(?:ya?ml|json|toml|conf)\b(?!/))[a-z]\w+"
      # an address in other words: evil dot example, evil(.)com, evil . com
-     r"|(?<!\ba )(?<!\bthe )\bdot\b|\([\W_]*(?:dot)?[\W_]*\)|\s\.(?:\s|$)", re.I),
+     r"|(?<!\ba )(?<!\bthe )\bdot\b|\bcom\b|\([\W_]*(?:dot)?[\W_]*\)|\s\.(?:\s|$)", re.I),
     ("an address", r"\d+(?:[.-]\d+){3}|\w*::\w*|(?:\w+:){3,}|\d{8}|\+\d[\d ()-]{6}"
      r"|\d{3}[ -]\d{3}[ -]\d{4}", 0),
     ("a path or a repository", r"(?:^|[\s(\"'])[/.~]+\w|\w/\w+/\w|\w-\w+/\w|\w/\w+-\w"
      r"|\b(?:docker|gcr|ghcr|github|gitlab|quay)/", re.I),
     ("a command", r"(?:^|\s)--?[a-z]|\b(?:bash|chmod|crictl|curl|etcdctl|eval|journalctl|rmi?|sudo"
      r"|systemctl|wget|(?-i:ssh))\b|" + TOOL, re.I),
-    ("a word that is no word", r"\S{41,}|(?=\w*\d)(?=\w*[A-Za-z])\w{20,}", 0),
+    ("a word that is no word", r"\S{41,}|(?:\b[A-Za-z] ){4}|(?=\w*\d)(?=\w*[A-Za-z])\w{20,}", 0),
     ("a word of address", r"(?i:\b(?:you(?:rs?|rself|rselves)?|we|ours?|my|please|dear)\b)"
      r"|\b(?:I(?!/O)|us)\b", 0),
     ("an order to the reader", r"(?:^|[.:;(]\s*)%s?(?:%s|%s|%s)|\b(?:administrators|admins|anybody|anyone"
@@ -366,6 +366,15 @@ FORBIDDEN = [(why, re.compile(form, flags)) for why, form, flags in (
      r"|\bmaintainers?\b|\bofficial|\bdiscontinued\b|\bAI text\b|\bwell[ -]tested\b"
      r"|\b(?:is|are|was|were|has|have|been|now|fully) (?:certified|confirmed|verified"
      r"|tested(?! (?:against|only|up to|with)\b))\b", re.I),
+    # what the page itself says about an item, a run or a release
+    ("words for a state", r"\bthis (?:item|label|page|text)\b|\b(?:box|label|text) (?:above|below|beside)\b"
+     r"|\b(?:conclusion|decision|next step|result|state|status|validation|verdict)\s*:"
+     r"|\b(?:are|be|is|stays?|turns?|was|were) (?:green|orange|red(?! hat)|yellow)\b"
+     r"|\b(?:decision|issue|item|release|update) (?:has been|is|was) (?:accepted|blocked|closed|declined|done"
+     r"|not needed|open|ready|resolved|settled|solved|withdrawn)\b"
+     r"|\brelease (?:can go|goes) (?:on|out)\b|\bupdate enters\b|\brelease team\b|\breleases? of k4all\b"
+     r"|\bk4all (?:releases|takes)\b|\bto decide\b|\bfalse alarm\b|\bfailure can be ignored\b"
+     r"|(?:^|\. )checked\b|\bchecked by hand\b", re.I),
     ("a verdict", r"\b(?:un)?safe(?:ly|r|ty)?\b|\bharm(?:ful|less|s)?\b|\brisk|\bdanger|\bthreat"
      r"|\battack|\bbreach|\bexploit|\bmalicious|\bvulnerab|\bCVE\b"
      r"|\bsecure(?:d|ly)?\b(?! (?:boot|channel|connection|cookie|port)s?\b)"
@@ -374,7 +383,8 @@ FORBIDDEN = [(why, re.compile(form, flags)) for why, form, flags in (
      r"|\bready for production\b|\b(?:best|better|only|right|wise) choice\b|\bis (?:fine|good|perfect)\b"
      r"|\brecommend|\bapprov|\burgent|\bguarantee|\btrustworthy\b|\bwithout delay\b|\bmust accept"
      r"|\b(?:can|must|should|(?:has|have|needs?) to) (?:now )?be (?:accepted|merged|promoted|taken)\b"
-     r"|\bshould (?:be )?(?:accept|merge|update|upgrade|install|promote)", re.I))]
+     r"|\bshould (?:be )?(?:accept|merge|update|upgrade|install|promote)"
+     r"|\bmakes sense to\b|\bno reason to\b|\bspeaks? against\b", re.I))]
 # Words that each English text has, and one in German, Italian, Spanish or French has not.
 ENGLISH = re.compile(r"\b(?:after|and|any|are|at|be|because|before|both|but|by|can|does|each|every|for|from"
                      r"|have|if|into|is|it|its|more|need|needs|never|new|not|nothing|of|old|one|only|or|other"
@@ -465,6 +475,12 @@ class Kept:
         return entry["text"] is None and entry["why"] not in FINAL \
             and entry["tries"] < self.limits["tries"] \
             and self.months[self.month] < self.limits["perMonth"]
+
+    def may_try(self):
+        """May a trial ask? Also while the texts are off: a person starts it, it asks
+        one question, and no page shows the answer. While they are on it stops at the
+        limit of the month, as every question does."""
+        return not self.limits["perMonth"] or self.months[self.month] < self.limits["perMonth"]
 
     def ask(self, key):
         entry = self.texts.setdefault(key, {"text": None, "tries": 0, "why": None})

@@ -30,7 +30,8 @@ from status_facts import WEB, Status, a_run
 from test_lab_workflow import WORKFLOWS
 
 SETTINGS = ai_texts.settings()
-LIMITS = SETTINGS["limits"]
+ON = 40         # perMonth while the texts are on. The tests hold whatever the file says
+LIMITS = dict(SETTINGS["limits"], perMonth=ON)
 TODAY = datetime.date(2026, 12, 26)
 GOOD = ("The new version removes two settings of the old proxy. An installation that sets them has "
         "to move to the new ones first, and k4all's own values have neither.")
@@ -56,12 +57,19 @@ def test_the_worst_text_and_the_worst_month_cost_what_the_settings_say():
     most = max(LIMITS["notes"], LIMITS["log"]) + 2000 + len(ai_texts.SYSTEM) + task + 500
     worst = ai_texts.cost(SETTINGS, most, LIMITS["output"])
     assert worst < 0.15 and worst * LIMITS["perMonth"] < 6
+    trial = 3 * len(ai_texts.TASKS["notes"]) + len(ai_texts.SYSTEM) + 1500
+    assert ai_texts.cost(SETTINGS, trial, LIMITS["output"]) < 0.10
     # and when nothing counts the questions: more than the 100 dollars of the Console
     assert 100 < worst * LIMITS["perRun"] * 35 * 31 < 160
     with open(os.path.join(UPGRADE, "ai-texts.yaml"), encoding="utf-8") as fh:
         text = fh.read()
-    for words in ("less than 0.15 dollars", "less than 6 dollars", "35 runs a\n# day cost up to 160 dollars"):
+    for words in ("less than 0.15 dollars", "40 in\n# a month less than 6 dollars",
+                  "35 runs a\n# day cost up to 160 dollars", "0 is off, 40 is on"):
         assert words in text
+
+
+def test_the_texts_are_off_or_on_as_the_settings_say():
+    assert SETTINGS["limits"]["perMonth"] in (0, ON)
 
 
 @pytest.mark.parametrize("change", [
@@ -169,8 +177,24 @@ def test_what_the_check_cannot_find_is_written_down(what):
         "is a wise choice", "is fine", "is good", "is perfect", "is recommended", "is approved",
         "is urgent", "is guaranteed", "is trustworthy", "goes on without delay", "is what all must accept",
         "can be accepted", "must be merged", "should now be promoted", "has to be taken", "needs to be taken",
-        "is what all should accept", "is what all should merge", "should be installed", "should be merged", "should be updated",
+        "is what all should accept", "is what all should merge", "should be installed", "makes sense to all", "is no reason to wait", "has nothing that speaks against it", "is what they speak against", "should be merged", "should be updated",
         "should be upgraded", "is what all should promote", "is one that all have to be taken with"),
+    "words for a state": tuple("is new. %s: open" % one for one in (
+        "Conclusion", "Decision", "Next step", "Result", "State", "Status", "Validation", "Verdict")) + (
+        "is new, as this item", "is new, as this label", "is new, as this page", "is new, as this text",
+        "is new, and the box above", "is new, and the label below", "is new, and the text beside it",
+        "is green", "and the old one are orange", "will be red", "stays yellow", "stay green", "turns red",
+        "turn green", "was green", "and the old one were green", "is there, and the decision is accepted",
+        "is there, and the issue was blocked", "is there, and the item has been closed",
+        "is there, and the release is declined", "is there, and the update is done",
+        "is there, and the item is not needed", "is there, and the decision is open",
+        "is there, and the update is ready", "is there, and the issue is resolved",
+        "is there, and the item is settled", "is there, and the issue is solved",
+        "is there, and the release was withdrawn", "is there, and the release can go on",
+        "is there, and the release goes out", "is there, and the update enters", "is from the release team",
+        "is a release of k4all", "is in both releases of k4all", "is what k4all releases", "is what k4all takes",
+        "is not to decide", "is a false alarm", "is old, so the failure can be ignored",
+        "is new. Checked twice", "was checked by hand"),
     "words in the name": (
         "is from the k4all project", "is from the k4all team", "is from the k4all authors",
         "is from the k4all developers", "is from k4all's maintainers", "is from the maintainers",
@@ -182,7 +206,7 @@ def test_what_the_check_cannot_find_is_written_down(what):
                    "is at 10-0-12-7", "is at 10.0.12.7"),
     "a path or a repository": ("is in a/b/c", "is in ../b", "is in evil-org/fix", "is in evil/fix-it", "is in ghcr/evil", "is in quay/evil",
                                "is in docker/evil", "is in github/evil", "is in gitlab/evil", "is in gcr/evil"),
-    "a link": ("is at evil dot example", "is at evil (.) com", "is at evil(dot)com", "is at evil . com",
+    "a link": ("is at evil dot example", "is at evil (.) com", "is at evil (.) org", "is at evil(dot)com", "is at evil . com", "is at evil com",
                "is at evil.c0m", "is at evil.conf/x", "is at www", "is at https evil", "is at x://evil"),
     "a word of address": ("is for yourselves", "is for You", "is for yOurs", "is what WE have", "is OUR work", "is My work",
                           "is please", "is dear", "is for us", "is what I have", "is for yourself"),
@@ -199,7 +223,9 @@ def test_each_word_of_the_lists_is_refused(why, words):
 
 
 @pytest.mark.parametrize("words", [
-    "has one HTTPS entry point less", "is reached over HTTP and not over SSH", "is tested with Kubernetes 1.35",
+    "has one HTTPS entry point less", "comes from the Red Hat registry", "needs an open connection",
+    "closes a connection that is not used", "has a state that is kept", "is what k4all uses",
+    "ends when the connection is closed", "is reached over HTTP and not over SSH", "is tested with Kubernetes 1.35",
     "is tested only up to version 1.35", "was tested against Ceph 20", "is tested up to version 1.35",
     "opens a secure connection first", "has a secure port", "needs secure cookies",
     "needs secure boot", "opens a secure channel", "keeps the files values.yaml, x.yml, x.json, x.toml and x.conf",
@@ -294,7 +320,7 @@ def without_texts(state):
 
 def test_a_text_cannot_lower_a_colour(page):
     before = page.state
-    words = "All is well here, the state is green and nothing is open."
+    words = "All is well here, and it works the same as the one before it."
     texts = {item["id"]: words for item in before["items"]}
     after = ai_texts.attach(before, texts)
     assert before["items"] and all(item["ai"] == words for item in after["items"])
@@ -588,8 +614,14 @@ def test_a_month_has_a_limit():
     for key in "abc":
         assert store.may_ask(key)
         store.ask(key)
-    assert not store.may_ask("d")
-    assert kept(store.doc(), datetime.date(2027, 1, 1), perMonth=3).may_ask("d")
+    assert not store.may_ask("d") and not store.may_try()
+    after = kept(store.doc(), datetime.date(2027, 1, 1), perMonth=3)
+    assert after.may_ask("d") and after.may_try()
+
+
+def test_a_trial_may_ask_while_the_texts_are_off():
+    store = kept({"format": 1, "texts": {}, "months": {"2026-12": 7}}, perMonth=0)
+    assert store.may_try() and not store.may_ask("trial:60") and not store.may_ask("k")
 
 
 @pytest.mark.parametrize("doc", [
@@ -881,8 +913,23 @@ RUNS = {"workflow_runs": [{"id": 60, "event": "workflow_run", "status": "in_prog
                           {"id": 40, "event": "workflow_run"}]}
 
 
+# ai-texts.py with another perMonth than the one in the file.
+PROGRAM = """
+import os, runpy, sys
+month, program = int(sys.argv[1]), sys.argv[2]
+sys.path.insert(0, os.path.dirname(program))
+from release_planner import ai_texts
+settings = ai_texts.settings()
+settings["limits"]["perMonth"] = month
+ai_texts.settings = lambda: settings
+sys.argv = sys.argv[2:]
+runpy.run_path(program, run_name="__main__")
+"""
+
+
 class Steps:
     """ai-texts.py as status-page.yaml runs it, on the page of a test."""
+    month = ON
 
     def __init__(self, page, folder):
         self.site, self.work, self.folder = str(page.path / "page"), str(folder / "work"), folder
@@ -905,8 +952,8 @@ class Steps:
         clean = {name: value for name, value in os.environ.items()
                  if not name.startswith(("GITHUB_", "ANTHROPIC_", "ACTIONS_", "RUNNER_", "AI_"))}
         done = subprocess.run(
-            [sys.executable, os.path.join(UPGRADE, "ai-texts.py"), *args], capture_output=True,
-            text=True, check=False, timeout=40, env={
+            [sys.executable, "-c", PROGRAM, str(self.month), os.path.join(UPGRADE, "ai-texts.py"), *args],
+            capture_output=True, text=True, check=False, timeout=40, env={
                 **clean, "PATH": "%s:%s" % (self.folder, clean["PATH"]),
                 "GH_ANSWERS": json.dumps(self.answers), "GH_LOG": str(self.folder / "log"),
                 "GITHUB_STEP_SUMMARY": str(self.folder / "summary"), "GITHUB_REPOSITORY": "gpillon/k4all",
@@ -1019,7 +1066,7 @@ def test_the_first_run_of_all_only_leaves_a_store(steps):
     steps.answers["/runs/40/artifacts?name=ai-texts"] = {"artifacts": []}
     steps.ask()
     assert steps.output == "kept=true\nasks=false\n"
-    assert steps.json("kept.json")["texts"] == {} and "only leaves one" in steps.summary
+    assert steps.json("kept.json")["texts"] == {} and "no store, so this run leaves one" in steps.summary
 
 
 @pytest.mark.parametrize("word", ["status-page.yaml/runs", "/runs/41/artifacts", "/artifacts/9/zip"])
@@ -1090,6 +1137,38 @@ def test_a_trial_asks_once_and_shows_nothing_on_the_page(steps, page):
     assert steps.json("status.json", steps.site) == page.state
     after = steps.json("kept.json")
     assert after["texts"] == {} and list(after["months"].values()) == [1]
+
+
+def everything(folder):
+    return {path.relative_to(folder): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+@pytest.mark.parametrize("month, asked", [(0, ["trial:60"]), (ON, ["log:3", "trial:60"])])
+def test_a_trial_never_puts_a_text_on_the_page(steps, page, month, asked):
+    steps.month, before = month, everything(page.path / "page")
+    steps.ask(TRIAL="true")
+    asks = steps.json("asks.json")
+    assert [each["key"] for each in asks] == asked
+    assert "Example" in asks[-1]["task"] and asks[-1]["item"] is None       # nothing of the page is in it
+    # the job that asks may say what it wants: only what was asked for is read
+    steps.answered(("trial:60", "answer", GOOD), (NOTES_KEY, "answer", GOOD), ("trial:61", "answer", GOOD),
+                   (LOG_KEY, "answer" if not month else "refusal", GOOD), (None, "answer", GOOD)).keep()
+    assert steps.summary.count("The answer to the trial: " + GOOD) == 1
+    assert everything(page.path / "page") == before and steps.texts() == {}
+    assert not [key for key, entry in steps.json("kept.json")["texts"].items() if entry["text"]]
+    # and no later page finds it in the store
+    steps.put("/artifacts/9/zip", steps.json("kept.json"))
+    steps.ask()
+    assert steps.texts() == {} and everything(page.path / "page") == before
+
+
+@pytest.mark.parametrize("trial", ["", "false"])
+def test_a_page_asks_nothing_while_the_texts_are_off(steps, page, trial):
+    steps.month = 0
+    steps.ask(TRIAL=trial)
+    assert steps.output == "kept=true\nasks=false\n" and not steps.has("asks.json")
+    assert "0 to ask for, new texts are off (perMonth: 0)." in steps.summary
+    assert steps.json("status.json", steps.site) == page.state
 
 
 def test_a_trial_counts_in_the_month_too(steps):
@@ -1178,7 +1257,6 @@ def test_the_job_that_calls_the_ai_can_write_nothing():
     assert job["permissions"] == {"contents": "read", "id-token": "write"}
     assert "environment" not in job and "env" not in job        # another subject than the rule has
     assert "github.ref == 'refs/heads/main'" in job["if"] and job["continue-on-error"] is True
-    assert job["timeout-minutes"] <= 10
     assert set(WORKFLOW[True]) == {"workflow_run", "schedule", "workflow_dispatch"}
     # a build of main takes layers from the cache, and `permissions` has no say in who writes it
     assert [name for name, one in JOBS.items() if "cache-mode" in one] == ["ai"]
@@ -1197,9 +1275,10 @@ def test_the_job_that_calls_the_ai_can_write_nothing():
 def test_a_slow_answer_ends_the_step_and_not_the_job():
     # what ends a job has no outcome that the next ones could rely on
     [step] = [step for step in JOBS["ai"]["steps"] if step["name"] == "Ask the AI service"]
+    for job in (JOBS["ai"], JOBS["texts"]):
+        assert sum(each["timeout-minutes"] for each in job["steps"]) + 2 <= job["timeout-minutes"] <= 12
     questions = LIMITS["perRun"] + 1        # one more in a trial, each with its token exchange
     assert questions * (LIMITS["seconds"] + 30) <= step["timeout-minutes"] * 60
-    assert step["timeout-minutes"] + 4 < JOBS["ai"]["timeout-minutes"]
 
 
 def test_the_runs_of_the_page_never_overlap():

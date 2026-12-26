@@ -46,4 +46,5 @@ So k4all lets a model write such texts, and gives them no weight
   know. The logs of the lab never go there.
 - The access works only on `main`. So nobody can try a change to it in a pull request, and another
   name of the repository or of the workflow's file needs another rule.
-- One number switches the questions off, and the page is complete without them.
+- One number switches the questions off, and the page is complete without them. Also while they are
+  off a person can start a trial, whose answer never gets on the page.

@@ -7,7 +7,8 @@ a step of another job of status-page.yaml, and hands DIR to the next:
                                 and writes DIR/kept.json, and DIR/asks.json when a
                                 text is missing. Reads GitHub's API (GH_TOKEN with
                                 actions: read). TRIAL=true: one question more, whose
-                                answer is only in the summary of the run
+                                answer is only in the summary of the run. It is asked
+                                also while the texts are off (perMonth: 0)
     ai-texts.py call DIR        asks the AI service, and writes DIR/answers.json.
                                 Nothing else is in that job
     ai-texts.py keep SITE DIR ANSWERS
@@ -189,7 +190,7 @@ def ask(site, folder, today):
             say("AI texts: nothing for `%s`: %s." % (want["item"], type(exc).__name__))
     if os.environ.get("TRIAL") == "true":
         key = "%s:%s" % (TRIAL, os.environ.get("GITHUB_RUN_ID", "0"))
-        if kept.may_ask(key):
+        if kept.may_try():
             kept.ask(key)
             asks.append(ai_texts.question(
                 {"item": None, "kind": "notes", "name": "Example", "from": "1.4.2", "to": "2.0.0"},
@@ -199,9 +200,11 @@ def ask(site, folder, today):
         write(ai_texts.as_json(asks), folder, "asks.json")
     write(ai_texts.as_json(kept.doc()), folder, "kept.json")
     put_on(site, state, texts)
-    say("AI texts: %d kept ones on the page, %d to ask for, %d of %d questions of this month "
-        "used.%s" % (len(texts), len(asks), kept.months[kept.month], settings["limits"]["perMonth"],
-                     "" if doc is not None else " There was no store, so this run only leaves one."))
+    most = settings["limits"]["perMonth"]
+    say("AI texts: %d kept ones on the page, %d to ask for, %s.%s" % (
+        len(texts), len(asks), "%d of %d questions of this month used" % (kept.months[kept.month], most)
+        if most else "new texts are off (perMonth: 0)",
+        "" if doc is not None else " There was no store, so this run leaves one."))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write("kept=true\nasks=%s\n" % ("true" if asks else "false"))
