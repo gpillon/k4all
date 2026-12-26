@@ -659,7 +659,7 @@ If both are green, do this, in this order, in a checkout of main:
    curl -fsSL https://github.com/%(repository)s/releases/latest/download/upgrade-graph.json | sha256sum
    ```
 
-To take it back: docs/releasing.md, "To take a promotion back".
+To take it back: docs/releasing.md, "Taking a release back".
 """
 
 

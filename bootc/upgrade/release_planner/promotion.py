@@ -468,8 +468,8 @@ def _decide(facts, name, kind, now, decision):
         # Without a record it would look like a candidate that waits for a person.
         red.append("%s is newer than the Latest release %s, and is neither a prerelease nor "
                    "Latest. If somebody took it back: leave the record `%s` on it if it has none, "
-                   "then gh release edit %s --prerelease, and %s (docs/releasing.md, \"To take a "
-                   "promotion back\"). If nobody did, make it Latest by hand"
+                   "then gh release edit %s --prerelease, and %s (docs/releasing.md, \"Taking a "
+                   "release back\"). If nobody did, make it Latest by hand"
                    % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0],
                       candidates.after_taking_back(lost[0])))
         return False
@@ -495,7 +495,7 @@ def _decide(facts, name, kind, now, decision):
         before = "%s was promoted before (it has the asset %s)" % (version, records[-1])
         if not asked:
             red.append("%s, and was taken back, or that promotion stopped halfway: a human "
-                       "decides. If it was taken back: %s (docs/releasing.md, \"To take a promotion "
+                       "decides. If it was taken back: %s (docs/releasing.md, \"Taking a release "
                        "back\"). To make it Latest: %s, or by hand (docs/releasing.md, \"Cutting a "
                        "cluster patch\")"
                        % (before, candidates.after_taking_back(version), by_hand))

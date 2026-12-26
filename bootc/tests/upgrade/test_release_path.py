@@ -1918,8 +1918,8 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     # a red lab run: before the steps, and with the way out in the docs
     assert text.index("wait until all of it is green") < text.index(commands[0])
     assert text.index("If one of the two is red, stop: never do step 4") < text.index(commands[1])
-    assert 'docs/releasing.md, "To take a promotion back"' in text
-    assert "**To take a promotion back**" in docs
+    assert 'docs/releasing.md, "Taking a release back"' in text
+    assert " ## Taking a release back " in docs
     assert "3. Leave the record" in text and "4. Make it Latest" in text
     assert "If not, do step 4 again" in text and "after step 5" in text
     assert "docs/releasing.md says what to do then" in text

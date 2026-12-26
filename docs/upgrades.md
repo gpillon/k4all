@@ -203,7 +203,7 @@ graph it would plan with now: the published one, or offline the image's. The
 plan is made again from the committed release when a release was blocked
 since, a new patch now ends the stream, a `minFrom` was raised or, from v2.8.3,
 the published graph does not list the next release (it was
-[taken back](releasing.md#promoting-a-candidate)). The new plan goes toward the same target
+[taken back](releasing.md#taking-a-release-back)). The new plan goes toward the same target
 or, for the timer, toward the latest release when that target is gone, within
 `autoAllow`. The log says `plan changed:` and why, and so does the plan's
 history (`k4all-upgrade status --json`).

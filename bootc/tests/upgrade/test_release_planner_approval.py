@@ -619,7 +619,7 @@ def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
                  "approved or given up", "Or give it up: then an urgent patch of the stream before it can "
                  "go out, and the next minor, v2.10.0, takes its place", "Do not block it"):
         assert word in line
-    link = re.search(r'\["Giving up a minor"\]\(%s/blob/main/docs/upgrades\.md#([a-z-]+)\)' % URL, line)
+    link = re.search(r'\["Giving up a minor"\]\(%s/blob/main/docs/releasing\.md#([a-z-]+)\)' % URL, line)
     assert link[1] == "giving-up-a-minor"
     assert "[give it up](#giving-up-a-minor)" in part_of_the_docs("One candidate at a time")
     assert "from `releases` to\n   `givenUp`" in part_of_the_docs("Giving up a minor")

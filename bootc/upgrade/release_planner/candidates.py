@@ -321,7 +321,7 @@ def wrongly_given_up(latest, listed, was_latest):
     if listed.get(latest) and listed[latest].given_up:
         found.append(Problem("%s was given up, and it is the Latest release: clusters take it now"
                              % latest, "leave it in `releases` until its promotion is taken back "
-                             "(docs/releasing.md, \"To take a promotion back\")"))
+                             "(docs/releasing.md, \"Taking a release back\")"))
     for version in sorted(was_latest, key=versions.release_key):
         gone = version in listed and listed[version].given_up
         if gone and not gone.was_latest:

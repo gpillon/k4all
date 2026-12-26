@@ -612,7 +612,7 @@ def test_a_release_that_is_neither_a_candidate_nor_latest_needs_a_human(world):
     steps = ["leave the record `promotion.json` on it", "gh release edit v2.8.1 --prerelease", "`blocked: true`",
              "make it Latest by hand"]
     assert sorted(steps, key=reason.index) == steps
-    says_where_to_look(reason, "To take a promotion back")
+    says_where_to_look(reason, "Taking a release back")
     stays(world, "neither", candidate="v2.8.1")
     world.cluster("v2.8.2")
     stays(world, "v2.8.1", candidate="v2.8.2")
@@ -628,7 +628,7 @@ def test_a_minor_that_was_taken_back_is_blocked_until_its_replacement(world, pre
     assert ("set `blocked: true` for v2.9.0 in releases.yaml on main, make the next release the next "
             "minor, v2.10.0, and in its pull request move the entry of v2.9.0 from `releases` to "
             "`givenUp`, with `wasLatest: true` and `replacedBy: v2.10.0`") in reason
-    says_where_to_look(reason, "To take a promotion back")
+    says_where_to_look(reason, "Taking a release back")
     # once it is blocked it is no question any more
     world.promoted_before("v2.9.0")
     world.block("v2.9.0")

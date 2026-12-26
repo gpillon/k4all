@@ -1,6 +1,371 @@
 # Releasing k4all
 
-For who makes releases of k4all. Who runs a cluster reads [upgrades.md](upgrades.md).
+For who makes releases of k4all. Who runs a cluster reads [upgrades.md](upgrades.md). The words are in
+[GLOSSARY.md](../GLOSSARY.md).
+
+Releases make themselves, as far as the switches allow it. You look at one page, the
+[status page](https://gpillon.github.io/k4all/). When it is green, there is nothing to do.
+
+| I want to | Read |
+|---|---|
+| know what happens this week | [A normal week](#a-normal-week) |
+| answer something that waits for me | [What waits for you](#what-waits-for-you) |
+| stop something | [How to stop it](#how-to-stop-it) |
+| get a bad release away from the clusters | [Taking a release back](#taking-a-release-back) |
+| ship an urgent fix while another release waits | [One candidate at a time](#one-candidate-at-a-time) |
+| ship an urgent fix for v2.8 when v2.9.0 is bad or waits | [Giving up a minor](#giving-up-a-minor), [A patch of the older stream](#a-patch-of-the-older-stream) |
+| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor) |
+| make a release Latest | [Promoting a candidate](#promoting-a-candidate), [Approving a minor](#approving-a-minor) |
+| say yes or no to a bigger update of a component | [Updates that need the maintainer](#updates-that-need-the-maintainer) |
+| go on holiday | [When the maintainer is away](#when-the-maintainer-is-away) |
+
+Run the commands in a checkout of the repository, so that `gh` knows which one it is. Times are UTC,
+unless the text says something else.
+
+## A normal week
+
+| When | What happens by itself | Where you see it |
+|---|---|---|
+| Monday 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
+| after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
+| every 3 hours | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
+| Thursday 07:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
+| Friday 12:30 to Saturday 16:30 | Clusters with the default settings take it, from 02:30 to 04:30 on Saturday in the time of each node | `k4all-upgrade status` on a node |
+| every day 15:47 | A minor that has every check green is shown to its reviewers | "Review deployments" on the run of "Approval" |
+| every morning | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
+| Sunday 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
+| Sunday 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
+| every day 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All" |
+| twice a day, and after most of the runs above | The history and the status page are written | the status page |
+
+GitHub sometimes starts a job on a schedule late, by hours. That is no fault. A job that did not run at all
+is found: the watch looks at the cluster track and the promotion, the cluster track looks at the watch, and the
+status page says after 26 hours that it is out of date.
+
+**Some of it has a switch**, a line in
+[`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). `report-only` means off: each run then says
+what it would do, and does nothing.
+
+| Switch | On | What it turns on |
+|---|---|---|
+| `autoMerge` | `bot-owned` | the merge of the pull request with the small updates: [CONTRIBUTING.md](../CONTRIBUTING.md#when-the-release-bot-merges-by-itself) |
+| `autoCut` | `cluster-patch` | the cut of a cluster patch: [below](#the-cluster-track-cuts-a-cluster-patch) |
+| `readyUpdates` | `pull-requests` | a pull request for each bigger update: [below](#updates-that-need-the-maintainer) |
+| `updateAnswers` | `merge` | your answers "Later" and "No" are written by the bot |
+
+A person cuts a node patch and a minor: writes the entry and the notes, and pushes the tag.
+
+More about the parts:
+
+| Page | It has |
+|---|---|
+| [release-automation.md](release-automation.md) | each workflow, what it may do, and what it needs on GitHub |
+| [lab-tests.md](lab-tests.md) | what a release is tested on, and how to read a red lab test |
+| [security-advisories.md](security-advisories.md) | what the watch does with an advisory. One that is "high" in Kubernetes or in the kernel does not make it red: it is on the status page |
+| [release-history.md](release-history.md) | what the history keeps |
+| [status-page-ai-texts.md](status-page-ai-texts.md) | the short texts of an AI on the status page |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | change fragments, and what the release bot merges by itself |
+
+### What waits for you
+
+| It waits | You answer | Until then |
+|---|---|---|
+| A red run of the automation | in its open issue with the label `ready-for-human`. There is one issue at most for each part, and its next good run closes it | see the issue |
+| A candidate with a red test | with the next release: ["One candidate at a time"](#one-candidate-at-a-time) | nothing else is promoted |
+| A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
+| The pull request with the small updates, when the bot does not merge it | with a merge, or with one of the stops below | its next run updates it |
+| A new minor or major version of a component | with a merge, "Later" or "No": ["Updates that need the maintainer"](#updates-that-need-the-maintainer) | it does not ship |
+
+## How to stop it
+
+**The promotion is the only step that clusters see.** A candidate, a pull request and a lab test change
+nothing for anybody. So when you are not sure, stop the promotion first, and then take your time:
+
+```bash
+gh workflow disable promotion.yaml
+```
+
+| To stop | Do this | It counts |
+|---|---|---|
+| **Every promotion** | `gh workflow disable promotion.yaml` | at once. A minor can still be approved |
+| **One release** that waits for Thursday | `blocked: true` on its entry in `releases.yaml`, on `main`. Not for a minor | after the merge, so after the required checks |
+| **A minor** | Do not approve it. Without that it never becomes Latest | always. But as long as it waits it holds every patch: ["Approving a minor"](#approving-a-minor) |
+| **A promotion that runs** | `gh run list --workflow promotion.yaml --limit 3`, then `gh run cancel <the number of the run>`. Then look which release is Latest: `gh release list --limit 5`. When it is the new one, [take it back](#taking-a-release-back) | see which release is Latest |
+| **One pull request** that the bot would merge | the label `hold`, or make it a draft, or ask for changes in a review | at once. The bot never takes that back. After two weeks the run of the cluster track is red |
+| **The small updates of one component** | `byHand` for it in `bump-policy.yaml` | after the merge. The track is red as long as such an update waits for a person |
+| **A bigger update of one component** | the answer "Later" or "No" | it never ships by itself, with or without the answer |
+| **What a switch turns on** | `report-only` for that switch in `bump-policy.yaml` | after the merge. The bot reads the switch again before it writes |
+| **The whole cluster track** | cancel its run, and `gh workflow disable cluster-track.yaml` | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
+| **The lab tests** | `gh workflow disable lab-candidate.yaml`, then cancel the run of `lab.yaml`. In the other order the test starts once more. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
+
+`gh workflow enable <the same file>` turns a workflow on again. `gh workflow list --all` shows those that
+are off.
+
+While `promotion.yaml` is off:
+
+- **nothing is lost.** A candidate keeps its results and waits. After "enable" the next Thursday
+  promotes it, or you do it on any day: `gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false`;
+- **a start by hand does not work either.** GitHub refuses it: "Cannot trigger a 'workflow_dispatch' on a
+  disabled workflow". For an urgent release turn it on, start it, and turn it off again;
+- **the watch turns red** on a Sunday, because the promotion did not run. That is right.
+
+The status page, the history and the watch change no release. There is no reason to stop them.
+
+None of this reaches a cluster. A release that is Latest is on its way to the nodes, and only the next
+section stops that.
+
+## Taking a release back
+
+A release is bad, and it is Latest already. Step 2 is the one that counts. The promotion of a Thursday
+leaves about 29 hours until the first cluster takes the release by itself, on Friday at 12:30.
+
+1. If the release was promoted by hand without a record, leave one on it: the
+   third step of step 7 of ["Cutting a cluster patch"](#cutting-a-cluster-patch). The record keeps the
+   schedule from promoting the release again. Never delete it.
+2. Make the release before it Latest again. From then on nodes and operators read an upgrade graph that
+   does not list the bad release:
+
+   ```bash
+   gh release edit <the release before> --latest
+   ```
+
+3. Mark the bad one as a prerelease. Not before step 2: GitHub would choose the
+   next Latest itself. Without the mark, the kind e2e of every pull request
+   starts from the bad release, also the one of the fix:
+
+   ```bash
+   gh release edit <the bad release> --prerelease
+   ```
+
+4. Set `blocked: true` on its entry in `releases.yaml`, on `main`, and nothing more: `takenOverBy` and
+   `fixedBy` are only for a release that was never Latest. This does not have to wait for the fix.
+   Until it is there, no other release is promoted, and the promotion is red every Thursday.
+5. Say it in the first lines of the release: that it was taken back, why, and what somebody who runs it
+   should do.
+6. Repair it on `main`, and cut the next release. No component of it may be older than in the bad one,
+   because clusters run that. Its upgrade graph brings the block to the nodes.
+
+Never delete the release, its tag or its images: a node that runs it may need its image again.
+
+**A minor**, such as v2.9.0, takes the same steps. But no node can go past a blocked minor, so the block is
+only for the time until the next release, and that has to be the next minor, v2.10.0. Its pull request moves
+the entry of v2.9.0, and the entries of its patches, to `givenUp`, with `wasLatest: true` and
+`replacedBy: v2.10.0`: see ["Giving up a minor"](#giving-up-a-minor). Nodes on v2.8.z and on v2.9.0 both go
+to v2.10.0. Clusters run v2.9.0, so nothing in v2.10.0 may be older than in v2.9.0: no component of the
+release manifest, no Kubernetes, CRI-O or Fedora. Until v2.10.0 no patch goes out, neither a v2.9.1 nor a
+v2.8.4.
+
+### What a taken-back release does to a cluster
+
+| A cluster | What happens |
+|---|---|
+| has not started | It does not take the release. It takes the next good one |
+| runs the bad release | It stays on it. No tool goes back to an older release. It goes on to the release with the fix, like every other node |
+| has some nodes on the bad release, and some on the one before | They stay like that until the next release. When the two differ in the patch version of Kubernetes, that is a mix which Kubernetes supports, also between control planes |
+| has a node with a [saved plan](upgrades.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
+| is in the middle of an upgrade with Headlamp or a ClusterUpgrade | No further node starts. The upgrade stops with the reason `NoPath`, and the nodes that are done stay on the bad release |
+
+These nodes still go to the bad release, with every version of the tool:
+
+- a node whose hop prepares or runs `kubeadm`, drains the node, or is past that;
+- a node whose hop the k4all-operator asked for, once that hop has started;
+- a node with a saved plan that cannot read the published graph;
+- for some minutes, a node that still gets the graph from before step 2: not every address of GitHub gives
+  the new Latest release at once.
+
+So taking a release back is complete only when the fix is Latest. The clusters that have the bad release
+wait for it.
+
+### Blocking a cluster patch
+
+Taking it back stops it at once, and the block keeps it away for good. A candidate, which no cluster takes
+by itself, is not blocked this way but by the next release: see
+["One candidate at a time"](#one-candidate-at-a-time).
+
+Never delete the entry of a cluster patch that was Latest: the next release's build fails when a cluster
+patch of the graph before is gone or changed.
+
+The block reaches the nodes with the graph of the next Latest release, so it is as fast as that release. A
+cluster that has not synced the blocked cluster patch never will; it takes the next one that is not blocked.
+A cluster that already runs it stays on it. The fix ships as the next cluster patch, which needs no image
+and no ISO.
+
+A release that was already built when you set the block does not have it in its graph. If one waits for its
+promotion, it stays a prerelease: let the next release take it over.
+
+## Giving up a minor
+
+A minor that failed, or that an urgent fix cannot wait for, can be given up: it leaves the upgrade graph for
+good. The next minor takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again,
+and there is no v2.9.1. [ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)
+has the reasons.
+
+| v2.9.0 | When it is given up | An urgent fix for v2.8 |
+|---|---|---|
+| was never Latest | at any time | **can go out at once, as v2.8.4**: ["A patch of the older stream"](#a-patch-of-the-older-stream) |
+| was Latest, even for an hour | [take it back](#taking-a-release-back) first. The pull request of v2.10.0 gives it up | goes out in v2.10.0. No v2.8.4 can go out |
+
+**The clusters need nothing for it: no new node image and no new k4all-operator.** The published tools and
+operators, from v2.2.4 on, understand the upgrade graph with a given-up minor. They go to v2.8.4 and to
+v2.10.0 as to every other release. v2.8.4 itself is a node patch, with an image of its own like every node
+patch.
+
+Only a person gives a release up. The steps, for a v2.9.0 that was never Latest:
+
+1. In a pull request on main, move its entry in `releases.yaml` from `releases` to
+   `givenUp`, and the entries of its patches too:
+
+   ```yaml
+   givenUp:
+     - version: v2.9.0
+       date: 2027-01-08
+       reason: Cilium 1.21 loses the routes of a node that restarts.
+       wasLatest: false
+   ```
+
+   The published graph has this list, so the `reason` is a sentence for everybody. The file
+   in `docs/release-notes/` stays.
+   The pull request also puts back what the build of v2.9.0 took out of `main`: its change
+   fragments, so that the notes of v2.10.0 have these changes, and in `acceptances.yaml` the
+   CRD changes that it had accepted, with `release: v2.10.0`. The check `chart-pins` names the
+   CRD changes that are missing.
+2. When it is merged, say it in the text of the GitHub release of v2.9.0. This command puts a
+   warning after the title, with the `reason`, what a cluster on v2.9.0 does, and what takes its
+   place. Run it again when `replacedBy` names a release:
+
+   ```bash
+   V=v2.9.0
+   gh release view "$V" --repo gpillon/k4all --json body,isPrerelease \
+       --jq 'select(.isPrerelease) | .body' \
+     | python3 bootc/upgrade/release-planner.py release-text given-up --version "$V" > notes.md \
+     && gh release edit "$V" --repo gpillon/k4all --notes-file notes.md
+   ```
+
+3. The next release says what became of the releases that v2.9.0 had taken over: they name
+   v2.8.4 or v2.10.0 now, the one that comes first. The check `next-release` asks for it.
+
+**Limits.** A minor can be given up when the Latest release has the rules for a patch of an older
+stream, because such a patch is built with the code of its branch. `next-release` refuses a new
+minor, and its rehearsals, as long as that is not so. A minor that was Latest stays in
+`releases` with `blocked: true` until the pull request of v2.10.0 gives it up with
+`wasLatest: true`: see ["Taking a release back"](#taking-a-release-back). The check
+compares `wasLatest: false` with the releases on GitHub.
+
+### A patch of the older stream
+
+With v2.9.0 given up and v2.10.0 not there yet, v2.8.4 can bring an urgent fix to the clusters. It is a
+node patch, and any fix can be in it. main has the content of v2.9.0, so v2.8.4 comes from a branch:
+
+1. Merge the fix into main. v2.10.0 has it from there.
+2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
+   `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
+   main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
+
+   When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
+   of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
+   each one with `class: minor` back on the branch: pick the commit of main that reverted it, if
+   there is one, or use `git revert` (a merge needs `-m 1`). Keep the line
+   `This reverts commit SHA`. The other ones may stay. What main reverted itself before the tag
+   v2.8.3 needs nothing.
+3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
+   `releases`. It is a patch with an image of its own. It may sync its manifest.
+4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
+   reads it there. It is a candidate like every other one, with the same tests and the same
+   promotion.
+
+The check `next-release` of a pull request into the branch, the first job of the build, and the
+promotion ask the same questions. They are red when v2.8.4:
+
+- does not contain the Latest release, or has another commit of main that the Latest release
+  does not have: it would bring the content of v2.9.0 to the nodes;
+- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
+- picks a change with `class: minor` from main, of the host or of the release manifest, such as a
+  new major version of a component. The class is the one that the change fragment has on main at
+  that moment, also when the fragment came in a later pull request: it has the number of the pull
+  request of the change;
+- has a commit that names no source on main, and no such change that it takes back. A commit that
+  changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
+- pins a component newer than main does, because v2.10.0 would take it back;
+- is a cluster patch. Only main builds one.
+
+They cannot know why v2.9.0 was given up. So they name, for a person to look at:
+
+- each component that both v2.8.4 and v2.9.0 move;
+- each change of the host that no image of the stream has yet, when the Latest release is a
+  cluster patch;
+- each commit that is not the same change as its source on main, or that stands between other
+  lines there;
+- each pick of a single commit out of a pull request of `class: minor`, and each pick whose change
+  fragment has no class that can be read, when it changes the host or the release manifest.
+
+With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
+promotion says what to look at. When all of it is right, a person promotes the release:
+
+```bash
+gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
+```
+
+With none of them, v2.8.4 becomes Latest by itself, like every patch.
+
+The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
+main, because it would bring the content of v2.9.0 along.
+
+**When v2.10.0 is bad too**, before it is Latest, it is given up with the same steps, and the
+stream is open once more. The next patch, v2.8.5, starts at the tag of v2.8.4 when that is Latest.
+The pull request that gives v2.10.0 up takes `replacedBy: v2.10.0` out of the entry of v2.9.0, and
+v2.11.0 takes the place of both. Only when v2.9.0 was Latest, v2.10.0 stays in `releases` until the
+pull request of v2.11.0 gives it up.
+
+### The next minor
+
+v2.10.0 has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0
+gets `replacedBy: v2.10.0` in the same pull request. It may have an older version of a component
+than v2.9.0 had, which can be the repair. Two things are different:
+
+- **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
+- **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
+  `kubernetesGoesBack: true` on the entry of v2.9.0. Only a minor that was never Latest can have
+  that. A cluster that was installed from v2.9.0 then has to be installed again: a control plane
+  never goes back a minor, and the way to every later release goes through v2.10.0. The text of the
+  release says it: the command above writes it. What the tool and the operator do with such a
+  cluster: [upgrades.md](upgrades.md#giving-up-a-minor).
+
+### A cluster on the given-up minor
+
+It stays as it is, and gets no fix until v2.10.0 is Latest. Then its nodes go there like the ones on v2.8.
+The page for its owner is [upgrades.md](upgrades.md#giving-up-a-minor).
+
+## When the maintainer is away
+
+**Clusters need nobody.** They keep the release that they have, and nothing in them depends on this
+automation.
+
+**Good patches go on by themselves**, with `autoMerge` and `autoCut` on. What is not green waits for a
+person, and nothing is lost:
+
+| What happens | What it stops |
+|---|---|
+| A candidate fails a test | every later release. A person writes which release follows it |
+| No lab is on | the candidate, and with it every later one. It goes on when a lab is back |
+| A minor waits for its approval | every patch, also an urgent one. A request ends after 30 days, and the next daily run asks again |
+| The pull request with the small updates has a red check | these updates |
+| There is a new minor or major version of a component | only this update |
+| There is a critical security advisory | nothing. The watch is red, and starts no release for it |
+
+**Nobody takes a bad release back.** The automation says that something is wrong. It never takes a release
+back by itself.
+
+Before you go:
+
+- **Tag no minor.** Approve the one that waits, or give it up. A minor is the only thing that can hold a
+  repair that is ready.
+- Look at the status page, and answer what is open.
+- Look that a lab is on.
+- When nobody is there who could take a release back, decide whether patches go on. If not:
+  `gh workflow disable promotion.yaml`. Candidates then wait until you are back.
+- Somebody who can act in your place needs write access to the repository: that is enough to stop a
+  workflow, to block a release and to take one back. To approve a minor, that person has to be a reviewer of
+  the environment `release-approval` too.
 
 ## How releases are cut
 
@@ -9,11 +374,9 @@ order. A release therefore carries the fixes, the pinned component versions
 and the operator migrations of every release before it, and no manifest sync
 moves a component back to an older version. CI checks this on every path the
 upgrade graph allows, target releases included. Once v2.(Y+1).0 ships, the
-v2.Y stream is frozen. The only release it can still get is an exit patch:
-
-- it fixes only the hop to v2.(Y+1).0 and changes nothing in the cluster;
-- v2.(Y+1).0's `minFrom` moves up to it when the hop needs the fix;
-- it shows up in the upgrade graph with the next release cut from main.
+v2.Y stream is frozen. The only release it can still get is an [exit patch](#an-exit-patch).
+While v2.(Y+1).0 is not Latest, there is one more way: a minor that was given up lets
+[a patch of the older stream](#a-patch-of-the-older-stream) out.
 
 The release commit adds the release's notes as
 `docs/release-notes/<version>.md` (see the README there): the release job
@@ -22,62 +385,13 @@ minor also puts the CRD changes accepted for it into those notes and removes
 their entries: see "CRD changes in a minor" in
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-Once a week the watch of the release automation checks what the Latest release ships against
-the security advisories, and turns red for a critical one: see
-[security-advisories.md](security-advisories.md). One of the rating "high" in Kubernetes or in the
-kernel does not make it red: the status page shows it, next to the updates that the next system
-release brings.
-
-The status page says in plain words what the release automation is doing, and what waits for a
-maintainer. The newest run of
-[Status page](https://github.com/gpillon/k4all/actions/workflows/status-page.yaml) has it as a
-file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. No other job
-watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
-old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
-`status_texts.py`. An AI can add a few short texts to it: see [status-page-ai-texts.md](status-page-ai-texts.md).
-
-What happened to the releases, the updates and the decisions stays in git, on a branch of its own,
-and the status page shows it: see [release-history.md](release-history.md).
-
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
 [ADR-0010](adr/0010-releases-come-from-main-in-version-order.md).
 
-Publishing an exit patch, with v2.6.9 after v2.7.x as the example. The order
-matters. Nodes read the upgrade graph of the Latest GitHub release, which is
-the highest tag (except while a candidate waits for its
-[promotion](#promoting-a-candidate)), and a published release keeps its graph. So
-the exit patch reaches nodes only through the next release from main.
-
-1. Fix the hop on main first, and merge it.
-2. Branch from the tag of the stream's latest patch (`v2.6.8`) and
-   cherry-pick the fix (`git cherry-pick -x`). Leave
-   `k4all-release.yaml` as it is. Add v2.6.9 to `releases.yaml` with
-   `syncManifest: false` and `minFrom` set to the patch before it. If no
-   patch of the stream syncs, `minFrom` can be the stream's X.Y.0.
-3. Tag `v2.6.9` on that branch and push the tag. The tag runs the branch's
-   own release workflow, which publishes the image and the GitHub release.
-   That release does not become Latest, so no node sees it yet. Only tags
-   from v2.6.2 on have a safe workflow, one that gives Latest only to the
-   highest tag and writes `indexDigest` (ADR-0009). So streams before 2.6
-   cannot get an exit patch this way
-   ([#79](https://github.com/gpillon/k4all/issues/79)). A branch that has the
-   tests of the published files ("Cutting a node patch or a minor") publishes it
-   as a prerelease, and runs them. The promotion never takes it: it is older than
-   the Latest release.
-4. On main, in the next release's PR, add the same v2.6.9 entry to
-   `releases.yaml`. If the hop needs the fix, raise v2.7.0's `minFrom` to
-   `v2.6.9`. CI reads v2.6.9's manifest from its tag, so the tag has to
-   exist first.
-5. Publish that release, and promote it. Its `upgrade-graph.json` is the first
-   one that gives nodes v2.6.9. If v2.6.9 is a prerelease, take the mark and the
-   notice "In test" off then, and do not make it Latest:
-
-   ```bash
-   gh release view v2.6.9 --json body --jq .body \
-     | python3 bootc/upgrade/release-planner.py release-text promoted > notes.md \
-     && gh release edit v2.6.9 --prerelease=false --latest=false --notes-file notes.md
-   ```
+Which change ships in which class of release: the change fragments in
+[CONTRIBUTING.md](../CONTRIBUTING.md#change-fragments). What a minor and a patch are for a cluster:
+[upgrades.md](upgrades.md#versions-minor-and-patch).
 
 ## Cutting a node patch or a minor
 
@@ -235,8 +549,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    https://github.com/gpillon/k4all/actions/workflows/promotion.yaml and read
    the lines of its summary, not its colour. Every red line comes first: do what it
    says. "is waiting for a lab" means that the lab run did not end, or does not
-   count, and says why. Only v2.8.1 may have "has no result of the check": its
-   build is from before those results.
+   count, and says why.
 
    **First look at the clock.** Do not promote a release now, that way or by hand,
    while clusters sync by themselves, or in the hours before: people need time to
@@ -310,8 +623,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
         | sha256sum
       ```
 
-   To take it back, see "To take a promotion back" in
-   ["Promoting a candidate"](#promoting-a-candidate).
+   To take it back: ["Taking a release back"](#taking-a-release-back).
 
 **When the lab run is red**, never make v2.8.1 Latest. The same holds for a test of
 the published files that is red and is no flake. Say on its release that it failed.
@@ -351,10 +663,9 @@ moves the pins that have an in-line update. After that it cuts a cluster patch o
 that `main` has then: its own updates, and the merged pull requests of people. The
 decision is in [ADR-0020](adr/0020-ci-cuts-patch-releases-when-every-gate-is-green.md).
 
-**The switch.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is `report-only` now. The
-track then changes nothing. Each run says which release it would cut, and its summary
-shows the entry and the notes. With `cluster-patch` it cuts. The first such release is
-the maintainer's decision ([#260](https://github.com/gpillon/k4all/issues/260)).
+**The switch** is `autoCut` in `bootc/upgrade/bump-policy.yaml`. With `cluster-patch` the track cuts.
+With `report-only` it changes nothing: each run says which release it would cut, and its summary
+shows the entry and the notes. The maintainer turns it on.
 
 What happens, in one run:
 
@@ -362,7 +673,7 @@ What happens, in one run:
    Is something in the way? If all is well, it writes three files:
    - the entry in `clusterPatches` of `releases.yaml`, with `automatic: true`;
    - the notes, `docs/release-notes/<version>.md`;
-   - the shared row of the automatic patches in the table of this page.
+   - the shared row of the automatic patches in the table of [upgrades.md](upgrades.md#versions-minor-and-patch).
 2. The release bot opens a **release pull request** with these three files, from the
    branch `bot/release`. `main` takes no change in another way, also not from the bot.
 3. When the required checks are green, the planner makes the files again, from `main` as it
@@ -380,7 +691,7 @@ What happens, in one run:
   run. The tag has it, and those checks did not see it. It can also be a change of `build.yaml`
   or of a script of the build.
 - `kind-e2e` is green on a release pull request without a test, because the release manifest
-  does not change there. So nothing has tested all the updates together yet.
+  does not change there. So at that moment nothing has tested all the updates together.
 
 The tests come after the tag. Its build runs `lint-and-test` and the sync in VMs
 (`vm-sync`) before it publishes anything. `kind-e2e` and the lab test the published files
@@ -439,7 +750,7 @@ forgotten stop also holds all that comes later, and the issue says who can end i
 that person merges it and tags the version on `main`, or closes it. The same is true for a
 person's change of the entry or of the notes on `main`, also when it was squashed into the
 bot's commit: the run is red until that person tags the version, or takes the entry and the
-notes out. The row in the table of this page is always the bot's: it writes it again.
+notes out. The row in the table of upgrades.md is always the bot's: it writes it again.
 
 **To stop the track for longer**, set `autoCut` to `report-only` on `main`. That is a pull
 request with the required checks, so it takes about half an hour. The bot reads the switch
@@ -530,184 +841,11 @@ check `next-release` refuses a release that does not.
      it by itself. Only the promotion makes it Latest. To keep it from that, set
      `blocked: true` on its entry on `main`. Then the next release repairs it or takes it
      over (["One candidate at a time"](#one-candidate-at-a-time)).
-   - **It is Latest.** Go on with the next section.
-
-## Blocking a cluster patch
-
-This is for one that was Latest, so clusters can have it. A candidate, which no
-cluster takes by itself, is blocked by the next release: see
-["One candidate at a time"](#one-candidate-at-a-time).
-
-Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
-the entry: the next release's build fails when a cluster patch of the graph
-before is gone or changed.
-
-The block reaches the nodes with the graph of the next Latest release, so it
-is as fast as that release. A cluster that has not synced the blocked cluster
-patch never will; it takes the next one that is not blocked. A cluster that
-already runs it stays on it. The fix ships as the next cluster patch, which
-needs no image and no ISO.
-
-The stop that needs no release: make the release before the bad one Latest
-again (`gh release edit <the release before> --latest`). Its graph does not
-list the bad cluster patch. Then also take the steps of "To take a promotion
-back", below.
-
-A release that was already built when you set the block does not have it in its
-graph. If one waits for its promotion, it stays a prerelease: let the next release
-take it over.
-
-## Updates that need the maintainer
-
-A new minor or major version of a component never ships by itself. The release bot prepares
-each one as a pull request, and you give one of three answers. All of it is on GitHub. The
-status page shows the same updates, with the same three links.
-
-| Your answer | What you do | What the bot does then |
-|---|---|---|
-| **Accept** | Merge the pull request, when its checks are green | Nothing. The change is on `main` and ships with the next release that fits |
-| **Later** | Open the link "Later", and create the issue. The form is filled in; you can change the day | Writes a hold until that day, and closes the pull request and the issue |
-| **No** | Open the link "No", and create the issue | Writes a hold of one year for this line of versions (`17.4`), and closes the pull request and the issue. A newer line is a new question |
-
-**No hides repairs too.** While a hold lasts, nobody asks about the later versions of its line,
-also not about one with a security repair, and nothing here tells you about those. So for a
-component of which every update waits for you (`line: none` in `bump-policy.yaml`), where the line
-is the one that clusters run, a "No" ends after 90 days. "Later" does the same until its day.
-
-A newer line of a component with upgrade steps, such as Cilium, gets no pull request while an
-older line is on hold: a cluster takes one step at a time. Only the watch asks about it.
-
-The bot **never merges** such a pull request, with no switch and with no label. Two pull
-requests are open at a time, at most: the tests of each take up to an hour and a half, and
-each merge starts the tests of the other one again. The text of the open ones, and the summary of
-each run, name the updates that wait for a place.
-
-**To take an answer back**, close its issue before the bot has merged it. Later, delete the entry
-in `bootc/upgrade/holds.yaml`, and the update is asked again. To change the day or the words,
-edit the entry, there or in the pull request of the bot. What you write by hand counts, and not
-the form, as long as the number of the issue stays at the beginning of the reason, `No (#512)`.
-To say something that a form cannot say, for example about a group of updates, write the entry
-by hand, with a pull request.
-
-**Who may answer.** Everybody can open an issue. The bot asks GitHub what the person who sent
-it may do here, and only "write" or "admin" counts. An issue of anybody else changes nothing
-and gets no comment. Do not edit your issue after you sent it: a text that was changed does
-not count. Close it and send a new one. An old answer that you open again counts again.
-
-**How an answer gets to `main`.** `main` takes only pull requests, also from the bot. So the
-bot (`.github/workflows/update-answers.yaml`) writes all open answers into `holds.yaml`, in
-one pull request from the branch `bot/answers`, and waits for the required checks. Then it
-makes the file again from the issues, and merges only when it is the same, byte for byte,
-and nothing else changed. That takes about as long as the tests. You have nothing more to do.
-
-**What the pull request says.** What changes for a cluster, what was tested, what is not
-known, and what happens after the merge: also which release brings it. When a change on `main`
-waits for a node patch or a minor already, that one does. "Not ready yet" means that a person has
-to add something first, for example an entry in `acceptances.yaml`. It was **not** tested in the
-lab. Its release is, before users get it, and one that moves Cilium
-[two times](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
-
-A newer version of the same line updates the same pull request. When you push a commit to it,
-the bot leaves it to you: it writes nothing there any more, and does not close it, also not
-after an answer. When you close it, its branch stays with your commit, and the next pull request
-comes from another one, for example `bot/update/metallb.2`. Delete the branch when nobody needs
-it. The same goes for `bot/answers`.
-
-**A pull request that a stranger opened** from a branch of the bot takes no place and stops
-nothing. The run is red after its work, and says which one to close, as long as it is open. The
-status page never shows it as "Accept".
-
-**What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
-and the other programs of the system image, and components that `bump-policy.yaml` marks with
-`byHand`. The watch asks about them, as before.
-
-**Without an answer** nothing ships and nothing is lost. After 14 days the watch turns red, as
-for every update that nobody decided. To close the pull request is no answer: the bot
-opens it again.
-
-**The switches** are in `bootc/upgrade/bump-policy.yaml`. The two forms are there also while a
-switch is off. An answer from before the switch goes on gets no word, stays open, and is
-written on that day: close old ones first
-(["Before a switch is turned on"](#before-a-switch-is-turned-on)). The switches:
-
-- `updateAnswers: merge` lets the bot write the answers;
-- `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
-
-To see what the bot would do, with the whole texts, start a dry run. It writes nothing:
-
-```bash
-gh workflow run ready-updates.yaml --repo gpillon/k4all --ref main
-gh workflow run update-answers.yaml --repo gpillon/k4all --ref main
-```
-
-With `-f dry_run=false` each of them works as on its own days: every morning.
-
-**To stop it at once**, disable the workflow, and cancel its run when one is going on:
-
-```bash
-gh workflow disable update-answers.yaml --repo gpillon/k4all
-```
-
-To stop only one pull request with answers, add the label `hold` to it, make it a draft, or
-ask for changes in a review. A switch that you turn off on `main` counts at once, also in a run
-that already waits for the tests: it merges nothing, and says so in one last comment on the pull
-request.
-
-### When a run is red
-
-Each of the two workflows has one issue of its own with the label `ready-for-human`, "Release
-automation: the workflow "Update answers" is red". The first red run opens it, the next one
-updates it, and a green run closes it. It names each reason, and the run. The status page shows
-the open issue. Of both workflows it shows the last run that the schedule or a person started: a
-run after an answer shows only through the issue.
-
-- A dry run does not touch the issue, and neither does a run with the switch off. When you turn a
-  switch off while its issue is open, close the issue yourself.
-- An answer that only waits for its tests is not red for a day: a run each morning tries again.
-  After that it is. While an answer waits, an open issue stays open.
-- A commit of a person in the pull request with the answers is red only while an answer waits
-  for it.
-- A new attempt of an old run writes nothing, and says so only in the run. Start the workflow
-  itself again.
-
-### Before a switch is turned on
-
-A switch is a line in a pull request of yours. Each of these things can be seen only on GitHub,
-and no test in this repository shows it.
-
-For `updateAnswers: merge`:
-
-1. A dry run of "Update answers" on `main` is green, and only its job `read` ran.
-2. With the switch still off, one real "Later" was sent from a phone: the form was filled in, a
-   run started by itself, its summary has the right line, and nothing was written. This answer is
-   the first one that the switch writes.
-3. No other issue of the two forms is open. Everything that is open is written when the switch
-   goes on, and `gh issue list` shows it.
-4. The first run after it, started with `-f dry_run=false`, is watched to its end: the required
-   checks start on `bot/answers`, GitHub lets the bot merge, only `holds.yaml` changed on `main`,
-   and the issue has its comment and is closed. Look at the job `report` of this run too, because
-   no dry run starts it: it is green, its log ends with "Issue of the track update-answers: none",
-   and there is no new issue with the label `ready-for-human`. The rules of `main` ask for no
-   review. When GitHub refuses the merge all the same, the run is red and the comment on the pull
-   request has GitHub's words; you can then merge it yourself.
-
-For `readyUpdates: pull-requests`:
-
-1. `updateAnswers` is on, and one answer went the whole way.
-2. There is an update to open. One that is on hold gets no pull request, so with a hold on each
-   of them neither a dry run nor the switch shows anything: do this on the day when the first
-   hold ends, or take one out of `holds.yaml` for it.
-3. A dry run of "Ready updates" on `main` is green and shows the whole text of that update. It has
-   no warning `classify.sh failed`, and the text does not say "this run could not check that".
-4. The merge of the switch starts "Ready updates" by itself, so the first pull request can come
-   some minutes later. Its job `report` ends as the one above, with `ready-updates`.
-5. On the first pull request: its checks start, its text can be read on a phone, the next run
-   writes the results of the checks into it, and a "Later" closes it by itself.
+   - **It is Latest.** Go on with ["Taking a release back"](#taking-a-release-back).
 
 ## One candidate at a time
 
-Only one release at a time waits for its promotion
-([#255](https://github.com/gpillon/k4all/issues/255)). The graph of a second one
+Only one release at a time waits for its promotion. The graph of a second one
 would offer the first one to the nodes, before its tests are done. So a new release
 has two ways:
 
@@ -807,7 +945,8 @@ What a new release cannot do:
 
 **A minor that waits closes the stream before it.** Once v2.9.0 is published, no v2.8.4
 can go out, also not an urgent one. So tag a minor only when nothing urgent is open, and
-promote it or [give it up](#giving-up-a-minor) soon. A minor is not blocked: a node
+promote it or [give it up](#giving-up-a-minor) soon: a minor that was never Latest and is given up
+opens the stream again, for [v2.8.4](#a-patch-of-the-older-stream). A minor is not blocked: a node
 cannot go past a blocked minor, so nobody could reach the release after it.
 
 If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
@@ -815,144 +954,6 @@ delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
 (["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
 reads `releases.yaml` there.
-
-## Giving up a minor
-
-A minor that failed, or that an urgent fix cannot wait for, can be given up. The stream
-before it is open again at once: with v2.9.0 given up, v2.8.4 can go out. The next minor
-takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again, and
-there is no v2.9.1. This needs no new node image and no new operator: the published tools and
-operators, from v2.2.4 on, understand the upgrade graph with a given-up minor.
-[ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
-
-Only a person gives a release up. The steps, for a v2.9.0 that was never Latest:
-
-1. In a pull request on main, move its entry in `releases.yaml` from `releases` to
-   `givenUp`, and the entries of its patches too:
-
-   ```yaml
-   givenUp:
-     - version: v2.9.0
-       date: 2027-01-08
-       reason: Cilium 1.21 loses the routes of a node that restarts.
-       wasLatest: false
-   ```
-
-   The published graph has this list, so the `reason` is a sentence for everybody. The file
-   in `docs/release-notes/` stays.
-   The pull request also puts back what the build of v2.9.0 took out of `main`: its change
-   fragments, so that the notes of v2.10.0 have these changes, and in `acceptances.yaml` the
-   CRD changes that it had accepted, with `release: v2.10.0`. The check `chart-pins` names the
-   CRD changes that are missing.
-2. When it is merged, say it in the text of the GitHub release of v2.9.0. This command puts a
-   warning after the title, with the `reason`, what a cluster on v2.9.0 does, and what takes its
-   place. Run it again when `replacedBy` names a release:
-
-   ```bash
-   V=v2.9.0
-   gh release view "$V" --repo gpillon/k4all --json body,isPrerelease \
-       --jq 'select(.isPrerelease) | .body' \
-     | python3 bootc/upgrade/release-planner.py release-text given-up --version "$V" > notes.md \
-     && gh release edit "$V" --repo gpillon/k4all --notes-file notes.md
-   ```
-
-3. The next release says what became of the releases that v2.9.0 had taken over: they name
-   v2.8.4 or v2.10.0 now, the one that comes first. The check `next-release` asks for it.
-
-**A patch of the stream before**, such as v2.8.4, brings an urgent fix while v2.10.0 is not
-there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
-
-1. Merge the fix into main. v2.10.0 has it from there.
-2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
-   `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
-   main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
-
-   When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
-   of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
-   each one with `class: minor` back on the branch: pick the commit of main that reverted it, if
-   there is one, or use `git revert` (a merge needs `-m 1`). Keep the line
-   `This reverts commit SHA`. The other ones may stay. What main reverted itself before the tag
-   v2.8.3 needs nothing.
-3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
-   `releases`. It is a patch with an image of its own. It may sync its manifest.
-4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
-   reads it there. It is a candidate like every other one, with the same tests and the same
-   promotion.
-
-The check `next-release` of a pull request into the branch, the first job of the build, and the
-promotion ask the same questions. They are red when v2.8.4:
-
-- does not contain the Latest release, or has another commit of main that the Latest release
-  does not have: it would bring the content of v2.9.0 to the nodes;
-- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
-- picks a change with `class: minor` from main, of the host or of the release manifest, such as a
-  new major version of a component. The class is the one that the change fragment has on main at
-  that moment, also when the fragment came in a later pull request: it has the number of the pull
-  request of the change;
-- has a commit that names no source on main, and no such change that it takes back. A commit that
-  changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
-- pins a component newer than main does, because v2.10.0 would take it back;
-- is a cluster patch. Only main builds one.
-
-They cannot know why v2.9.0 was given up. So they name, for a person to look at:
-
-- each component that both v2.8.4 and v2.9.0 move;
-- each change of the host that no image of the stream has yet, when the Latest release is a
-  cluster patch;
-- each commit that is not the same change as its source on main, or that stands between other
-  lines there;
-- each pick of a single commit out of a pull request of `class: minor`, and each pick whose change
-  fragment has no class that can be read, when it changes the host or the release manifest.
-
-With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
-promotion says what to look at. When all of it is right, a person promotes the release:
-
-```bash
-gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
-```
-
-With none of them, v2.8.4 becomes Latest by itself, like every patch.
-
-The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
-main, because it would bring the content of v2.9.0 along.
-
-**When v2.10.0 is bad too**, before it is Latest, it is given up with the same steps, and the
-stream is open once more. The next patch, v2.8.5, starts at the tag of v2.8.4 when that is Latest.
-The pull request that gives v2.10.0 up takes `replacedBy: v2.10.0` out of the entry of v2.9.0, and
-v2.11.0 takes the place of both. Only when v2.9.0 was Latest, v2.10.0 stays in `releases` until the
-pull request of v2.11.0 gives it up.
-
-**The next minor**, v2.10.0, has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0
-gets `replacedBy: v2.10.0` in the same pull request. It may have an older version of a component
-than v2.9.0 had, which can be the repair. Two things are different:
-
-- **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
-- **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
-  `kubernetesGoesBack: true` on the entry of v2.9.0. Only a minor that was never Latest can have
-  that. A control plane never goes back a minor, and the way to every later release goes through
-  v2.10.0, so a cluster that was installed from v2.9.0 has to be installed again. The text of the
-  release says it: the command above writes it. Only a node with `mode: auto` and
-  `autoAllow: minor` starts that hop by itself, everywhere else a person asks for it. The upgrade
-  tool of v2.8.3 and later refuses it in its preflight: the hop is on HOLD with this reason, and
-  the tool has downloaded, drained and changed nothing. In the mode `managed`, on a cluster with
-  several nodes, the k4all-operator has drained the first node by then, and that node stays
-  cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
-  The tool refuses one more hop: a bootstrap node whose image went back after its control plane had
-  got the newer Kubernetes. That cluster does not have to be installed again. The node needs a
-  release with the Kubernetes minor of its control plane, or a newer one.
-
-**A cluster on the given-up v2.9.0**, which somebody installed by hand, stays as it is. Neither
-the node's tool nor the operator does anything, and it gets no fix. When v2.10.0 is Latest, its
-nodes go there like the ones on v2.8. When v2.10.0 takes a component back, the update of that
-cluster stops on HOLD, and the message names the annotation that allows it
-(["Things to know"](upgrades.md#things-to-know)).
-
-**Limits.** A minor can be given up when the Latest release has the rules for a patch of an older
-stream, because such a patch is built with the code of its branch. `next-release` refuses a new
-minor, and its rehearsals, as long as that is not so. A minor that was Latest stays in
-`releases` with `blocked: true` until the pull request of v2.10.0 gives it up with
-`wasLatest: true`: see "To take a promotion back" [below](#promoting-a-candidate). The check
-compares `wasLatest: false` with the releases on GitHub.
 
 ## Promoting a candidate
 
@@ -1048,59 +1049,7 @@ gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
 gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 ```
 
-**To take a promotion back**, in this order:
-
-1. If the release was promoted by hand without a record, leave one on it: the
-   third step of step 7 of "Cutting a cluster patch".
-2. Make the release before it Latest again. From here on nodes read the graph
-   that does not list the bad release:
-
-   ```bash
-   gh release edit <the release before> --latest
-   ```
-
-   A node that saved a plan for the bad release does not start it, and gives the
-   hop up when it has only downloaded the image: see
-   [Saved plans](upgrades.md#saved-plans). These nodes still go to the bad release:
-
-   - a node whose hop prepares or runs `kubeadm`, drains the node, or is past that;
-   - a node whose hop the k4all-operator asked for, once that hop has started. A
-     ClusterUpgrade starts no further node: it stops with the reason `NoPath`,
-     and the nodes that are done stay on the bad release;
-   - a node that has a saved plan and cannot read the published graph;
-   - for some minutes, a node that still gets the graph from before this step: not
-     every address of GitHub gives the new Latest release at once;
-   - a node with a saved plan whose release is older than v2.8.3. Its tool does not
-     look whether the graph still lists the release. Run
-     `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts.
-
-   The nodes on the bad release and the ones on the release before it stay as they
-   are until the next release. When the two differ in the patch version of
-   Kubernetes, that is a mix which Kubernetes supports, also between control planes.
-
-3. Mark the bad one as a prerelease. Not before step 2: GitHub would choose the
-   next Latest itself. Without the mark, the kind e2e of every pull request
-   starts from the bad release, also the one of the fix:
-
-   ```bash
-   gh release edit <the bad release> --prerelease
-   ```
-
-4. Set `blocked: true` on it in `releases.yaml`, on main. This does not have to
-   wait for the fix, as in "When the lab run is red".
-
-   **For a minor**, such as v2.9.0, that is only the first half: a node cannot go past a
-   blocked minor. Block it at once all the same, because a node can have a saved plan that
-   goes there, and only the blocked entry stops that. Make the next release the next minor,
-   v2.10.0. Its pull request moves the entry of v2.9.0, and the entries of its patches, to
-   `givenUp`, with `wasLatest: true` and `replacedBy: v2.10.0`: see
-   ["Giving up a minor"](#giving-up-a-minor). Nodes on v2.8.z and on v2.9.0 both go to
-   v2.10.0. Clusters run v2.9.0, so nothing in v2.10.0 may be older than in v2.9.0: no
-   component of the release manifest, no Kubernetes, CRI-O or Fedora. While v2.9.0 is
-   blocked no patch goes out, neither a v2.9.1 nor a v2.8.4.
-
-Until it is blocked, the promotion is red every Thursday. It does not promote the
-release again: the record says that it was promoted before. Do not delete the record.
+To take a promotion back: ["Taking a release back"](#taking-a-release-back).
 
 ## Approving a minor
 
@@ -1142,7 +1091,7 @@ Do not block the minor: no node can go past a blocked minor, so nobody could rea
 after it.
 
 **After a rejection** nothing is broken, so the promotion of each Thursday is green and says
-"v2.9.0 was rejected on 2026-12-31, and stays a prerelease". Only GitHub shows the run with
+"v2.9.0 was rejected on DATE, and stays a prerelease". Only GitHub shows the run with
 the request as failed: it ends every rejected review that way. The issue of the promotion stays
 open with what can be done, and the status page shows an open action. A check that turns red
 after the rejection is a fault as ever: the run is red, and the issue has both. When the files of
@@ -1197,6 +1146,196 @@ gh api repos/OWNER/REPOSITORY/environments/release-approval     # read it back
 started a daily run, and that person could not approve it. After a move of the repository to
 an organization, look at the environment again.
 
+## Updates that need the maintainer
+
+A new minor or major version of a component never ships by itself. The release bot prepares
+each one as a pull request, and you give one of three answers. All of it is on GitHub. The
+status page shows the same updates, with the same three links.
+
+| Your answer | What you do | What the bot does then |
+|---|---|---|
+| **Accept** | Merge the pull request, when its checks are green | Nothing. The change is on `main` and ships with the next release that fits |
+| **Later** | Open the link "Later", and create the issue. The form is filled in; you can change the day | Writes a hold until that day, and closes the pull request and the issue |
+| **No** | Open the link "No", and create the issue | Writes a hold of one year for this line of versions (`17.4`), and closes the pull request and the issue. A newer line is a new question |
+
+**No hides repairs too.** While a hold lasts, nobody asks about the later versions of its line,
+also not about one with a security repair, and nothing here tells you about those. So for a
+component of which every update waits for you (`line: none` in `bump-policy.yaml`), where the line
+is the one that clusters run, a "No" ends after 90 days. "Later" does the same until its day.
+
+A newer line of a component with upgrade steps, such as Cilium, gets no pull request while an
+older line is on hold: a cluster takes one step at a time. Only the watch asks about it.
+
+The bot **never merges** such a pull request, with no switch and with no label. Two pull
+requests are open at a time, at most: the tests of each take up to an hour and a half, and
+each merge starts the tests of the other one again. The text of the open ones, and the summary of
+each run, name the updates that wait for a place.
+
+**To take an answer back**, close its issue before the bot has merged it. Later, delete the entry
+in `bootc/upgrade/holds.yaml`, and the update is asked again. To change the day or the words,
+edit the entry, there or in the pull request of the bot. What you write by hand counts, and not
+the form, as long as the number of the issue stays at the beginning of the reason, `No (#512)`.
+To say something that a form cannot say, for example about a group of updates, write the entry
+by hand, with a pull request.
+
+**Who may answer.** Everybody can open an issue. The bot asks GitHub what the person who sent
+it may do here, and only "write" or "admin" counts. An issue of anybody else changes nothing
+and gets no comment. Do not edit your issue after you sent it: a text that was changed does
+not count. Close it and send a new one. An old answer that you open again counts again.
+
+**How an answer gets to `main`.** `main` takes only pull requests, also from the bot. So the
+bot (`.github/workflows/update-answers.yaml`) writes all open answers into `holds.yaml`, in
+one pull request from the branch `bot/answers`, and waits for the required checks. Then it
+makes the file again from the issues, and merges only when it is the same, byte for byte,
+and nothing else changed. That takes about as long as the tests. You have nothing more to do.
+
+**What the pull request says.** What changes for a cluster, what was tested, what is not
+known, and what happens after the merge: also which release brings it. When a change on `main`
+waits for a node patch or a minor already, that one does. "Not ready yet" means that a person has
+to add something first, for example an entry in `acceptances.yaml`. It was **not** tested in the
+lab. Its release is, before users get it, and one that moves Cilium
+[two times](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
+
+A newer version of the same line updates the same pull request. When you push a commit to it,
+the bot leaves it to you: it writes nothing there any more, and does not close it, also not
+after an answer. When you close it, its branch stays with your commit, and the next pull request
+comes from another one, for example `bot/update/metallb.2`. Delete the branch when nobody needs
+it. The same goes for `bot/answers`.
+
+**A pull request that a stranger opened** from a branch of the bot takes no place and stops
+nothing. The run is red after its work, and says which one to close, as long as it is open. The
+status page never shows it as "Accept".
+
+**What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
+and the other programs of the system image, and components that `bump-policy.yaml` marks with
+`byHand`. The watch asks about them.
+
+**Without an answer** nothing ships and nothing is lost. After 14 days the watch turns red, as
+for every update that nobody decided. To close the pull request is no answer: the bot
+opens it again.
+
+**The switches** are in `bootc/upgrade/bump-policy.yaml`. The two forms are there also while a
+switch is off. An answer from before the switch goes on gets no word, stays open, and is
+written on that day: close old ones first
+(["Before a switch is turned on"](#before-a-switch-is-turned-on)). The switches:
+
+- `updateAnswers: merge` lets the bot write the answers;
+- `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
+
+To see what the bot would do, with the whole texts, start a dry run. It writes nothing:
+
+```bash
+gh workflow run ready-updates.yaml --repo gpillon/k4all --ref main
+gh workflow run update-answers.yaml --repo gpillon/k4all --ref main
+```
+
+With `-f dry_run=false` each of them works as on its own days: every morning.
+
+**To stop it at once**, disable the workflow, and cancel its run when one is going on:
+
+```bash
+gh workflow disable update-answers.yaml --repo gpillon/k4all
+```
+
+To stop only one pull request with answers, add the label `hold` to it, make it a draft, or
+ask for changes in a review. A switch that you turn off on `main` counts at once, also in a run
+that already waits for the tests: it merges nothing, and says so in one last comment on the pull
+request.
+
+### When a run is red
+
+Each of the two workflows has one issue of its own with the label `ready-for-human`, "Release
+automation: the workflow "Update answers" is red". The first red run opens it, the next one
+updates it, and a green run closes it. It names each reason, and the run. The status page shows
+the open issue. Of both workflows it shows the last run that the schedule or a person started: a
+run after an answer shows only through the issue.
+
+- A dry run does not touch the issue, and neither does a run with the switch off. When you turn a
+  switch off while its issue is open, close the issue yourself.
+- An answer that only waits for its tests is not red for a day: a run each morning tries again.
+  After that it is. While an answer waits, an open issue stays open.
+- A commit of a person in the pull request with the answers is red only while an answer waits
+  for it.
+- A new attempt of an old run writes nothing, and says so only in the run. Start the workflow
+  itself again.
+
+### Before a switch is turned on
+
+A switch is a line in a pull request of yours. Each of these things can be seen only on GitHub,
+and no test in this repository shows it.
+
+For `updateAnswers: merge`:
+
+1. A dry run of "Update answers" on `main` is green, and only its job `read` ran.
+2. With the switch still off, one real "Later" was sent from a phone: the form was filled in, a
+   run started by itself, its summary has the right line, and nothing was written. This answer is
+   the first one that the switch writes.
+3. No other issue of the two forms is open. Everything that is open is written when the switch
+   goes on, and `gh issue list` shows it.
+4. The first run after it, started with `-f dry_run=false`, is watched to its end: the required
+   checks start on `bot/answers`, GitHub lets the bot merge, only `holds.yaml` changed on `main`,
+   and the issue has its comment and is closed. Look at the job `report` of this run too, because
+   no dry run starts it: it is green, its log ends with "Issue of the track update-answers: none",
+   and there is no new issue with the label `ready-for-human`. The rules of `main` ask for no
+   review. When GitHub refuses the merge all the same, the run is red and the comment on the pull
+   request has GitHub's words; you can then merge it yourself.
+
+For `readyUpdates: pull-requests`:
+
+1. `updateAnswers` is on, and one answer went the whole way.
+2. There is an update to open. One that is on hold gets no pull request, so with a hold on each
+   of them neither a dry run nor the switch shows anything: do this on the day when the first
+   hold ends, or take one out of `holds.yaml` for it.
+3. A dry run of "Ready updates" on `main` is green and shows the whole text of that update. It has
+   no warning `classify.sh failed`, and the text does not say "this run could not check that".
+4. The merge of the switch starts "Ready updates" by itself, so the first pull request can come
+   some minutes later. Its job `report` ends as the one above, with `ready-updates`.
+5. On the first pull request: its checks start, its text can be read on a phone, the next run
+   writes the results of the checks into it, and a "Later" closes it by itself.
+
+## An exit patch
+
+An exit patch is the only release that a frozen stream can still get, for a node that cannot leave it:
+
+- it fixes only the hop to v2.(Y+1).0 and changes nothing in the cluster;
+- v2.(Y+1).0's `minFrom` moves up to it when the hop needs the fix;
+- it shows up in the upgrade graph with the next release cut from main.
+
+The steps, with v2.6.9 after v2.7.x as the example. The order matters. Nodes read the upgrade graph of the Latest GitHub release, which is
+the highest tag (except while a candidate waits for its
+[promotion](#promoting-a-candidate)), and a published release keeps its graph. So
+the exit patch reaches nodes only through the next release from main.
+
+1. Fix the hop on main first, and merge it.
+2. Branch from the tag of the stream's latest patch (`v2.6.8`) and
+   cherry-pick the fix (`git cherry-pick -x`). Leave
+   `k4all-release.yaml` as it is. Add v2.6.9 to `releases.yaml` with
+   `syncManifest: false` and `minFrom` set to the patch before it. If no
+   patch of the stream syncs, `minFrom` can be the stream's X.Y.0.
+3. Tag `v2.6.9` on that branch and push the tag. The tag runs the branch's
+   own release workflow, which publishes the image and the GitHub release.
+   That release does not become Latest, so no node sees it yet. Only tags
+   from v2.6.2 on have a safe workflow, one that gives Latest only to the
+   highest tag and writes `indexDigest` (ADR-0009). So streams before 2.6
+   cannot get an exit patch this way
+   ([#79](https://github.com/gpillon/k4all/issues/79)). A branch that has the
+   tests of the published files ("Cutting a node patch or a minor") publishes it
+   as a prerelease, and runs them. The promotion never takes it: it is older than
+   the Latest release.
+4. On main, in the next release's PR, add the same v2.6.9 entry to
+   `releases.yaml`. If the hop needs the fix, raise v2.7.0's `minFrom` to
+   `v2.6.9`. CI reads v2.6.9's manifest from its tag, so the tag has to
+   exist first.
+5. Publish that release, and promote it. Its `upgrade-graph.json` is the first
+   one that gives nodes v2.6.9. If v2.6.9 is a prerelease, take the mark and the
+   notice "In test" off then, and do not make it Latest:
+
+   ```bash
+   gh release view v2.6.9 --json body --jq .body \
+     | python3 bootc/upgrade/release-planner.py release-text promoted > notes.md \
+     && gh release edit v2.6.9 --prerelease=false --latest=false --notes-file notes.md
+   ```
+
 ## Rehearsing a release
 
 A rehearsal runs a release's build without a release that clusters read.
@@ -1211,70 +1350,70 @@ The convention:
   `test/` branch. Its entry of `clusterPatches` lives only on that branch,
   never on main. A prerelease is a version with the suffix `-alpha`, `-beta`
   or `-rc`: the build has one rule for it. A tag with any other suffix
-  (`v2.8.1-hotfix`) is not a rehearsal, and its build stops when the tag is
+  (`v2.9.1-hotfix`) is not a rehearsal, and its build stops when the tag is
   not on main.
 
-To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
+To rehearse the cluster patch v2.9.1 on v2.9.0, before v2.9.0 is tagged:
 
-1. Make `test/v2.8.0`: the commit of the newest candidate, `v2.8.0-rc.N`,
-   plus the v2.8.0 entry of `releases.yaml`. The node of the VM test runs
+1. Make `test/v2.9.0`: the commit of the newest candidate, `v2.9.0-rc.N`,
+   plus the v2.9.0 entry of `releases.yaml`. The node of the VM test runs
    the upgrade tool of that commit, so the candidate must have a tool that
    syncs a cluster patch asked for by name (`k4all-upgrade run --to`). Run
    the rehearsal build on it and wait for a green run: the ISO of a red run
    is not installed.
 
    ```bash
-   gh workflow run build.yaml --ref test/v2.8.0 -f version=v2.8.0 -f build_iso=true
+   gh workflow run build.yaml --ref test/v2.9.0 -f version=v2.9.0 -f build_iso=true
    ```
 
-2. Branch `test/v2.8.1` from `test/v2.8.0`. On it, move one component in
+2. Branch `test/v2.9.1` from `test/v2.9.0`. On it, move one component in
    `bootc/overlay/usr/local/share/k4all-release.yaml`, and add the entry
-   `version: v2.8.1-rc.1`, `imageRelease: v2.8.0`, `notes` to
+   `version: v2.9.1-rc.1`, `imageRelease: v2.9.0`, `notes` to
    `clusterPatches` in `releases.yaml`. Push the branch. A release notes
    file is not needed: the build says that there is none and goes on.
 3. Run the build once without a release. `cluster-patch` and `vm-sync` run,
    `release-cluster-patch` is skipped, and nothing is published:
 
    ```bash
-   gh workflow run build.yaml --ref test/v2.8.1 -f version=v2.8.1-rc.1
+   gh workflow run build.yaml --ref test/v2.9.1 -f version=v2.9.1-rc.1
    ```
 
 4. When that run is green, tag the branch and push the tag:
 
    ```bash
-   git tag v2.8.1-rc.1 origin/test/v2.8.1 && git push origin v2.8.1-rc.1
+   git tag v2.9.1-rc.1 origin/test/v2.9.1 && git push origin v2.9.1-rc.1
    ```
 
 5. The build takes the path of a cluster patch, with four differences. The
    image release needs no GitHub release. Its ISO is the newest one that a
-   dispatch on `test/v2.8.0` kept and that ended green: when there is none,
+   dispatch on `test/v2.9.0` kept and that ended green: when there is none,
    or it is older than 3 days, the build says which dispatch to run again.
-   The VM test stops when that ISO is not the ISO of v2.8.0 (a dispatch with
+   The VM test stops when that ISO is not the ISO of v2.9.0 (a dispatch with
    another `version`). The check of the changes that wait on main does not
    run, because the manifest is the branch's. And the VM test asks the tool
-   for the cluster patch by name (`--to v2.8.1-rc.1`): no cluster takes a
+   for the cluster patch by name (`--to v2.9.1-rc.1`): no cluster takes a
    prerelease cluster patch by itself. For a final cluster patch the VM
    test names nothing, as a real cluster.
 6. The release is a prerelease, and never Latest. No cluster reads its
    graph by itself. A test cluster can, when its nodes run the image release
-   that the entry names (here the image `v2.8.0` of the rehearsal build):
+   that the entry names (here the image `v2.9.0` of the rehearsal build):
    set the tag's URL,
-   `https://github.com/gpillon/k4all/releases/download/v2.8.1-rc.1/upgrade-graph.json`,
+   `https://github.com/gpillon/k4all/releases/download/v2.9.1-rc.1/upgrade-graph.json`,
    in both places, `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes and
    `spec.graphUrl` of the ClusterUpgrade, and run
-   `k4all-upgrade run --to v2.8.1-rc.1` on the sync node. The body of the
+   `k4all-upgrade run --to v2.9.1-rc.1` on the sync node. The body of the
    release says the same: a prerelease gets its own text, with the URL of
    the graph and the commands that name it. A cluster on a candidate
-   (`v2.8.0-rc.N`) is not served by this graph: it does not list that
+   (`v2.9.0-rc.N`) is not served by this graph: it does not list that
    release.
 
 7. The run then tests the published files and leaves the results, as for a final
    release. This is the only way to rehearse those jobs: they run for a tag. A
    rehearsal is never promoted, whatever its results say.
 
-A second rehearsal, `v2.8.1-rc.2`, replaces the entry of the first one, or
+A second rehearsal, `v2.9.1-rc.2`, replaces the entry of the first one, or
 gives it `blocked: true`. The graph before is the Latest release's, which
-never lists a rehearsal, so the build has no manifest for `v2.8.1-rc.1`.
+never lists a rehearsal, so the build has no manifest for `v2.9.1-rc.1`.
 
 A rehearsal leaves on GitHub: the tag, the prerelease with its three assets,
 the branch, and its runs (the dispatch and the tag's), each with its artifact
@@ -1283,8 +1422,8 @@ tag that is newer than the latest final release makes the release automation
 wait for ever.
 
 ```bash
-gh release delete v2.8.1-rc.1 --cleanup-tag --yes
-git push origin --delete test/v2.8.1
+gh release delete v2.9.1-rc.1 --cleanup-tag --yes
+git push origin --delete test/v2.9.1
 
 # The runs of the rehearsal: each keeps its artifact and its logs.
 gh run list --workflow build.yaml --limit 200 --json databaseId,headBranch,event \
@@ -1296,7 +1435,7 @@ A run that failed before it made a release leaves no release, so `gh release
 delete` fails and the tag stays. Delete the tag by itself:
 
 ```bash
-git push origin --delete v2.8.1-rc.1
+git push origin --delete v2.9.1-rc.1
 ```
 
 Then check. Nothing is left when this ends with 0. It names each tag,
@@ -1305,22 +1444,21 @@ release, branch and run that is still there:
 ```bash
 gh release list --limit 1000 --json tagName,isDraft,isPrerelease > /dev/shm/releases.json
 git ls-remote origin \
-  | python3 bootc/upgrade/release-path.py leftovers v2.8.1-rc \
+  | python3 bootc/upgrade/release-path.py leftovers v2.9.1-rc \
       --github-releases /dev/shm/releases.json \
-      --runs /dev/shm/runs.json --branch test/v2.8.1
+      --runs /dev/shm/runs.json --branch test/v2.9.1
 ```
 
 The rehearsal build of the image release is another rehearsal, with its own
-leftovers: the branch `test/v2.8.0`, its runs, and the image tags `v2.8.0`,
-`v2.8.0-amd64` and `v2.8.0-arm64`, which the real build of v2.8.0 writes
+leftovers: the branch `test/v2.9.0`, its runs, and the image tags `v2.9.0`,
+`v2.9.0-amd64` and `v2.9.0-arm64`, which the real build of v2.9.0 writes
 over.
 
 ## When the upload of a release stalls
 
-The step that uploads the assets of a release can stall: for v2.7.8 it
-uploaded 11 of 18 assets in two minutes and then hung. The steps that write
-to a GitHub release have a timeout, so the job fails instead of waiting for
-hours: 30 minutes.
+The step that uploads the assets of a release can stall in the middle. The steps that
+write to a GitHub release have a timeout of 30 minutes, so the job fails and does not
+wait for hours.
 
 Nothing was published: every release, a rehearsal too, is a draft until all its
 files are there with the right sha256. Re-run the failed jobs of the run. The re-run
