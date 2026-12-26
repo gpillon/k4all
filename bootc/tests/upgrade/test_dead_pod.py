@@ -6,6 +6,7 @@ import copy
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -259,19 +260,28 @@ case "$*" in
 *boot_id*) echo boot-0 ;;
 *"k4all-upgrade plan"*) echo '10.0.0.1 - - [x] "GET /upgrade-graph.json HTTP/1.1" 200 -' >>"$C/server.log" ;;
 *"get releasemanifest"*) cat "$C/evidence/releasemanifest.json" ;;
-*"get pods"*) sed "s/@FAILED@/$(command date -u -d "$(slept) seconds ago" +%FT%TZ)/" "$C/evidence/pods.json" ;;
+*"get pods"*)
+    # Look 1 is the wait's, 2 the evidence's, and the others come after it. The last one stays.
+    n=$(($(cat "$C/looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$C/looks"
+    while [ "$n" -gt 1 ] && [ ! -e "$C/evidence/look-$n" ]; do n=$((n - 1)); done
+    look=$C/evidence/look-$n; [ -e "$look" ] || look=$C/evidence/pods.json
+    [ -s "$look" ] || exit 1        # the API does not answer
+    sed "s/@FAILED@/$(command date -u -d "$(slept) seconds ago" +%FT%TZ)/" "$look" ;;
 esac
 """
 
 
-def node_check(tmp_path, pod):
+def node_check(tmp_path, pod, *looks):
     """after-install.sh, as each node of the lab and the VM test run it, on a node where all is
-    well but POD: what it said, how long it waited, and its checks."""
+    well but POD: what it said, how long it waited, and its checks. LOOKS: the pods beside the
+    healthy ones at each look, instead of POD; None: no answer."""
     d, graph = evidence(tmp_path)
     for name in ("after-install.sh", "node-checks.py"):
         shutil.copy(os.path.join(TESTS, "vm", name), tmp_path)
     pods = json.loads((d / "pods.json").read_text())
     (d / "pods.json").write_text(json.dumps({"items": pods["items"] + [pod]}))
+    for n, more in enumerate(looks, 1):
+        (d / ("look-%d" % n)).write_text("" if more is None else json.dumps({"items": pods["items"] + more}))
     for name, text in (("vm-ssh.sh", SSH), ("clock", CLOCK), ("collect.sh", """#!/bin/bash
 cp "$C/evidence"/* "$1/"; "$C/vm-ssh.sh" get pods >"$1/pods.json"
 """)):
@@ -309,6 +319,112 @@ def test_a_node_check_waits_to_its_limit_for_a_pod_that_may_be_replaced(tmp_path
     assert "not settled within 1800s" in proc.stdout and "not waiting any longer" not in proc.stdout
     assert [line for line in checks if line.startswith("FAIL pods")] == [
         "FAIL pods               not Running and ready: x/p Failed 0/0"]
+
+
+# ---------------------------------------------------------------------------
+# A pod that was made after the cluster had settled
+# ---------------------------------------------------------------------------
+def made(name="new", uid="n1", phase="Pending", **changes):
+    """A pod that starts: KubeVirt made one like it when it moved the guest (lab run 51985466077)."""
+    pod = runs(name, ("VirtualMachineInstance", "g"), phase=phase, containerStatuses=[
+        {"name": "compute", "ready": phase == "Running"}])
+    pod["metadata"]["uid"] = uid
+    pod["status"].update(changes)
+    return pod
+
+
+READY, SLOW, OLD = made(phase="Running"), made(phase="Running", containerStatuses=[{"ready": False}]), runs("old", SET)
+SICK = runs("old", SET, containerStatuses=[{"ready": False}])
+
+
+def hidden(tmp_path):
+    """What the script should have taken away from the evidence."""
+    return [name for name in os.listdir(tmp_path / "out") if name.startswith(".")]
+
+
+@pytest.mark.parametrize("looks, waits", [
+    ([[OLD], [OLD, made()], [OLD, READY]], 5),
+    ([[], [made()], [made()], [SLOW], [READY]], 15),
+    # another one takes its place, and a moment has no answer
+    ([[], [made()], None, [made("other", "n2")], [made("other", "n2", "Running")]], 15),
+    # a new pod with an old name
+    ([[made(uid="n0", phase="Running")], [made()], [READY]], 5),
+])
+def test_a_pod_made_after_the_cluster_settled_has_time_to_start(tmp_path, looks, waits):
+    proc, waited, checks = node_check(tmp_path, OLD, *looks)
+    [line] = [line for line in checks if line.split()[1] == "pods"]
+    assert line.startswith("PASS") and line.endswith(
+        "each Running and ready, or Succeeded; x/new did not run yet when they were read first, and it was made "
+        "after the cluster had settled"), line
+    assert waited == waits and "made after the cluster settled, and not ready yet: x/new" in proc.stdout, proc.stdout
+    # both looks are in the evidence, and nothing else of the second one
+    first = json.loads((tmp_path / "out" / "pods.json").read_text())["items"]
+    last = json.loads((tmp_path / "out" / "pods-again.json").read_text())["items"]
+    assert node_checks.pod_problems({"items": first}) and not node_checks.pod_problems({"items": last})
+    assert not hidden(tmp_path)
+
+
+@pytest.mark.parametrize("looks, said", [
+    ([[], [made()]], "x/new Pending 0/1"),
+    ([[], [SLOW]], "x/new Running 0/1"),
+    # new ones that come and never run have the time of one
+    ([[]] + [[made("new-%d" % n, "n%d" % n)] for n in range(40)], r"x/new-1\d Pending 0/1"),
+    # nobody knows more than the last answer said
+    ([[], [made()], None], "x/new Pending 0/1"), ([[], [made()], [SLOW], None], "x/new Running 0/1"),
+])
+def test_a_new_pod_that_does_not_start_is_red_as_ever_after_a_minute(tmp_path, looks, said):
+    proc, waited, checks = node_check(tmp_path, OLD, *looks)
+    assert proc.returncode == 1 and 60 <= waited <= 65, (waited, proc.stdout)
+    [line] = [line for line in checks if line.split()[1] == "pods"]
+    assert re.fullmatch("FAIL pods               not Running and ready: " + said, line), line
+    assert "still not ready after 60s" in proc.stdout and not hidden(tmp_path)
+
+
+@pytest.mark.parametrize("looks, said", [
+    # it ran when the cluster settled: that it stopped is news
+    ([[OLD], [SICK], [OLD]], "x/old Running 0/1"),
+    ([[OLD], [SICK, made()], [OLD, READY]], "x/old Running 0/1, x/new Pending 0/1"),
+    # it has ended
+    ([[], [failed("new")], [READY]], "x/new Failed 0/0; the pod x/new failed on .*"),
+    ([[], [failed("new", SET)], [READY]], "x/new Failed 0/0"),
+])
+def test_any_other_pod_is_red_at_once(tmp_path, looks, said):
+    proc, waited, checks = node_check(tmp_path, OLD, *looks)
+    [line] = [line for line in checks if line.split()[1] == "pods"]
+    assert re.fullmatch("FAIL pods               not Running and ready: " + said, line), line
+    assert waited == 0 and not (tmp_path / "out" / "pods-again.json").exists(), proc.stdout
+
+
+def test_what_the_second_look_finds_is_red_too(tmp_path):
+    _, waited, checks = node_check(tmp_path, OLD, [OLD], [OLD, made()], [SICK, READY], [OLD, READY])
+    assert waited == 5 and "FAIL pods               not Running and ready: x/old Running 0/1" in checks, checks
+
+
+@pytest.mark.parametrize("pod, waited", [(made(), 1800), (failed(at="@FAILED@"), 300)])
+def test_there_is_no_second_look_at_a_cluster_that_never_settled(tmp_path, pod, waited):
+    _, seconds_waited, checks = node_check(tmp_path, pod)
+    assert waited <= seconds_waited <= waited + 20 and [line for line in checks if line.startswith("FAIL pods")]
+
+
+def test_a_pod_that_is_new_when_the_wait_ran_out_gets_no_second_look(tmp_path, monkeypatch):
+    monkeypatch.setenv("SETTLE_TIMEOUT", "40")
+    _, waited, checks = node_check(tmp_path, OLD, [SICK], [SICK], [OLD, made()], [OLD, READY])
+    assert waited == 40 and "FAIL pods               not Running and ready: x/new Pending 0/1" in checks, checks
+
+
+def test_a_second_look_of_another_day_says_nothing(tmp_path):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "pods-again.json").write_text(json.dumps({"items": [OLD]}))
+    _, waited, checks = node_check(tmp_path, OLD, [OLD], [SICK])
+    assert waited == 0 and "FAIL pods               not Running and ready: x/old Running 0/1" in checks, checks
+
+
+def test_the_known_race_beside_a_new_pod_is_nobodys_wait(tmp_path, capsys):
+    """k4all-operator #205: the refused pod is not red, so it takes no time from the new one."""
+    for name, pods in (("pods.json", real(made())), ("settled.json", real())):
+        (tmp_path / name).write_text(json.dumps({"items": pods}))
+    assert node_checks.main(["starting", str(tmp_path), str(tmp_path / "settled.json")]) == 0
+    assert capsys.readouterr().out == "x/new\n"
 
 
 def has_pods(lab, *pods):  # noqa: F811

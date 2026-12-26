@@ -3,6 +3,7 @@
 """The checks of the VM test on a node, read from what collect.sh saved.
 
     node-checks.py settled DIR
+    node-checks.py starting DIR SETTLED
     node-checks.py units FILE --version V < failed-units
     node-checks.py one-node < nodes-and-pods.json
     node-checks.py check DIR --version V [--start S] [--graph G]
@@ -18,6 +19,11 @@ or Succeeded, and none that goes on with an address of CRI-O's bridge. A pod
 of a live migration that a node refused does not count (refused_launchers). Else
 exit 1 and say what it waits for; or exit 3 and say why it is no use to wait: all
 that is left are pods that failed for good (dead_pods), 300 seconds ago or more.
+
+starting: exit 0 and name them when pods in DIR are not ready and each of them was made after
+the cluster had settled: it is not in SETTLED, the pods.json of that time, and it has not
+failed. Whoever waits for such a pod reads the pods again into DIR/pods-again.json, which
+`check` then goes by for its line `pods`. Else exit 1: no more waiting, `check` says it.
 
 units: the failed units of `systemctl --failed --plain --no-legend` on
 stdin, as test-iso-install.sh sees them right after the install: print the
@@ -335,6 +341,28 @@ def cmd_settled(args):
         return NEVER
     print("waiting for: %s" % ", ".join(left))
     return 1
+
+
+def last_pods(d):
+    """The pods in DIR as they were read last."""
+    again = read_json(os.path.join(d, "pods-again.json"))
+    return read_json(os.path.join(d, "pods.json")) if again is None else again
+
+
+def cmd_starting(args):
+    pods, settled_pods = last_pods(args.dir), read_json(args.settled)
+    if pods is None or settled_pods is None:
+        return 1
+
+    def one(pod):       # a new pod can have an old name
+        return name_of(pod), (pod.get("metadata") or {}).get("uid")
+    known, refused = {one(pod) for pod in settled_pods.get("items") or []}, refused_launchers(pods)
+    left = [pod for pod in pods.get("items") or []
+            if name_of(pod) not in refused and pod_problems({"items": [pod]})]
+    if not left or any(one(pod) in known or (pod.get("status") or {}).get("phase") == "Failed" for pod in left):
+        return 1
+    print(", ".join(name_of(pod) for pod in left))
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -667,8 +695,8 @@ def check_sync(rep, d, patch):
 
 
 def check_pods(rep, d):
-    pods = read_json(os.path.join(d, "pods.json"))
-    if pods is None:
+    first, pods = read_json(os.path.join(d, "pods.json")), last_pods(d)
+    if first is None:
         rep.fail("pods", "no pods")
         return
     problems, refused = pod_problems(pods), refused_launchers(pods)
@@ -677,8 +705,12 @@ def check_pods(rep, d):
         rep.fail("pods", "; ".join(["not Running and ready: %s" % ", ".join(problems)]
                                    + [said for _, said in dead_pods(pods).values()]))
     else:
-        rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s"
-               % (len(pods.get("items") or []), ", but for the next line" if refused else ""))
+        new = [] if pods == first else pod_problems(first)
+        rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s%s"
+               % (len(pods.get("items") or []), ", but for the next line" if refused else "",
+                  "; %s did not run yet when they were read first, and %s made after the cluster had settled"
+                  % (", ".join(problem.split()[0] for problem in new), "it was" if len(new) == 1 else "they were")
+                  if new else ""))
     if refused:
         rep.warn("pods", "a node refused a live migration (k4all-operator #205), and the guest runs "
                  "elsewhere: %s" % ", ".join(refused))
@@ -1029,6 +1061,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("settled")
     p.add_argument("dir")
+    p = sub.add_parser("starting")
+    p.add_argument("dir")
+    p.add_argument("settled")
     sub.add_parser("one-node")
     p = sub.add_parser("units")
     p.add_argument("file")
@@ -1051,6 +1086,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "one-node":
         return cmd_one_node()
+    if args.command == "starting":
+        return cmd_starting(args)
     if args.command == "units":
         return cmd_units(args)
     if args.command == "sync-state":

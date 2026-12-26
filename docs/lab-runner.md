@@ -1214,6 +1214,12 @@ the test waits as long as ever. So it does for a virtual machine that runs nowhe
 start it again. A pod that a node refused during a live migration, while the guest runs on, is only
 a WARN, and nobody waits for it (k4all-operator #205).
 
+The evidence of a node is collected after that wait. A pod that is made in between, for example
+by KubeVirt when it moves a guest, may not run yet when the pods are read. When only such pods are
+not ready, the pods are read again for up to 60 seconds, into `pods-again.json` beside
+`pods.json`. `pods` goes by the last look, and names the pod when it is a PASS. A pod that was
+there when the wait ended, or that has failed, gets no second look.
+
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
 - **passed** and **failed**: a lab ran the test. A test with a `fault` never passes;
