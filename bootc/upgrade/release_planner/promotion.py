@@ -28,7 +28,8 @@ One JSON file for each check of the published artifacts, named after it:
    "version": "v2.8.1",
    "result": "passed",
    "assets": {"upgrade-graph.json": "sha256:<64 hex digits>", ...},
-   "run": "https://github.com/gpillon/k4all/actions/runs/<id>"}
+   "run": "https://github.com/gpillon/k4all/actions/runs/<id>",
+   "reason": "<why it is red>"}
 
   check     one of CHECKS, `lab`, or another one: a red result counts for every
             class
@@ -38,11 +39,16 @@ One JSON file for each check of the published artifacts, named after it:
             before the check downloaded anything. The check has to compare what
             it downloads with it. A record of a promotion does not count
   run       the run to look at
+  reason    may be missing. Why the check is red, when its workflow can tell, for
+            example a download that was refused (k4all#398)
 
-The writer is the build of the tag (build.yaml), on a hosted runner: the job
-that ends a check writes the file, also when the check failed or was cancelled,
-and uploads it as the artifact check-result-CHECK of that run. A file that is
-missing, cannot be read, or is about other assets is never green.
+The writer is the build of the tag (build.yaml), on a hosted runner: after the
+checks its job check-results writes the file of each one (`check-results`,
+results.py), also of one that failed, was cancelled or did not run, and uploads it
+as the artifact check-result-CHECK of that run. The other check there is
+lint-and-test: it tests the tag and no published file, and its assets only say
+which release it belongs to. A file that is missing, cannot be read, or is about
+other assets is never green.
 
 The record of a promotion
 -------------------------
@@ -259,14 +265,16 @@ def why_not_green(check, version, result, assets):
     if not (isinstance(result, dict)
             and all(isinstance(result.get(key), str)
                     for key in ("check", "version", "result", "run"))
-            and isinstance(result.get("assets"), dict)):
+            and isinstance(result.get("assets"), dict)
+            and isinstance(result.get("reason", ""), str)):
         raise FactError("the result of the check %s is not in the format of a check result"
                         % check)
     if (result["check"], result["version"]) != (check, version):
         return "the result of the check %s is the one of %s for %s" % (
             check, result["check"], result["version"])
     if result["result"] != PASSED:
-        return "the check %s is not green: %s (%s)" % (check, result["result"], result["run"])
+        return "the check %s is not green: %s (%s)" % (
+            check, ": ".join(filter(None, [result["result"], result.get("reason")])), result["run"])
     other = other_assets(result["assets"], assets)
     if other:
         return "the check %s did not test the assets that are published now: %s" % (
@@ -285,11 +293,11 @@ def _results(facts, version):
 
 
 def read_results(facts, version, entry, assets):
-    """(red reasons, the reasons for what has no result yet, lines) of the
-    candidate."""
+    """(red reasons, the reasons for what has no result yet, the green results
+    [{check, result, run}]) of the candidate."""
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
-    missing, lines, needed, found = [], [], checks_of(entry), _results(facts, version)
+    missing, green, needed, found = [], [], checks_of(entry), _results(facts, version)
     for check in sorted(set(needed) | found):
         if check not in found:
             missing.append("%s %s no result of the check %s (%s)" % (
@@ -304,8 +312,8 @@ def read_results(facts, version, entry, assets):
         if why:
             red.append(why)
         else:
-            lines.append("%s: %s (%s)" % (check, result["result"], result["run"]))
-    return red, missing, lines
+            green.append({key: result[key] for key in ("check", "result", "run")})
+    return red, missing, green
 
 
 def _refused(name, releases, latest, entries, tags):
@@ -368,10 +376,14 @@ def _overtaken(candidate, releases, entry, tags):
     why = "%s is tagged, is newer than %s, and has no published release. " % (tag, version)
     if entry and entry.kind == "cluster":
         # That build has the releases.yaml of its tag: a block now does not help it.
-        why += ("If its build stopped with \"no manifest for cluster patch %s\", make %s Latest by "
-                "hand and re-run the failed jobs of that build (docs/upgrades.md, \"Cutting a "
-                "cluster patch\"). " % (version, version))
-    return why + "If its build still runs, wait for it. If it failed, repair it"
+        return why + (
+            "If its build stopped with \"no manifest for cluster patch %s\", make %s Latest by "
+            "hand and re-run the failed jobs of that build (docs/upgrades.md, \"Cutting a "
+            "cluster patch\"). If its build still runs, wait for it. If it failed, repair it"
+            % (version, version))
+    return why + ("With two candidates neither can be promoted, so do not wait for its build: "
+                  "cancel its run and delete its tag. After the promotion of %s tag %s again"
+                  % (version, tag))
 
 
 def _not_blocked_in(version, graph, blocked):
@@ -462,9 +474,10 @@ def _decide(facts, name, kind, now, decision):
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
-    results, missing, said = read_results(facts, version, entries[version], assets)
+    results, missing, green = read_results(facts, version, entries[version], assets)
     red += results
-    lines += said
+    decision["results"] = green
+    lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green]
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
     waits = []
@@ -512,7 +525,7 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "red": [], "lines": []}
+                "assets": {}, "results": [], "red": [], "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
@@ -531,7 +544,7 @@ def decide(facts, name, kind, now):
     if not red:
         decision["action"] = "promote" if ready else "nothing"
     if decision["action"] != "promote":
-        decision["assets"] = {}
+        decision["assets"], decision["results"] = {}, []
     return decision
 
 
