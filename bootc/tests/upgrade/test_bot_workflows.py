@@ -3,13 +3,14 @@ release-bot, and what the cluster track must not do."""
 
 import os
 import re
+import subprocess
 
 import pytest
 import yaml
 
 from planner import UPGRADE
 from test_lab_workflow import WORKFLOWS, triggers
-from release_planner import in_flight
+from release_planner import answers, bot_branches, bot_owned, in_flight, ready
 
 HOSTED = re.compile(r"ubuntu-(latest|\d\d\.\d\d)(-arm)?")
 SECRET = "K4ALL_BOT_PRIVATE_KEY"
@@ -278,6 +279,55 @@ def test_the_facts_are_of_the_branch_that_the_planner_names():
     # the other one is named in the job, and in cut-facts.sh
     owned = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["jobs"]["release-owned"]
     assert owned["env"]["BOT_BRANCH"] == in_flight.BRANCH
+
+
+def test_the_scripts_know_the_names_that_the_planner_gives():
+    kinds = {"CLUSTER_BRANCHES": BRANCH, "RELEASE_BRANCHES": in_flight.BRANCH,
+             "ANSWER_BRANCHES": answers.BRANCH, "UPDATE_BRANCHES": ready.PREFIX + "metallb"}
+    assert BRANCH == bot_owned.BRANCH
+    for name, first in kinds.items():
+        ends = ("", ".2", ".10", ".", ".x", ".2.2", ".2/x", "/2", ".\u0663") + (
+            () if first.startswith(ready.PREFIX) else ("2", "-x"))      # another component
+        proc = subprocess.run(["bash", "-c", '. "$1"; jq -R --arg names "${!2}" "test(\\$names)"', "x",
+                               os.path.join(UPGRADE, "bot-lib.sh"), name], text=True, check=True,
+                              input="".join(first + end + "\n" for end in ends), capture_output=True)
+        said = [end for end, line in zip(ends, proc.stdout.split()) if line == "true"]
+        assert said == ["", ".2", ".10"], name
+        assert said == [end for end in ends if bot_branches.is_one_of(first, first + end)], name
+
+
+def test_no_push_of_the_bot_goes_over_a_commit_that_it_did_not_see():
+    # a person can push to a branch of the bot at any time (k4all#396)
+    scripts = sorted(name for name in os.listdir(UPGRADE) if name.endswith(".sh"))
+    pushes = []
+    for name in scripts:
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", fh.read()))
+        pushes += [(name, push) for push in re.findall(r"\bgit push .*", text)]
+    # push of bot-lib.sh is the one for the branches of the bot; the other one, of the history,
+    # only adds commits
+    assert [name for name, _ in pushes] == ["bot-lib.sh", "history-write.sh"]
+    lease = '--force-with-lease="refs/heads/${branch}:${head}"'
+    assert pushes[0][1].count(lease) == 1 and '"$3:refs/heads/${branch}"' in pushes[0][1]
+    for name, push in pushes:
+        assert not re.search(r"--force|--mirror|--delete| -\w*[fd]\b| \W?\+| \W?:",
+                             push.replace(lease, "")), (name, push)
+
+
+def test_the_verdict_never_takes_the_place_of_a_device(tmp_path):
+    # a pipe of the test, never a device of this computer
+    pipe, plain = tmp_path / "pipe", tmp_path / "verdict.json"
+    os.mkfifo(pipe)
+    plain.write_text("")
+    for verdict, code in ((pipe, 1), (tmp_path, 1), (plain, 0), (tmp_path / "new", 0), ("", 0)):
+        proc = subprocess.run(["bash", "-c", 'WORK="$2" VERDICT="$3"; . "$1"', "x",
+                               os.path.join(UPGRADE, "bot-lib.sh"), tmp_path, verdict],
+                              text=True, capture_output=True, stdin=subprocess.DEVNULL)
+        assert (proc.returncode, "not a plain file: %s" % verdict in proc.stdout) == (code, code == 1)
+    for name in ("bot-pull-request.sh", "release-pull-request.sh"):
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            text = fh.read()
+        assert text.index('\nVERDICT="$(realpath ') < text.index('/bot-lib.sh"\n'), name
 
 
 def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():

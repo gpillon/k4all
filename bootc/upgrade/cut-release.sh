@@ -15,9 +15,9 @@
 # needs nobody, a hold or a release of a person, is not red.
 #
 # Runs in a checkout of main with its history and tags, with GH_TOKEN (contents,
-# pull-requests and checks: read), GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER,
-# GITHUB_RUN_ATTEMPT, RUN_URL, and in BOT_TOKEN the release bot's token (contents and
-# pull-requests: write): a tag of the default token would start no build.
+# pull-requests and checks: read), GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, RUN_URL, and in
+# BOT_TOKEN the release bot's token (contents and pull-requests: write): a tag of the
+# default token would start no build.
 set -euo pipefail
 
 TOLD="$(realpath "$1")"

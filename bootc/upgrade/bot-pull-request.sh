@@ -3,13 +3,16 @@
 #   bot-pull-request.sh BUMP_DIR VERDICT
 #   bot-pull-request.sh BUMP_DIR dry-run    only says what it would do
 # BUMP_DIR has what "release-planner.py cluster-bump decide" wrote.
-# "release-planner.py bot-pull-request" decides; this script only fetches the
-# open pull request and applies the decision. It never tags, and never merges
-# (bot-merge.sh does). When a person turned GitHub's auto-merge on, an update
-# turns it off first: that yes was for the lines before it.
+# "release-planner.py bot-pull-request" decides; this script only fetches what
+# GitHub has of the bot's branches and applies the decision. No push goes over a
+# commit that this run did not see: push of bot-lib.sh.
+# It never tags, and never merges (bot-merge.sh does). When a person turned
+# GitHub's auto-merge on, an update turns it off first: that yes was for the
+# lines before it.
 # VERDICT is written when everything worked, or when a human must act; a
 # verdict that is missing is red. The commit that it pushed is the step's output
 # "head", when everything worked: the next jobs wait for the checks of that one.
+# Exit 1 when red, after all the work that nobody has to act for first.
 #
 # Runs in a checkout of main whose origin accepts pushes of the release bot,
 # with its token as GH_TOKEN: with the default token of the workflow the
@@ -26,25 +29,24 @@ trap 'rm -rf "$WORK"' EXIT
 . "$UPGRADE/bot-lib.sh"
 
 decide() {
-  python3 "$UPGRADE/release-planner.py" bot-pull-request --bump "$BUMP/bump.json" "$@"
+  python3 "$UPGRADE/release-planner.py" bot-pull-request --bump "$BUMP/bump.json" \
+    --github "$WORK" "$@"
 }
 field() { jq -r ".$1 // empty" "$WORK/decision.json"; }
 
-# With no pull request the decision still names the branch.
-BRANCH="$(decide <<< '[]' | jq -r .branch)"
-open_pulls "$BRANCH"
-
+bot_branches "$CLUSTER_BRANCHES"
 status=0
 if [ "$2" = dry-run ]; then
-  decide --dry-run < "$WORK/pulls.json" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || status=$?
+  decide --dry-run | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || status=$?
   exit "$status"
 fi
-decide --verdict "$WORK/verdict.json" < "$WORK/pulls.json" > "$WORK/decision.json" || status=$?
-if [ "$status" != 0 ]; then
-  if [ -f "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
-  exit "$status"
+decide --verdict "$WORK/verdict.json" > "$WORK/decision.json" || status=$?
+if [ ! -s "$WORK/decision.json" ]; then
+  if [ -s "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
+  exit 1
 fi
-ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" PUSHED=""
+ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" BRANCH="$(field branch)"
+PUSHED=""
 echo "Pull request of the cluster track: ${ACTION} ${NUMBER}"
 
 # write_fragment NUMBER; FRAGMENT is its path
@@ -75,33 +77,35 @@ commit_bump() {
 }
 
 case "$ACTION" in
-  none) ;;
+  none | leave) ;;
   create)
     commit_bump
     # A branch left by a pull request that was closed is replaced.
-    git push --force origin "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
+    HEAD="$(git rev-parse HEAD)"
     NUMBER="$(jq --arg branch "$BRANCH" '{title, body, head: $branch, base: "main"}' \
         "$BUMP/bump.json" | gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
     # The fragment is named after the number, which only exists now.
     write_fragment "$NUMBER"
     printf 'chore(pins): change fragment of #%s\n' "$NUMBER" > "$WORK/message"
     signed_commit "$FRAGMENT"
-    git push origin "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
     PUSHED="$(git rev-parse HEAD)"
     ;;
   update)
     commit_bump
     if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$NUMBER" --disable-auto; fi
-    git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
     jq '{title, body}' "$BUMP/bump.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent
     PUSHED="$(git rev-parse HEAD)"
     ;;
   close)
+    # First, because it is refused when somebody pushed: his pull request then stays open.
+    push "$BRANCH" "$HEAD" ""
     gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --silent \
       -f body="$(field comment)"
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
-    git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin ":refs/heads/${BRANCH}"
     ;;
   *) echo "::error::unknown action '${ACTION}'"; exit 1 ;;
 esac
@@ -111,3 +115,4 @@ fi
 jq -r '.sections[].lines[]' "$WORK/verdict.json" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 echo "head=${PUSHED}" >> "${GITHUB_OUTPUT:-/dev/null}"
 mv "$WORK/verdict.json" "$VERDICT"
+exit "$status"
