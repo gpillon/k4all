@@ -6,6 +6,7 @@ bootc's auto-update timer left active, scripts that never reach existing
 nodes, kubeadm configs that a newer kubeadm rejects.
 """
 
+import configparser
 import json
 import os
 import re
@@ -1164,3 +1165,17 @@ def test_metadata_service_comes_with_the_operator():
     assert md["dependsOn"] == ["kubevirt"]
     for field in ("source", "sources", "inlineManifests", "patches", "namespace"):
         assert field not in md, field
+
+
+def test_the_main_bridge_keeps_the_default_route():
+    # #384: a NIC added to a running node took it (100, and the bridge had 800).
+    where = os.path.join("usr", "lib", "NetworkManager", "conf.d")
+    conf = configparser.ConfigParser()
+    conf.read_string(read(BOOTC, "overlay", where, "40-k4all-main-bridge.conf"))
+    (section,) = conf.sections()
+    assert section.startswith("connection"), "a default for connections, with any suffix"
+    assert conf[section]["match-device"] == "interface-name:ovs-bridge", \
+        "no other device: a VLAN (400) must not win over the NIC of a node without the bridge"
+    for family in ("ipv4", "ipv6"):
+        assert 0 < int(conf[section][family + ".route-metric"]) < 100, "better than Ethernet"
+    assert "COPY overlay/%s/ /%s/\n" % (where, where) in read(BOOTC, "Containerfile")
