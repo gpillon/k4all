@@ -76,7 +76,7 @@ A release withdrawn from the upgrade graph: no path picks it.
 _Avoid_: withdrawn, yanked, deprecated release
 
 **Given-up release**:
-A minor, with the patches of its stream, that a person took out of the upgrade graph for good: it was bad, or it was in the way of an urgent fix for the stream before it. Its number is never used again, and the next minor takes its place. A blocked release is still listed in the graph; a given-up one is not.
+A release that a person took out of the upgrade graph for good: a minor with the patches of its stream, or a node patch that was never Latest. It was bad, or it was in the way of an urgent fix for the stream before it. Its number is never used again, and the next number of its kind takes its place. A blocked release is still listed in the graph; a given-up one is not.
 _Avoid_: cancelled, revoked, replaced release
 
 **Sync release**:
