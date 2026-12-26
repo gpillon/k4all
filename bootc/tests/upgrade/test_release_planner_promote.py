@@ -784,7 +784,8 @@ def from_a_branch(world, **fields):
     commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/x"], "sources": [
         {"commit": "b" * 40, "onMain": True, "paths": ["bootc/x"]}], "reverts": [], "same": True}
     world.branches["v2.8.1"] = dict({"latest": "v2.8.0", "hasLatest": True, "fromMain": [], "own": [commit],
-                                     "image": None, "unshipped": [],
+                                     "image": None, "unshipped": [], "gaveUp": {
+                                         "v2.9.0": {"before": pins, "own": pins}},
                                      "pins": {"own": pins, "main": pins, "latest": pins}}, **fields)
     return pins
 
@@ -824,12 +825,46 @@ def test_a_cluster_patch_below_a_given_up_minor_is_not_promoted(world):
     stays(world, "v2.8.1 is a cluster patch, which only main can build")
 
 
-def test_what_git_cannot_tell_is_said_before_the_promotion(world):
+LOOK = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
+
+
+def moves_cilium(world, in_the_minor=True):
+    """v2.8.1 has a newer Cilium, and v2.9.0 had one too."""
     pins = from_a_branch(world)
     moved = dict(pins, cilium="1.0.1")
     world.branches["v2.8.1"]["pins"].update(own=moved, main=moved)
-    code, _, report = world.ask()
-    assert code == PROMOTE and "moves cilium from 1.0.0 to 1.0.1: check by hand" in report
+    world.branches["v2.8.1"]["gaveUp"] = {"v2.9.0": {
+        "before": pins, "own": dict(pins, cilium="1.1.0") if in_the_minor else dict(pins, multus="v9.9.9")}}
+
+
+@pytest.mark.parametrize("kind", ["schedule", "dry-run"])
+def test_what_git_cannot_tell_waits_for_a_person(world, kind):
+    moves_cilium(world)
+    code, decision, report = world.ask(kind=kind)
+    assert (code, decision["action"], decision["red"]) == (NOTHING, "nothing", [])
+    (why,) = decision["person"]
+    assert "v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium " \
+        "from 1.0.0 to 1.0.1, and v2.9.0 moved it too: check by hand" in why and why.endswith(LOOK)
+    assert decision["look"] == {"command": LOOK} and why in report
+
+
+def test_a_person_who_looked_promotes_it(world):
+    moves_cilium(world)
+    code, decision, report = world.ask(candidate="v2.8.1", kind="dispatch")
+    assert (code, decision["look"]) == (PROMOTE, None) and "and v2.9.0 moved it too" in report
+
+
+def test_a_component_that_the_minor_did_not_move_needs_nobody(world):
+    moves_cilium(world, in_the_minor=False)
+    code, decision, report = world.ask()
+    assert code == PROMOTE and decision["person"] == [] and "It moves cilium from 1.0.0 to 1.0.1" in report
+
+
+def test_what_is_red_or_missing_comes_before_the_look(world):
+    moves_cilium(world)
+    world.results["v2.8.1"].popitem()
+    decision = stays(world)
+    assert decision["look"] is None and decision["person"] == []
 
 
 @pytest.mark.parametrize("how", ["a record", "no prerelease"])

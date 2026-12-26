@@ -558,6 +558,13 @@ def _decide(facts, name, kind, now, decision):
                      "A dispatch with dry_run=false does not wait"
                      % (version, WAIT.total_seconds() / 3600,
                         (published + WAIT).strftime("%Y-%m-%d %H:%M")))
+    if by_hand_too and not asked and not red and (early or not missing):
+        # Nothing is broken, and no check can answer it. A person who asks for it did look.
+        why = ("%s comes from a branch, and a person looks at it before it is Latest: %s. When all of it is "
+               "right: %s" % (version, "; ".join(by_hand_too), by_hand))
+        decision["look"] = {"command": by_hand}
+        decision["person"].append(why)
+        waits.append(why)
     if waits:
         lines += waits + missing
         return False
@@ -597,7 +604,8 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "lab": None, "approval": None, "red": [], "person": [],
+                "assets": {}, "results": [], "lab": None, "approval": None, "look": None,
+                "red": [], "person": [],
                 "lines": []}
     red, ready = decision["red"], False
     try:

@@ -98,7 +98,9 @@ def check(branch, latest):
                  and all(isinstance(each["path"], str) and isinstance(each["text"], str)
                          for row in branch["unshipped"] for each in row["fragments"])
                  and all(isinstance(version, str) for name in ("own", "main", "latest")
-                         for version in branch["pins"][name].values()))
+                         for version in branch["pins"][name].values())
+                 and all(isinstance(version, str) for gone in branch["gaveUp"].values()
+                         for name in ("before", "own") for version in gone[name].values()))
     except (KeyError, TypeError, AttributeError):
         right = False
     if not right:
@@ -116,6 +118,18 @@ def _moved(pins):
     """[(component, its version in Latest or None, its version now)]."""
     return [(name, pins["latest"].get(name), version) for name, version in sorted(pins["own"].items())
             if pins["latest"].get(name) != version]
+
+
+def _moved_in(name, version, listed, branch):
+    """The newest given-up release above ``version`` that moved the component ``name``, or
+    None. One that nobody could compare counts: it can have moved it."""
+    gone = [other for other in listed if versions.release_key(other) > versions.release_key(version)
+            and candidates.of_given_up_minor(other, listed)]
+    for other in sorted(gone, key=versions.release_key, reverse=True):
+        pins = branch["gaveUp"].get(other)
+        if pins is None or pins["before"].get(name) != pins["own"].get(name):
+            return other
+    return None
 
 
 def _newer_than_main(pins):
@@ -219,22 +233,25 @@ def problems(version, latest, listed, branch):
 
 
 def compare_by_hand(version, listed, branch):
-    """[a sentence]: what git cannot tell. A component that moves can be the reason why the
-    minor was given up, and so can a change of the host that went out in it for the first
-    time. A commit that is not what its source on main is has a conflict that somebody
-    solved, or something that somebody added. A release that this one takes over came from
-    main, and the branch has only what somebody picked."""
-    moved = _moved(branch["pins"])
-    found = moved and ["%s moves %s: check by hand that none of this is why %s was given up" % (
-        version, ", ".join("%s from %s to %s" % (name, old, new) if old else "the new %s to %s"
-                           % (name, new) for name, old, new in moved), above(version, listed))]
+    """[a sentence]: what git cannot tell. The schedule promotes no release that has one. A
+    component that the given-up minor moved too can be the reason why it was given up, and
+    so can a change of the host that went out in it for the first time. A commit that is not
+    what its source on main is has a conflict that somebody solved, or something that
+    somebody added. A release that this one takes over came from main, and the branch has
+    only what somebody picked."""
+    found = []
+    for row in _moved(branch["pins"]):
+        gone = _moved_in(row[0], version, listed, branch)
+        if gone:
+            found.append("%s moves %s, and %s moved it too: check by hand that this is not why %s was "
+                         "given up" % (version, _moves([row]), gone, gone))
     _, first = _first_shipped(branch)
     if first:
-        found = found + [
+        gone = above(version, listed)
+        found.append(
             "%s is the first image of its stream with %s of the host, which %s, a cluster patch, has in its "
             "tree, and which went out in %s: %s. Check by hand that none of this is why %s was given up"
-            % (version, _many(first, "change", "changes"), branch["latest"], above(version, listed),
-               _commits(first), above(version, listed))]
+            % (version, _many(first, "change", "changes"), branch["latest"], gone, _commits(first), gone))
     for row in branch["own"]:
         if row["same"] is not False:
             continue
@@ -254,12 +271,18 @@ def compare_by_hand(version, listed, branch):
         version, old, old) for old in sorted(taken, key=versions.release_key)]
 
 
+def _moves(moved):
+    return ", ".join("%s from %s to %s" % (name, old, new) if old else "the new %s to %s" % (name, new)
+                     for name, old, new in moved)
+
+
 def brings(version, latest, branch):
     """What a person reads before the tag, or before the promotion."""
-    picked = [row for row in branch["own"] if row["sources"]]
-    return "%s comes from a branch that starts at %s, with %s" % (
+    picked, moved = [row for row in branch["own"] if row["sources"]], _moved(branch["pins"])
+    return "%s comes from a branch that starts at %s, with %s%s" % (
         version, latest, "%s: %s" % (_many(picked, "change of main", "changes of main"),
-                                     _commits(picked)) if picked else "no change of main")
+                                     _commits(picked)) if picked else "no change of main",
+        ". It moves %s" % _moves(moved) if moved else "")
 
 
 def look(facts, name, version, latest, listed):

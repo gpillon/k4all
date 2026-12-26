@@ -63,6 +63,7 @@ KINDS = {
     "candidate-lab": "orange",      # nothing says that a lab tested it: a person starts that
     "candidate-no-lab": "orange",   # that starts by itself, and gave no result for LAB_WAITS_LONG
     "candidate-person": "orange",   # it moves a part that no automatic test runs
+    "candidate-look": "orange",     # a patch from a branch, and git cannot tell all of it
     "candidate-ready": "orange",    # tested, and nothing promotes it by itself yet
     "candidate-big": "orange",      # tested, and a minor always waits for the maintainer
     "candidate-rejected": "orange",     # the maintainer said no to it
@@ -113,7 +114,7 @@ KINDS = {
 }
 NOT_KNOWN = ("not-known", "candidate-not-known", "updates-not-known")
 # The release on its way has one of these.
-CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person", "candidate-ready",
+CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person", "candidate-look", "candidate-ready",
              "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-lab-again",
              "candidate-early", "candidate-rejected", "candidate-no-review",
              "candidate-runs", "candidate-overtaken", "candidate-next")
@@ -172,6 +173,7 @@ REASONS = (
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
+    ("look", r"(?P<version>v[\d.]+) comes from a branch, and a person looks at it before "),
     ("approval", r"(?P<version>v[\d.]+)( was rejected on |: it was rejected|: nobody approved it|"
                  r" was approved, and nothing came of it|"
                  r" is green, and nobody can be asked| is not what was approved)"),
@@ -269,8 +271,8 @@ BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexErr
 Run = collections.namedtuple("Run", "time good number test")
 # What the promotion decided. version: None for no release. red: why not, lab:
 # decision["lab"], or None. changed: whether somebody changed the files of Latest.
-# approval: decision["approval"], or {}.
-Decision = collections.namedtuple("Decision", "action version red lab changed approval")
+# approval: decision["approval"], or {}. look: decision["look"], or None.
+Decision = collections.namedtuple("Decision", "action version red lab changed approval look")
 # What it says of the test in the lab. result: a value of LAB_STATES, or stuck: it
 # waits, and nobody starts another one. run: the page of that run, or None.
 # untested: the parts that a person has to test, person: only that is missing now.
@@ -1155,7 +1157,7 @@ class State:
                        % site.OURS, version=later, older=version, why=why,
                        minor=candidates.minor_after(version))
         by_itself = works and kind in ("cluster", "node") \
-            and item not in ("candidate-ready", "candidate-person")
+            and item not in ("candidate-ready", "candidate-person", "candidate-look")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
                      "steps": step and _steps(step, stopped, lab, item),
                      "changes": self._changes(version, self._latest()["tag"]),
@@ -1200,6 +1202,8 @@ class State:
         elif item == "candidate-person":
             self._item(item, name, PROMOTION, tests=tests, since=self._published(version),
                        untested=untested, command=said.command, **data)
+        elif item == "candidate-look":
+            self._item(item, name, PROMOTION, tests=tests, since=self._published(version), **data)
         elif item in ("candidate-big", "candidate-rejected", "candidate-no-review"):
             asked = self._optional(self._promotion)
             asked = asked and asked.approval.get("state") in ("waiting", "rejected") \
@@ -1262,6 +1266,8 @@ class State:
             return "lab", None, "candidate-runs" if lab == "running" else "candidate-lab"
         if self.lab_said and self.lab_said.person:
             return "waiting", None, "candidate-person"      # a minor too
+        if self.decision == "look":
+            return "waiting", None, "candidate-look"
         if not works or self.decision == "lab":
             return "waiting", None, "candidate-ready"
         if kind is None:
@@ -1283,7 +1289,8 @@ class State:
         """What the promotion does with ``version`` on its next day: promote;
         nothing, as it was published less than 24 hours before, or is a minor;
         refuse; or lab: only the result of the lab is missing. rejected: and no
-        check is red. not-set-up: everything else is green (approval.py)."""
+        check is red. not-set-up: everything else is green (approval.py). look: a person
+        looks at it first, and no check is red."""
         found = self._promotion()
         action, about, red = found[:3]
         if about is None and red:
@@ -1293,6 +1300,8 @@ class State:
         asked = found.approval.get("state")
         if asked == "not-set-up" or asked == "rejected" and not red:
             return asked
+        if found.look and not red:
+            return "look"
         if action != "stay":
             return action
         # the lab is all that it waits for, only when no other check is missing or red
@@ -1327,7 +1336,7 @@ class State:
             raise FactError("no decision")
         red = [reason for reason in doc["red"] if reason_kind(reason)[0] != "changed-files"]
         return Decision(doc["action"], doc["version"], red, doc.get("lab"),
-                        len(red) < len(doc["red"]), doc.get("approval") or {})
+                        len(red) < len(doc["red"]), doc.get("approval") or {}, doc.get("look"))
 
     def _users_files(self):
         """Whether the files that users read are the ones that were tested: the
@@ -1339,7 +1348,7 @@ class State:
         self.files_known = found is not None
         # one of these says so
         told = self._of("stopped", "candidate-not-known", "candidate-lab", "candidate-ready",
-                        "candidate-person", "candidate-big", "candidate-rejected",
+                        "candidate-person", "candidate-look", "candidate-big", "candidate-rejected",
                         "candidate-no-review")
         if not told and (found is None or _not_of_the_lab(found.red)):
             self.missing.append("promotion")
@@ -1501,7 +1510,7 @@ class State:
                 item["link"] = link
             if held:
                 return held
-        if kind in ("waits-for-lab", "approval"):
+        if kind in ("waits-for-lab", "approval", "look"):
             return self._about_release(found["version"])
         if kind == "for-a-person":
             items = self._about_release(found["version"])

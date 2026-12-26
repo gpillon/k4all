@@ -28,6 +28,9 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      fragments that it brought, as main has them, or else LATEST
     pins             {own, main, latest}: {component: version} of the three release
                      manifests
+    gaveUp           {version: {before, own}}: the same of each release newer than LATEST
+                     that main gives up and that has a tag, and of the commit where its
+                     line and the one of LATEST part
 
 It asks git and nothing else, and fetches from `origin` what a shallow checkout does not
 have. Exit 1, and no output, when a part cannot be read: a list with a gap would hide
@@ -107,6 +110,24 @@ def unshipped(repo, image, old):
     return found
 
 
+def given_up(repo, latest, old):
+    """`gaveUp`. The number of a release that never had a tag can be in the list too."""
+    def key(version):
+        return tuple(map(int, version[1:].split(".")))
+    doc = yaml.safe_load(git(repo, "show", "%s:%s" % (MAIN, RELEASES)))
+    newer = [row["version"] for row in doc.get("givenUp") or [] if key(row["version"]) > key(latest)]
+    tagged = {line.partition("refs/tags/")[2] for line in git(
+        repo, "ls-remote", "origin", *("refs/tags/" + version for version in newer)).splitlines()} if newer else ()
+    found = {}
+    for version in newer:
+        if version in tagged:
+            fetch_tag(repo, version)
+            tag = "refs/tags/%s^{commit}" % version
+            found[version] = {"before": pins(repo, git(repo, "merge-base", old, tag).strip()),
+                              "own": pins(repo, tag)}
+    return found
+
+
 def pins(repo, ref):
     components = yaml.safe_load(git(repo, "show", "%s:%s" % (ref, MANIFEST)))["spec"]["components"]
     return {name: str(spec["version"]) for name, spec in components.items()
@@ -172,7 +193,8 @@ def facts(repo, latest, commit):
     for row in own:
         row["same"] = is_same(repo, row, on_main)
     return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,
-            "own": own, "image": image, "unshipped": unshipped(repo, image, old), "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
+            "own": own, "image": image, "unshipped": unshipped(repo, image, old),
+            "gaveUp": given_up(repo, latest, old), "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
                                  "latest": pins(repo, old)}}
 
 
@@ -185,7 +207,8 @@ def main():
     try:
         fetch(repo, latest)
         doc = facts(repo, latest, commit)
-    except (subprocess.CalledProcessError, yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+    except (subprocess.CalledProcessError, yaml.YAMLError, KeyError, TypeError, ValueError,
+            AttributeError) as exc:
         print("cannot read where %s comes from: %r" % (commit, exc), file=sys.stderr)
         return 1
     json.dump(doc, sys.stdout, indent=1)

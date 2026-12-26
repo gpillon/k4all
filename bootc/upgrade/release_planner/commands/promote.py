@@ -38,9 +38,12 @@ writes one JSON object:
              not-set-up  nobody can be asked. It is red
            why is the reason in red, or null. request is what a click stands for
            (release_planner/approval.py), null while a check is red or missing
+  look     {command}: a patch of the stream before a given-up minor waits until a person
+           looked at what git cannot tell (release_planner/older_stream.py), or null.
+           command: what promotes it then
   red      why it stays a prerelease
-  person   why it waits for a person although nothing is broken: a rejected minor. It
-           opens the issue of the promotion, as a red reason does
+  person   why it waits for a person although nothing is broken: a rejected minor, or a
+           patch with `look`. It opens the issue of the promotion, as a red reason does
   lines    what else there is to say
 
 It is promoted when all of this holds: it is the only candidate and no newer final
@@ -58,9 +61,10 @@ What else holds depends on --kind, what started the run:
   schedule  no minor: it waits for the maintainer, and `approval` says for what.
             Nothing before 24 hours after its publication. Neither is red, also
             when a result is missing.
-            No release that was promoted before and taken back, and nothing on
-            another day than Thursday (UTC). With --candidate too
-  dispatch  the maintainer asks for --candidate: none of these four rules
+            No release that was promoted before and taken back, no patch with
+            `look`, and nothing on another day than Thursday (UTC). With
+            --candidate too
+  dispatch  the maintainer asks for --candidate: none of these five rules
             holds, and every other one does
   approved  the job of approval.yaml, after the click: --candidate is promoted on
             any day when all of the above holds and it is what the request
@@ -70,7 +74,7 @@ What else holds depends on --kind, what started the run:
 
 Exit 0 to promote. Exit 1 when a release stays, or when a fact or a result is
 missing: a human is needed. Exit 3 when there is nothing to promote and nothing is
-broken, as when a minor or a new candidate waits, or a minor was rejected; 2 is a
+broken, as when a minor, a new candidate or a patch with `look` waits; 2 is a
 wrong command line.
 A caller must use the exit code: the verdict of `--verdict FILE` is green for 0
 and for 3.

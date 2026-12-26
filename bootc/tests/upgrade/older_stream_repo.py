@@ -21,10 +21,11 @@ HOST = "bootc/overlay/usr/local/bin/k4all-host"
 RELEASES = "bootc/upgrade/releases.yaml"
 
 
-def listing(version, image=None):
+def listing(version, image=None, gave_up=()):
     """releases.yaml of the commit that is tagged as ``version``."""
     return yaml.safe_dump({"releases": [{"version": image or version}], "clusterPatches": [
-        {"version": version, "imageRelease": image}] if image else []})
+        {"version": version, "imageRelease": image}] if image else [],
+                           "givenUp": [{"version": one} for one in gave_up]})
 
 
 def fragment(number, release_class):
@@ -53,6 +54,7 @@ class Repository:
         self.commit("feat(operator)!: k4all-operator v0.9.0", {}, **{"k4all-operator": "v0.9.0"})
         self.minor = self.commit("release: v2.9.0", {RELEASES: listing("v2.9.0")})
         self.git("tag", "v2.9.0")
+        self.commit("release: v2.9.0 is given up", {RELEASES: listing(latest, image, ["v2.9.0"])})
         self.fix = self.commit("fix: the bug", {FIX: "repaired\n"})
         self.push("main", latest, "v2.9.0", *([image] if image else []))
 

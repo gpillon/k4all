@@ -837,9 +837,22 @@ promotion ask the same questions. They are red when v2.8.4:
 - pins a component newer than main does, because v2.10.0 would take it back;
 - is a cluster patch. Only main builds one.
 
-They cannot know why v2.9.0 was given up. So they name each component that v2.8.4 moves, each
-change of the host that no image of its stream has, and each commit that is not the same change
-as its source, or that stands between other lines: a person looks at those.
+They cannot know why v2.9.0 was given up. So they name, for a person to look at:
+
+- each component that both v2.8.4 and v2.9.0 move;
+- each change of the host that no image of the stream has yet, when the Latest release is a
+  cluster patch;
+- each commit that is not the same change as its source on main, or that stands between other
+  lines there.
+
+With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
+promotion says what to look at. When all of it is right, a person promotes the release:
+
+```bash
+gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
+```
+
+With none of them, v2.8.4 becomes Latest by itself, like every patch.
 
 The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
 main, because it would bring the content of v2.9.0 along.
@@ -899,8 +912,9 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
 **Nobody has to do anything for a release that is green.** Only a minor waits for a
-click: ["Approving a minor"](#approving-a-minor). When the promotion is red it opens its `ready-for-human` issue. The first run
-with nothing to say closes it.
+click: ["Approving a minor"](#approving-a-minor). An urgent patch of an older stream can wait
+for a look: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
+`ready-for-human` issue. The first run with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
@@ -933,6 +947,8 @@ not:
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that, also when the minor was rejected. It is red when nobody can be asked:
   ["Approving a minor"](#approving-a-minor);
+- it is no patch of the stream before a given-up minor that has something for a person to
+  look at. The run is not red for that: ["Giving up a minor"](#giving-up-a-minor);
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.

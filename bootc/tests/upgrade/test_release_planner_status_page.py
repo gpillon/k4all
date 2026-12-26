@@ -412,6 +412,18 @@ def orange_a_request_waits(page):
     a_minor(page, "waiting", run=WEB + "/actions/runs/901", since="2026-12-24")
 
 
+LOOK = ("v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium "
+        "from 1.20.6 to 1.20.7, and v2.9.0 moved it too: check by hand that this is not why v2.9.0 was "
+        "given up. When all of it is right: gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false")
+
+
+def orange_a_person_looks_at_an_urgent_patch(page):
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.thursday_will("nothing", lab="green")
+    page.promotion["look"] = {"command": "x"}
+
+
 REJECTED = ("v2.9.0 was rejected on 2026-12-24 (https://github.com/gpillon/k4all/actions/runs/901), "
             "and stays a prerelease")
 NO_REVIEWER = "v2.9.0 is green, and nobody can be asked to approve it: the environment"
@@ -545,6 +557,7 @@ COLOUR_RULES = [
     ("orange", "system-due", orange_a_system_update_is_merged_for_two_weeks),
     ("orange", "merged-long", orange_merged_for_two_weeks),
     ("orange", "candidate-person", orange_no_automatic_test_runs_a_part_of_it),
+    ("orange", "candidate-look", orange_a_person_looks_at_an_urgent_patch),
     ("orange", "candidate-no-lab", orange_waits_three_days_for_the_lab),
     ("orange", "candidate-no-lab", orange_no_other_test_starts_by_itself),
     ("orange", "by-hands", orange_only_the_issue_knows_what_is_by_hand),
@@ -576,7 +589,7 @@ def test_the_colour_of_each_thing(page, colour, kind, change):
 def test_every_kind_has_a_colour_a_rule_and_its_sentences():
     from_the_issue = {kind for kind, _ in status.REASONS} - {
         "decision", "late", "by-hand", "end-of-life", "waits-for-lab", "for-a-person",
-        "required-check", "release-hangs", "approval"}
+        "required-check", "release-hangs", "approval", "look"}
     tested = {kind for _, kind, _ in COLOUR_RULES} | from_the_issue | {
         "decisions", "asked", "together"}
     # these have other sentences in a special case
@@ -1465,6 +1478,7 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
                      "v0.8.0 -> v0.8.1: GitHub's comparison of the two cannot be used), and no "
                      "automatic test runs Cilium: test it on a cluster with Cilium, then promote it "
                      "by hand: " + BY_COMMAND),
+    ("look", LOOK),
     ("asked", "v2.8.1 has no result of the check kind-e2e (the operator's end-to-end test)"),
     ("required-check", "the required check kind-e2e is red (failure)"),
     ("required-check", "the required check kind-e2e did not end in time"),
@@ -1544,6 +1558,20 @@ def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, rea
     a_minor(page, "waiting", run=WEB + "/actions/runs/902", since="2026-12-25")
     page.make()
     assert page.kinds() == ["candidate-big"]
+
+
+def test_an_urgent_patch_that_a_person_looks_at_is_no_fault(page):
+    orange_a_person_looks_at_an_urgent_patch(page)
+    page.issues = [an_issue("promotion", LOOK)]
+    page.runs["promotion"] = [a_run("2026-12-24", "success")]
+    page.make()
+    assert page.kinds() == ["candidate-look"] and page.machine("promotion")["colour"] == "green"
+    assert "v2.8.1 awaits a manual check" in overview(page)
+    assert "cilium" not in overview(page)       # what to look at is in the issue
+    # a check that turned red since comes first
+    page.promotion.update(action="stay", red=["the check vm-test is not green: failed"], look=None)
+    page.make()
+    assert "candidate-look" not in page.kinds() and page.kinds("red") != []
 
 
 def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):

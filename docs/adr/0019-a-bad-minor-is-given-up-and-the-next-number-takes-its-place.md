@@ -81,6 +81,11 @@ it:
   It refuses a change of the host with `class: minor` until the branch takes it
   back with `git revert`, and it names the other ones to a person.
 
+Git cannot know why v2.9.0 was given up. So the check names what a person has to look
+at: a component that both releases move, a change of the host that no image of the
+stream has, and a commit that is not the same change as its source on main. The
+schedule does not promote a release that has one of these. A person does.
+
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and
 that stays so. The older stream stays open until the next minor is tagged, and opens

@@ -87,18 +87,21 @@ def test_a_component_that_main_has_too_may_move(repo):
     repo.commit("fix(traefik): 43.3.2\n\n(cherry picked from commit %s)" % move, {}, traefik="43.3.2")
     branch = facts_of(repo.path)
     assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    assert older_stream.compare_by_hand("v2.8.4", LISTED, branch) == [
-        "v2.8.4 moves traefik from 43.3.1 to 43.3.2: check by hand that none of this is why v2.9.0 was "
-        "given up"]
+    # v2.9.0 did not have it, so it is not why that was given up
+    assert older_stream.compare_by_hand("v2.8.4", LISTED, branch) == []
+    assert older_stream.brings("v2.8.4", "v2.8.3", branch).endswith(". It moves traefik from 43.3.1 to 43.3.2")
+    # somebody deleted the tag, and nobody knows
+    assert "and v2.9.0 moved it too" in older_stream.compare_by_hand(
+        "v2.8.4", LISTED, dict(branch, gaveUp={}))[0]
 
 
 # --- the content of the given-up minor ------------------------------------------------------------
 def test_a_release_from_main_has_the_content_of_the_given_up_minor(repo):
     repo.start(at="main").release()
     said = one(repo.path)
-    assert "has 5 commits of main that v2.8.3 does not have" in said
+    assert "has 6 commits of main that v2.8.3 does not have" in said
     assert "main has the content of v2.9.0, which was given up" in said
-    assert "`fix: the bug`" in said and "`feat(cilium)!: Cilium 1.21`" in said
+    assert "`fix: the bug`" in said and "`feat(operator)!: k4all-operator v0.9.0`" in said
 
 
 def test_nor_from_a_commit_between_the_content_and_the_tag_of_the_minor(repo):
@@ -111,7 +114,7 @@ def test_nor_when_somebody_merges_main_into_the_branch(repo):
     repo.start()
     repo.commit("release: v2.8.4", {"docs/x": "x"})
     repo.git("merge", "-q", "--no-ff", "-X", "ours", "-m", "Merge branch 'main'", "main")
-    assert "has 5 commits of main" in reasons(repo.path)[0]
+    assert "has 6 commits of main" in reasons(repo.path)[0]
 
 
 def test_nor_when_the_branch_has_the_same_content_under_another_commit(repo):
@@ -243,11 +246,12 @@ def test_no_component_is_newer_than_on_main(repo):
 
 def test_a_component_that_the_minor_moved_by_a_pick_is_said_to_a_person(repo):
     # Git cannot know that this change is the reason why the minor was given up.
-    repo.start().pick("-m", "1", repo.git("rev-parse", "main~3"))
+    repo.start().pick("-m", "1", repo.git("rev-parse", "main~4"))
     branch = facts_of(repo.path)
     assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
     (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
-    assert "moves cilium from 1.20.6 to 1.21.0" in said and "why v2.9.0 was given up" in said
+    assert said == ("v2.8.4 moves cilium from 1.20.6 to 1.21.0, and v2.9.0 moved it too: check by hand that "
+                    "this is not why v2.9.0 was given up")
 
 
 def test_a_pick_that_changes_more_than_its_source_is_said_to_a_person(repo):
