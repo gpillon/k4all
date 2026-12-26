@@ -52,7 +52,9 @@ Amended on 2026-12-24, for [ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-
   follows a cluster patch carries that cluster patch's manifest and has
   `syncManifest: true`. It is built from the tag of the image release, not
   from the cluster patch's: that tag is on main, and has host changes that
-  were never released.
+  were never released. A patch of the stream before a given-up minor starts
+  at the cluster patch's tag: there a check reads these host changes
+  ([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
 
 ## Minors stay light
 

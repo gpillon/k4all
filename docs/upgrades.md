@@ -815,6 +815,11 @@ there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
 2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
    `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
    main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
+
+   When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
+   of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
+   each one with `class: minor` back on the branch, with `git revert` (a merge needs `-m 1`), and
+   keep the line `This reverts commit SHA`. The other ones may stay.
 3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
    `releases`. It is a patch with an image of its own. It may sync its manifest.
 4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
@@ -826,13 +831,15 @@ promotion ask the same questions. They are red when v2.8.4:
 
 - does not contain the Latest release, or has another commit of main that the Latest release
   does not have: it would bring the content of v2.9.0 to the nodes;
-- has a commit that names no source on main. A commit that changes only `docs/`, the change
-  fragments, `releases.yaml` or `acceptances.yaml` needs none;
+- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
+- has a commit that names no source on main, and no such change that it takes back. A commit that
+  changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
 - pins a component newer than main does, because v2.10.0 would take it back;
 - is a cluster patch. Only main builds one.
 
-They cannot know why v2.9.0 was given up. So they name each component that v2.8.4 moves, and
-each commit that changes more than its source: a person looks at those.
+They cannot know why v2.9.0 was given up. So they name each component that v2.8.4 moves, each
+change of the host that no image of its stream has, and each commit that changes more than its
+source: a person looks at those.
 
 The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
 main, because it would bring the content of v2.9.0 along.

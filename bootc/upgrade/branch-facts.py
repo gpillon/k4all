@@ -15,7 +15,14 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      [{commit, subject, paths, sources}]. paths: what it changes, and of a
                      merge only what it has from no side. sources: the commits that its
                      message names, in the line of `git cherry-pick -x`:
-                     [{commit, onMain, paths}]
+                     [{commit, onMain, paths}]. reverts: the commits that its message
+                     names, in the line of `git revert`
+    image            the image release of LATEST when that is a cluster patch, or null
+    unshipped        what a cluster patch has in its tree and no image has, the oldest
+                     first: the commits on the first-parent line of main from `image` to
+                     LATEST, [{commit, subject, paths, commits, fragments}]. commits: it
+                     and those that it merged. fragments: [{path, text}] of the change
+                     fragments that it brought, as main has them, or else LATEST
     pins             {own, main, latest}: {component: version} of the three release
                      manifests
 
@@ -35,6 +42,9 @@ import yaml
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 MAIN = "refs/remotes/origin/main"
+RELEASES = "bootc/upgrade/releases.yaml"
+FRAGMENT = re.compile(r"bootc/upgrade/changes/[1-9][0-9]*\.yaml")
+REVERT = re.compile(r"^This reverts commit ([0-9a-f]{40})\b", re.M)
 SOURCE = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)\s*$", re.M)
 
 
@@ -54,6 +64,42 @@ def fetch(repo, latest):
     shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
     git(repo, "fetch", "--quiet", "--no-tags", *(("--unshallow",) if shallow else ()), "origin",
         "+refs/heads/main:" + MAIN, "+refs/tags/%s:refs/tags/%s" % (latest, latest))
+
+
+def fetch_tag(repo, tag):
+    git(repo, "fetch", "--quiet", "--no-tags", "origin", "+refs/tags/%s:refs/tags/%s" % (tag, tag))
+
+
+def text_at(repo, path, *refs):
+    """The file ``path`` at the first of ``refs`` that has it."""
+    for ref in refs:
+        if git(repo, "ls-tree", "--name-only", ref, "--", path):
+            return git(repo, "show", "%s:%s" % (ref, path))
+    raise KeyError(path)
+
+
+def image_of(repo, latest, old):
+    """The image release of the cluster patch ``latest``, or None for a release that has
+    an image of its own."""
+    doc = yaml.safe_load(git(repo, "show", "%s:%s" % (old, RELEASES)))
+    return next((str(row["imageRelease"]) for row in doc.get("clusterPatches") or []
+                 if row["version"] == latest), None)
+
+
+def unshipped(repo, image, old):
+    if image is None:
+        return []
+    fetch_tag(repo, image)
+    found = []
+    for one in git(repo, "rev-list", "--first-parent", "--reverse", old,
+                   "^refs/tags/%s^{commit}" % image).split():
+        paths = names(git(repo, "diff", "--name-only", "--no-renames", "-z", one + "^1", one))
+        found.append({
+            "commit": one, "subject": git(repo, "log", "-1", "--format=%s", one).strip(), "paths": paths,
+            "commits": git(repo, "rev-list", one, "^" + one + "^1").split(),
+            "fragments": [{"path": path, "text": text_at(repo, path, MAIN, old, one)}
+                          for path in paths if FRAGMENT.fullmatch(path)]})
+    return found
 
 
 def pins(repo, ref):
@@ -92,9 +138,11 @@ def facts(repo, latest, commit):
             from_main.append(row)
         else:
             own.insert(0, dict(row, paths=own_paths(repo, one), sources=[
-                source(repo, name, on_main) for name in SOURCE.findall(message)]))
+                source(repo, name, on_main) for name in SOURCE.findall(message)],
+                               reverts=REVERT.findall(message)))
+    image = image_of(repo, latest, old)
     return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,
-            "own": own, "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
+            "own": own, "image": image, "unshipped": unshipped(repo, image, old), "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
                                  "latest": pins(repo, old)}}
 
 

@@ -4,7 +4,10 @@
 While v2.9.0 is given up and v2.10.0 is not there yet, v2.8.4 can still go out. main has
 the content of v2.9.0, so v2.8.4 must not come from main: a node would get what was
 given up under another number. It comes from a branch that starts at the tag of the
-Latest release, with the fixes picked from main. Nothing here reads a file or the network.
+Latest release, with the fixes picked from main. Nothing here asks git or the network.
+
+When Latest is a cluster patch, its tag is on main, and its tree can have changes of the
+host that no image has shipped. The new patch has an image of its own and would ship them.
 
 The facts are of branch-facts.py: which commits the release has that Latest does not have,
 where each comes from, and the versions that it pins.
@@ -12,7 +15,7 @@ where each comes from, and the versions that it pins.
 
 import re
 
-from release_planner import candidates, code, versions
+from release_planner import REPO, candidates, code, fragments, versions
 from release_planner.candidates import Problem
 from release_planner.facts import FactError
 
@@ -72,6 +75,9 @@ def _many(rows, one, many):
 
 def check(branch, latest):
     """``branch``, when it has the form of branch-facts.py. FactError."""
+    def shas(found):
+        return all(SHA.fullmatch(sha) for sha in found)
+
     def commits(rows):
         return all(SHA.fullmatch(row["commit"]) and isinstance(row["subject"], str) for row in rows)
     try:
@@ -81,6 +87,14 @@ def check(branch, latest):
                  and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
                          and isinstance(source["paths"], list)
                          for row in branch["own"] for source in row["sources"])
+                 and all(shas(row["reverts"]) for row in branch["own"])
+                 and (isinstance(branch["image"], str) if branch["unshipped"]
+                      else branch["image"] is None or isinstance(branch["image"], str))
+                 and commits(branch["unshipped"])
+                 and all(shas(row["commits"]) and isinstance(path, str)
+                         for row in branch["unshipped"] for path in row["paths"])
+                 and all(isinstance(each["path"], str) and isinstance(each["text"], str)
+                         for row in branch["unshipped"] for each in row["fragments"])
                  and all(isinstance(version, str) for name in ("own", "main", "latest")
                          for version in branch["pins"][name].values()))
     except (KeyError, TypeError, AttributeError):
@@ -111,6 +125,44 @@ def _newer_than_main(pins):
     return found
 
 
+def _taken_back(branch):
+    """The commits of `unshipped` that the branch reverts, and does not pick again later."""
+    gone = set()
+    for row in branch["own"]:
+        gone |= {change["commit"] for change in branch["unshipped"] if change["commit"] in row["reverts"]}
+        back = {source["commit"] for source in row["sources"]}
+        gone -= {change["commit"] for change in branch["unshipped"] if back & set(change["commits"])}
+    return gone
+
+
+def _class_of(change):
+    """The latest class of the fragments that ``change`` brought, or None when nobody can
+    tell: a pull request that collects others has theirs too."""
+    try:
+        found = [fragments.parse(each["text"], each["path"]).release_class
+                 for each in change["fragments"]]
+    except fragments.FragmentError:
+        return None
+    return max(found, key=fragments.CLASSES.index, default=None)
+
+
+def _first_shipped(branch):
+    """([the changes of `class: minor`], [the other ones]) of the host that no image has
+    shipped, and that the image of the new patch has."""
+    gone, minor, other = _taken_back(branch), [], []
+    for change in branch["unshipped"]:
+        if change["commit"] not in gone and "host" in fragments.touched(REPO, change["paths"]):
+            (minor if _class_of(change) == "minor" else other).append(change)
+    return minor, other
+
+
+def _says_why(row, branch):
+    """Whether an own commit says where its change comes from: a commit that it picked, or
+    one that it takes back."""
+    return row["sources"] or row["reverts"] and \
+        set(row["reverts"]) <= {change["commit"] for change in branch["unshipped"]}
+
+
 def problems(version, latest, listed, branch):
     """[Problem]: why ``version``, older than a minor that was given up, may not be built or
     promoted. listed: as in candidates.problems(). branch: check()ed facts, or None when they
@@ -132,8 +184,16 @@ def problems(version, latest, listed, branch):
             "%s has %s of main that %s does not have, and main has the content of %s, which was given "
             "up: %s" % (version, _many(branch["fromMain"], "commit", "commits"), latest, gone,
                         _commits(branch["fromMain"])), start, branch=True))
+    minor, _ = _first_shipped(branch)
+    if minor:
+        found.append(Problem(
+            "%s would ship %s of `class: minor`: %s is a cluster patch, its tag is on main, and no image "
+            "has %s yet: %s" % (version, _many(minor, "change", "changes"), latest,
+                                "it" if len(minor) == 1 else "them", _commits(minor)),
+            "take each of them back on the branch with git revert (a merge needs -m 1), and keep the line "
+            "\"This reverts commit SHA\"", branch=True))
     unnamed = [row for row in branch["own"]
-               if not row["sources"] and not all(map(_is_own, row["paths"]))]
+               if not _says_why(row, branch) and not all(map(_is_own, row["paths"]))]
     if unnamed:
         found.append(Problem(
             "%s has %s without the line that names the source on main: %s" % (
@@ -158,13 +218,21 @@ def problems(version, latest, listed, branch):
 
 def compare_by_hand(version, listed, branch):
     """[a sentence]: what git cannot tell. A component that moves can be the reason why the
-    minor was given up. A commit that is not what its source on main is has a conflict that
-    somebody solved, or something that somebody added. A release that this one takes over
-    came from main, and the branch has only what somebody picked."""
+    minor was given up, and so can a change of the host that went out in it for the first
+    time. A commit that is not what its source on main is has a conflict that somebody
+    solved, or something that somebody added. A release that this one takes over came from
+    main, and the branch has only what somebody picked."""
     moved = _moved(branch["pins"])
     found = moved and ["%s moves %s: check by hand that none of this is why %s was given up" % (
         version, ", ".join("%s from %s to %s" % (name, old, new) if old else "the new %s to %s"
                            % (name, new) for name, old, new in moved), above(version, listed))]
+    _, first = _first_shipped(branch)
+    if first:
+        found = found + [
+            "%s is the first image of its stream with %s of the host, which %s, a cluster patch, has in its "
+            "tree, and which went out in %s: %s. Check by hand that none of this is why %s was given up"
+            % (version, _many(first, "change", "changes"), branch["latest"], above(version, listed),
+               _commits(first), above(version, listed))]
     for row in branch["own"]:
         known = {path for source in row["sources"] for path in source["paths"]}
         other = [path for path in row["paths"] if path not in known and not _is_own(path)]

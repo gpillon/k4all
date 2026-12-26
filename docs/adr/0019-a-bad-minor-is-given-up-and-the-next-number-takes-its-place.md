@@ -59,8 +59,9 @@ release at a time waits for its promotion. It does not close the stream when it 
 given up, or blocked after its promotion was taken back: then a v2.8.4 can follow
 the tag v2.9.0.
 
-v2.8.4 is then built in the way of an exit patch (ADR-0010): from the tag of the
-release before it, with the fix picked from main. Three rules hold for it:
+v2.8.4 is then built from a branch, like an exit patch (ADR-0010). The branch starts
+at the tag of the Latest release and has the fix picked from main. Four rules hold for
+it:
 
 - **The fix is on main first.** The replacement is built from main later, so it
   has the fix too.
@@ -71,6 +72,14 @@ release before it, with the fix picked from main. Three rules hold for it:
 - **Its own `releases.yaml` has the minor in `givenUp`, or blocked,** as main has
   it. A release publishes the graph of its own commit. Main lists v2.8.4 before
   the replacement is tagged.
+- **It ships no change of `class: minor`.** When the Latest release is a cluster
+  patch, its tag is on main, and its tree can have changes of the host that no
+  image has shipped. An exit patch starts at the image release for that reason.
+  v2.8.4 starts at the cluster patch all the same, because a branch is judged with
+  the code of its own tree, and an old image release can lack these rules. So the
+  check reads what came to main between the image release and the cluster patch.
+  It refuses a change of the host with `class: minor` until the branch takes it
+  back with `git revert`, and it names the other ones to a person.
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and
@@ -199,8 +208,8 @@ branch.
   somebody runs the old build of its tag once more. That build has the
   `releases.yaml` of its own commit and does not know. So the promotion and the
   start of the lab, which run main's code, read main's `givenUp`.
-- A check holds the rules for v2.8.4: its fix is on main, and no pin is newer than
-  main's.
+- A check holds the rules for v2.8.4: its fix is on main, no pin is newer than
+  main's, and no change of `class: minor` goes out in it.
 - The pull request check that compares pins asks for the pins of a given-up
   release only with `wasLatest: true`, and always for the operator's.
 - The rules "no release below the highest tag" and "Latest goes to the highest

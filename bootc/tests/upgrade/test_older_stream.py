@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from older_stream_repo import FIX, Repository
+from older_stream_repo import FIX, Repository, fragment
 from planner import UPGRADE, run
 from release_planner import candidates, given_up, older_stream
 from release_planner.facts import FactError
@@ -134,6 +134,97 @@ def test_a_merge_with_a_change_of_its_own_is_a_change(repo):
     assert "`Merge branch 'side'`" in one(repo.path)
 
 
+# --- a cluster patch is Latest, and has changes of the host that no image has -------------------------
+@pytest.fixture
+def after_a_cluster_patch(tmp_path):
+    """v2.8.3 is a cluster patch for the image of v2.8.2. Its tree has #440, `class: minor`,
+    and #441, `class: node`, and neither held it."""
+    return Repository(tmp_path, image="v2.8.2")
+
+
+def test_a_change_of_a_minor_that_no_image_has_does_not_go_out(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    repo.start().pick(repo.fix).release()
+    (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(repo.path))
+    assert ("v2.8.4 would ship 1 change of `class: minor`: v2.8.3 is a cluster patch, its tag is on main, and "
+            "no image has it yet: `Merge pull request #1 from big` (%s)" % repo.big[:12]) == problem.what
+    assert "take each of them back on the branch with git revert" in problem.edit and problem.branch
+
+
+def test_the_branch_can_take_it_back_and_the_other_ones_are_named(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    repo.start().revert(repo.big).pick(repo.fix).release()
+    branch = facts_of(repo.path)
+    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
+    (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
+    assert said == ("v2.8.4 is the first image of its stream with 1 change of the host, which v2.8.3, a cluster "
+                    "patch, has in its tree, and which went out in v2.9.0: `Merge pull request #1 from small` "
+                    "(%s). Check by hand that none of this is why v2.9.0 was given up" % repo.small[:12])
+    repo.start().revert(repo.small).revert(repo.big).pick(repo.fix).release()
+    branch = facts_of(repo.path)
+    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
+    assert older_stream.compare_by_hand("v2.8.4", LISTED, branch) == []
+
+
+@pytest.mark.parametrize("again", ["pick the merge", "pick its commit", "revert the revert"])
+def test_a_change_that_comes_back_on_the_branch_is_there(after_a_cluster_patch, again):
+    repo = after_a_cluster_patch
+    repo.start().revert(repo.big)
+    if again == "pick the merge":
+        repo.pick("-m", "1", repo.big)
+    elif again == "pick its commit":
+        repo.pick(repo.big + "^2")
+    else:
+        repo.git("revert", "--no-edit", "HEAD")
+    assert reasons(repo.path) != []
+
+
+def test_only_what_a_cluster_patch_has_can_be_taken_back(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    repo.start().revert(repo.big).pick(repo.fix)
+    repo.git("revert", "--no-edit", "HEAD")
+    assert "without the line that names the source on main: `Revert \"fix: the bug\"`" in one(repo.path)
+
+
+def test_the_class_is_the_one_that_main_says_now(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    repo.git("checkout", "-q", "main")
+    repo.commit("chore: correct the class of #440 and #441", dict(fragment(440, "node"), **fragment(441, "minor")))
+    repo.push("main")
+    repo.start().pick(repo.fix).release()
+    assert "1 change of `class: minor`" in one(repo.path) and repo.small[:12] in one(repo.path)
+    # the build of v2.9.0 took them out of main: the tree of v2.8.3 has them
+    repo.git("checkout", "-q", "main")
+    repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
+    repo.commit("release: x", {})
+    repo.push("main")
+    (reason,) = reasons(repo.path, "refs/tags/v2.8.4")
+    assert "1 change of `class: minor`" in reason and repo.big[:12] in reason
+
+
+@pytest.mark.parametrize("text", ["class: big\npreReboot: true\n", "{", None])
+def test_a_change_with_no_class_is_named(after_a_cluster_patch, text):
+    repo = after_a_cluster_patch
+    repo.start().pick(repo.fix).release()
+    branch = facts_of(repo.path)
+    branch["unshipped"][0]["fragments"] = [] if text is None else [
+        {"path": "bootc/upgrade/changes/440.yaml", "text": text}]
+    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
+    assert "with 2 changes of the host" in older_stream.compare_by_hand("v2.8.4", LISTED, branch)[0]
+
+
+def test_a_checkout_with_one_commit_is_enough_for_that_too(after_a_cluster_patch, tmp_path):
+    repo = after_a_cluster_patch
+    repo.start().revert(repo.big).pick(repo.fix).release()
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "refs/tags/v2.8.4")
+    assert facts_of(tree) == facts_of(repo.path) and facts_of(tree)["image"] == "v2.8.2"
+
+
+def test_a_release_with_an_image_of_its_own_has_nothing_unshipped(repo):
+    branch = facts_of(repo.start().pick(repo.fix).release().path)
+    assert (branch["image"], branch["unshipped"]) == (None, [])
+
+
 # --- what the next minor would lose ----------------------------------------------------------------
 def test_a_fix_is_on_main_first(repo):
     repo.start()
@@ -252,9 +343,9 @@ def main(tmp_path):
     return Main(tmp_path).minor("v2.9.0").tag("v2.9.0").give_up("v2.9.0")
 
 
-def with_facts(main, tmp_path, prepare):
+def with_facts(main, tmp_path, prepare, image=None):
     """branch.json, as promote-facts.sh fetches it in the checkout of the release."""
-    repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
+    repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2", image)
     prepare(repo.start())
     os.makedirs(tmp_path / "facts", exist_ok=True)
     (tmp_path / "facts" / "branch.json").write_text(json.dumps(facts_of(repo.path, latest="v2.8.1")))
@@ -284,6 +375,19 @@ def test_the_content_of_the_given_up_minor_stops_it(main, tmp_path, ask):
     assert not good and "main has the content of v2.9.0, which was given up" in said
     way = "start its branch at the tag v2.8.1 again"
     assert ("Nothing is built. On its branch: %s" % way if ask == "build" else ": %s" % way) in said
+
+
+@pytest.mark.parametrize("ask", ["build", "pull"])
+@pytest.mark.parametrize("taken_back", [False, True])
+def test_a_change_of_a_minor_in_the_tree_of_a_cluster_patch_stops_it(main, tmp_path, ask, taken_back):
+    # v2.8.1 is a cluster patch for the image of v2.8.0
+    os.makedirs(tmp_path / "git")
+    with_facts(main.node("v2.8.2"), tmp_path, lambda repo: (
+        repo.revert(repo.big) if taken_back else repo).pick(repo.fix).release(), image="v2.8.0")
+    good, said = main.tag("v2.8.2", published=False).build("v2.8.2") if ask == "build" else main.pull()
+    assert good is taken_back
+    if not taken_back:
+        assert "v2.8.2 would ship 1 change of `class: minor`: v2.8.1 is a cluster patch" in said
 
 
 def test_what_nobody_could_read_stops_it(main):

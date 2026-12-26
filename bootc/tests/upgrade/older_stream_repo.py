@@ -5,6 +5,9 @@
       |   main: the operator 0.9.0 and Cilium 1.21 (the content of v2.9.0), the release
       |   v2.9.0, then the fix that v2.8.4 needs
       v2.8.4: a branch at the tag v2.8.3
+
+With `image`, the Latest release is a cluster patch for that image release. Two changes of
+the host came to main between the two, #440 with `class: minor` and #441 with `class: node`.
 """
 
 import os
@@ -14,25 +17,44 @@ import yaml
 
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 FIX = "bootc/overlay/usr/local/bin/k4all-fix"
+HOST = "bootc/overlay/usr/local/bin/k4all-host"
 RELEASES = "bootc/upgrade/releases.yaml"
 
 
+def listing(version, image=None):
+    """releases.yaml of the commit that is tagged as ``version``."""
+    return yaml.safe_dump({"releases": [{"version": image or version}], "clusterPatches": [
+        {"version": version, "imageRelease": image}] if image else []})
+
+
+def fragment(number, release_class):
+    return {"bootc/upgrade/changes/%d.yaml" % number: "class: %s\npreReboot: true\n" % release_class}
+
+
 class Repository:
-    def __init__(self, path, latest="v2.8.3", patch="v2.8.4"):
+    def __init__(self, path, latest="v2.8.3", patch="v2.8.4", image=None):
         self.origin, self.path = path / "origin.git", path / "clone"
         self.latest, self.patch, self.branch = latest, patch, "release/" + patch
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.path)], check=True)
         self.git("remote", "add", "origin", str(self.origin))
         self.pins = {"cilium": "1.20.6", "k4all-operator": "v0.8.1", "traefik": "43.3.1"}
-        self.commit("feat: everything", {FIX: "bug\n", RELEASES: latest + "\n", "other": "1\n"})
+        self.commit("feat: everything", {FIX: "bug\n", RELEASES: listing(image or latest), "other": "1\n",
+                                         HOST: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"})
+        if image:
+            self.git("tag", image)
+            self.big = self.pull("big", "feat(host)!: a contract that hops rely on", dict(
+                fragment(440, "minor"), **{HOST: "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"}))
+            self.small = self.pull("small", "feat(host): a small thing", dict(
+                fragment(441, "node"), **{HOST: "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nNINE\n"}))
+            self.commit("release: " + latest, {RELEASES: listing(latest, image), "docs/notes": "x\n"})
         self.git("tag", latest)
         self.pull("cilium", "feat(cilium)!: Cilium 1.21", {}, cilium="1.21.0")
         self.commit("feat(operator)!: k4all-operator v0.9.0", {}, **{"k4all-operator": "v0.9.0"})
-        self.minor = self.commit("release: v2.9.0", {RELEASES: "v2.9.0\n"})
+        self.minor = self.commit("release: v2.9.0", {RELEASES: listing("v2.9.0")})
         self.git("tag", "v2.9.0")
         self.fix = self.commit("fix: the bug", {FIX: "repaired\n"})
-        self.push("main", latest, "v2.9.0")
+        self.push("main", latest, "v2.9.0", *([image] if image else []))
 
     def git(self, *args, cwd=None):
         return subprocess.run(
@@ -76,10 +98,14 @@ class Repository:
         self.git("cherry-pick", "-x", *args)
         return self
 
+    def revert(self, merge):
+        self.git("revert", "--no-edit", "-m", "1", merge)
+        return self
+
     def release(self):
         """The release commit of the patch, and its tag."""
         self.commit("release: " + self.patch, {
-            RELEASES: self.patch + "\n", "docs/release-notes/%s.md" % self.patch: "x\n",
+            RELEASES: listing(self.patch), "docs/release-notes/%s.md" % self.patch: "x\n",
             "bootc/upgrade/changes/431.yaml": "class: node\n"})
         self.git("tag", "-f", self.patch)
         self.push(self.branch, self.patch)
