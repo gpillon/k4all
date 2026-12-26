@@ -198,8 +198,9 @@ A file in `.github/workflows/` says four things itself, and
   the push before it, and `main` asks for the checks of the last commit alone. The build of
   a tag, the nightly build, and whatever publishes or merges are never cancelled. The build
   of a branch is, by the next push to that branch.
-- **What it takes from GitHub's Actions cache.** Nothing, for an image that is published.
-  Most jobs on `main` can write that cache, and nobody checks who wrote what is in it.
+- **What it takes from GitHub's Actions cache.** Nothing, for the image of a release or of
+  the Headlamp plugin: most jobs on `main` can write that cache, and nobody checks who
+  wrote what is in it. The build of a branch uses it.
 
 ## When the release bot merges by itself
 
