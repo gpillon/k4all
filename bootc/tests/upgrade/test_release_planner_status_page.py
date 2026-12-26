@@ -966,6 +966,26 @@ def test_a_test_that_did_not_start_is_not_passed(page):
     assert "Not run : " + EN["tests"]["kind-e2e"] in text_of(page)
 
 
+@pytest.mark.parametrize("parts, app, colour, kind, result", [
+    # after an hour a check that never started is stuck, and one that runs is not
+    (dict(tests_1="success", tests_2=None), "github-actions", "green", "pull-runs", "running"),
+    (dict(tests_1="success", tests_2="success"), "github-actions", "green", "pull-runs", "running"),
+    (dict(tests_1=None, tests_2="failure"), "github-actions", "red", "pull-failed", "running"),
+    (dict(tests_1=None, tests_2=None), "somebody", "orange", "pull-stuck", "not-run"),
+    ({}, "github-actions", "orange", "pull-stuck", "not-run"),
+])
+def test_the_unit_tests_run_while_their_parts_are_there(page, parts, app, colour, kind, result):
+    # GitHub lists the last job of checks.yaml only when the ones before it have ended
+    page.a_pull(lint_and_test="", committed="2026-12-25T15:00:00Z")
+    page.pulls[0]["checks"] += [
+        {"id": 10 + n, "name": name.replace("_", " "), "app": app, "conclusion": said,
+         "status": "completed" if said else "in_progress", "completed": None}
+        for n, (name, said) in enumerate(parts.items())]
+    page.make()
+    assert [(item["colour"], item["kind"]) for item in page.state["items"]] == [(colour, kind)]
+    assert {test["name"]: test["result"] for test in page.item(kind)["tests"]}["lint-and-test"] == result
+
+
 def test_only_a_check_of_github_actions_counts_and_only_the_newest(page):
     page.a_pull()
     checks = page.pulls[0]["checks"]
@@ -1010,7 +1030,9 @@ def test_each_check_of_a_pull_request_has_words():
         if "pull_request" in triggers(workflow):
             for key, job in workflow["jobs"].items():
                 if "refs/tags/" not in job.get("if", ""):       # not for a pull request
-                    assert job.get("name", key) in EN["tests"]
+                    for part in job.get("strategy", {}).get("matrix", {}).get("part", [""]):
+                        name = job.get("name", key).replace("${{ matrix.part }}", str(part))
+                        assert name in EN["tests"]
 
 
 # --- a text of an AI ---------------------------------------------------------------------
@@ -3123,6 +3145,29 @@ def test_a_cluster_patch_restarts_nothing(page):
     assert newest["kind"] == "cluster" and newest["changes"] == []
     assert [test["name"] for test in newest["tests"]] == ["code", "sync"]
     assert "Type Component update, no restart" in text_of(page)
+
+
+def test_the_unit_tests_of_a_release_are_one_test(page):
+    # checks.yaml runs them in parts, and its last job has the word for all
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(jobs=(
+        "test / tests 1", "test / tests 2", "test / lint", "test / lint-and-test",
+        "vm-sync / sync from v2.8.0"))
+    page.make()
+    assert [test["name"] for test in page.state["history"][0]["tests"]] == ["code", "sync"]
+
+
+@pytest.mark.parametrize("conclusion, result", [(None, "running"), ("cancelled", "not-run")])
+def test_the_unit_tests_of_a_build_run_until_its_end(page, conclusion, result):
+    page.a_patch()
+    page.releases[0]["isLatest"] = False
+    page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
+    page.builds["v2.8.1"] = page.a_build(conclusion, jobs=("test / tests 1", "test / tests 2"), **{
+        "tests 2": None})
+    page.make()
+    assert {"name": "code", "from": None, "result": result} in page.state["history"][0]["tests"]
 
 
 def test_a_cluster_patch_without_its_own_test_says_so(page):

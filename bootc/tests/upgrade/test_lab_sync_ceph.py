@@ -18,7 +18,7 @@ import test_lab_workloads as hop
 from test_lab_sync import (CONTROL, IMAGE, PATCH, START, WORKER1, WORKER2, lab, live, manifest,  # noqa: F401
                            runs, world, write)
 from test_lab_workloads import (BOOT, LATER, NEVER, NOW, OTHER_BOOT, REBOOT, WORKLOADS, ceph, console, daemons,
-                                fresh_console, look, osds, rollout, samples, vmi, vmim)
+                                fresh_console, look, osds, rollout, samples, steady, vmi, vmim)
 
 CHANGED = {"rook-ceph": "1.21.5", "cert-manager": "v1.22.0"}
 
@@ -55,7 +55,7 @@ SAME = with_rook(PATCH, "1.21.4", "v20.2.5", **{"cert-manager": "v1.22.0"})
     ([vmi()], [], console(disk="failed", bad=1), NEVER, "FAIL", "did not read back"),
     ([vmi()], [], console(times=range(300, 45, -10)), LATER, "FAIL", "says nothing on its console"),
     ([vmi(phase="Paused")], [], console(), LATER, "FAIL", "the guest is Paused"),
-])
+], ids=steady)
 def test_the_guest_of_a_sync_need_not_move_and_must_not_stop(now, moved, said, code, level, want):
     got = WORKLOADS.judge_guest(vmi(), WORKLOADS.newest(WORKLOADS.spoken(console())), {"items": now},
                                 {"items": moved}, WORKLOADS.spoken(said), NOW, sync=True)
