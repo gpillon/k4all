@@ -3355,7 +3355,8 @@ operator's verdict and stops, but applies nothing: see [Drains that never end](#
   (`cloneStrategy`, `claimPropertySets`, ...) in the ConfigMap
   `topolvm-system/topolvm-storageprofile-saved` and puts it back on the
   profile CDI creates for the new class. Recreations done by older
-  operators are not covered: see the next item.
+  operators are not covered: see
+  [Save the StorageProfile](old-releases.md#save-the-storageprofile-the-hop-into-v240).
 
 - From v2.6.6 a fresh KubeVirt or CDI shows `Pending` ("reports no version
   yet; waiting for it") while its operator starts, instead of `Failed` until
@@ -3497,7 +3498,7 @@ The settings are `spec.ingress.traefik` (`dedicatedIP`, `isDefault`) in the Clus
 
 ## Moved
 
-These parts have a page of their own. Their headings stay here, because releases and tools name them.
+These parts have a page of their own. Their headings stay here, because releases, tools and the wiki name them.
 
 ### Node settings (from v2.7.0)
 
@@ -3505,6 +3506,16 @@ Max pods, the CPU manager, hugepages and the IOMMU, for all nodes: see [node-set
 
 ### kube-vip on HA clusters
 
-What k4all writes for kube-vip, and when: see [networking.md](networking.md#kube-vip-what-k4all-writes). A cluster on
-v2.2.3 or older can lose kube-vip's settings, and with them the API address: see
-[old-releases.md](old-releases.md#kube-vip-on-ha-clusters).
+**The bridge stopped, or the API address is gone?** The steps are in
+[old-releases.md](old-releases.md#kube-vip-on-ha-clusters). They are for a cluster on v2.2.3 or older, and for one that
+was installed with v2.2.4 or v2.3.0.
+
+What k4all writes for kube-vip, and when: see [networking.md](networking.md#kube-vip-what-k4all-writes).
+
+### kubelet's CRI endpoint: the hop into v2.7.2
+
+See [old-releases.md](old-releases.md#kubelets-cri-endpoint-the-hop-into-v272).
+
+### Cilium with one control plane: before the hop into v2.7.2
+
+See [old-releases.md](old-releases.md#cilium-with-one-control-plane-the-hop-into-v272).
