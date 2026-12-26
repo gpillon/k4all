@@ -206,7 +206,9 @@ operator and after a reboot.
 At every boot `k4all-node-ip.service` gives the kubelet the node's own address
 (`--node-ip`), in `KUBELET_EXTRA_ARGS` of `/etc/sysconfig/kubelet`. When that
 address leaves the node, for example with a new DHCP lease, the next boot takes
-the new one.
+the new one. Until that reboot the cluster still has the old one: with Calico,
+other nodes do not reach the pods of this node (from v2.8.2). So give the nodes
+a fixed lease, and reboot a node whose address has changed.
 
 A `--node-ip` that is not k4all's stays as it is: one that you wrote in that
 file, or one in `/var/lib/kubelet/kubeadm-flags.env`, also from a restore. The
@@ -253,9 +255,10 @@ MetalLB pool, or create it again with the class of Cilium, as in
 - Do not set `defaultLBServiceIPAM: lbipam` in `componentOverrides.cilium`:
   MetalLB and Cilium then rewrite the address of the same Services without end,
   and requests to them fail.
-- Where Cilium is `Unmanaged`, set `defaultLBServiceIPAM: none` yourself, and
-  restart cilium-operator:
-  `kubectl -n kube-system delete pods -l io.cilium/app=operator`.
+- Where Cilium is `Unmanaged`, set it yourself:
+  `--set defaultLBServiceIPAM=none` with the `helm` command of [Where Cilium is
+  `Unmanaged`](#where-cilium-is-unmanaged). Only cilium-operator has to restart
+  for it: `kubectl -n kube-system delete pods -l io.cilium/app=operator`.
 
 ## Ingress: Traefik
 
@@ -263,25 +266,29 @@ Traefik is the ingress controller. Its settings are `spec.ingress.traefik` in
 the ClusterConfig:
 
 - `dedicatedIP`: an address of its own. MetalLB announces it, or kube-vip on a
-  cluster with kube-vip. Without one, Traefik listens on ports 80 and 443 of
-  the control planes, when it is the default IngressClass;
+  cluster with kube-vip;
 - `isDefault`: whether the class `traefik` is the default IngressClass.
+
+Without a dedicated IP, Traefik listens on ports 80 and 443 of all control planes
+when it is the default class. When it is not, it answers only on the address of
+one control plane.
 
 In a kickstart they are `--ingress-traefik-ip`, `--no-ingress-traefik` and
 `--ingress-default=traefik|cilium`. From v2.8.0 the installer refuses the old
 `--ingress-nginx*` options and `--ingress-default=nginx`, and names the option to
 use.
 
-k4all's own routes, the Headlamp dashboard and Argo CD, are of the class
-`traefik`. The dashboard answers on `dashboard.<FQDN>` and on
+k4all's own routes are of the class `traefik`: the Headlamp dashboard, Argo CD,
+and with Virtualization CDI's upload proxy. The dashboard answers on `dashboard.<FQDN>` and on
 `dashboard.<IP>.nip.io`: the IP is the dedicated IP, or without one the address
 of a control plane, the bootstrap node's first.
 
 ### An Ingress of the class `nginx`
 
-It keeps working. Traefik serves the class `nginx` with its
-`nginx.ingress.kubernetes.io/*` annotations, ssl-passthrough included. That class
-is never the default one.
+Traefik serves the class `nginx` too, and understands a part of its
+`nginx.ingress.kubernetes.io/*` annotations, ssl-passthrough included. [Traefik's
+documentation](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/ingress-nginx/)
+lists them. That class is never the default one.
 
 To move such an Ingress to the class `traefik`, use **Switch to traefik** in the
 addon (see
@@ -365,31 +372,46 @@ When Multus is there again, delete such a pod so that it is made again.
 
 ### Multus's memory
 
-From k4all v2.8.0 Multus has a memory limit of 200Mi. With the 50Mi of before,
-its pods could be killed at their start. The upgrade restarts them once, one
-node at a time. Pods and VMs that run keep their secondary network.
+From v2.8.0 Multus has a memory limit of 200Mi, before it was 50Mi. When its pods
+are killed at their start on an older release, that limit is why.
 
 ## Cilium: what k4all sets
 
-k4all sets these values of Cilium's chart from the ClusterConfig and from the
-cluster. `componentOverrides.cilium` wins over each of them.
+k4all writes the values of Cilium's chart. `componentOverrides.cilium` wins over
+each of them. Always there are `kubeProxyReplacement: true`,
+`externalIPs.enabled: true` and the pod network (`ipam`). These come from a
+field of the ClusterConfig, under `networking.cni.cilium`: `l2announcements`,
+`gatewayAPI`, and `hubble` with its relay and its UI. The others follow the
+cluster:
 
 | Value | When | Why |
 |---|---|---|
 | `devices`, with `forceDeviceDetection: true` | the OVS bridge is on, or a bridge of the Network page carries a node's address | Cilium 1.20 does not find such a bridge by itself. An agent that starts without the name stops with `unable to determine direct routing device` |
 | `socketLB.hostNamespaceOnly: true` | Virtualization is on | VMs on the pod network reach the Services, DNS included |
 | `cni.exclusive: false` | `features.ovsCni` is on | Multus keeps its configuration |
-| `k8sServiceHost`, `k8sServicePort` | from v2.7.2, always with kube-proxy replacement, which k4all turns on | the agents find the API server without the `kubernetes` Service |
+| `k8sServiceHost`, `k8sServicePort` | from v2.7.2 always with kube-proxy replacement, and on a cluster without kube-proxy from v2.7.1 | the agents find the API server without the `kubernetes` Service. It is kubeadm's `controlPlaneEndpoint`, or the address that the only API server advertises. When k4all finds neither, with two control planes and no endpoint for example, it does not apply Cilium, and the message says so |
 | `defaultLBServiceIPAM: none` | from v2.8.0, while k4all runs MetalLB | see [above](#loadbalancer-addresses-from-the-control-plane) |
-| `operator.replicas: 1` | from v2.8.1, on a cluster of one node | a second pod finds no place there |
+| `operator.replicas: 1` | from v2.8.1, while only one node can run cilium-operator | a second pod finds no place there |
 
 ### After a change, the agents must restart
 
-A Cilium agent reads its configuration only when it starts, and k4all restarts
-none of them for a change of yours. Until each one has restarted, the component
-`cilium` stays Installed with the message `N of M Cilium agents run the
-configuration from before <time>; …` and the command to run, and `cilium-config`
-gets the Event `CiliumConfigChanged`. That holds no hop. The command:
+A Cilium agent reads its configuration only when it starts. What a change of
+yours does depends on what it changes:
+
+- **a value in `cilium-config`**, such as the devices, `socketLB`,
+  `cni.exclusive`, `l2announcements` or `gatewayAPI`: nothing restarts. The
+  agents run the old configuration until you restart them;
+- **the pods themselves**, such as an own `k8sServiceHost`, `resources` or an
+  image in `componentOverrides.cilium`: all agents restart by themselves, two
+  nodes at a time.
+
+While agents run the old configuration, the component `cilium` stays Installed
+with the message
+`waiting: N of M Cilium agents run the configuration from before <time>; …` and
+the command to run, and `cilium-config` gets the Event `CiliumConfigChanged`
+(from v2.7.2). That holds no hop. The command restarts cilium-operator, then the
+agents. Read [what stops meanwhile](#what-stops-while-the-network-restarts)
+first:
 
 ```bash
 kubectl -n kube-system delete pods -l io.cilium/app=operator --timeout=2m && \
@@ -409,70 +431,141 @@ kubectl -n kube-system delete pods -l io.cilium/app=operator --timeout=2m && \
   `exceeded its progress deadline` before anything restarted. Run the command
   above: it also repairs that.
 
-There is nothing to run for these changes, which come from k4all itself:
+**There is nothing to run when:**
 
-- a bridge of the Network page among the devices, when nothing else changed: k4all
-  restarts the agent of each node that needs it, one at a time;
-- a release that changes the configuration: in the hop k4all restarts the agent of
-  the bootstrap node, then Multus there. The other nodes read it when they reboot
-  into the release;
-- a release with a new Cilium: its DaemonSet restarts all agents.
+- a bridge of the Network page comes to the devices, or goes, and nothing else
+  changed (from v2.7.7): k4all restarts the agent of each node that needs it,
+  one at a time;
+- the dedicated IP of the ingress is set or taken away: k4all replaces the pods
+  of cilium-operator, and the agents need nothing;
+- a node release changes the configuration: in its hop k4all restarts the agent
+  of the bootstrap node, then Multus there. The other nodes read it when they
+  reboot into the release;
+- a release brings a new Cilium: all agents, Envoy and cilium-operator restart
+  by themselves, two nodes at a time.
+
+**After a cluster patch look at the message of `cilium`.** A cluster patch
+reboots no node. When it changes the configuration and not the version of
+Cilium, k4all restarts the agent of one node only, and the others need the
+command.
 
 ### Where Cilium is `Unmanaged`
 
-On a cluster restored from 1.x, k4all leaves Cilium alone and sets none of the
-values above. Set by hand what the cluster needs, then restart the agents:
+k4all leaves such a Cilium alone, as after a restore from 1.x, and sets none of
+the values above. Set by hand what the cluster needs. This restarts all agents:
+read [what stops meanwhile](#what-stops-while-the-network-restarts) first.
 
 ```bash
-helm -n kube-system upgrade cilium oci://quay.io/cilium/charts/cilium \
-  --version "$(helm -n kube-system get metadata cilium | awk '/^VERSION:/ {print $2}')" \
-  --reuse-values --set socketLB.hostNamespaceOnly=true --set cni.exclusive=false
-kubectl -n kube-system rollout restart ds/cilium
+helm -n kube-system get metadata cilium      # note VERSION and REVISION
+helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version <VERSION> \
+  --reuse-values --set socketLB.hostNamespaceOnly=true && \
+  kubectl -n kube-system rollout restart ds/cilium && \
+  kubectl -n kube-system rollout status ds/cilium --timeout=30m
 ```
 
-`socketLB.hostNamespaceOnly` is for VMs on the pod network, and
-`cni.exclusive=false` only for where Multus runs. On Cilium 1.20 with the OVS
-bridge add `--set devices='{ovs-bridge}' --set forceDeviceDetection=true`;
-Cilium 1.19 finds that bridge by itself.
+- `socketLB.hostNamespaceOnly` is for VMs on the pod network.
+- Where Multus runs, add `--set cni.exclusive=false`.
+- On Cilium 1.20 with the OVS bridge, add
+  `--set devices='{ovs-bridge}' --set forceDeviceDetection=true`. Cilium 1.19
+  finds that bridge by itself.
+
+To go back: `helm -n kube-system rollback cilium <REVISION>`, then the two
+`rollout` commands again.
 
 ### To hand Cilium to k4all (from v2.7.1)
 
-1. Set what the ClusterConfig has a field for, such as
+**This upgrades Cilium to the version of your k4all release, and restarts it on
+every node**, two nodes at a time, once for each step. From 1.18 or 1.19 there
+are two steps: 1.19.12, then the version of the release. Read [what stops
+meanwhile](#what-stops-while-the-network-restarts), and do it in a quiet hour.
+
+**k4all does not bring the old version back.** `Unmanaged` again only makes it
+leave Cilium alone, with the version and the values that it has then.
+
+1. Look at the version that runs: `helm -n kube-system get metadata cilium`.
+   k4all goes on from 1.18 or later. An older Cilium, as clusters that were
+   installed with k4all 1.4 to 1.7 have it, must first be brought to 1.18 by hand,
+   one minor at a time, and with the values in a file (`helm get values`, not
+   `--reuse-values`): see [Cilium's upgrade
+   guide](https://docs.cilium.io/en/stable/operations/upgrade/). k4all itself
+   would take it to 1.19.12 in one step, and nobody has tested that.
+2. Set what the ClusterConfig has a field for, such as
    `networking.cni.cilium.l2announcements: true`. Put every other value of
    `helm get values cilium -n kube-system` that you keep under
    `spec.componentOverrides.cilium.values`. Leave out `k8sServiceHost` and
-   `k8sServicePort`: k4all takes them from kubeadm's `controlPlaneEndpoint`, or
-   from the address that the only API server advertises.
-2. Set `spec.components.cilium.management: Managed` in the ReleaseManifest.
-3. When k4all's values would drop or change a value of the running release,
-   nothing changes. The component is Failed with `not taking over: …` and the
-   list of these values, and the ReleaseManifest has the condition
-   `ValuesDropRefused`. The message names the field of the ClusterConfig for each
-   value that has one. Carry the values, or accept their loss for exactly that
-   revision of the Helm release:
+   `k8sServicePort`: k4all finds them itself, as in the table above.
+3. Hand it over:
 
    ```bash
-   kubectl annotate releasemanifest k4all k4all.magesgate.com/allow-values-drop=cilium=<revision>
+   kubectl patch releasemanifest k4all --type merge \
+     -p '{"spec":{"components":{"cilium":{"management":"Managed"}}}}'
+   kubectl get releasemanifest k4all -o jsonpath='{.status.components.cilium}' | jq .
    ```
 
-   The defaults of the chart can go: `routingMode: tunnel`, `tunnelProtocol:
-   vxlan`, and `k8sClientRateLimit` with 10 and 20. Never drop
+4. When k4all's values would drop or change a value of the running release,
+   nothing changes. The component is Failed with `not taking over: …` and the
+   list of these values, and the ReleaseManifest has the condition
+   `ValuesDropRefused`. The message names the field of the ClusterConfig for
+   each value that has one. Carry the values, or accept their loss for exactly
+   that revision of the Helm release. k4all then goes on with the upgrade:
+
+   ```bash
+   kubectl annotate releasemanifest k4all --overwrite \
+     k4all.magesgate.com/allow-values-drop=cilium=<revision>     # all entries at once: cilium=8,headlamp=3
+   ```
+
+   The same command with `k4all.magesgate.com/allow-values-drop-` takes the
+   annotation away.
+
+   The defaults of the chart can go: `routingMode: tunnel`,
+   `tunnelProtocol: vxlan`, and `k8sClientRateLimit` with 10 and 20. Never drop
    `l2announcements.enabled` while a Service uses an address that Cilium
    announces: the agents stop announcing it at their next restart.
-4. Restart the agents with the command above, so that a value that is missing
-   shows at once, and not at the next reboot.
+5. Look at the message of the component `cilium`. Only when it says that agents
+   run the configuration from before, run the command
+   [above](#after-a-change-the-agents-must-restart).
 
-The same goes for every component whose Helm release was last written by
-somebody else than k4all.
+The same refusal is there for every component whose Helm release was last
+written by somebody else than k4all.
+
+## What stops while the network restarts
+
+Pods that run keep their network when an agent of Cilium or `calico-node`
+restarts. Services, the ingress and VMs stop for some seconds at most. Two
+things wait longer, on one or two nodes at a time:
+
+- **traffic through Cilium's Envoy**, when a release brings a new Cilium: 15
+  seconds to two and a half minutes on each node. That is traffic to pods with
+  HTTP rules in a CiliumNetworkPolicy, Cilium's Gateway API and its Ingress. New
+  connections fail, and open ones are closed;
+- **a new pod on that node**: up to two and a half minutes with Cilium, up to a
+  minute with Calico. It can show `FailedCreatePodSandBox`, and then starts by
+  itself.
+
+With Cilium most of that time is the download of the images. With the images on
+the node before, both took less than 20 seconds.
+
+In a hop each node reboots, so its own pods move or stop, and the node is away
+for two to four minutes.
+
+These times are from tests with three nodes. A slow connection or a slow disk
+makes them longer. Not measured are: the reboot of a node with Calico, an
+address that MetalLB or Cilium announces, and DNS rules of a
+CiliumNetworkPolicy.
 
 ## firewalld and the pod network
 
-Where firewalld runs, `k4all-cni-firewalld` sets it up for the CNI of the node:
-at every change of `/etc/cni/net.d`, in the running firewall and in the permanent
-configuration, without a reload. Without firewalld it does nothing.
+firewalld is off, unless you turned it on (`networking.firewalld.enabled`).
+Without it, nothing of this section concerns you.
 
-- It opens the ports of Calico, Cilium or Flannel. It never closes one.
-- From v2.7.4 it puts the interfaces of the CNI into firewalld's default zone:
+Where firewalld runs, `k4all-cni-firewalld` sets it up for the CNI of the node:
+at every change of `/etc/cni/net.d`, in the running firewall and in the
+permanent configuration, without a reload.
+
+- It opens the ports of Calico, Cilium or Flannel. It never closes one. Only
+  [`k4all-cni-switch clean`](#the-cni-on-a-node-k4all-cni-switch-from-v280)
+  takes those of the old CNI away.
+- It puts the interfaces of the CNI into firewalld's default zone (from v2.7.4):
   `cali+`, `vxlan.calico`, `vxlan-v6.calico`, `tunl0`, `wireguard.cali` and
   `wg-v6.cali` of Calico, `lxc+` and `cilium_+` of Cilium, `cni0` and `flannel+`
   of Flannel. What pods may reach on the host stays the same.
@@ -480,23 +573,23 @@ configuration, without a reload. Without firewalld it does nothing.
 For pods on different nodes to talk, three things must be so:
 
 - the node's NIC is in the default zone, as after an installation;
-- that zone forwards (`forward: yes`, firewalld's default). The log of
-  `k4all-cni-firewalld.service` says when it does not, and nothing changes it;
-- no interface of the CNI is in another zone. One that you put there stays there.
+- that zone forwards, which is firewalld's default. k4all does not turn it on,
+  because the zone then forwards everything between its interfaces, not only the
+  traffic of pods;
+- no interface of the CNI is in another zone. One that you put there stays
+  there.
 
-Before v2.7.4 nothing puts Calico's interfaces into the zone. On a cluster of more
-than one node, with firewalld, pods on different nodes then do not reach each
-other, the pods of a node without coredns have no DNS, and Rook stays at
-`Configuring Ceph Mons`. A node gets the interfaces at the reboot of the hop. To do
-it before, on each node:
+To look, and to turn forwarding on, on each node:
 
 ```bash
+sudo firewall-cmd --state                                          # "not running": nothing to do
+sudo journalctl -u k4all-cni-firewalld.service | grep firewalld:   # "does not forward", "is in zone ..."
 zone=$(sudo firewall-cmd --get-default-zone)
-for i in cali+ vxlan.calico; do
-  sudo firewall-cmd --permanent --zone="$zone" --add-interface="$i"
-  sudo firewall-cmd --zone="$zone" --add-interface="$i"
-done
+sudo firewall-cmd --permanent --zone="$zone" --add-forward && sudo firewall-cmd --zone="$zone" --add-forward
 ```
+
+Back: the last line with `--remove-forward`. On a release before v2.7.4, see
+[old-releases.md](old-releases.md#calico-with-firewalld-the-hop-into-v274).
 
 ## Pods that start late after a boot, with Cilium
 
@@ -750,7 +843,7 @@ object, and the operator tries again.
 | StorageClass | `topolvm-provisioner`; with Rook `ceph-rbd`, and `ceph-cephfs` (v2.7.2); one per NFS entry, named after it (v2.7.2) |
 | VolumeSnapshotClass | `ceph-rbd-snapshot`, `ceph-cephfs-snapshot` (v2.7.2), `nfs` (v2.7.2) |
 | IngressClass | `traefik`, and `nginx` for your Ingresses still on that class |
-| Ingress | `headlamp/headlamp`, the dashboard route |
+| Ingress | `headlamp/headlamp`, the dashboard route; `cdi/cdi-uploadproxy` with Virtualization (v2.7.6) |
 | ClusterRoleBinding | `k4all-headlamp-admin` (v2.7.2), for the login token's ServiceAccount `headlamp/headlamp-admin` |
 | APIService | `v1alpha1.subresources.hangar.magesgate.com` (v2.7.2, Hangar's guest bridge) |
 | Ceph objects, created once | CephCluster `rook-ceph/rook-ceph`, CephBlockPools `vm-pool` and `builtin-mgr` (v2.7.2), CephFilesystem `cephfs` (v2.7.2), PrometheusRule `k4all-ceph-alerts` (v2.7.2), and the ConfigMaps `k4all-rook-seeds` and `k4all-cephcsi-*` (v2.7.2), all in `rook-ceph` |
