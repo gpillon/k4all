@@ -113,14 +113,16 @@ def free(name, pulls, branches):
 
 def strangers(pulls):
     """Red reasons: the pull requests from the bot's branches that are not the bot's. Anybody
-    may open one from a branch that was left, also from one with the work of a person."""
+    may open one from a branch that was left, also from one with the work of a person. Without
+    their commits, as pulls_from of bot-lib.sh has them, nobody is told to delete the branch."""
     red = []
     for pull in pulls:
         if is_the_bots(pull):
             continue
         number, branch, who = pull["number"], pull["branch"], cell(pull["author"])
-        persons = _names(pull["commits"])
-        if _has_its_head(pull) and not persons:
+        commits = pull.get("commits")
+        persons = _names(commits or [])
+        if commits and _has_its_head(pull) and not persons:
             red.append("close #%d and delete its branch `%s`: that is a branch of the release bot, "
                        "and %s opened the pull request" % (number, branch, who))
         else:

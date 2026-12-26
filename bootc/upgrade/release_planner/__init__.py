@@ -10,12 +10,15 @@ UPGRADE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(UPGRADE_DIR))
 
 # The tracks of the release automation (GLOSSARY.md), and their names. The
-# promotion is not a track, but it keeps its own issue as each of them does.
+# promotion is not a track, but it keeps its own issue as each of them does, and
+# so do the two workflows for the updates that need the maintainer.
 TRACKS = {
     "watch": "watch",
     "cluster": "cluster track",
     "node": "node track",
     "promotion": "promotion",
+    "ready-updates": "workflow \"Ready updates\"",
+    "update-answers": "workflow \"Update answers\"",
 }
 
 

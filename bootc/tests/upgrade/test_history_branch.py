@@ -13,7 +13,7 @@ import pytest
 from history_facts import World
 from planner import SCRIPT, UPGRADE
 import git_files
-from release_planner import history, history_events, history_files
+from release_planner import history, history_events, history_files, status
 from release_planner.policy import POLICY
 from status_facts import HOLDS, WEB
 from test_release_planner_status_page import FAKE_API
@@ -554,7 +554,30 @@ def test_the_first_text_of_a_ticket_is_known_or_it_is_not(github, answer, first,
     assert (row["first"] and row["first"].split("\n")[0], row["main"]) == (first, main)
 
 
-@pytest.mark.parametrize("row", [{"event": "push"}, {"event": "pull_request"}, {"head_branch": "ra/1-x"}])
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "push", "issues"])
+def test_a_ticket_counts_whatever_started_the_run_of_main(github, event):
+    # "Update answers" starts with an issue, and "Ready updates" with a change of main
+    row = dict(ANSWERS["/actions/runs/51"], event=event)
+    _, files = github.fetch(dict(ANSWERS, **{"/actions/runs/51": row}))
+    assert {each["number"]: each["main"] for each in files["tickets.json"]}[289] is True
+
+
+def test_the_runs_of_each_job_on_the_page_are_facts(github):
+    """The list in the script has all of status.MACHINES. The lab has its own file."""
+    machines = [each for each in status.MACHINES if each[0] != "lab"]
+    answers = {}
+    for at, (_, file) in enumerate(machines):
+        (github.seed / ".github/workflows" / file).write_text("name: x%d\n" % at)
+        answers["%s/runs?branch=main" % file] = {"total_count": 1, "workflow_runs": [a_row(900 + at)]}
+    github.commit(github.seed, "x")
+    proc, files = github.fetch(dict(answers, **ANSWERS))     # the first that fits counts
+    assert proc.returncode == 0, proc.stderr
+    assert [[run["id"] for run in files["runs-%s.json" % key]["runs"]] for key, _ in machines] == [
+        [900 + at] for at in range(len(machines))]
+
+
+@pytest.mark.parametrize("row", [{"event": "pull_request"}, {"head_branch": "ra/1-x"},
+                                 {"event": "push", "head_branch": "ra/1-x"}])
 def test_only_a_run_of_main_opens_a_ticket(github, row):
     _, files = github.fetch(dict(ANSWERS, **{"/actions/runs/51": dict(ANSWERS["/actions/runs/51"], **row)}))
     assert [each["main"] for each in files["tickets.json"]] == [False, False]

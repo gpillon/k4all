@@ -717,7 +717,8 @@ it. [All branches of the bot](../CONTRIBUTING.md#your-commit-on-a-branch-of-the-
 that.
 
 **A pull request that a stranger opened** from a branch of the bot takes no place and stops
-nothing. The run is red after its work, and says which one to close.
+nothing. The run is red after its work, and says which one to close, as long as it is open. The
+status page never shows it as "Accept".
 
 **What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
 and the other programs of the system image, and components that `bump-policy.yaml` marks with
@@ -727,9 +728,10 @@ and the other programs of the system image, and components that `bump-policy.yam
 for every update that nobody decided. To close the pull request is no answer: the bot
 opens it again.
 
-**The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now. The two forms are
-there all the same. An answer from before the switch goes on gets no word, stays open, and is
-written on that day: close old ones first. The switches:
+**The switches** are in `bootc/upgrade/bump-policy.yaml`. The two forms are there also while a
+switch is off. An answer from before the switch goes on gets no word, stays open, and is
+written on that day: close old ones first
+(["Before a switch is turned on"](#before-a-switch-is-turned-on)). The switches:
 
 - `updateAnswers: merge` lets the bot write the answers;
 - `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
@@ -753,6 +755,57 @@ To stop only one pull request with answers, add the label `hold` to it, make it 
 ask for changes in a review. A switch that you turn off on `main` counts at once, also in a run
 that already waits for the tests: it merges nothing, and says so in one last comment on the pull
 request.
+
+#### When a run is red
+
+Each of the two workflows has one issue of its own with the label `ready-for-human`, "Release
+automation: the workflow "Update answers" is red". The first red run opens it, the next one
+updates it, and a green run closes it. It names each reason, and the run. The status page shows
+the open issue. Of both workflows it shows the last run that the schedule or a person started: a
+run after an answer shows only through the issue.
+
+- A dry run does not touch the issue, and neither does a run with the switch off. When you turn a
+  switch off while its issue is open, close the issue yourself.
+- An answer that only waits for its tests is not red for a day: a run each morning tries again.
+  After that it is. While an answer waits, an open issue stays open.
+- A commit of a person in the pull request with the answers is red only while an answer waits
+  for it.
+- A new attempt of an old run writes nothing, and says so only in the run. Start the workflow
+  itself again.
+
+#### Before a switch is turned on
+
+A switch is a line in a pull request of yours. Each of these things can be seen only on GitHub,
+and no test in this repository shows it.
+
+For `updateAnswers: merge`:
+
+1. A dry run of "Update answers" on `main` is green, and only its job `read` ran.
+2. With the switch still off, one real "Later" was sent from a phone: the form was filled in, a
+   run started by itself, its summary has the right line, and nothing was written. This answer is
+   the first one that the switch writes.
+3. No other issue of the two forms is open. Everything that is open is written when the switch
+   goes on, and `gh issue list` shows it.
+4. The first run after it, started with `-f dry_run=false`, is watched to its end: the required
+   checks start on `bot/answers`, GitHub lets the bot merge, only `holds.yaml` changed on `main`,
+   and the issue has its comment and is closed. Look at the job `report` of this run too, because
+   no dry run starts it: it is green, its log ends with "Issue of the track update-answers: none",
+   and there is no new issue with the label `ready-for-human`. The rules of `main` ask for no
+   review. When GitHub refuses the merge all the same, the run is red and the comment on the pull
+   request has GitHub's words; you can then merge it yourself.
+
+For `readyUpdates: pull-requests`:
+
+1. `updateAnswers` is on, and one answer went the whole way.
+2. There is an update to open. One that is on hold gets no pull request, so with a hold on each
+   of them neither a dry run nor the switch shows anything: do this on the day when the first
+   hold ends, or take one out of `holds.yaml` for it.
+3. A dry run of "Ready updates" on `main` is green and shows the whole text of that update. It has
+   no warning `classify.sh failed`, and the text does not say "this run could not check that".
+4. The merge of the switch starts "Ready updates" by itself, so the first pull request can come
+   some minutes later. Its job `report` ends as the one above, with `ready-updates`.
+5. On the first pull request: its checks start, its text can be read on a phone, the next run
+   writes the results of the checks into it, and a "Later" closes it by itself.
 
 ### One candidate at a time
 
@@ -919,9 +972,10 @@ there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
 
    When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
    of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
-   each one with `class: minor` back on the branch, with `git revert` (a merge needs `-m 1`), and
-   keep the line `This reverts commit SHA`. The other ones may stay. What main reverted itself
-   before the tag v2.8.3 needs nothing.
+   each one with `class: minor` back on the branch: pick the commit of main that reverted it, if
+   there is one, or use `git revert` (a merge needs `-m 1`). Keep the line
+   `This reverts commit SHA`. The other ones may stay. What main reverted itself before the tag
+   v2.8.3 needs nothing.
 3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
    `releases`. It is a patch with an image of its own. It may sync its manifest.
 4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
@@ -934,8 +988,10 @@ promotion ask the same questions. They are red when v2.8.4:
 - does not contain the Latest release, or has another commit of main that the Latest release
   does not have: it would bring the content of v2.9.0 to the nodes;
 - would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
-- picks a change of the host with `class: minor` from main. The class is the one that the change
-  fragment has on main at that moment;
+- picks a change with `class: minor` from main, of the host or of the release manifest, such as a
+  new major version of a component. The class is the one that the change fragment has on main at
+  that moment, also when the fragment came in a later pull request: it has the number of the pull
+  request of the change;
 - has a commit that names no source on main, and no such change that it takes back. A commit that
   changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
 - pins a component newer than main does, because v2.10.0 would take it back;
@@ -948,7 +1004,8 @@ They cannot know why v2.9.0 was given up. So they name, for a person to look at:
   cluster patch;
 - each commit that is not the same change as its source on main, or that stands between other
   lines there;
-- each pick of a single commit out of a pull request of `class: minor`, when it changes the host.
+- each pick of a single commit out of a pull request of `class: minor`, and each pick whose change
+  fragment has no class that can be read, when it changes the host or the release manifest.
 
 With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
 promotion says what to look at. When all of it is right, a person promotes the release:

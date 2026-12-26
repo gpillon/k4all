@@ -216,6 +216,11 @@ def wrong_checks(runs):
             for check, state in states(runs).items() if state != "success"]
 
 
+def red_checks(runs):
+    """The required checks that ended, and not green."""
+    return [check for check, state in states(runs).items() if state not in (None, "", "success")]
+
+
 # --- what a person says --------------------------------------------------------------
 def _asking(reviews):
     """{who asks for changes: that review}, of those who can write here. It counts until

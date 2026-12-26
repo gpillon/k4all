@@ -8,6 +8,7 @@
 #   head     the commit that it pushed, or nothing
 #   branch   its branch
 #   answers  the numbers of the issues that are in it
+#   verdict  why it is red, for report-run.sh
 # No push goes over a commit that this run did not see (push of bot-lib.sh). Exit 1 after all
 # the work when a stranger opened a pull request from a branch of the bot: that stops no answer.
 #
@@ -19,12 +20,18 @@ set -euo pipefail
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+at_the_end() {
+  if [ -e "$WORK/verdict.json" ]; then
+    echo "verdict=$(jq -c '{red}' "$WORK/verdict.json")" >> "${GITHUB_OUTPUT:-/dev/null}"
+  fi
+  rm -rf "$WORK"
+}
+trap at_the_end EXIT
 # shellcheck source=bootc/upgrade/bot-lib.sh
 . "$UPGRADE/bot-lib.sh"
 
 HOLDS=bootc/upgrade/holds.yaml
-planner() { python3 "$UPGRADE/release-planner.py" answers "$@"; }
+planner() { python3 "$UPGRADE/release-planner.py" answers "$@" --verdict "$WORK/verdict.json"; }
 
 # what could not be fetched is a reason of the planner
 bash "$UPGRADE/answer-facts.sh" "$WORK/facts" || true
@@ -50,7 +57,7 @@ commit_answers() {
 }
 
 case "$ACTION" in
-  none) finish ;;
+  none | leave) finish ;;
   create)
     commit_answers
     # A branch left by a pull request that was closed is replaced.

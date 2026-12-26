@@ -40,6 +40,8 @@ YEAR = datetime.timedelta(days=365)
 # How long a "No" holds where the policy leaves every update to a person (`line: none`): the
 # line is then the one that clusters run, and its later versions are the repairs of it.
 QUARTER = datetime.timedelta(days=90)
+# An answer whose tests did not end is no fault for this long: a run each day tries again.
+PATIENCE = datetime.timedelta(days=1)
 REASON = 200                    # letters of it that the file gets
 UPDATES = 5                     # in one answer; the largest group has two
 # Python reads no number of more than 4300 digits

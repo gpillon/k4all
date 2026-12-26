@@ -73,22 +73,23 @@ it:
 - **Its own `releases.yaml` has the minor in `givenUp`, or blocked,** as main has
   it. A release publishes the graph of its own commit. Main lists v2.8.4 before
   the replacement is tagged.
-- **It ships no change of the host with `class: minor`.** Nobody can pick one from
-  main, and the tag that the branch starts at can have some too. When the Latest
-  release is a cluster patch, its tag is on main, and its tree can have changes of
-  the host that no image has shipped. An exit patch starts at the image release
-  for that reason. v2.8.4 starts at the cluster patch all the same, because a
-  branch is judged with the code of its own tree, and an old image release can
-  lack these rules. So the check reads what came to main between the image release
-  and the cluster patch. It refuses a change of the host with `class: minor` until
-  the branch takes it back with `git revert`, and it names the other ones to a
-  person. What main took back itself before the tag does not count.
+- **It ships no change of `class: minor`.** Nobody can pick one from main, whether
+  it changes the host or a component. The tag that the branch starts at can have
+  some of the host too: when the Latest release is a cluster patch, its tag is on
+  main, and its tree can have changes of the host that no image has shipped. An
+  exit patch starts at the image release for that reason. v2.8.4 starts at the
+  cluster patch all the same, because a branch is judged with the code of its own
+  tree, and an old image release can lack these rules. So the check reads what came
+  to main between the image release and the cluster patch. It refuses a change of
+  the host with `class: minor` until the branch takes it back, and it names the
+  other ones to a person. What main took back itself before the tag does not count.
 
 Git cannot know why v2.9.0 was given up. So the check names what a person has to
 look at: a component that both releases move, a change of the host that no image
-of the stream has, a commit that is not the same change as its source on main, and
-a single commit out of a pull request of `class: minor`. The schedule does not
-promote a release that has one of these. A person does.
+of the stream has, a commit that is not the same change as its source on main, a
+single commit out of a pull request of `class: minor`, and a pick whose change
+fragment has no class that can be read. The schedule does not promote a release
+that has one of these. A person does.
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and
