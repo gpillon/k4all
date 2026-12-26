@@ -60,7 +60,7 @@ REMEMBERED = 90     # days that GitHub keeps a request: retention-days in approv
 # What the click stands for, and what a reason calls it.
 BOUND = {"version": "the release", "latest": "the Latest release", "commit": "the commit of its tag",
          "assets": "its files", "results": "the results of its tests",
-         "notTested": "what the lab did not test"}
+         "notTested": "what was not tested"}
 FILES = ("version", "commit", "assets")
 
 # The state of the request for a minor. NOT_YET: a check is red or missing, or the
@@ -148,7 +148,8 @@ def requests(facts):
 # --- before the click ----------------------------------------------------------------
 def request_of(facts, version, latest, published, found, lines, not_tested):
     """What a request asks for and shows. ``found``: the assets and the results, as
-    the decision of a promotion has them. ``lines``: what else a person should know."""
+    the decision of a promotion has them. ``lines``: what else a person should know.
+    ``not_tested``: what no test looked at, which the click is for too."""
     return {"version": version, "latest": latest, "commit": commit_of(facts, version),
             "assets": found["assets"], "results": found["results"], "published": published,
             "lines": lines, "notTested": not_tested, "trial": False}
@@ -282,7 +283,7 @@ def markdown(request, notes, url):
                               up=candidates.DOCS, part=candidates.DOCS.lower().replace(" ", "-"), **{
                      field: request[field] for field in ("version", "latest", "published")}),
                  results.tested(request["results"]).strip()]
-        parts += _list("Not tested in the lab", request["notTested"])
+        parts += _list("Not tested", request["notTested"])
         parts += _list("Also", request["lines"])
         # The text of the release is the last one: it can hide what comes after it.
         parts += [_folded("What exactly is approved", "The tag %s at commit %s, with these files:\n\n"

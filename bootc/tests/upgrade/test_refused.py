@@ -378,6 +378,13 @@ def test_the_vm_test_has_a_reason_when_each_red_job_has(tmp_path):
     assert of_jobs(tmp_path) == "refused download: a (HTTP 429), b (timeout)"
 
 
+def test_the_file_of_a_matrix_with_one_job_is_in_no_directory(tmp_path):
+    # as download-artifact unpacks a single artifact since its v5: the sync has one job
+    why(tmp_path, "why")
+    assert of_jobs(tmp_path, matrix=["why"]) == "refused download: a (HTTP 429)"
+    assert of_jobs(tmp_path, matrix=["why", "fresh"]) == ""
+
+
 @pytest.mark.parametrize("change", [
     {"reason": ""}, {"result": "cancelled"}, {"attempt": 1}, {"result": "success"},
 ])

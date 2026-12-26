@@ -92,6 +92,7 @@ The 2.x upgrade path:
 | v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
 | v2.8.0 | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
 | v2.8.1 | the first cluster patch, on v2.8.0: no OS image, no drain and no reboot ([cluster patches](#cluster-patches-from-v280)); k4all-operator v0.8.1, which calls a component Installed only when it runs; and the components that need no minor: Cilium 1.20.6, Rook 1.21.5 with Ceph v20.2.6, cert-manager 1.22, Headlamp 0.47 and metrics-server v0.9.2 |
+| v2.8.2 | cluster patch, on v2.8.0: k4all-operator v0.8.2, which repairs faults around Calico (the address of a node, the pod network), your own MetalLB pools, network changes and upgrades, and the k4all add-on 0.7.2 for Headlamp |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support 1.37 |
 
 Declarative `kubeadm init` and `join` (unattended join) come when they are
@@ -415,10 +416,10 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 ["One candidate at a time"](#one-candidate-at-a-time). The
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
-operator that main pins (`k4all-operator v0.8.1`): the check `next-release` and the
+operator that main pins (`k4all-operator v0.8.2`): the check `next-release` and the
 build of the tag ask that of each new release. `main` never pins an operator that is
-older than the one that the newest release names. Only while that release is withdrawn,
-and nothing has followed it, the pin may be the one that the withdrawn release names.
+older than the one that the newest release names. Only while that release is blocked,
+and nothing has followed it, the pin may be the one that the blocked release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
@@ -992,7 +993,7 @@ One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturda
 UTC: somewhere clusters update by themselves then. Nothing checks that.
 
 The click is for what the page shows: the version, the commit of its tag, the sha256 of its
-files, the results of its tests, what the lab did not test, and the Latest release that it
+files, the results of its tests, what was not tested, and the Latest release that it
 follows. When one of them changed, the click does nothing, and the next run asks again. The
 text of the release can change without that. The protection of the environment is asked for
 again too, and only the approval of a person counts: GitHub lets an app approve as well. When
@@ -2716,6 +2717,22 @@ What v2.8.0 does with what is left of keepalived:
   backup. A `keepalived.conf` in the backup does not count: a cluster moved to
   kube-vip restores as usual, without that file. To install a new cluster
   instead, delete the archive in `/var/opt/k4all/restore` and reboot.
+
+### The backup during the installation (from v2.8.3)
+
+The installer copies the backups of all disks into its memory, the newest first,
+because their disk may be formatted. Its page offers a restore only for a
+backup that it could copy whole. For another one it says why not, for example
+that there is not enough free memory. When the chosen backup cannot be copied to
+the new system at the end, the installer says so and asks whether to go on. The
+copy in memory may then be the only one, and it is gone when the machine
+restarts: the message says where it is, so that you can save it before you
+answer. The node has to be installed again to restore it.
+
+Before v2.8.3 the installer said nothing in these cases, and the node was set up
+as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
+of the backup on another machine or on a USB stick before you install a node
+again.
 
 ### A restore that fails (from v2.8.0)
 

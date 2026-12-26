@@ -107,7 +107,7 @@ jobs:
       MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0   # when each track's workflow came to main
           persist-credentials: false
@@ -175,7 +175,7 @@ jobs:
 
       - name: Upload the bump
         if: ${{ !cancelled() && steps.due.outputs.due == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: bump
           path: bump/
@@ -210,7 +210,7 @@ jobs:
           token: ${{ steps.app.outputs.token }}
 
       - name: Download the bump
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: bump
           path: ${{ runner.temp }}/bump
@@ -474,7 +474,7 @@ jobs:
 
       - name: Download the release files
         if: steps.may.outputs.write == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: release
           path: ${{ runner.temp }}/release
@@ -640,14 +640,14 @@ jobs:
       issues: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Download the verdicts
         # A verdict that is not there is a red reason of its own.
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          path: verdicts
+          path: ${{ runner.temp }}/verdicts
           merge-multiple: true
 
       - name: Open, update or close the issue of the track
@@ -659,7 +659,9 @@ jobs:
           set -euo pipefail
           mapfile -t CUT < <(jq -r 'to_entries[] | select(.value.result != "skipped") | .key |
             select(IN("release", "release-pull-request", "release-owned", "cut")) |
-            "verdicts/verdict-\(.).json"' <<< "$NEEDS")
+            "\(env.RUNNER_TEMP)/verdicts/verdict-\(.).json"' <<< "$NEEDS")
           bash bootc/upgrade/track-issue.sh cluster \
-            verdicts/verdict-bump.json verdicts/verdict-pull-request.json \
-            verdicts/verdict-bot-owned.json verdicts/verdict-merge.json "${CUT[@]}"
+            "$RUNNER_TEMP/verdicts/verdict-bump.json" \
+            "$RUNNER_TEMP/verdicts/verdict-pull-request.json" \
+            "$RUNNER_TEMP/verdicts/verdict-bot-owned.json" \
+            "$RUNNER_TEMP/verdicts/verdict-merge.json" "${CUT[@]}"

@@ -2091,8 +2091,8 @@ def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():
     assert called == {"checks.yaml", "vm-test.yaml", "kind-e2e.yaml"}
     for name in sorted(called) + ["build.yaml"]:
         doc = workflow(name)
-        if name == "kind-e2e.yaml":     # test_published_checks.py has the rest
-            assert doc["concurrency"]["group"].startswith("kind-e2e-")
+        if name in ("checks.yaml", "kind-e2e.yaml"):    # test_workflow_rights.py has the rest
+            assert doc["concurrency"]["group"].startswith(name[:-len(".yaml")] + "-")
         else:
             assert name == "build.yaml" or "concurrency" not in doc, name
         for job_name, job in doc["jobs"].items():
