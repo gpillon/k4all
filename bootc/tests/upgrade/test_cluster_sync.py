@@ -15,6 +15,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 
 import pytest
 import yaml
@@ -1855,9 +1856,50 @@ def test_status_on_another_control_plane_names_the_node_that_syncs(cluster):
         "cluster patches")
 
 
-def test_status_on_a_worker_shows_the_nodes_lines_only(cluster):
+def test_status_on_a_worker_says_where_the_clusters_release_is(cluster):
+    # k4all#374: a worker cannot read it, and said nothing
+    host = cluster(role="worker", runs=C)
+    assert status_lines(host)[:2] == [
+        "Release:   v2.8.0",
+        "Cluster:   see `k4all-upgrade status` on a control plane"]
+    assert "cluster" not in json.loads(printed(host, "status", "--json")[1])
+
+
+def test_status_of_a_worker_before_its_join_has_no_cluster(cluster):
     host = cluster(role="worker")
+    os.remove(host.path(ku.KUBELET_KUBECONFIG))
     assert not [line for line in status_lines(host) if line.startswith("Cluster:")]
+
+
+def checked_for(host, release):
+    """The k4all-operator's check on this node, made for ``release``."""
+    host.annotations[ku.ANNOTATION_DRAIN_READINESS] = json.dumps({
+        "v": 1, "at": host.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "release": release,
+        "blocks": 1, "disrupts": 0, "first": ["VMShutdown vms/db: the drain shuts the VM down"]})
+
+
+def plan_readiness(host, *argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert run_cli(host, "plan", *argv) == 0
+    text = out.getvalue()
+    return text, text[text.index("Readiness:"):] if "Readiness:" in text else ""
+
+
+@pytest.mark.parametrize("argv", [(), ("--to", C)])
+def test_plan_of_a_cluster_patch_shows_no_check_of_a_drain(cluster, argv):
+    # k4all#374: "the drain shuts the VM down", for a sync that drains nothing
+    host = cluster(mode="manual")
+    checked_for(host, R)
+    text, shown = plan_readiness(host, *argv)
+    assert "[cluster patch] manifest sync, no reboot" in text and not shown
+    # the operator's check for the patch itself is about the cluster: it holds the sync
+    checked_for(host, C)
+    assert plan_readiness(host, *argv)[1].startswith("Readiness: 1 blocks")
+    del host.annotations[ku.ANNOTATION_DRAIN_READINESS]
+    assert not plan_readiness(host, *argv)[1]
+    host.annotations[ku.ANNOTATION_DRAIN_READINESS] = "{"
+    assert "unreadable" in plan_readiness(host, *argv)[1]
 
 
 def test_status_json_has_the_clusters_release(cluster):

@@ -588,7 +588,8 @@ def test_status_judges_the_release_by_the_plan(make_host, capsys):
 
 
 @pytest.mark.parametrize("readiness,line", [
-    (None, "Readiness: not reported by the k4all-operator\n"),
+    (None, "Readiness: no check yet; the k4all-operator makes one before it "
+           "upgrades this node\n"),
     ("{", "Readiness: unreadable annotation (not JSON: "),
     (value(v=2), "Readiness: unreadable annotation (format version 2, want 1)\n"),
 ])

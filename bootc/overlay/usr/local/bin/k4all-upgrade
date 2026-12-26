@@ -2362,7 +2362,8 @@ def readiness_lines(verdict, booted=None):
         return ["Readiness: up to date: the k4all-operator's last check (%s) "
                 "was for %s, %s" % (verdict["at"], verdict["release"], which)]
     if state == "missing":
-        return ["Readiness: not reported by the k4all-operator"]
+        return ["Readiness: no check yet; the k4all-operator makes one before "
+                "it upgrades this node"]
     if state == "malformed":
         return ["Readiness: unreadable annotation (%s)" % verdict["error"]]
     if state == "unknown":
@@ -2374,6 +2375,15 @@ def readiness_lines(verdict, booted=None):
     lines += [READINESS_INDENT + m
               for m in verdict["first"][:DRAIN_READINESS_MAX_MESSAGES]]
     return lines
+
+
+def about_a_drain_only(verdict, patch):
+    """Whether ``verdict`` has nothing to say about ``patch``, a cluster patch
+    with no hop before it (k4all#374). It drains nothing: only a check made
+    for that very patch is about it (of the cluster, on the sync node)."""
+    if verdict["state"] in ("fresh", "stale"):
+        return not _same_release(verdict["release"], patch)
+    return verdict["state"] == "missing"
 
 
 def cluster_kubernetes_version(host, kubeconfig):
@@ -7372,6 +7382,17 @@ def status_cluster(upgrader, state):
     return {"release": release, "syncNode": upgrader.cluster_sync_node()[0]}
 
 
+def status_worker_line(upgrader):
+    """What `status` says of the cluster's release on a worker, which may not
+    read it (k4all#374). None on a control plane, and before the join."""
+    try:
+        if upgrader._role() != "worker" or not upgrader._kubeconfig():
+            return None
+    except UpgradeError:
+        return None
+    return "Cluster:   see `k4all-upgrade status` on a control plane"
+
+
 def cmd_status(host, cfg, args, upgrader):
     state = load_state(host)
     try:
@@ -7396,7 +7417,8 @@ def cmd_status(host, cfg, args, upgrader):
     print("Release:   %s" % version)
     line = cluster_line(state, version, (cluster or {}).get("release"),
                         (cluster or {}).get("syncNode"),
-                        upgrader._node_name() if cluster else None)
+                        upgrader._node_name() if cluster else None) \
+        or status_worker_line(upgrader)
     if line:
         print(line)
     if stopped:
@@ -7630,6 +7652,9 @@ def cmd_plan(host, cfg, args, upgrader):
         print("Not yet:   %s" % sync_pending_message(pending))
     readiness = status_readiness(upgrader, [r.version for r in path] + (
         [step["patch"].version] if step else []))
+    if readiness and not path \
+            and about_a_drain_only(readiness, step["patch"].version):
+        readiness = None
     for line in readiness_lines(readiness) if readiness else []:
         print(line)
     return 0
