@@ -83,6 +83,67 @@ Do not delete fragments. The release commit of a node patch or a minor release
 deletes those of the changes it ships; a cluster patch keeps them, because the
 next node patch still reads them.
 
+## Run the tests on your machine
+
+You need Linux, `git`, Python 3 and [uv](https://docs.astral.sh/uv/). The tests
+build no image and start no cluster. Your clone needs the tags, because some
+tests read the tools of older releases:
+
+```bash
+git fetch --tags
+uvx --with pyyaml --with jsonschema --with pytest-xdist \
+  --with-requirements bootc/upgrade/ai-requirements.txt \
+  pytest -q -n auto bootc/tests/upgrade
+```
+
+That is the whole suite, and it takes long: GitHub splits it over four machines.
+For one part of it name a file, for example `bootc/tests/upgrade/test_drain.py`.
+To run it with the Python packages that you have installed:
+`make -C bootc test-upgrade`.
+
+Some tests need `yq` of mikefarah, version 4, in `PATH` or named by
+`K4ALL_TEST_YQ`. Without it they are skipped. GitHub skips none: a skipped test
+makes the checks red there.
+
+The linters, the installer and the k4all addon:
+
+```bash
+uvx pre-commit run --all-files
+(cd k4all-anaconda-addon && uvx --with pyyaml --from pytest python -m pytest -q tests)
+(cd headlamp-plugin/plugin && npm ci && npm run lint && npm run tsc && npm test)
+```
+
+On GitHub a pull request also gets a cluster in containers, and the checks of
+the versions, the charts and the change fragment. No image and no ISO is built
+for it. `main` asks for four of these checks: they are in
+[release-automation.md](docs/release-automation.md).
+
+## Add a component
+
+A component is something that the k4all-operator installs in the cluster, such
+as Velero. Its version is written in one place, the release manifest, and a few
+files say what the automation does with it.
+
+1. **The release manifest**, `bootc/overlay/usr/local/share/k4all-release.yaml`:
+   an entry with its `type`, `version`, `namespace`, and `dependsOn` when it
+   needs another one first. Pin the versions of its images as well.
+2. **Is it optional?** Then give it a `featureGate`. The k4all-operator has to
+   know that gate: an operator that does not know it installs nothing. So the
+   gate comes first, in a release of
+   [k4all-operator](https://github.com/gpillon/k4all-operator), and with it the
+   field in the ClusterConfig.
+3. **Where its updates come from**: an entry in
+   [`bump-policy.yaml`](bootc/upgrade/bump-policy.yaml). The top of that file
+   explains each field. A version for which nobody should look for updates goes
+   under `notBumped`, with the reason.
+4. **Its name on the status page**: a line in
+   `bootc/upgrade/release_planner/status_texts.py`.
+5. **A change fragment**: see [above](#change-fragments).
+6. **A page in `docs/`**, when there is something to choose or to know, and a
+   line in [docs/README.md](docs/README.md).
+
+A test is red when 3 or 4 is missing, and it says what to add.
+
 ## CRD changes in a minor
 
 The `chart-pins` check is red when a new version of a component changes a CRD
