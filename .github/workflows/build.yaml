@@ -120,6 +120,23 @@ jobs:
             | python3 bootc/upgrade/release-checks.py published "$VERSION")
           echo "released=${RELEASED}" | tee -a "$GITHUB_OUTPUT"
 
+      - name: One candidate at a time
+        # Another release that waits for its promotion, or whose build failed, stops
+        # this one before anything is built (k4all#255): the graph of this one would
+        # offer it to nodes, and with two candidates neither can be promoted. Unless
+        # releases.yaml, as it is in this commit, says that this release takes it
+        # over. The rules, and the way out: release-planner.py next-release --help.
+        if: steps.version.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/promote-facts.sh "$RUNNER_TEMP/facts" next
+          python3 bootc/upgrade/release-planner.py next-release --tag "$VERSION" \
+            --facts "$RUNNER_TEMP/facts"
+
       - name: Which path this build takes
         # A version that releases.yaml, as it is in this commit, lists in
         # clusterPatches is a cluster patch (k4all#300): it has no image and
@@ -166,22 +183,6 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
-
-      - name: No release before this one waits
-        # A release with an image that is newer than Latest and not blocked waits
-        # for its promotion, or its build failed. The graph of this release would
-        # offer it to nodes, and with two candidates neither can be promoted.
-        # Said here, before the ISOs, and not by the tests of the published files,
-        # when the version is used up.
-        if: needs.version.outputs.is_tag == 'true' && needs.version.outputs.prerelease == 'false' && needs.version.outputs.released != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
-          LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-          python3 bootc/upgrade/release-path.py in-order "$VERSION" "$LATEST"
 
       - name: Check the upgrade graph before the ISOs
         # The graph the release job will publish, built here from the same

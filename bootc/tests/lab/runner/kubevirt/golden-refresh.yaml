@@ -1,0 +1,108 @@
+# Keeps the golden disks at what the next tests need: refresh-golden.sh, once a
+# day, two hours after the hour of the promotion (promotion.yaml, on Thursday).
+# With nothing new it ends after a few seconds. To switch it off:
+#   kubectl -n k4all-lab patch cronjob k4all-lab-golden -p '{"spec": {"suspend": true}}'
+#
+# Its account may do what a build needs, and reads no Secret. It may delete each one of
+# this namespace, also the one with the key of ARC's App: a build removes its own, and
+# their names change, so no rule by name is possible. As the launcher's, it
+# can create a VM, which can attach any Secret of this namespace (rbac.yaml): it
+# runs only the code of this folder, and its VM never gets this account's token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k4all-lab-golden
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k4all-lab-golden
+rules:
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachines]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachineinstances]
+    verbs: [get, list]
+  - apiGroups: [cdi.kubevirt.io]
+    resources: [datavolumes]
+    verbs: [create, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, secrets]
+    verbs: [create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log]       # how the build in the VM ended
+    verbs: [get]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [actions.github.com]
+    resources: [autoscalingrunnersets]      # a paused lab
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k4all-lab-golden
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k4all-lab-golden
+subjects:
+  - kind: ServiceAccount
+    name: k4all-lab-golden
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: k4all-lab-golden
+spec:
+  schedule: "41 9 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0       # a build that fails is tried again tomorrow
+      activeDeadlineSeconds: 43200
+      template:
+        spec:
+          serviceAccountName: k4all-lab-golden
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 90
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: refresh
+              # The launcher's: bash, curl, kubectl and jq
+              image: docker.io/alpine/k8s:1.36.7@sha256:43858221294d9744b8782bd5f7b11da782e9f635d3a7e07738800f8482a5a757
+              command: [/golden/refresh-golden.sh]
+              env:
+                - name: OWNER_NAME
+                  valueFrom: {fieldRef: {fieldPath: metadata.name}}
+                - name: OWNER_UID
+                  valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+                - name: HOME
+                  value: /tmp     # kubectl's cache
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 20m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              volumeMounts:
+                - {name: golden, mountPath: /golden, readOnly: true}
+          volumes:
+            - name: golden
+              configMap:
+                name: k4all-lab-golden
+                defaultMode: 0555

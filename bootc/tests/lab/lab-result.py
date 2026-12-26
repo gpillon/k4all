@@ -4,7 +4,7 @@
 
     lab-result.py OUT CLUSTER_DIR --scenario S --version V --size SIZE
                   --exit-code RC --seconds N [--fault F] [--start V --graph FILE]
-                  [--workloads W]
+                  [--workloads W] [--given FILE]
 
 A job on another machine reads it from the run's artifact lab-SCENARIO, or
 lab-hop-from-START for each hop of a run with several (`release-planner.py lab`
@@ -34,7 +34,7 @@ group:
                     "approval-wait" (one for each time), and with workloads
                     "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
                     node checks, never red), "ceph", "ceph-hop" (Ceph during the
-                    hop), "kubevirt" and "guest"
+                    hop), "ceph-crash", "kubevirt" and "guest"
 
   a hop and a sync:
   golden            the golden disks it looked for: {used, set, built, reason, warn}.
@@ -42,6 +42,7 @@ group:
                     why they were not used, warn whether they should have been: a
                     set that is there or was promised, and is no good. null when
                     it looked for none
+  graph_sha256      of the upgrade graph that the run gave to the lab
   boot_seconds      from the start of the golden disks until the cluster ran;
                     null without them
 
@@ -64,6 +65,7 @@ group:
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -178,6 +180,7 @@ def main(argv=None):
     parser.add_argument("--graph")
     parser.add_argument("--path", default="")
     parser.add_argument("--workloads", default="none")
+    parser.add_argument("--given")
     args = parser.parse_args(argv)
 
     times = dict(line.split() for line in lines(args.state, "times"))
@@ -210,6 +213,9 @@ def main(argv=None):
         golden = load(args.state, "golden.json")
         golden.pop("dir", None)
         result["golden"] = golden or None
+    if args.given:
+        with open(args.given, "rb") as fh:
+            result["graph_sha256"] = hashlib.sha256(fh.read()).hexdigest()
     if args.start:
         releases = load(args.graph).get("releases") or []
         result.update(

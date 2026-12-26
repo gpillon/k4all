@@ -239,8 +239,8 @@ def test_what_other_people_write_is_pinned_by_sha():
     # and in the other workflows of the release automation those that are not
     # GitHub's own
     automation = ["change-fragment.yaml", "chart-pins.yaml", "cluster-track.yaml",
-                  "coupled-pins.yaml", "kind-e2e.yaml", "lab.yaml", "promotion.yaml",
-                  "release-watch.yaml"]
+                  "coupled-pins.yaml", "kind-e2e.yaml", "lab-candidate.yaml", "lab.yaml",
+                  "promotion.yaml", "release-watch.yaml"]
     uses = [(name, "environment" in job, step["uses"])
             for name in automation
             for job in yaml.safe_load(WORKFLOWS[name])["jobs"].values()

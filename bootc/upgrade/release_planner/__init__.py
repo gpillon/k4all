@@ -28,8 +28,10 @@ def modules_of(package):
 
 def one_line(text):
     """``text`` without line breaks: a reason, or an annotation, is one line,
-    whatever an upstream text or a file name in it contains."""
-    return " ".join(text.split())
+    whatever an upstream text or a file name in it contains. And without a command:
+    GitHub's runner takes `##[` for one anywhere in a line of the log, and `::` only
+    where the line begins."""
+    return " ".join(text.split()).replace("##[", "## [")
 
 
 def code(text):

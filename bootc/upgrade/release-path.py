@@ -20,7 +20,6 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
                     [--releases releases.yaml]
     release-path.py draft VERSION < releases (API)
     release-path.py stale-assets [--files SHA256SUMS] < assets (API)
-    release-path.py in-order VERSION LATEST [--releases releases.yaml]
     release-path.py leftovers PREFIX --github-releases FILE [--runs FILE]
                     [--branch NAME] [--image-tags FILE] < refs
 
@@ -117,12 +116,6 @@ stale-assets Prints `ID<TAB>NAME<TAB>STATE` for each asset that is not
              With --files, what `sha256sum` prints for the files of the
              build, also each finished asset that has another sha256 than
              its file. One whose sha256 GitHub did not make yet stays.
-in-order     Fails when a release with an image is newer than LATEST (the tag of
-             the Latest release), older than VERSION, and not blocked: it
-             waits for its promotion, or its build failed. The graph of
-             VERSION would offer it to nodes, and with two candidates neither
-             can be promoted. A cluster patch that waits is found by
-             build-graph.py: the graph has no manifest for it.
 leftovers    Fails when a rehearsal left something whose name starts with
              PREFIX, for example v2.8.1-rc: a tag (stdin, as `git ls-remote`
              prints the refs), a GitHub release, a run of build.yaml for
@@ -581,43 +574,55 @@ Latest release, and that graph does not list %(version)s.
 **First the tests of the published files.** This run does them now: wait until
 all of it is green.
 
-**Then the lab run**, which can start now. Leave its input `graph` empty: the lab
-then takes the graph of this release%(lab_takes)s.
+**Then the lab run.** lab-candidate.yaml starts it by itself when this run has ended.
+To start it now, use these inputs and no other ones: the promotion counts no
+other run. Leave its input `graph` empty: the lab then takes the graph of this
+release%(lab_takes)s.
 
 ```bash
-gh workflow run lab.yaml --repo %(repository)s %(lab)s
+gh workflow run lab.yaml --repo %(repository)s --ref main %(lab)s
 ```
 
 **If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
 do then.
 
-**Then look at a dry run of the promotion.** It changes nothing. It finds what
-the steps below do not look for: a bad release that was blocked after
-%(version)s was built.
+**Then nothing: promotion.yaml makes it Latest on Thursday, at 07:37 UTC,** when
+both are green. It leaves a minor to you, and a release that moves Cilium: test
+that one on a cluster with Cilium first. The next command says what it would do,
+and changes nothing. With `-f dry_run=false` it promotes the release now, with the
+same checks: for one of these, or for one that cannot wait.
 
 ```bash
 gh workflow run promotion.yaml --repo %(repository)s -f version=%(version)s
 ```
 
 Open the run at https://github.com/%(repository)s/actions/workflows/promotion.yaml
-and read the lines of its summary, not its colour. "is waiting for a lab" may be
-there for now. Any other red line comes first: do what it says.
+and read the lines of its summary, not its colour. Every red line comes first: do
+what it says. "is waiting for a lab" means that the lab run did not end, or does
+not count, and says why.
 
-**Then look at the clock.** Do not start while clusters sync by themselves, or in
-the hours before. By default that is on Saturday, 02:30 to 04:30 in the local
-time of each node, and nodes installed from our ISOs have UTC. Around the world
-that is from Friday 12:30 UTC to Saturday 16:30 UTC.
+**First look at the clock.** Do not promote a release now, that way or by hand,
+while clusters sync by themselves, or in the hours before. By default that is on
+Saturday, 02:30 to 04:30 in the local time of each node, and nodes installed from
+our ISOs have UTC. Around the world that is from Friday 12:30 UTC to Saturday 16:30
+UTC.
 
-If both are green, do this by hand, in this order, in a checkout of main:
+**By hand, only when that workflow cannot do it.** Look at the dry run all the
+same: it finds what the steps below do not look for, a bad release that was blocked
+after %(version)s was built.
 
-1. Is it still the highest tag? This must print `true`:
+If both are green, do this, in this order, in a checkout of main:
+
+1. Look at `releases.yaml` on main: if that blocks %(version)s, stop: a newer release
+   takes it over. Then, is it still the highest tag? This must print `true`:
 
    ```bash
    git ls-remote --tags --refs https://github.com/%(repository)s | python3 bootc/upgrade/release-checks.py latest %(version)s
    ```
 
    `false` means that a higher tag exists. If its release is published, stop:
-   %(version)s is never made Latest. %(higher)s
+   %(version)s is never made Latest. If it has none, go on: its build does not go
+   on while %(version)s waits. Re-run its failed jobs after step 5.
 
 2. Did the lab use the graph of this release? Both commands must print the same
    sha256. The graph has the %(pinned)s, and the lab checks it.
@@ -659,20 +664,14 @@ To take it back: docs/upgrades.md, "To take a promotion back".
 # What differs between the two classes.
 MAKE_LATEST_OF = {
     CLUSTER_PATCH: {
-        "lab": "-f scenario=sync -f size=lab-3node -f version=%s",
+        "lab": "-f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator -f version=%s",
         "lab_takes": ", and the manifest that the graph names",
         "pinned": "sha256 of the manifest",
-        "higher": """If its build stopped with "no manifest for
-   cluster patch %s", go on, and re-run the failed jobs of that build
-   after step 5.""",
     },
     IMAGE: {
         "lab": "-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both -f version=%s",
         "lab_takes": "",
         "pinned": "digest of the image",
-        "higher": """If it has none yet, do not wait for its
-   build: with two candidates neither can be promoted. Cancel its run and delete
-   its tag, go on, and tag it again after step 5.""",
     },
 }
 
@@ -718,19 +717,6 @@ def read_sums(path):
     with open(path, encoding="utf-8") as fh:
         return {name: "sha256:" + digest
                 for digest, name in (line.rstrip("\n").split("  ", 1) for line in fh)}
-
-
-# --- in-order -------------------------------------------------------------------
-def not_promoted(tool, data, version, latest):
-    """The releases with an image between ``latest``, the Latest release, and
-    ``version`` that are not blocked, oldest first."""
-    if not latest.startswith("v") or not tool.is_version(latest):
-        raise ValueError("%r is not the Latest release" % (latest,))
-    low, high = tool.parse_version(latest), tool.parse_version(version)
-    found = [entry["version"] for entry in entries_of(data, "releases")
-             if not entry.get("blocked")
-             and low < tool.parse_version(entry["version"]) < high]
-    return sorted(found, key=tool.parse_version)
 
 
 # --- leftovers ----------------------------------------------------------------
@@ -858,10 +844,6 @@ def main(argv=None):
     p.add_argument("version")
     p = sub.add_parser("stale-assets", help="print the assets that are not uploaded")
     p.add_argument("--files", metavar="SHA256SUMS")
-    p = sub.add_parser("in-order", help="fail when a release before VERSION waits")
-    p.add_argument("version")
-    p.add_argument("latest")
-    p.add_argument("--releases", default=RELEASES_YAML)
     p = sub.add_parser("leftovers", help="fail when a rehearsal left something")
     p.add_argument("prefix")
     p.add_argument("--github-releases", required=True, metavar="FILE")
@@ -970,17 +952,6 @@ def run(args):
             state = asset.get("state")
             print("%s\t%s\t%s" % (asset["id"], asset.get("name"),
                                   "another sha256" if state == "uploaded" else state))
-    elif args.command == "in-order":
-        found = not_promoted(load_tool(), load_yaml(args.releases), args.version, args.latest)
-        for waits in found:
-            error("%s is neither promoted nor blocked, and the graph of %s would offer it to "
-                  "nodes. Nothing is published yet. Delete the tag %s. If %s waits for its "
-                  "promotion, promote it. If its build failed, set `blocked: true` on it in "
-                  "releases.yaml, on main. Then tag %s again (docs/upgrades.md, \"Cutting a node "
-                  "patch or a minor\")" % (waits, args.version, args.version, waits, args.version))
-        if found:
-            return 1
-        print("no release between %s, the Latest one, and %s waits" % (args.latest, args.version))
     elif args.command == "leftovers":
         image_tags = load_json(args.image_tags) if args.image_tags else []
         if isinstance(image_tags, dict):        # skopeo list-tags

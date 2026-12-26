@@ -19,6 +19,8 @@ prerelease with a final name, LATEST the Latest release:
   TAG/results/CHECK.json   the check results that the build of TAG left; the
                            directory is empty when it left none
   LATEST/records/          the records of its promotions, when it has any
+  TAG/lab/, and the manifests of TAG and LATEST
+                           for the lab test: release_planner/lab_gate.py
 
 The check result
 ----------------
@@ -31,8 +33,9 @@ One JSON file for each check of the published artifacts, named after it:
    "run": "https://github.com/gpillon/k4all/actions/runs/<id>",
    "reason": "<why it is red>"}
 
-  check     one of CHECKS, `lab`, or another one: a red result counts for every
-            class
+  check     one of CHECKS, or another one: a red result counts for every class.
+            Not `lab`: a build cannot say what a lab did. That result is in the
+            lab's own run, and in no other place (release_planner/lab_gate.py)
   version   the tag of the candidate
   result    `passed` is the only green word. Any other text is red, and shown
   assets    every asset of the release, with the digest that GitHub's API gave
@@ -75,7 +78,7 @@ import hashlib
 import os
 import re
 
-from release_planner import cluster_patches, code, versions
+from release_planner import candidates, cluster_patches, code, lab_gate, versions
 from release_planner.facts import FactError
 
 TITLE = "Promotion"
@@ -88,15 +91,10 @@ WAIT = datetime.timedelta(hours=24)
 # event of the first one: on Friday the first maintenance windows open.
 THURSDAY = 3
 
-# Which class needs a green result of the lab. k4all#259 replaces this table with
-# the real rule (which components moved). Until then every class needs it: a
-# release never becomes Latest without the lab because nobody could tell.
-NEEDS_LAB = {"cluster": True, "node": True}
-LAB = "lab"
-
-# The other checks that a class needs, and what each one tests. k4all#255 has
-# its place in checks_of(): a release that takes over a candidate of another
-# class needs the checks of both classes.
+# The checks that a class needs next to the lab (NEEDS_LAB of lab_gate.py), and
+# what each one tests. Also for a release that took over a candidate of another
+# class (k4all#255): its hop ends with the sync of its manifest, which has the pins
+# of both.
 CHECKS = {
     "cluster": {
         "kind-e2e": "the operator's end-to-end test, with the published manifest",
@@ -119,16 +117,11 @@ PASSED = "passed"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 Release = collections.namedtuple("Release", "tag key draft prerelease latest published")
-# kind: cluster or node. why: why no cluster may take it, or None.
-Entry = collections.namedtuple("Entry", "kind minor why")
 
 
 def checks_of(entry):
     """{check: what it tests} that the candidate of ``entry`` needs."""
-    needed = dict(CHECKS[entry.kind])
-    if NEEDS_LAB[entry.kind]:
-        needed[LAB] = "the release on several nodes, in a lab"
-    return needed
+    return dict(CHECKS[entry.kind])
 
 
 # --- the facts ------------------------------------------------------------------
@@ -193,23 +186,14 @@ def _blocks(doc):
 
 
 def read_entries(facts):
-    """({version: Entry} of releases.yaml, the versions that it blocks, why it
-    cannot use other entries)."""
+    """({version: candidates.Entry} of releases.yaml, the versions that it blocks,
+    why it cannot use other entries)."""
     try:
         doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
         blocked = {version for version, is_blocked in _blocks(doc).items() if is_blocked}
+        entries, problems = candidates.entries(doc)
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise FactError("releases.yaml: %s" % exc) from None
-    normalize = versions.tool().normalize_version
-    entries = {}
-    for row in doc["releases"]:
-        version = normalize(row["version"])
-        minor = row.get("kind") == "minor" or versions.tool().parse_version(version)[2] == 0
-        entries[version] = Entry("node", minor,
-                                 "%s is blocked" % version if version in blocked else None)
-    patches, problems = cluster_patches.read(doc)
-    entries.update({patch.version: Entry("cluster", False, patch.withdrawn())
-                    for patch in patches})
     return entries, blocked, problems
 
 
@@ -237,6 +221,15 @@ def digests(release, name):
         return assets, [record for _, record in records]
     except (KeyError, TypeError, AttributeError):
         raise FactError("%s is not a release of GitHub's API" % name) from None
+
+
+def was_latest(facts, releases, latest):
+    """The releases newer than ``latest`` that were Latest before, so that clusters
+    can have them. FactError."""
+    newer = [entry for entry in releases
+             if entry.key and entry.key > latest.key and not entry.draft]
+    return {entry.tag for entry in newer
+            if not entry.prerelease or read_assets(facts, entry.tag)[1]}
 
 
 def read_graph(facts, version, assets):
@@ -296,15 +289,14 @@ def _results(facts, version):
 
 def read_results(facts, version, entry, assets):
     """(red reasons, the reasons for what has no result yet, the green results
-    [{check, result, run}]) of the candidate."""
+    [{check, result, run}]) of the candidate, from the build of its tag."""
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
     missing, green, needed, found = [], [], checks_of(entry), _results(facts, version)
-    for check in sorted(set(needed) | found):
+    for check in sorted((set(needed) | found) - {lab_gate.LAB}):
         if check not in found:
-            missing.append("%s %s no result of the check %s (%s)" % (
-                version, "is waiting for a lab: it has" if check == LAB else "has",
-                check, needed[check]))
+            missing.append("%s has no result of the check %s (%s)"
+                           % (version, check, needed[check]))
             continue
         try:
             result = facts.json("%s/results/%s.json" % (version, check))
@@ -337,18 +329,23 @@ def _refused(name, releases, latest, entries, tags):
                 "(ADR-0010)" % (name, latest.tag))
     if name in entries and entries[name].why:
         return "%s: it is never promoted" % entries[name].why
+    if not candidates.on_its_way(latest.tag, [name], entries):
+        return ("%s is a minor that releases.yaml on main does not list, and it lists a newer "
+                "release: it is never promoted" % name)
     return None
 
 
-def _above(latest, releases, entries, tags, blocked_on_main):
+def above(latest, releases, entries, tags, blocked_on_main):
     """(the published releases newer than Latest that are not blocked, lines
     about everything else that somebody may take for a candidate)."""
     newer = sorted((entry for entry in releases
                     if entry.key and entry.key > latest.key and not entry.draft),
                    key=lambda entry: entry.key)
-    blocked = {entry.tag: entries[entry.tag].why for entry in newer
-               if entry.tag in entries and entries[entry.tag].why}
-    lines = ["%s: it is not promoted" % why for why in blocked.values()]
+    waiting = candidates.on_its_way(latest.tag, [entry.tag for entry in newer], entries)
+    lines = ["%s: it is not promoted" % (
+                 entries[entry.tag].why if entry.tag in entries else
+                 "%s is a minor that releases.yaml does not list" % entry.tag)
+             for entry in newer if entry.tag not in waiting]
     lines += ["%s is a prerelease older than the Latest release: it is not promoted" % entry.tag
               for entry in releases if entry.key and entry.key < latest.key and entry.prerelease
               and entry.tag not in blocked_on_main]
@@ -361,44 +358,52 @@ def _above(latest, releases, entries, tags, blocked_on_main):
         if entry.key is None and entry.tag.startswith("v") and tool.is_version(entry.tag) \
                 and tool.parse_version(entry.tag) > latest.key:
             lines.append("%s is a rehearsal and is never promoted" % entry.tag)
-    return [entry for entry in newer if entry.tag not in blocked], lines
+    return [entry for entry in newer if entry.tag in waiting], lines
 
 
-def _overtaken(candidate, releases, entry, tags):
-    """Why a newer tag of a final release stops the candidate, or None."""
-    newer = [tag for tag in tags if (versions.release_key(tag) or candidate.key) > candidate.key]
+def overtaken(candidate, releases):
+    """Why a newer release stops the candidate, or None. One that is not blocked is
+    a second candidate, and is not looked for here."""
+    newer = [other for other in releases
+             if other.key and other.key > candidate.key and not other.draft]
     if not newer:
         return None
-    # One that is not blocked would be a second candidate.
-    published = [other.tag for other in releases if other.tag in newer and not other.draft]
-    tag, version = max(published or newer, key=versions.release_key), candidate.tag
-    if published:
-        return ("%s is published, is newer than %s, and is blocked: neither becomes Latest. Block "
-                "%s too and cut the next release" % (tag, version, version))
-    why = "%s is tagged, is newer than %s, and has no published release. " % (tag, version)
-    if entry and entry.kind == "cluster":
-        # That build has the releases.yaml of its tag: a block now does not help it.
-        return why + (
-            "If its build stopped with \"no manifest for cluster patch %s\", make %s Latest by "
-            "hand and re-run the failed jobs of that build (docs/upgrades.md, \"Cutting a "
-            "cluster patch\"). If its build still runs, wait for it. If it failed, repair it"
-            % (version, version))
-    return why + ("With two candidates neither can be promoted, so do not wait for its build: "
-                  "cancel its run and delete its tag. After the promotion of %s tag %s again"
-                  % (version, tag))
+    return ("%s is published, is newer than %s, and never becomes Latest: %s does not either. "
+            "Let the next release take it over (docs/upgrades.md, \"One candidate at a time\")"
+            % (max(newer, key=lambda other: other.key).tag, candidate.tag, candidate.tag))
 
 
-def _not_blocked_in(version, graph, blocked):
+def _is_newer(tag, candidate):
+    return (versions.release_key(tag) or candidate.key) > candidate.key
+
+
+def _stopped_tag(candidate, tags, entries):
+    """The line about a newer tag that has no release, or None. Its build stopped
+    before it made anything: it does not take the candidate over, or main would
+    block the candidate."""
+    newer = candidates.on_its_way(candidate.tag, tags, entries)
+    return newer and ("%s is tagged too, and its build does not go on while %s waits. After the "
+                      "promotion re-run the failed jobs of that build" % (newer[-1], candidate.tag))
+
+
+def _not_blocked_in(version, graph, blocked, latest):
     """Why the candidate's own graph keeps it from its promotion, or None. The
-    graph is as old as the candidate, and can lack a block that is newer."""
+    graph is as old as the candidate, and can lack a block that is newer. Or it
+    blocks the Latest release: that one was promoted while the build ran, which
+    took it for one that no cluster gets."""
+    if graph.get(latest) and latest not in blocked:
+        return ("the graph of %s blocks %s, which is the Latest release, and main does not block "
+                "it: %s was built to take it over. Let the next release take %s over "
+                "(docs/upgrades.md, \"One candidate at a time\")"
+                % (version, latest, version, version))
     late = sorted((other for other in blocked if graph.get(other) is False),
                   key=versions.release_key)
     if not late:
         return None
     names = " and ".join(late)
     return ("%s was built before %s %s blocked: its graph does not have the block, and it has the "
-            "content of %s. Block %s too and cut the next release"
-            % (version, names, "were" if len(late) > 1 else "was", names, version))
+            "content of %s. Let the next release take %s over (docs/upgrades.md, \"One candidate at "
+            "a time\")" % (version, names, "were" if len(late) > 1 else "was", names, version))
 
 
 def _decide(facts, name, kind, now, decision):
@@ -418,7 +423,7 @@ def _decide(facts, name, kind, now, decision):
     if name == latest.tag:
         lines.append("%s is already the Latest release" % name)
         return False
-    waiting, others = _above(latest, releases, entries, tags, blocked)
+    waiting, others = above(latest, releases, entries, tags, blocked)
     lines += others
     refused = _refused(name, releases, latest, entries, tags) if name else None
     if refused:
@@ -431,10 +436,10 @@ def _decide(facts, name, kind, now, decision):
         # Without a record it would look like a candidate that waits for a person.
         red.append("%s is newer than the Latest release %s, and is neither a prerelease nor "
                    "Latest. If somebody took it back: leave the record `%s` on it if it has none, "
-                   "then gh release edit %s --prerelease, and set `blocked: true` for it in "
-                   "releases.yaml on main (docs/upgrades.md, \"To take a promotion back\"). If "
-                   "nobody did, make it Latest by hand"
-                   % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0]))
+                   "then gh release edit %s --prerelease, and %s (docs/upgrades.md, \"To take a "
+                   "promotion back\"). If nobody did, make it Latest by hand"
+                   % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0],
+                      candidates.after_taking_back(lost[0])))
         return False
     if not waiting:
         lines.append("The Latest release is %s, and no candidate waits" % latest.tag)
@@ -442,8 +447,8 @@ def _decide(facts, name, kind, now, decision):
     if len(waiting) > 1:
         # To block the older one now changes nothing in the graph of the newer.
         red.append("%s are both candidates, and only one may wait: the newer one was built "
-                   "without a block of the older one, and its graph offers it. Block both in "
-                   "releases.yaml, and cut the next release"
+                   "without a block of the older one, and its graph offers it. Let the next "
+                   "release take both over (docs/upgrades.md, \"One candidate at a time\")"
                    % " and ".join(entry.tag for entry in waiting))
         return False
     (candidate,) = waiting
@@ -458,31 +463,44 @@ def _decide(facts, name, kind, now, decision):
         before = "%s was promoted before (it has the asset %s)" % (version, records[-1])
         if not asked:
             red.append("%s, and was taken back, or that promotion stopped halfway: a human "
-                       "decides. Set `blocked: true` for it in releases.yaml on main. Or, to make "
-                       "it Latest: %s, or by hand (docs/upgrades.md, \"Cutting a cluster patch\")"
-                       % (before, by_hand))
+                       "decides. If it was taken back: %s (docs/upgrades.md, \"To take a promotion "
+                       "back\"). To make it Latest: %s, or by hand (docs/upgrades.md, \"Cutting a "
+                       "cluster patch\")"
+                       % (before, candidates.after_taking_back(version), by_hand))
             return False
         lines.append(before + ". It goes on because it was asked for by name")
-    overtaken = _overtaken(candidate, releases, entries.get(version), tags)
-    if overtaken:
-        red.append(overtaken)
+    red += filter(None, [overtaken(candidate, releases)])
+    lines += filter(None, [not red and _stopped_tag(candidate, tags, entries)])
     if version not in entries:
         red.append("releases.yaml on main has no entry for %s that can be used%s"
                    % (version, " (%s)" % "; ".join(problems) if problems else ""))
         return False
+    # What the build of the candidate asked. This is main, which can have changed.
+    once_latest = was_latest(facts, releases, latest)
+    lines += candidates.compare_by_hand(version, entries, once_latest)
+    red += ["%s: on main, %s" % (problem.what, problem.edit)
+            for problem in candidates.problems(
+                version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
+                # nor what main prepares: the graph of the candidate is older than that
+                {tag: entry for tag, entry in entries.items() if not _is_newer(tag, candidate)},
+                once_latest,
+                {entry.tag for entry in releases if not entry.draft}) if not problem.wait]
     if GRAPH in assets:
-        lacks = _not_blocked_in(version, read_graph(facts, version, assets), blocked)
+        lacks = _not_blocked_in(version, read_graph(facts, version, assets), blocked, latest.tag)
         if lacks:
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
     results, missing, green = read_results(facts, version, entries[version], assets)
-    red += results
-    decision["results"] = green
-    lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green]
+    lab = lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())
+    decision["lab"] = lab.state
+    red += results + lab.red
+    missing += lab.missing
+    lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green] + lab.lines
+    # For "What was tested" in the text of the release: the build's and the lab's.
+    decision["results"], waits = green + lab.green, []
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
-    waits = []
     if entries[version].minor and not asked:
         waits.append("%s is a minor, and a minor waits for the maintainer: start the promotion by "
                      "hand" % version)
@@ -495,6 +513,13 @@ def _decide(facts, name, kind, now, decision):
         lines += waits + missing
         return False
     red += missing
+    if lab.person and not asked:
+        # Not red, and an issue of its own: a robot may have cut this release, so
+        # nobody knows that it waits. What is missing or red comes first.
+        decision["person"] += [] if red else [lab.person]
+        return False
+    if lab.person:
+        lines.append("It goes on because it was asked for by name")
     if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
         red.append("%s is green, but this run is not on a Thursday (UTC), and the schedule "
                    "promotes on no other day: start the promotion by hand, or wait for Thursday. "
@@ -527,7 +552,7 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "red": [], "lines": []}
+                "assets": {}, "results": [], "lab": None, "red": [], "person": [], "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
@@ -550,10 +575,37 @@ def decide(facts, name, kind, now):
     return decision
 
 
+def for_the_lab(facts):
+    """(the candidate, the Latest release, the candidate's kind, why no lab has to
+    test it) for `lab-due`. The last one is None for a candidate that the promotion
+    takes when it is green. FactError."""
+    releases = read_releases(facts)
+    latest = the_latest(releases)
+    tags = read_tags(facts, latest)
+    entries, blocked, problems = read_entries(facts)
+    waiting, _ = above(latest, releases, entries, tags, blocked)
+    if not waiting:
+        return None, latest.tag, None, "no candidate is newer than the Latest release %s" % latest.tag
+    if len(waiting) > 1 or not waiting[0].prerelease:
+        return None, latest.tag, None, (
+            "newer than the Latest release %s: %s. It is not one candidate, so a human is needed first"
+            % (latest.tag, " and ".join(entry.tag for entry in waiting)))
+    (candidate,) = waiting
+    version, entry = candidate.tag, entries.get(candidate.tag)
+    if entry is None:
+        return version, latest.tag, None, "releases.yaml on main has no entry for %s that can be used%s" % (
+            version, " (%s)" % "; ".join(problems) if problems else "")
+    why = overtaken(candidate, releases)
+    if read_assets(facts, version)[1]:
+        why = "%s was promoted before: a human decides" % version
+    return version, latest.tag, entry.kind, why
+
+
 def section(decision):
     """The decision as a section of a verdict."""
     version = decision["version"]
     title = {"promote": "promote %s" % version,
              "stay": "%s stays a prerelease" % version if version else "nothing is promoted",
-             "nothing": "nothing to promote"}[decision["action"]]
+             "nothing": "%s waits for a person" % version if decision["person"]
+                        else "nothing to promote"}[decision["action"]]
     return "%s: %s" % (TITLE, title), decision["red"], decision["lines"]

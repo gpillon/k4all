@@ -62,7 +62,9 @@ For whoever cuts the releases:
 - Tag only the last commit of a merged pull request: a tag in the middle of a
   rebased one hides its earlier commits from the next check.
 - The pull request that blocks a node patch or a minor puts back the fragments
-  that its release commit deleted, because those changes wait again.
+  that its release commit deleted, because those changes wait again. Not when the
+  same pull request adds the node patch or the minor that takes it over: that
+  release ships them.
 - A script uses the exit code of `classify` (0: a cluster patch may be cut), not
   the file of `--verdict`: that looks green when the track only waits.
 
@@ -202,7 +204,8 @@ merges when all of this is true:
 - `main` did not change the release manifest, `bump-policy.yaml` or
   `releases.yaml` after the branch was made;
 - no release is on its way: no version tag is newer than the Latest release,
-  except one that `releases.yaml` blocks;
+  except one that was given up in `releases.yaml`
+  ([docs/upgrades.md](docs/upgrades.md#one-candidate-at-a-time));
 - nobody stopped it, and the switch is on.
 
 It looks at all but upstream's versions once more right before the merge, and

@@ -2,6 +2,7 @@
 promoted, the two scripts that fetch the facts and change the release, and
 what .github/workflows/promotion.yaml may do."""
 
+import datetime
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import yaml
 
 from conftest import REPO, release
 from planner import UPGRADE, run
+from release_planner.commands import promoted as promoted_command
 from release_planner.release_text import candidate as candidate_text
 from test_lab_workflow import WORKFLOWS, triggers
 
@@ -38,6 +40,14 @@ CLUSTER, NODE = ("kind-e2e", "lab", "vm-sync"), ("kind-e2e", "lab", "vm-test")
 # The record of a promotion: of the workflow, and of a person.
 RECORD, BY_A_PERSON = "promotion-2026-12-24T073700Z.json", "promotion.json"
 THURSDAY = "2026-12-31T07:37:00Z"
+# The lab runs that count: the title, as GitHub shows it, and the other inputs, as
+# the hosted job of the run writes them.
+LAB_URL = "https://github.com/gpillon/k4all/actions/runs/501"      # of the first one
+LAB_TITLES = {"cluster": "Lab: sync of %s", "node": "Lab: hop of %s"}
+LAB_INPUTS = {"cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "start": "",
+                          "via": "operator"},
+              "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both",
+                       "via": "command"}}
 
 
 def patch(version, **fields):
@@ -59,6 +69,13 @@ class World:
         self.assets, self.results = {}, {}
         self.graphs = {}        # {tag: its upgrade-graph.json}
         self.records = {}       # {tag: {name: (when it was uploaded, what is in it)}}
+        self.manifests = {}     # {tag: its k4all-release.yaml}
+        self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
+        self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
+        self.compared = {}      # {tag: GitHub's comparison of its operator with Latest's}
+        self.changed = {}       # {tag: fields of GitHub's comparison of its image with Latest's}
+        self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
+            "calico", "cilium", "cilium-cli", "cert-manager", "multus-cni", "k4all-operator")}
         self.node("v2.7.8", prerelease=False)
         self.node("v2.8.0", prerelease=False, isLatest=True)
 
@@ -69,6 +86,10 @@ class World:
         self.tags.append(tag)
         self.assets[tag] = dict(ASSETS if assets is None else assets)
         self.graphs[tag] = json.dumps(self.graph)       # what main says when it is built
+        self.manifests[tag] = yaml.safe_dump({"kind": "ReleaseManifest", "spec": {
+            "osImage": {"name": "k4all-bootc", "imageTag": tag}, "components": self.components}})
+        if "k4all-release.yaml" in self.assets[tag]:
+            self.assets[tag]["k4all-release.yaml"] = digest_of(self.manifests[tag])
         if GRAPH in self.assets[tag]:
             self.assets[tag][GRAPH] = digest_of(self.graphs[tag])
 
@@ -86,11 +107,11 @@ class World:
         for check in checks:
             self.passed(tag, check)
 
-    def block(self, tag, blocked=True):
-        """On main, after it was published."""
+    def block(self, tag, blocked=True, **fields):
+        """On main, after it was published. ``fields``: which release follows it."""
         (entry,) = [entry for entry in self.graph["releases"] + self.graph["clusterPatches"]
                     if entry["version"] == tag]
-        entry["blocked"] = blocked
+        entry.update(fields, blocked=blocked)
 
     def latest(self, tag):
         """``tag`` is Latest, and so no prerelease."""
@@ -98,7 +119,42 @@ class World:
             entry["isLatest"] = entry["tagName"] == tag
             entry["isPrerelease"] = entry["isPrerelease"] and not entry["isLatest"]
 
+    def lab_run(self, tag, left="passed", after=20, took=45, title=None, result=None, machine=None,
+                **fields):
+        """A run of lab.yaml, and what its job `report` left: ``left`` is the word of
+        the result, or None. It began ``after`` minutes after the publication of
+        ``tag`` and took ``took``. ``result``: other fields of the result.
+        ``machine``: the lab that took its job."""
+        published = next(entry["publishedAt"] for entry in self.releases if entry["tagName"] == tag)
+        kind = "cluster" if any(entry["version"] == tag
+                                for entry in self.graph["clusterPatches"]) else "node"
+        try:
+            began = datetime.datetime.fromisoformat(published) + datetime.timedelta(minutes=after)
+        except (TypeError, ValueError):
+            began = datetime.datetime.fromisoformat("2026-12-29T10:20:00Z")
+        runs = self.lab.setdefault(tag, [])
+        number = 501 + sum(map(len, self.lab.values()))
+        self.jobs[number] = [
+            {"name": "Release", "labels": ["ubuntu-24.04"], "runner_name": "GitHub Actions 1"},
+            {"name": "sync", "labels": ["self-hosted", "k4all-lab", "lab-3node"],
+             "runner_name": machine}]
+        this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag,
+                    "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
+                    "conclusion": "success" if left == "passed" else "failure", "run_attempt": 1,
+                    "run_started_at": began.isoformat(),
+                    "updated_at": (began + datetime.timedelta(minutes=took)).isoformat(),
+                    "html_url": "https://github.com/gpillon/k4all/actions/runs/%d" % number}, **fields)
+        files = [GRAPH] + ["k4all-release.yaml"] * (kind == "cluster")
+        runs.append((this, left and dict(
+            {"check": "lab", "version": tag, "result": left, "run": this["html_url"], "attempt": 1,
+             **LAB_INPUTS[kind],
+             "assets": {name: self.assets[tag][name] for name in files if name in self.assets[tag]},
+             "starts": ["v2.8.0"], "missing": [], "notCompared": []}, **(result or {}))))
+
     def passed(self, tag, check, /, **fields):
+        if check == "lab":
+            self.lab_run(tag, **fields)
+            return
         self.results.setdefault(tag, {})[check] = dict(
             {"check": check, "version": tag, "result": "passed", "assets": dict(self.assets[tag]),
              "run": RUN_URL}, **fields)
@@ -111,10 +167,23 @@ class World:
     def listed(self, tag):
         """The assets of a release, as GitHub's API lists them."""
         return [{"name": name, "state": "uploaded", "digest": digest,
-                 "created_at": "2026-12-23T10:00:00Z"}
+                 "created_at": "2026-12-01T10:00:00Z"}
                 for name, digest in self.assets[tag].items()] + [
                     {"name": name, "state": "uploaded", "digest": sha("f"), "created_at": time}
                     for name, (time, _) in self.records.get(tag, {}).items()]
+
+    def image_changes(self, tag):
+        """GitHub's comparison of the image of ``tag`` with the one that clusters on
+        Latest run, or None: a cluster patch has no image, and with changed[tag] =
+        None nobody could read it. A test can break either list on purpose."""
+        if tag not in [entry["version"] for entry in self.graph["releases"]
+                       if isinstance(entry, dict)] or self.changed.get(tag, {}) is None:
+            return None
+        latest = next((entry["tagName"] for entry in self.releases
+                       if isinstance(entry, dict) and entry.get("isLatest")), None)
+        images = {entry["version"]: entry["imageRelease"] for entry in self.graph["clusterPatches"]}
+        return dict({"from": images.get(latest, latest), "to": tag, "status": "ahead", "files": []},
+                    **self.changed.get(tag, {}))
 
     def write(self):
         """The facts, as files. A result that is a text is written as it is."""
@@ -130,6 +199,24 @@ class World:
             (self.facts / tag / "release.json").write_text(
                 json.dumps({"assets": self.listed(tag)}))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
+            (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
+            (self.facts / tag / "operator.json").unlink(missing_ok=True)
+            if self.compared.get(tag):
+                (self.facts / tag / "operator.json").write_text(json.dumps(self.compared[tag]))
+            (self.facts / tag / "image.json").unlink(missing_ok=True)
+            if self.image_changes(tag):
+                (self.facts / tag / "image.json").write_text(json.dumps(self.image_changes(tag)))
+            shutil.rmtree(self.facts / tag / "lab", ignore_errors=True)
+            (self.facts / tag / "lab").mkdir()
+            runs = self.lab.get(tag, [])
+            (self.facts / tag / "lab" / "runs.json").write_text(json.dumps([row for row, _ in runs]))
+            for row, left in runs:
+                if left:
+                    (self.facts / tag / "lab" / ("%d.json" % row["id"])).write_text(
+                        left if isinstance(left, str) else json.dumps(left))
+                if row["status"] != "completed":
+                    (self.facts / tag / "lab" / ("%d-jobs.json" % row["id"])).write_text(
+                        json.dumps(self.jobs.get(row["id"], [])))
             for check, result in self.results.get(tag, {}).items():
                 (results / (check + ".json")).write_text(
                     result if isinstance(result, str) else json.dumps(result))
@@ -149,13 +236,25 @@ class World:
         assert "Traceback" not in proc.stderr, proc.stderr
         decision = json.loads(output.read_text())
         said = json.loads(verdict.read_text())
-        assert (said["track"], said["red"]) == ("promotion", decision["red"])
+        assert (said["track"], said["red"], said["person"]) == (
+            "promotion", decision["red"], decision["person"])
         assert {PROMOTE: "promote", STAY: "stay", NOTHING: "nothing"}[proc.returncode] == \
             decision["action"]
-        # only a red verdict opens the issue, and only a promotion has assets
+        # a red verdict opens the issue, or one that waits for a person; only a
+        # promotion has assets
         assert bool(decision["red"]) == (proc.returncode == STAY)
+        assert not decision["person"] or proc.returncode == NOTHING
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
         assert bool(decision["results"]) == (proc.returncode == PROMOTE)
+        # the state of the lab says the same as the reasons, in every test here
+        lab = decision["lab"]
+        assert lab or proc.returncode != PROMOTE
+        if lab:
+            assert lab["state"] in ("waiting", "running", "red", "green", "not-needed")
+            fine = lab["state"] in ("green", "not-needed")
+            assert fine or proc.returncode != PROMOTE
+            assert (fine and not lab["needsPerson"]) == (lab["why"] is None)
+            assert lab["why"] is None or lab["why"] in decision["red"] + decision["lines"]
         return proc.returncode, decision, proc.stdout
 
 
@@ -187,9 +286,11 @@ def test_a_cluster_patch_with_every_result_green_is_promoted(world, candidate):
     assert (code, decision["version"], decision["latest"]) == (PROMOTE, "v2.8.1", "v2.8.0")
     assert decision["assets"] == world.assets["v2.8.1"] != ASSETS
     assert decision["latestGraph"] == world.assets["v2.8.0"][GRAPH]
-    # what the text of the release says then
+    # what the text of the release says then: the results of the build, and the lab's
     assert decision["results"] == [
-        {"check": check, "result": "passed", "run": RUN_URL} for check in CLUSTER]
+        {"check": "kind-e2e", "result": "passed", "run": RUN_URL},
+        {"check": "vm-sync", "result": "passed", "run": RUN_URL},
+        {"check": "lab", "result": "passed", "run": LAB_URL}]
     assert "promote v2.8.1" in report
     assert "vm-sync" in report and RUN_URL in report
 
@@ -233,15 +334,17 @@ def test_until_the_re_tests_exist_nothing_is_promoted(world, candidate):
     lambda world: world.cluster("v2.8.1", checks=["kind-e2e", "vm-sync"]),
     lambda world: world.node("v2.8.1", checks=["kind-e2e", "vm-test"])])
 def test_every_class_waits_for_a_lab(world, make):
-    # fail closed, until #259 says who needs none
     make(world)
     for kind in ("schedule", "dry-run", "dispatch"):
-        (reason,) = stays(world, "v2.8.1 is waiting for a lab", candidate="v2.8.1",
-                          kind=kind)["red"]
-    world.passed("v2.8.1", "lab", result="no-lab")
-    stays(world, "no-lab")
-    world.passed("v2.8.1", "lab")
-    assert world.ask()[0] == PROMOTE
+        (reason,) = stays(world, "v2.8.1 is waiting for a lab since 2026-12-29: ",
+                          candidate="v2.8.1", kind=kind)["red"]
+    # nobody took it for a day: still waiting, since the same day
+    world.lab_run("v2.8.1", "no-lab", took=24 * 60)
+    (reason,) = stays(world, "v2.8.1 is waiting for a lab since 2026-12-29: ")["red"]
+    assert "no lab took it" in reason
+    world.lab_run("v2.8.1", after=25 * 60)
+    code, _, report = world.ask()
+    assert code == PROMOTE and "lab: passed (https://github.com/" in report
 
 
 @pytest.mark.parametrize("result", [
@@ -318,32 +421,34 @@ def test_a_red_result_counts_also_when_the_class_does_not_need_the_check(world):
 
 
 # --- stay: which release --------------------------------------------------------
-def test_a_newer_tag_stops_the_candidate_before_its_release_exists(world):
+@pytest.mark.parametrize("make, tag", [
+    (lambda world: world.cluster("v2.8.1"), "v2.8.2"),
+    (lambda world: world.node("v2.8.1", checks=NODE), "v2.9.0")])
+def test_a_newer_tag_without_a_release_waits_for_the_candidate(world, make, tag):
+    # its build stopped at once, because it does not take the candidate over (#255)
+    make(world)
+    world.tags.append(tag)
+    for kind in ("schedule", "dispatch", "dry-run"):
+        code, _, report = world.ask("v2.8.1", kind=kind)
+        assert code == PROMOTE, report
+        assert "%s is tagged too, and its build does not go on while v2.8.1 waits" % tag in report
+        assert "re-run the failed jobs" in report
+
+
+@pytest.mark.parametrize("kind", ["patch", "minor"])
+def test_a_newer_entry_without_a_tag_waits_too(world, kind):
+    # main prepares the next release. The graph of v2.8.1 does not list it
     world.cluster("v2.8.1")
-    world.tags.append("v2.8.2")
-    for kind in ("schedule", "dispatch"):
-        (reason,) = stays(world, "v2.8.2", candidate="v2.8.1", kind=kind)["red"]
-        # its build can wait for this very candidate: to block that one loses both
-        assert "no manifest for cluster patch v2.8.1" in reason
-        assert "make v2.8.1 Latest by hand" in reason and "re-run" in reason
-        assert "lock v2.8.1" not in reason
-
-
-def test_a_node_patch_has_no_manifest_that_a_build_can_wait_for(world):
-    world.node("v2.8.1", checks=NODE)
-    world.tags.append("v2.8.2")
-    (reason,) = stays(world, "v2.8.2 is tagged")["red"]
-    # with two candidates neither can be promoted: nobody waits for the other build
-    assert "still runs, wait" not in reason and "do not wait for its build" in reason
-    assert "delete its tag" in reason and "tag v2.8.2 again" in reason
-    assert "no manifest" not in reason
+    world.node("v2.8.2" if kind == "patch" else "v2.9.0", kind=kind)
+    world.releases.pop(0), world.tags.pop()
+    assert world.ask()[0] == PROMOTE
 
 
 def test_a_newer_release_that_is_blocked_takes_nobodys_place(world):
     world.cluster("v2.8.1")
     world.cluster("v2.8.2", blocked=True)
-    (reason,) = stays(world, "v2.8.2")["red"]
-    assert "ut the next release" in reason and "in its place" not in reason
+    (reason,) = stays(world, "v2.8.2 is published, is newer than v2.8.1")["red"]
+    says_where_to_look(reason, "One candidate at a time")
 
 
 @pytest.mark.parametrize("tag", ["v2.8.2-rc.1", "v2.9.0-alpha", "v2.8", "headlamp-plugin-v9.0.0"])
@@ -358,14 +463,15 @@ def test_two_candidates_are_never_promoted(world, candidate):
     world.cluster("v2.8.1")
     world.cluster("v2.8.2")
     (reason,) = stays(world, "v2.8.1 and v2.8.2", candidate=candidate)["red"]
-    assert "Block both" in reason and "cut the next release" in reason
+    assert "Let the next release take both over" in reason
+    says_where_to_look(reason, "One candidate at a time")
 
 
 def test_to_block_the_older_of_two_candidates_afterwards_is_no_way_out(world):
     # the graph of the newer one was built before, and offers the untested one
     world.cluster("v2.8.1", checks=[])
     world.cluster("v2.8.2")
-    world.block("v2.8.1")
+    world.block("v2.8.1", takenOverBy="v2.8.2")
     stays(world, "v2.8.2 was built before v2.8.1 was blocked")
 
 
@@ -379,10 +485,10 @@ def test_a_block_that_the_candidates_graph_does_not_have_stops_it(world, kind, l
     world.block("v2.8.1")
     (reason,) = stays(world, candidate="v2.8.2", kind=kind)["red"]
     assert reason == ("v2.8.2 was built before v2.8.1 was blocked: its graph does not have the "
-                      "block, and it has the content of v2.8.1. Block v2.8.2 too and cut the "
-                      "next release")
+                      "block, and it has the content of v2.8.1. Let the next release take v2.8.2 "
+                      "over (docs/upgrades.md, \"One candidate at a time\")")
     # the next release has it, and blocks both
-    world.block("v2.8.2")
+    world.block("v2.8.2", takenOverBy="v2.8.3")
     world.cluster("v2.8.3")
     assert world.ask("v2.8.3", kind=kind)[0] == PROMOTE
 
@@ -424,7 +530,8 @@ def test_a_graph_of_the_candidate_that_cannot_be_read_is_red(world, text):
 
 
 def test_a_blocked_candidate_makes_room_for_the_next_one(world):
-    world.cluster("v2.8.1", blocked=True)
+    world.cluster("v2.8.1")
+    world.block("v2.8.1", fixedBy="v2.8.2")
     world.cluster("v2.8.2")
     code, decision, report = world.ask()
     assert (code, decision["version"]) == (PROMOTE, "v2.8.2")
@@ -444,6 +551,26 @@ def test_a_release_that_is_neither_a_candidate_nor_latest_needs_a_human(world):
     stays(world, "neither", candidate="v2.8.1")
     world.cluster("v2.8.2")
     stays(world, "v2.8.1", candidate="v2.8.2")
+
+
+@pytest.mark.parametrize("prerelease", [False, True])
+def test_a_minor_that_was_taken_back_is_not_blocked_but_followed(world, prerelease):
+    # a node cannot pass a blocked minor
+    world.node("v2.9.0", kind="minor", checks=NODE, prerelease=prerelease)
+    if prerelease:
+        world.promoted_before("v2.9.0")
+    (reason,) = stays(world)["red"]
+    assert "blocked: true" not in reason
+    assert ("make the next release the next minor, v2.10.0, and take the entry of v2.9.0 out of "
+            "releases.yaml") in reason
+    says_where_to_look(reason, "To take a promotion back")
+    # and when that is done it is no question any more
+    world.promoted_before("v2.9.0")
+    del world.graph["releases"][-1]
+    world.node("v2.10.0", kind="minor", checks=NODE)
+    code, _, report = world.ask("v2.10.0", kind="dispatch")
+    assert code == PROMOTE, report
+    assert "no test compares it with v2.10.0" in report
 
 
 def test_once_blocked_it_does_not(world):
@@ -474,6 +601,98 @@ def test_a_cluster_patch_is_blocked_with_its_image_release(world):
     world.block("v2.8.0")
     assert world.ask()[0] == NOTHING
     stays(world, "blocked", candidate="v2.8.1")
+
+
+# --- a candidate that took another one over (#255) ----------------------------------
+def took_over(world, checks=NODE, field="takenOverBy"):
+    """The cluster patch v2.8.2 waits, and the node patch v2.8.3 takes it over."""
+    world.cluster("v2.8.1")
+    world.latest("v2.8.1")
+    world.cluster("v2.8.2")
+    world.block("v2.8.2", **{field: "v2.8.3"})
+    world.node("v2.8.3", checks=checks)
+
+
+@pytest.mark.parametrize("kind", ["schedule", "dispatch", "dry-run"])
+@pytest.mark.parametrize("field", ["takenOverBy", "fixedBy"])
+def test_a_takeover_needs_the_checks_of_its_own_class(world, kind, field):
+    # its hop ends with the sync of the pins of both
+    took_over(world, field=field)
+    code, decision, report = world.ask("v2.8.3", kind=kind)
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.3"), report
+    assert [one["check"] for one in decision["results"]] == ["kind-e2e", "vm-test", "lab"]
+
+
+@pytest.mark.parametrize("check", NODE)
+def test_and_every_one_of_them(world, check):
+    took_over(world, checks=[name for name in NODE if name != check])
+    # a result of v2.8.2 is not about this release
+    world.passed("v2.8.2", check)
+    (reason,) = stays(world, candidate="v2.8.3")["red"]
+    assert ("v2.8.3 is waiting for a lab" if check == "lab" else
+            "v2.8.3 has no result of the check %s (" % check) in reason
+
+
+@pytest.mark.parametrize("fields, why", [
+    ({}, "v2.8.2 is blocked, and its entry does not say which release follows it"),
+    ({"takenOverBy": "v2.8.4"}, "v2.8.2 names v2.8.4"),
+    ({"takenOverBy": "v2.8.3", "fixedBy": "v2.8.3"}, "has both")])
+def test_what_main_says_of_the_one_before_has_to_be_right(world, fields, why):
+    # did a cluster have it, and is its content in v2.8.3 as it was?
+    took_over(world)
+    (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
+    del entry["takenOverBy"]
+    entry.update(fields)
+    (reason,) = stays(world, why, candidate="v2.8.3")["red"]
+    assert ": on main, set `takenOverBy: v2.8.3` on v2.8.2" in reason
+    world.block("v2.8.2", takenOverBy="v2.8.3")
+    entry.pop("fixedBy", None)
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+def test_a_release_that_was_latest_has_no_line_that_says_nobody_has_it(world):
+    took_over(world)
+    world.promoted_before("v2.8.2")
+    (reason,) = stays(world, "v2.8.2 was Latest before", candidate="v2.8.3")["red"]
+    assert "leave only `blocked: true` on v2.8.2" in reason
+    (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
+    del entry["takenOverBy"]
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+def test_a_takeover_that_was_slower_than_the_promotion_stops(world):
+    # v2.8.3 was built to take v2.8.2 over, from a commit that is not on main
+    took_over(world)
+    (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
+    del entry["takenOverBy"], entry["blocked"]
+    world.latest("v2.8.2")
+    (reason,) = stays(world, "the graph of v2.8.3 blocks v2.8.2, which is the Latest release",
+                      candidate="v2.8.3")["red"]
+    assert "Let the next release take v2.8.3 over" in reason
+    # a bad release that is still Latest is blocked on main too: its fix goes out
+    world.block("v2.8.2")
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+# --- a minor that was given up ------------------------------------------------------
+@pytest.mark.parametrize("name", ["", "v2.10.0", "v2.9.0"])
+def test_a_minor_that_left_the_list_is_no_candidate(world, name):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    minor = world.graph["releases"].pop()
+    world.node("v2.10.0", kind="minor", checks=NODE)
+    kind = "dispatch" if name else "schedule"
+    code, decision, report = world.ask(name, kind=kind)
+    if name == "v2.9.0":        # and nothing else goes out in its place
+        assert code == STAY and "it is never promoted" in report
+        assert decision["version"] != "v2.10.0"
+    else:
+        assert "v2.9.0 is a minor that releases.yaml does not list: it is not promoted" in report
+        assert decision["version"] == "v2.10.0"
+        assert (code == PROMOTE) is bool(name)      # the schedule promotes no minor
+    # blocked in its place, no node could reach v2.10.0
+    world.graph["releases"].insert(-1, dict(minor, blocked=True))
+    (reason,) = stays(world, candidate="v2.10.0", kind="dispatch")["red"]
+    assert "v2.9.0 is a blocked minor, and no node can pass one" in reason
 
 
 # --- stay: the release that the maintainer names ---------------------------------
@@ -586,7 +805,7 @@ def test_only_a_dispatch_does_not_wait_a_day(world, kind, published, now, code, 
 
 @pytest.mark.parametrize("change, why", [
     (lambda world: world.passed("v2.8.1", "vm-sync", result="failed"), "vm-sync"),
-    (lambda world: world.tags.append("v2.8.2"), "v2.8.2"),
+    (lambda world: world.cluster("v2.8.2"), "v2.8.1 and v2.8.2 are both candidates"),
     (lambda world: world.promoted_before("v2.8.1"), "was promoted before"),
     (lambda world: world.block("v2.7.8"), "before v2.7.8 was blocked"),
     (lambda world: world.releases[0].update(isPrerelease=False), "neither"),
@@ -686,7 +905,7 @@ def test_a_dispatch_promotes_a_minor_when_its_checks_are_green(world):
     assert world.ask("v2.9.0", kind="dispatch")[0] == PROMOTE
     assert world.ask("v2.9.0", kind="dry-run")[0] == PROMOTE
     assert world.ask(kind="dry-run")[0] == NOTHING      # what Thursday would do
-    del world.results["v2.9.0"]["lab"]
+    world.lab.clear()
     stays(world, "waiting for a lab", candidate="v2.9.0", kind="dispatch")
 
 
@@ -934,6 +1153,12 @@ GO_BACK = ("gh release edit v2.8.0 --latest", "gh release edit v2.8.1 --prerelea
            "`blocked: true` for v2.8.1 in releases.yaml on main")
 
 
+def test_the_way_back_from_a_minor_blocks_nothing():
+    way = promoted_command.go_back({"latest": "v2.8.3", "version": "v2.9.0"})
+    assert "blocked" not in way and "gh release edit v2.9.0 --prerelease, then make the next " \
+        "release the next minor, v2.10.0, and take the entry of v2.9.0 out" in way
+
+
 def says_how_to_go_back(red):
     """In that order: with the mark first, GitHub chooses the next Latest."""
     places = [" ".join(red).find(part) for part in GO_BACK]
@@ -1098,16 +1323,27 @@ elif args[0] == "issue":
         with open(option("--body-file")) as fh:
             world["bodies"].append(fh.read())
     save()
+elif args[:3] == ["workflow", "run", "lab.yaml"]:
+    answer("start")
+    assert args[3:] == ["--repo", "gpillon/k4all", "--ref", "main", "--json"], args
+    world["started"].append(json.load(sys.stdin))
+    save()
 elif args[:2] == ["run", "download"]:
     root = option("--dir")
-    for path, text in answer("artifacts").items():
+    found = answer("lab.json " + args[2]) if "--name" in args else answer("artifacts")
+    assert "--name" not in args or option("--name") == "check-result-lab"
+    for path, text in found.items():
         path = os.path.join(root, path)
-        os.makedirs(os.path.dirname(path))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)
 elif args[0] == "api":
     import subprocess
     args = [arg for arg in args[1:] if arg != "--paginate"]
+    if args[0] == "-H":
+        assert args[1] == "Accept: application/vnd.github.raw+json"
+        sys.stdout.write(answer(args[2]))
+        sys.exit()
     doc = json.dumps(answer(args[0]))
     if "--jq" in args:
         doc = subprocess.run(["jq", "-r", option("--jq")], input=doc, text=True,
@@ -1117,6 +1353,7 @@ else:
     sys.exit("unknown: %r" % args)
 """
 API = "repos/gpillon/k4all/"
+LAB_RUNS = API + "actions/workflows/lab.yaml/runs?created=%%3E%%3D%s&per_page=100"
 
 
 class GitHub:
@@ -1134,13 +1371,30 @@ class GitHub:
                 api[API + "releases/tags/" + tag] = self.release(world, tag)
                 api["body " + tag] = candidate_text("## K4All %s\n\nThe notes.\n" % tag)
                 api["download " + tag] = dict(
-                    {GRAPH: world.graphs[tag]},
+                    {GRAPH: world.graphs[tag], "k4all-release.yaml": world.manifests[tag]},
                     **{name: json.dumps(record)
                        for name, (_, record) in world.records.get(tag, {}).items()})
             api[API + "actions/workflows/build.yaml/runs?branch=%s&event=push&per_page=1" % tag] \
                 = {"workflow_runs": [{"id": number}]}
             api[API + "actions/runs/%d/artifacts?per_page=100" % number] = {"artifacts": [
                 {"name": name, "expired": False} for name in ["cluster-patch"] + names]}
+        for entry in world.releases:
+            runs = world.lab.get(entry["tagName"], [])
+            api.setdefault(LAB_RUNS % entry["publishedAt"], {"workflow_runs": []})[
+                "workflow_runs"] += [row for row, _ in runs]
+            for row, left in runs:
+                api[API + "actions/runs/%d/artifacts?name=check-result-lab" % row["id"]] = {
+                    "artifacts": [{"name": "check-result-lab", "expired": False}] if left else []}
+                api[API + "actions/runs/%d/jobs?per_page=100" % row["id"]] = {
+                    "jobs": world.jobs.get(row["id"], [])}
+                api["lab.json %d" % row["id"]] = {
+                    "lab.json": left if isinstance(left, str) else json.dumps(left)}
+        for repository, compared in [
+                ("k4all-operator", compared) for compared in world.compared.values()] + [
+                ("k4all", world.image_changes(tag)) for tag in world.assets if world.image_changes(tag)]:
+            api["repos/gpillon/%s/compare/%s...%s" % (repository, compared["from"], compared["to"])] = {
+                "status": compared["status"], "total_commits": 1, "files": [
+                    dict(file, status="modified", sha="0") for file in compared["files"]]}
         api["artifacts"] = {
             "check-result-%s/%s.json" % (check, check): json.dumps(result)
             for results in world.results.values() for check, result in results.items()}
@@ -1175,7 +1429,7 @@ class GitHub:
 
 
 def tree(path):
-    return {str(file.relative_to(path)): json.loads(file.read_text())
+    return {str(file.relative_to(path)): yaml.safe_load(file.read_text())
             for file in path.rglob("*") if file.is_file()}
 
 
@@ -1188,12 +1442,47 @@ def test_the_facts_are_the_ones_the_planner_reads(world):
     assert proc.returncode == 0, proc.stderr
     fetched = tree(out)
     assert set(fetched) == {"releases.json", "tags.json", "v2.8.0/release.json",
-                            "v2.8.1/release.json", "v2.8.1/upgrade-graph.json",
-                            "v2.8.1/results/kind-e2e.json", "v2.8.1/results/lab.json",
-                            "v2.8.1/results/vm-sync.json"}
+                            "v2.8.0/k4all-release.yaml", "v2.8.1/release.json",
+                            "v2.8.1/k4all-release.yaml", "v2.8.1/upgrade-graph.json",
+                            "v2.8.1/results/kind-e2e.json", "v2.8.1/results/vm-sync.json",
+                            "v2.8.1/lab/runs.json", "v2.8.1/lab/501.json"}
     assert fetched["tags.json"] == world.tags
     world.facts = out
     assert world.ask(write=False)[0] == PROMOTE
+
+
+def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
+    # k4all#255: before anything is built, and with no result to read
+    world.cluster("v2.8.1")
+    world.publish("v2.8.2-rc.1")
+    world.promoted_before("v2.8.1")
+    github, out = GitHub(world), world.path / "fetched"
+    proc, calls = github.script("promote-facts.sh", out, "next")
+    assert proc.returncode == 0, proc.stderr
+    assert set(tree(out)) == {"releases.json", "tags.json", "v2.8.1/release.json"}
+    assert not writes_of(calls) and not any(call[2:3] == ["download"] for call in calls)
+    for gone, name in (("releases", "releases.json"), ("tags", "tags.json"),
+                       (API + "releases/tags/v2.8.1", "v2.8.1/release.json")):
+        github = GitHub(world)
+        github.api[gone] = None
+        out = world.path / ("without-" + gone.replace("/", "-"))
+        assert github.script("promote-facts.sh", out, "next")[0].returncode == 1
+        assert name not in tree(out)
+
+
+@pytest.mark.parametrize("fields, code", [(None, 1), ({"takenOverBy": "v2.8.2"}, 0)])
+def test_the_planner_reads_what_the_build_fetched(world, fields, code):
+    world.cluster("v2.8.1")
+    world.node("v2.8.2")
+    world.releases = [entry for entry in world.releases if entry["tagName"] != "v2.8.2"]
+    if fields:
+        world.block("v2.8.1", **fields)
+    world.write()
+    out = world.path / "fetched"
+    assert GitHub(world).script("promote-facts.sh", out, "next")[0].returncode == 0
+    proc = run("next-release", "--tag", "v2.8.2", "--facts", out, "--repo", world.repo)
+    assert proc.returncode == code, proc.stderr
+    assert ("v2.8.1 waits for its promotion" in proc.stderr) is bool(code)
 
 
 def test_the_records_of_the_latest_release_are_fetched(world):
@@ -1232,6 +1521,91 @@ def test_a_result_that_expired_is_not_downloaded(world):
     assert not any(call[1:3] == ["run", "download"] for call in calls)
 
 
+def test_a_lab_result_that_expired_makes_room_for_a_new_test(world):
+    # GitHub keeps it for 90 days. A candidate that waits longer is tested again, and
+    # is not one that nobody could check
+    world.cluster("v2.8.1")
+    github = GitHub(world)
+    (artifact,) = github.api[API + "actions/runs/501/artifacts?name=check-result-lab"]["artifacts"]
+    artifact["expired"] = True
+    github.api["lab.json 501"] = None
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    decision = stays(world, "v2.8.1 is waiting for a lab since", write=False)
+    assert decision["lab"]["state"] == "waiting"
+
+
+def new_operator(world, *files, **fields):
+    """The next release has another operator, and GitHub says what changed in it."""
+    world.components = dict(world.components, **{"k4all-operator": {"version": "1.0.1"}})
+    world.compared["v2.8.1"] = dict({"from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
+        {"filename": name, "patch": patch} for name, patch in files]}, **fields)
+
+
+def test_the_two_operators_are_compared_when_they_are_not_the_same(world):
+    new_operator(world, ("internal/hook.go", "+x"))
+    world.compared["v2.8.1"]["files"].append({"filename": "b.go", "previous_filename": "a.go"})
+    world.cluster("v2.8.1")
+    github = GitHub(world)
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((world.facts / "v2.8.1" / "operator.json").read_text()) == {
+        "from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
+            {"filename": "internal/hook.go", "previous_filename": None, "patch": "+x"},
+            {"filename": "b.go", "previous_filename": "a.go", "patch": None}]}
+
+
+@pytest.mark.parametrize("latest", ["v2.8.0", "v2.8.1"])
+def test_a_new_image_is_compared_with_the_one_that_clusters_run(world, latest):
+    # a cluster patch leaves the image of its image release on the nodes, whatever else
+    # main had when it was tagged
+    world.cluster("v2.8.1")
+    world.latest(latest)
+    tag = "v2.8.2"
+    world.changed[tag] = {"files": [{"filename": "bootc/overlay/a", "patch": "+x"}]}
+    world.node(tag, checks=NODE)
+    github = GitHub(world)
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((world.facts / tag / "image.json").read_text()) == {
+        "from": "v2.8.0", "to": tag, "status": "ahead", "files": [
+            {"filename": "bootc/overlay/a", "previous_filename": None, "patch": "+x"}]}
+    # a cluster patch has no image to compare
+    assert not (world.facts / "v2.8.1" / "image.json").exists()
+
+
+@pytest.mark.parametrize("gone", ["repos/gpillon/k4all/compare/v2.8.0...v2.8.1", "download v2.8.1"])
+def test_an_image_that_cannot_be_compared_leaves_a_gap(world, gone):
+    world.node("v2.8.1", checks=NODE)
+    github = GitHub(world)
+    github.api[gone] = None
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 1 and "no v2.8.1/image.json" in proc.stderr
+    assert not (world.facts / "v2.8.1" / "image.json").exists()
+
+
+@pytest.mark.parametrize("version", ["1.0.1", "../x", "1.0.1?a=b", "", None])
+def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
+    new_operator(world)
+    world.components["k4all-operator"]["version"] = version
+    world.cluster("v2.8.1")
+    github = GitHub(world)
+    github.api["repos/gpillon/k4all-operator/compare/1.0.0...1.0.1"] = None
+    world.facts = world.path / "fetched"
+    proc, calls = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 1 and "no v2.8.1/operator.json" in proc.stderr
+    assert not (world.facts / "v2.8.1" / "operator.json").exists()
+    # and no text of a manifest gets into an address of GitHub
+    assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
+    # what nobody can read is a question for a person, and nothing is wrong with the release
+    code, decision, _ = world.ask(write=False)
+    assert (code, decision["red"], len(decision["person"])) == (NOTHING, [], 1)
+
+
 @pytest.mark.parametrize("gone, why", [
     ("releases", "releases.json"), ("tags", "tags.json"),
     (API + "releases/tags/v2.8.1", "v2.8.1/release.json"),
@@ -1241,6 +1615,10 @@ def test_a_result_that_expired_is_not_downloaded(world):
      "the results of v2.8.1"),
     (API + "actions/runs/102/artifacts?per_page=100", "the results of v2.8.1"),
     ("artifacts", "the results of v2.8.1"),
+    (LAB_RUNS % "2026-12-29T10:00:00Z", "v2.8.1/lab/runs.json"),
+    # a green test that nobody could read is not one that is missing
+    (API + "actions/runs/501/artifacts?name=check-result-lab", "v2.8.1/lab/runs.json"),
+    ("lab.json 501", "v2.8.1/lab/runs.json"),
 ])
 def test_a_fetch_that_fails_leaves_a_gap_and_the_planner_is_red(world, gone, why):
     world.cluster("v2.8.1")
@@ -1330,7 +1708,9 @@ def test_the_same_command_changes_the_text_of_the_release(green):
     assert notes.startswith("## K4All v2.8.1\n\nThe notes, `$(id)` \u00e8 \\n, changed by hand.\n")
     # each check, with its run (release_notes.py), and nothing that was not tested
     tested = notes[notes.index("### What was tested"):notes.index("<!-- /k4all:tested -->")]
-    assert tested.count("| [passed](%s) |" % RUN_URL) == len(CLUSTER) == 3
+    # the two results of the build, and the lab's with the lab's own run
+    assert tested.count("| [passed](%s) |" % RUN_URL) == len(CLUSTER) - 1 == 2
+    assert tested.count("| [passed](%s) |" % LAB_URL) == 1
     assert "| Unit tests and static checks | not tested |" in tested
     # byte for byte: gh ends the text with one more line end, and this takes it off
     assert notes.endswith("\n## What's Changed\n") and not notes.endswith("\n\n")
@@ -1447,7 +1827,7 @@ def test_the_script_runs_for_real_runs_only(green, kind):
 @pytest.mark.parametrize("change", [
     lambda world: world.passed("v2.8.1", "vm-sync", result="failed"),
     lambda world: world.results.clear(),
-    lambda world: world.tags.append("v2.8.2"),
+    lambda world: world.cluster("v2.8.2"),
     lambda world: world.graph["clusterPatches"][0].update(blocked=True),
     lambda world: world.assets["v2.8.1"].update({"k4all-release.yaml": sha("e")}),
 ])
@@ -1491,17 +1871,19 @@ def jobs():
 
 
 def value(text, event, ref=MAIN, dry_run=0, asked=None, version="v2.8.1", candidate="v2.8.1",
-          promote="success"):
+          promote="success", who="gpillon"):
     """GitHub's expression, by hand. GitHub compares with false as with 0, and an
-    input that is not there too. ``version`` and ``candidate``: the outputs of plan."""
+    input that is not there too. ``version`` and ``candidate``: the outputs of plan.
+    ``who``: started the run, or this attempt of it."""
     text = text.strip()
     if not text.startswith("${{"):
         return text
     assert text.endswith("}}") and text.count("${{") == 1
     text = text[3:-2].replace("!cancelled()", "True").replace("&&", " and ")
-    text = text.replace("||", " or ").replace("= false", "= 0")
+    text = text.replace("||", " or ").replace("= false", "= 0").replace("!endsWith", " not endsWith")
     values = {
-        "github": SimpleNamespace(event_name=event, ref=ref, token="t"),
+        "endsWith": lambda text, end: text.lower().endswith(end.lower()),
+        "github": SimpleNamespace(event_name=event, ref=ref, token="t", triggering_actor=who),
         "inputs": SimpleNamespace(dry_run=dry_run, version=asked),
         "needs": SimpleNamespace(
             plan=SimpleNamespace(outputs=SimpleNamespace(version=version, candidate=candidate)),
@@ -1624,6 +2006,38 @@ def test_the_issue_keeps_the_fault_of_latest_while_another_candidate_is_red(gree
     assert "the Latest release v2.8.0 does not have the assets" in body
 
 
+def test_a_green_candidate_that_waits_for_a_person_is_an_issue_until_it_is_promoted(world):
+    # nobody would know: the run is green, and the next Thursday is the same
+    world.components = dict(world.components, cilium={"version": "1.0.1"})
+    world.cluster("v2.8.1")
+    first = Actions(world)
+    assert first.results == {"plan": "success", "promote": "skipped", "report": "success"}
+    assert first.did == ["issue create"]
+    title = first.writes[0][first.writes[0].index("--title") + 1]
+    assert title == "Release automation: the promotion waits for a person"
+    (body,) = first.github.api["bodies"]
+    assert "v2.8.1 moves Cilium" in body and "red" not in body
+    assert "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false" in body
+    # a week later: the same issue, and nobody gets a mail for nothing
+    issues = [{"number": 7, "title": title, "body": body}]
+    second = Actions(world, now="2027-01-07T07:37:00Z", github=before(world, issues=issues))
+    assert second.did == ["issue edit"] and second.writes[0][3] == "7"
+    # a dry run by its name changes nothing, and the promotion closes the issue
+    assert Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1",
+                   dry_run=True).did == []
+    last = Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1")
+    assert last.results["promote"] == "success"
+    assert last.did == ["release upload", "release edit", "issue comment", "issue close"]
+
+
+def test_a_minor_that_waits_is_no_issue(world):
+    # a person made it, and knows
+    world.components = dict(world.components, cilium={"version": "1.0.1"})
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    run = Actions(world)
+    assert run.results["plan"] == "success" and run.did == []
+
+
 def test_a_promotion_that_failed_is_a_red_run_and_an_issue(green):
     run = Actions(green, github=before(green, graph="another"))
     assert run.results == {"plan": "success", "promote": "failure", "report": "success"}
@@ -1673,7 +2087,9 @@ def test_a_dispatch_promotes_the_release_that_it_names_on_any_day(green):
 
 
 @pytest.mark.parametrize("facts", [
-    {"dry_run": True}, {"ref": "refs/heads/x"}, {"dry_run": True, "asked": "v2.8.0"}])
+    {"dry_run": True}, {"ref": "refs/heads/x"}, {"dry_run": True, "asked": "v2.8.0"},
+    # a workflow with the token of its run, or an app: "by hand" means a person
+    {"who": "github-actions[bot]"}, {"who": "some-app[bot]"}])
 def test_a_dry_run_changes_nothing(green, facts):
     run = Actions(green, **dict({"event": "workflow_dispatch", "asked": "v2.8.1"}, **facts))
     assert run.results == {"plan": "success", "promote": "skipped", "report": "skipped"}
@@ -1692,7 +2108,8 @@ def test_real_runs_wait_for_each_other_and_a_dry_run_cancels_none():
     real = {value(group, event="schedule"), value(group, event="workflow_dispatch")}
     assert len(real) == 1
     assert not real & {value(group, event="workflow_dispatch", dry_run=True),
-                       value(group, event="workflow_dispatch", ref="refs/heads/x")}
+                       value(group, event="workflow_dispatch", ref="refs/heads/x"),
+                       value(group, event="workflow_dispatch", who="github-actions[bot]")}
 
 
 def test_it_starts_on_thursday_and_by_hand_only():
@@ -1719,6 +2136,10 @@ def test_a_dispatch_names_the_release_and_is_a_dry_run_unless_told_otherwise():
     ({"event": "workflow_dispatch", "dry_run": "false"}, False),
     ({"event": "workflow_dispatch", "dry_run": False, "ref": "refs/heads/x"}, False),
     ({"event": "workflow_dispatch", "dry_run": False, "ref": "refs/tags/main"}, False),
+    ({"event": "workflow_dispatch", "dry_run": False, "who": "github-actions[bot]"}, False),
+    ({"event": "workflow_dispatch", "dry_run": False, "who": "renovate[bot]"}, False),
+    # who runs the schedule is nobody's choice
+    ({"event": "schedule", "who": "github-actions[bot]"}, True),
     ({"event": "schedule", "version": ""}, False),
     ({"event": "schedule", "version": "", "candidate": ""}, False),
     ({"event": "workflow_dispatch", "dry_run": False, "version": ""}, False),

@@ -124,6 +124,15 @@ def test_the_build_of_a_tag_tests_what_it_published(prerelease):
     assert set(found.values()) == {"success", "skipped"}
 
 
+def test_nothing_is_built_when_the_first_job_says_no():
+    # its step "One candidate at a time" (test_release_planner_candidates.py)
+    for path in ("image", "cluster-patch"):
+        assert ran(build({"version": "failure"}, path=path)) == {"test", "version"}
+    # and the same run goes on when it is started again
+    again = build({"version": "failure"})
+    assert ran(build(again=again)) == ALWAYS | IMAGE | AFTER_IMAGE | {"vm-summary"}
+
+
 def test_a_build_without_a_tag_is_the_one_it_was():
     branch = dict(version="main", is_tag="false")               # a push, and the nightly
     assert ran(build(**branch)) == ALWAYS | {"build-image", "push-manifest"}

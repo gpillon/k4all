@@ -26,16 +26,17 @@ jq -j .body "$WORK/decision.json" > "$WORK/body.md"
 jq -j .comment "$WORK/decision.json" > "$WORK/comment.md"
 ACTION="$(jq -r .action "$WORK/decision.json")"
 NUMBERS="$(jq -r '.numbers | join(" ")' "$WORK/decision.json")"
+TITLE="$(jq -r .title "$WORK/decision.json")"
 echo "Issue of the track ${TRACK}: ${ACTION} ${NUMBERS}"
 
 case "$ACTION" in
   none) ;;
   open)
     gh issue create --label ready-for-human \
-      --title "$(jq -r .title "$WORK/decision.json")" --body-file "$WORK/body.md"
+      --title "$TITLE" --body-file "$WORK/body.md"
     ;;
   update)
-    gh issue edit "$NUMBERS" --body-file "$WORK/body.md"
+    gh issue edit "$NUMBERS" --body-file "$WORK/body.md" ${TITLE:+--title "$TITLE"}
     if [ -s "$WORK/comment.md" ]; then
       gh issue comment "$NUMBERS" --body-file "$WORK/comment.md"
     fi
