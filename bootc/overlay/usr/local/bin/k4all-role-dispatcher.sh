@@ -9,7 +9,8 @@
 # bootc switch), refreshes the scripts in /var/opt/k4all/bin. Scripts there come
 # first in PATH, so without the refresh a node would keep running the scripts
 # of the image it was installed with. /etc/k8s-config.yaml is never refreshed:
-# it is edited in place after install (certSANs, endpoints).
+# it is edited in place after install (certSANs, endpoints). The one of a
+# backup (k4all-restore.sh) is not replaced at the first boot either.
 
 set -euo pipefail
 
@@ -17,6 +18,7 @@ DONE_FILE="/opt/k4all/role-dispatcher.done"
 STAMP_FILE="/var/opt/k4all/role-dispatcher.overrides.sha256"
 K4ALL_BIN="/var/opt/k4all/bin"
 NODE_TYPE_FILE="/etc/node-type"
+KUBEADM_CONFIG_RESTORED="/opt/k4all/k8s-config-restored"
 OVERRIDES_BASE="${OVERRIDES_BASE:-/usr/local/bin/overrides}"
 
 if [ ! -f "$NODE_TYPE_FILE" ]; then
@@ -57,7 +59,9 @@ copy_overrides() {
         [ -f "$file" ] || continue
         base=$(basename "$file")
         if [[ "$base" == k8s-config-*.yaml ]]; then
-            if [ "$mode" = "all" ]; then
+            if [ "$mode" = "all" ] && [ -f "$KUBEADM_CONFIG_RESTORED" ]; then
+                echo "  - $base not copied: /etc/k8s-config.yaml comes from the backup"
+            elif [ "$mode" = "all" ]; then
                 cp -f "$file" /etc/k8s-config.yaml
                 echo "  - $base → /etc/k8s-config.yaml"
             fi

@@ -3,6 +3,12 @@ Description=K4All - Kubernetes Setup Phase 2 (OVS/Network/Firewall)
 Requires=fck8s-set-hostname.service
 Requires=fck8s-setup-proxy.service
 After=fck8s-set-hostname.service fck8s-setup-proxy.service
+# A restore that fails (or refuses the backup) stops the first boot here. This
+# step then runs for the first time after the restore that succeeds, with the
+# backup's settings and not with the installer's (#431). Without a backup, or
+# once restored, the unit is skipped or succeeds.
+Requires=fck8s-restore.service
+After=fck8s-restore.service
 ConditionPathExists=!/opt/k4all/setup-ph2.done
 
 [Service]
