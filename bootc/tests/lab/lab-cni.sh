@@ -73,6 +73,8 @@ probe_logs() {
 
 answers_state() {
     probe_logs
+    rm -f "$FACTS/cni-agents-before.json"
+    save cni-agents-before -n kube-system get pods -l k8s-app=cilium || true
     checks answers "$FACTS" --probes "$(probes)"
 }
 
@@ -133,8 +135,10 @@ first() {
 }
 
 traffic_state() { # [--hop]
+    local now
+    now=$(date -u +%FT%T.%3NZ)      # each log that comes after this has to go on past it
     probe_logs
-    checks traffic "$FACTS" --probes "$(probes)" "$@"
+    checks traffic "$FACTS" --probes "$(probes)" --now "$now" "$@"
 }
 
 after() { # [--hop]

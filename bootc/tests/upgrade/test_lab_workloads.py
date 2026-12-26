@@ -81,7 +81,8 @@ LATEST_ONE = NEW_ONE.replace("2026", "2099")
 
 @pytest.mark.parametrize("health,sampled,dumps,level,want", [
     # there is always a line: that nobody looked is not that nothing was found
-    ([], [], [], "WARN", "crashes of Ceph: no node was asked for its crash dumps"),
+    ([], [], [], "WARN", "crashes of Ceph: none of 3 nodes was asked for its crash dumps"),
+    ([], [], ["## a", "## b", None], "WARN", "crashes of Ceph: 2 of 3 nodes was asked for its crash dumps"),
     ([], [], ["## a", "## b"], "PASS", "crashes of Ceph: none, on 2 nodes"),
     (["BLUESTORE_SLOW_OP_ALERT"], ["SLOW_OPS"], ["## a", "/var/lib/rook/rook-ceph/crash/posted", "## b", "## c"],
      "PASS", "crashes of Ceph: none, on 3 nodes"),
@@ -107,7 +108,9 @@ LATEST_ONE = NEW_ONE.replace("2026", "2099")
 ])
 def test_a_crash_of_ceph_is_told_and_is_only_old_when_its_dump_is(health, sampled, dumps, level, want):
     said = dict({name: "1 x" for name in sampled}, **{name: "1 why" for name in health})
-    found = WORKLOADS.judge_crashes(said, dumps, WORKLOADS.when(SINCE))
+    # None: a node of which there is no line
+    nodes = sum(1 for text in dumps if text is None or text.startswith("## ")) or 3
+    found = WORKLOADS.judge_crashes(said, [text for text in dumps if text], WORKLOADS.when(SINCE), nodes)
     assert found[0] == level and want in found[1], found
 
 
@@ -120,7 +123,7 @@ def test_a_crash_of_ceph_is_told_and_is_only_old_when_its_dump_is(health, sample
     ("daemons have recently crashed", 1, "WARN"), (None, 1, "WARN")])
 def test_a_crash_is_only_old_when_ceph_counts_no_more_of_them_than_there_are_old_dumps(message, old, level):
     dumps = ["## a"] + [POSTED % OLD_ONE] * old
-    found = WORKLOADS.judge_crashes({"RECENT_CRASH": message}, dumps, WORKLOADS.when(SINCE))
+    found = WORKLOADS.judge_crashes({"RECENT_CRASH": message}, dumps, WORKLOADS.when(SINCE), 1)
     assert found[0] == level, found
     assert ("Ceph counts more of them than there are dumps" in found[1]) is (level == "WARN")
 
@@ -182,6 +185,16 @@ LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
     # a node refused the new pod, and KubeVirt tried another one: k4all-operator #205
     ([vmi()], [vmim(phase="Failed", uid="refused"), vmim()], console(), 0,
      "b -> w (a drain); before that a node refused a migration (k4all-operator #205): b -> w (a drain): no; up"),
+    # as often as there are nodes, and more often: that is news of the release
+    ([vmi()], [vmim(phase="Failed", uid="refused")] * 3 + [vmim()], console(), 0, "a drain): no; up"),
+    ([vmi()], [vmim(phase="Failed", uid="refused")] * 4 + [vmim()], console(), "WARN",
+     "that is more often than there are nodes"),
+    # KubeVirt keeps five that ended: one that failed may be gone
+    ([vmi()], [vmim()] * 4, console(), 0, "b -> w (a drain), b -> w (a drain); up"),
+    ([vmi()], [vmim()] * 5, console(), "WARN", "KubeVirt keeps 5 migrations that ended, so an older one may be gone; up"),
+    ([vmi()], [vmim(phase="Failed", uid="refused")] + [vmim()] * 3, console(), 0, "a node refused a migration"),
+    ([vmi()], [vmim(phase="Failed", uid="refused")] + [vmim()] * 4, console(), "WARN", "an older one may be gone"),
+    ([vmi()], [vmim(name="another")] * 5 + [vmim()], console(), 0, "b -> w (a drain); up"),
     # one more, for another reason
     ([vmi()], [vmim(phase="Failed", uid="refused"), vmim(phase="Failed"), vmim()], console(), "WARN",
      "before that a migration failed: b -> w (a drain): no, b -> w (a drain): no; up"),
@@ -218,7 +231,7 @@ def test_a_migrated_guest_is_told_from_one_that_was_started_again(now, moved, sa
     got, level, text = WORKLOADS.judge_guest(
         vmi(), WORKLOADS.newest(WORKLOADS.spoken(console(times=range(300, 250, -10)))),
         {} if now is None else {"items": now},
-        {} if moved is None else {"items": moved}, WORKLOADS.spoken(said), NOW, refused={"refused"})
+        {} if moved is None else {"items": moved}, WORKLOADS.spoken(said), NOW, 3, refused={"refused"})
     assert want in text and (got, level) == (
         (0, code) if code == "WARN" else (code, "FAIL" if code else "PASS")), text
 
@@ -266,9 +279,17 @@ def test_a_line_that_the_migration_cut_is_no_failed_round():
     assert WORKLOADS.spoken(cut[:-1]) == [] and len(WORKLOADS.spoken(cut)) == 1
 
 
+def test_on_two_nodes_a_third_refusal_is_news():
+    def level(refusals):
+        moved = {"items": [vmim(phase="Failed", uid="refused")] * refusals + [vmim()]}
+        return WORKLOADS.judge_guest(vmi(), WORKLOADS.newest(WORKLOADS.spoken(console())), {"items": [vmi()]}, moved,
+                                     WORKLOADS.spoken(console()), NOW, 2, refused={"refused"})[1]
+    assert (level(2), level(3)) == ("PASS", "WARN")
+
+
 def test_a_guest_whose_boot_before_the_hop_is_unknown_is_not_green():
     code, level, text = WORKLOADS.judge_guest(
-        vmi(), None, {"items": [vmi()]}, {"items": [vmim()]}, WORKLOADS.spoken(console()), NOW)
+        vmi(), None, {"items": [vmi()]}, {"items": [vmim()]}, WORKLOADS.spoken(console()), NOW, 3)
     assert (code, level) == (NEVER, "FAIL") and "before the hop" in text
 
 
@@ -794,7 +815,7 @@ def test_a_crash_that_only_one_look_of_the_sampler_saw_is_told(tmp_path, capsys)
         # Rook's last look at Ceph can be older than that
         (tmp_path / "cephcluster.json").write_text(json.dumps(health))
         (tmp_path / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in some))
-        assert WORKLOADS.main(["ceph-crash", str(tmp_path), "--since", SINCE]) == 0
+        assert WORKLOADS.main(["ceph-crash", str(tmp_path), "--nodes", "3", "--since", SINCE]) == 0
         [row] = capsys.readouterr().out.splitlines()
         return row
 
@@ -807,7 +828,7 @@ def test_a_crash_that_only_one_look_of_the_sampler_saw_is_told(tmp_path, capsys)
             "WARN ceph-crash         crashes of Ceph: Ceph says RECENT_CRASH (10 daemons have recently crashed); ")
     (tmp_path / "crash-dumps.txt").unlink()
     assert said(rows[::2], ceph()) == \
-        "WARN ceph-crash         crashes of Ceph: no node was asked for its crash dumps"
+        "WARN ceph-crash         crashes of Ceph: none of 3 nodes was asked for its crash dumps"
 
 
 def booted_facts(boot="new", ready="True", started="2026-12-24T01:05:00Z"):
@@ -1046,7 +1067,7 @@ def test_a_hop_tells_a_crash_of_ceph(world, health):
 def test_a_hop_asks_whether_a_node_refused_the_migration_that_failed(world, name, guest):
     def launcher(name, **status):
         return {"metadata": {"namespace": "k4all-lab-guest", "name": name, "labels": {
-            "kubevirt.io": "virt-launcher", "vm.kubevirt.io/name": "guest",
+            "kubevirt.io": "virt-launcher", "kubevirt.io/created-by": "u1",
             "kubevirt.io/migrationJobUID": "refused"}}, "status": status}
     (world / "vmims").write_text(json.dumps({"items": [vmim(phase="Failed", uid=name), vmim()]}))
     (world / "guest-pods").write_text(json.dumps({"items": [

@@ -82,7 +82,7 @@ def test_a_worker_is_installed_when_it_can_join_a_cluster(host, ready):
     assert alive(host) == []
 
 
-def operator(name, ready=True, namespace="kube-system", app="operator", reason="Unschedulable", phase=None):
+def operator(name, ready=True, namespace="kube-system", app="operator", reason="Unschedulable", phase=None, of="7c9"):
     """A pod of cilium-operator, as the API gives it. The words are those of a real cluster of
     one node: they name the port, not the anti-affinity."""
     status = {"phase": "Running", "containerStatuses": [{"ready": True}]} if ready else {
@@ -90,7 +90,8 @@ def operator(name, ready=True, namespace="kube-system", app="operator", reason="
             {"type": "PodScheduled", "status": "False", "reason": reason,
              "message": "0/1 nodes are available: 1 node(s) didn't have free ports for the requested pod ports."}]}
     return {"kind": "Pod", "metadata": {"namespace": namespace, "name": "cilium-operator-7c9-" + name,
-                                        "labels": {"io.cilium/app": app}}, "status": status}
+                                        "labels": dict({"io.cilium/app": app}, **(
+                                            {"pod-template-hash": of} if of else {}))}, "status": status}
 
 
 def phase_e(host, pods, nodes=1, rows=""):
@@ -123,6 +124,9 @@ def test_a_cluster_of_one_node_has_no_place_for_the_second_cilium_operator(host)
     ([operator("a"), operator("b", ready=False)], 2, ""),       # it has a place now
     ([operator("a", ready=False), operator("b", ready=False)], 1, ""),
     ([operator("b", ready=False)], 1, ""),
+    # a new template: a roll-out that stands still
+    ([operator("a"), operator("b", ready=False, of="5ff")], 1, ""),
+    ([operator("a", of=None), operator("b", ready=False, of=None)], 1, ""),
     ([operator("a"), operator("b", ready=False)], 1, "default web 0/1 Pending 0 5m\n"),
     ([operator("a"), operator("b", ready=False, phase="Failed")], 1, ""),
     ([operator("a"), operator("b", ready=False, reason="SchedulingGated")], 1, ""),

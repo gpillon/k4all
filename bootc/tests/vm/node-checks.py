@@ -161,7 +161,9 @@ def refused_launchers(pods):
     for pod in (pods or {}).get("items") or []:
         meta, status = pod.get("metadata") or {}, pod.get("status") or {}
         labels, statuses = meta.get("labels") or {}, status.get("containerStatuses") or []
-        guest = meta.get("namespace"), labels.get("vm.kubevirt.io/name")
+        # The uid of the VirtualMachineInstance: vm.kubevirt.io/name is its host name, and two
+        # of them can have the same one.
+        guest = meta.get("namespace"), labels.get("kubevirt.io/created-by")
         if labels.get("kubevirt.io") != "virt-launcher" or not all(guest):
             continue
         if status.get("phase") == "Running" and statuses and all(c.get("ready") for c in statuses):
@@ -215,13 +217,17 @@ def pods_on_bridge(pods):
 
 def second_cilium_operator_waits(items):
     """Whether the only pod that does not run is the second one of cilium-operator on a cluster
-    of one node. They never share a node, so it runs as soon as there is another one. The
-    scheduler's message is not looked at: it names the port that both want, or their affinity."""
+    of one node. They never share a node, so it runs as soon as there is another one. Both are
+    of the same template, else it is a roll-out that stands still. The scheduler's message is
+    not looked at: it names the port that both want, or their affinity."""
     pods = [item for item in items if item.get("kind") == "Pod"]
     waiting = [pod for pod in pods if pod_problems({"items": [pod]})]
     operators = [pod for pod in pods if pod["metadata"].get("namespace") == "kube-system"
                  and (pod["metadata"].get("labels") or {}).get("io.cilium/app") == "operator"]
     if (len(items) - len(pods), len(operators), len(waiting)) != (1, 2, 1) or waiting[0] not in operators:
+        return False
+    first, second = (pod["metadata"]["labels"].get("pod-template-hash") for pod in operators)
+    if not first or first != second:
         return False
     return any((c.get("type"), c.get("status"), c.get("reason")) == ("PodScheduled", "False", "Unschedulable")
                for c in (waiting[0].get("status") or {}).get("conditions") or [])

@@ -810,7 +810,7 @@ def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
 def launcher(name, **changes):
     """A pod that KubeVirt made for a migration of the guest, as in the lab run 51893845161."""
     made = pod(name, "10.100.0.7")
-    made["metadata"]["labels"] = {"kubevirt.io": "virt-launcher", "vm.kubevirt.io/name": "guest",
+    made["metadata"]["labels"] = {"kubevirt.io": "virt-launcher", "kubevirt.io/created-by": "u1",
                                   "kubevirt.io/migrationJobUID": "f64df281-7268-466f-90e5-0aafaaf367c6"}
     made["metadata"].update(changes.pop("metadata", {}))
     made["status"].update(changes)
@@ -839,14 +839,17 @@ def test_a_migration_that_a_node_refused_leaves_a_pod_that_nobody_waits_for(tmp_
     (launcher("bad", **REFUSED), launcher("good", containerStatuses=[{"ready": False}])),
     (launcher("bad", **REFUSED), launcher("good", phase="Succeeded")),
     (launcher("bad", **REFUSED), launcher("good", metadata={"namespace": "another"})),
+    # one that is ready is not the whole pod
+    (launcher("bad", **REFUSED), launcher("good", containerStatuses=[{"ready": True}, {"ready": False}])),
+    # another guest, with the same host name
     (launcher("bad", **REFUSED), launcher("good", metadata={"labels": {
-        "kubevirt.io": "virt-launcher", "vm.kubevirt.io/name": "another"}})),
+        "kubevirt.io": "virt-launcher", "kubevirt.io/created-by": "u2", "vm.kubevirt.io/name": "guest"}})),
     (launcher("bad", **dict(REFUSED, reason="Evicted")), launcher("good")),     # another reason
     (launcher("bad", **dict(REFUSED, phase="Pending")), launcher("good")),
     (launcher("bad", **dict(REFUSED, containerStatuses=[{"ready": False}])), launcher("good")),  # it ran
-    (launcher("bad", metadata={"labels": {"vm.kubevirt.io/name": "guest", "kubevirt.io": "virt-launcher"}},
+    (launcher("bad", metadata={"labels": {"kubevirt.io/created-by": "u1", "kubevirt.io": "virt-launcher"}},
               **REFUSED), launcher("good")),                                    # no migration's
-    (launcher("bad", metadata={"labels": {"kubevirt.io/migrationJobUID": "x", "vm.kubevirt.io/name": "guest"}},
+    (launcher("bad", metadata={"labels": {"kubevirt.io/migrationJobUID": "x", "kubevirt.io/created-by": "u1"}},
               **REFUSED), launcher("good")),                                    # not KubeVirt's
     # what cannot be read
     (launcher("bad", **dict(REFUSED, reason=None)), launcher("good")),

@@ -9,8 +9,9 @@ in DIR.
     lab-cni-checks.py cluster DIR --nodes N [--name CHECK]
                                                 is this a cluster with Cilium, whole,
                                                 and nothing of Calico in it?
-    lab-cni-checks.py traffic DIR --probes P,.. [--hop]
-                                                how long what a user has stood still
+    lab-cni-checks.py traffic DIR --probes P,.. --now T [--hop]
+                                                how long what a user has stood still.
+                                                T: when the logs were asked for
 
 kickstart: the bootstrap ISO's own (/osbuild.ks), with the other word where an admin
 writes it: --cni of the %addon line and networking.cni.type below it. Exit 1 when it
@@ -25,7 +26,10 @@ traffic: a check for each probe, from the looks of a pod on each node once a sec
 
   cni-service    a Service with two pods somewhere, asked from each node
   cni-policy     the pod of that node behind an HTTP rule of a CiliumNetworkPolicy:
-                 that is the traffic that goes through Cilium's own Envoy
+                 that is the traffic that goes through Cilium's own Envoy. And a path
+                 that the rule forbids ("forbidden" in the log): only Envoy answers 403,
+                 so that is the proof that the rule holds. No answer proves nothing, and
+                 counts as a stop. Any other answer came from the pod: red at once
   cni-ingress    Traefik, asked from outside at the address of each node where it runs
                  (cni-traefik.txt, the names of the hosts)
   cni-guest      the guest, asked from each node
@@ -33,14 +37,17 @@ traffic: a check for each probe, from the looks of a pod on each node once a sec
                  not longer than DOWNLOAD, in a sync that gives Traefik a new image
                  (pods-before.json, pods.json)
   cni-new-pod    how long a pod waited that was made on a node when its Cilium agent
-                 went away (cni-agents.txt, by lab-cni-agents.sh)
+                 went away (cni-agents.txt, by lab-cni-agents.sh), from then on. An
+                 agent that is gone (cni-agents-before.json, pods.json) and that nobody
+                 saw go is red in a sync
 
 A stop is the time from the first look without an answer to the next one with one, so
 up to two seconds too long. What came before every probe had its first answer
 (cni-began.txt) does not count. The longest of each node is told. Red: it has not come
-back at the end, it lasted longer than LIMITS, or nobody looked. With --hop there is
-no limit: a node that reboots takes its own traffic with it. What this run does not
-have is a WARN, "not measured". Exit 10 while something has not come back.
+back at the end, it lasted longer than LIMITS, or nobody looked, from the first moment
+to T. With --hop a node that reboots takes its own traffic and its probe with it: the
+limit is HOP_LIMIT, and the time in which nobody looked there does not count. What this
+run does not have is a WARN, "not measured". Exit 10 while something may still come back.
 
 Every line is a check, as node-checks.py prints them: PASS, WARN or FAIL, name, text.
 """
@@ -56,6 +63,7 @@ LATER, NEVER = 10, 1
 PROBES = {
     "service": "a Service",
     "policy": "a pod behind an HTTP rule, through Cilium's Envoy,",
+    "forbidden": "Envoy's refusal of a path that this rule forbids",
     "ingress": "the ingress, at the nodes where Traefik runs,",
     "guest": "the guest",
 }
@@ -64,11 +72,14 @@ PROBES = {
 # images: a node gets one after the other, and Envoy's can come after the agent's.
 DOWNLOAD = 300
 LIMITS = {"service": 30, "policy": DOWNLOAD, "ingress": 30, "guest": 30, "new-pod": DOWNLOAD}
+# In a hop, for each of the four. The first two had 28 to 58, without the time in which the
+# node was away. A new pod has the ten minutes of lab-cni-agents.sh.
+HOP_LIMIT = 300
 # A look comes every second, and one without an answer takes one more. After so many
 # seconds without any the looker itself was away: its node, in a hop.
 UNSEEN = 30
 # The words of a log line of a container, after the time that CRI-O wrote.
-LOOK_RE = re.compile(r"^(\S+) (?:std\w+ \w )?(\w+) (ok|no)$", re.M)
+LOOK_RE = re.compile(r"^(\S+) (?:std\w+ \w )?(\w+) (ok|no|open)$", re.M)
 AGENTS = {"cilium": "agents", "cilium-envoy": "Envoys"}
 OPERATORS = 2         # pods of cilium-operator, on two nodes or more
 CALICO = re.compile(r"calico|tigera")
@@ -182,10 +193,10 @@ def cmd_cluster(args):
 # ---------------------------------------------------------------------------
 # The traffic
 # ---------------------------------------------------------------------------
-def looks(directory, node, probe, began=None):
-    """[(time, whether it got an answer)] of a probe on a node, oldest first, from BEGAN on"""
+def looks(directory, node, probe, began=None, word="ok"):
+    """[(time, whether it said WORD)] of a probe on a node, oldest first, from BEGAN on"""
     name = "cni-%s-%s.txt" % ("ingress" if probe == "ingress" else "probe", node)
-    return sorted((when(at), word == "ok") for at, said, word in LOOK_RE.findall(load(directory, name))
+    return sorted((when(at), found == word) for at, said, found in LOOK_RE.findall(load(directory, name))
                   if said == probe and (began is None or when(at) >= began))
 
 
@@ -205,16 +216,26 @@ def stops(seen):
 
 
 def away(seen):
-    """[(seconds, from)] in which nobody looked"""
+    """[(seconds, from)] in which nobody looked, between two looks"""
     return [(seconds(one, two), one) for (one, _), (two, _) in zip(seen, seen[1:]) if seconds(one, two) > UNSEEN]
 
 
-def said_limit(limit):
-    return " (no limit: only told)" if limit is None else " (limit: %d s)" % limit
+def looked(stop, gaps):
+    """The seconds of a stop without the GAPS, those in which the node was away"""
+    first = stop[1]
+    last = first + datetime.timedelta(seconds=stop[0])
+    return stop[0] - sum(max(0, seconds(max(first, at), min(last, at + datetime.timedelta(seconds=long))))
+                         for long, at in gaps)
 
 
-def judge_probe(probe, seen, hop, limit):
-    """(exit code, level, text). SEEN: {node: looks()}. LIMIT: seconds, or None"""
+def said_limit(limit, hop=False):
+    return " (no limit: only told)" if limit is None else " (limit: %d s%s)" % (
+        limit, ", without the time in which nobody looked" if hop else "")
+
+
+def judge_probe(probe, seen, limit, began, now, down=None):
+    """(exit code, level, text). SEEN: {node: looks() from BEGAN on}. NOW: when they were
+    asked for. DOWN, in a hop: {node: away() of what runs on the node itself}"""
     later, never, told = [], [], []
     if not seen:
         never.append("there is no node to ask")
@@ -222,34 +243,56 @@ def judge_probe(probe, seen, hop, limit):
         if not rows:
             never.append("nobody asked from %s" % node)
             continue
-        found, gaps = stops(rows), away(rows)
+        found, gaps, gone = stops(rows), away(rows), (down or {}).get(node, [])
         longest, first, _ = max(found, default=(0, None, True))
         if found and not found[-1][2]:
             later.append("it has not come back on %s since %s" % (node, clock(found[-1][1])))
-        if limit is not None and longest > limit:
-            never.append("%d s on %s is more than %d" % (longest, node, limit))
-        if gaps and not hop:
-            never.append("nobody asked from %s for %d s from %s" % ((node,) + max(gaps)[:1] + (clock(max(gaps)[1]),)))
+        counted = max([looked(stop, gone) for stop in found], default=0)
+        if counted > limit:
+            never.append("%d s on %s is more than %d" % (counted, node, limit))
+        # A log that begins late, or that ends early, says nothing of the rest: in a hop too,
+        # where only a node that is away may leave a gap.
+        missing = away([(began, True), rows[0]]) + [gap for gap in gaps if looked(gap, gone) > UNSEEN]
+        if missing:
+            never.append("nobody asked from %s for %d s from %s" % (node, max(missing)[0], clock(max(missing)[1])))
+        if seconds(rows[-1][0], now) > UNSEEN:
+            later.append("nobody asks from %s since %s" % (node, clock(rows[-1][0])))
         told.append("%s %d s%s%s" % (
             node, longest, " from %s" % clock(first) if first else "",
             ", and nobody looked there for %d s from %s" % (max(gaps)[0], clock(max(gaps)[1])) if gaps else ""))
-    text = "%s stood still at a time for at most: %s%s" % (PROBES[probe], ", ".join(told) or "not known", said_limit(limit))
+    text = "%s stood still at a time for at most: %s%s" % (
+        PROBES[probe], ", ".join(told) or "not known", said_limit(limit, down is not None))
     if later or never:
         return NEVER if never else LATER, "FAIL", "; ".join(never + later + [text])
     return 0, "PASS", text
 
 
-def judge_new_pods(text, names, hop):
-    """(exit code, level, text). TEXT: cni-agents.txt. NAMES: {host: the lab's name}"""
+def agents_of(pods):
+    """{uid: (host, when it was made)} of Cilium's agents"""
+    return {pod["metadata"].get("uid"): ((pod.get("spec") or {}).get("nodeName"), pod["metadata"].get("creationTimestamp"))
+            for pod in pods.get("items") or []
+            if (pod["metadata"].get("labels") or {}).get("k8s-app") == "cilium"}
+
+
+def judge_new_pods(text, names, hop, before, after):
+    """(exit code, level, text). TEXT: cni-agents.txt. NAMES: {host: the lab's name}.
+    BEFORE and AFTER: agents_of() then and now"""
     limit = None if hop else LIMITS["new-pod"]
     gone, made = {}, {}
     for row in map(str.split, text.splitlines()):
+        # The first word counts: who looks may begin again, and see the same one go once more.
         if len(row) == 4 and row[0] == "agent":             # agent UID HOST TIME
-            gone[row[1]] = row[2:]
+            gone.setdefault(row[1], row[2:])
         elif len(row) == 5 and row[0] == "new-pod":         # new-pod UID HOST MADE READY
-            made[row[1]] = row[2:]
+            made.setdefault(row[1], row[2:])
+    level = "WARN" if hop else "FAIL"       # in a hop the control plane, which looks, reboots
+    if not before or not after:
+        return NEVER * (not hop), level, "not measured: it is not known which agents of Cilium there were"
+    missed = sorted(names.get(host, host) for uid, (host, _) in before.items() if uid not in after and uid not in gone)
+    missed = "nobody saw the agent go away on %s, so nobody made a pod there" % ", ".join(missed) if missed else ""
     if not gone:
-        return 0, "WARN", "not measured: no agent of Cilium went away"
+        return (NEVER * (not hop), level, "not measured: " + missed) if missed else (
+            0, "WARN", "not measured: no agent of Cilium went away")
     later, never, waits, unseen = [], [], {}, set()
     for uid, (host, at) in gone.items():
         node = names.get(host, host)
@@ -261,7 +304,11 @@ def judge_new_pods(text, names, hop):
         elif last == "never":
             never.append("the pod that was made on %s at %s never got Ready" % (node, clock(when(at))))
         else:
-            waits[node] = max(waits.get(node, (0, None)), (seconds(when(first), when(last)), when(first)))
+            # A user's wait begins when the agent goes, and not when the pod could be made. Who
+            # looks may see it late, but the next agent is only made when the old one is gone.
+            first = min([when(at), when(first)] + [when(made) for next_host, made in after.values()
+                                                   if made and next_host == host and uid not in after])
+            waits[node] = max(waits.get(node, (0, None)), (seconds(first, when(last)), first))
     if limit is not None:
         never += ["%d s on %s is more than %d" % (wait, node, limit)
                   for node, (wait, _) in waits.items() if wait > limit]
@@ -270,12 +317,16 @@ def judge_new_pods(text, names, hop):
         said_limit(limit))
     if unseen:
         said += ". Not seen to its end on %s" % ", ".join(sorted(unseen))
-    others = sorted(set(names.values()) - {names.get(host, host) for host, _ in gone.values()})
-    if others:
-        said += ". The agent did not go away on %s" % ", ".join(others)
+    stayed = sorted(names.get(host, host) for uid, (host, _) in before.items() if uid in after and uid not in gone)
+    if stayed:
+        said += ". The agent did not go away on %s" % ", ".join(stayed)
+    if missed and not hop:
+        never.append(missed)
+    elif missed:
+        said += ". But " + missed
     if later or never:
         return NEVER if never else LATER, "FAIL", "; ".join(never + later + [said])
-    return 0, "PASS" if waits else "WARN", said
+    return 0, "PASS" if waits and not missed else "WARN", said
 
 
 def names_of(directory):
@@ -289,16 +340,23 @@ def nodes_of(directory, probe):
     return [node for host, node in names_of(directory).items() if probe != "ingress" or host in hosts]
 
 
+def asked(probe):
+    """What the check of PROBE asks for"""
+    return ("policy", "forbidden") if probe == "policy" else (probe,)
+
+
 def cmd_answers(args):
-    waits = ["%s from %s" % (probe, node) for probe in args.probes for node in nodes_of(args.dir, probe)
-             if not (looks(args.dir, node, probe) or [(0, False)])[-1][1]]
+    waits = ["%s from %s" % (what, node) for probe in args.probes for what in asked(probe)
+             for node in nodes_of(args.dir, probe) if not (looks(args.dir, node, what) or [(0, False)])[-1][1]]
     if "ingress" in args.probes and not nodes_of(args.dir, "ingress"):
         waits.append("ingress: Traefik runs on no node")
+    known = {host for host, _ in agents_of(load(args.dir, "cni-agents-before.json")).values()}
+    waits += ["the agent of %s is not known" % node for host, node in names_of(args.dir).items() if host not in known]
     if waits:
         line("FAIL", "cni-before", "no answer yet: %s" % ", ".join(waits))
         return LATER
-    line("PASS", "cni-before", "every node gets an answer from: %s. Traefik runs on: %s" % (
-        ", ".join(args.probes), ", ".join(nodes_of(args.dir, "ingress"))))
+    line("PASS", "cni-before", "every node gets an answer from: %s. Envoy refuses a path that the rule forbids. "
+         "Traefik runs on: %s" % (", ".join(args.probes), ", ".join(nodes_of(args.dir, "ingress"))))
     return 0
 
 
@@ -311,17 +369,37 @@ def new_traefik(directory):
     return "%s -> %s" % (", ".join(old), ", ".join(new)) if old and new and old != new else None
 
 
+def came_through(directory, nodes, began):
+    """Which node got an answer from the path that the rule forbids, how often, and when first"""
+    found = {node: [at for at, came in looks(directory, node, "forbidden", began, "open") if came] for node in nodes}
+    return ["the HTTP rule does not hold on %s: a path that it forbids was answered %d times, first at %s" % (
+        node, len(times), clock(times[0])) for node, times in found.items() if times]
+
+
 def cmd_traffic(args):
-    names, codes = names_of(args.dir), []
+    names, codes, now = names_of(args.dir), [], when(args.now)
     began = load(args.dir, "cni-began.txt").strip()
-    began = when(began) if began else None
-    for probe in PROBES:
-        limit = None if args.hop else LIMITS[probe]
+    if not names or not began:
+        line("FAIL", "cni-probes", "the nodes or the beginning are not known, so nobody looked")
+        return NEVER
+    began = when(began)
+    # A node is away when none of its loops looked. One that stood still alone is no reboot.
+    down = {node: away(sorted(look for what in PROBES if what != "ingress" for look in looks(args.dir, node, what, began)))
+            for node in names.values()} if args.hop else None
+    for probe in ("service", "policy", "ingress", "guest"):
+        limit = HOP_LIMIT if args.hop else LIMITS[probe]
         # Its old pod is gone before the new image is there, as with Envoy.
-        moved = new_traefik(args.dir) if probe == "ingress" and limit else None
+        moved = new_traefik(args.dir) if probe == "ingress" and not args.hop else None
         if probe in args.probes:
-            seen = {node: looks(args.dir, node, probe, began) for node in nodes_of(args.dir, probe)}
-            code, level, text = judge_probe(probe, seen, args.hop, DOWNLOAD if moved else limit)
+            nodes, found = nodes_of(args.dir, probe), []
+            for what in asked(probe):
+                seen = {node: looks(args.dir, node, what, began) for node in nodes}
+                found.append(judge_probe(what, seen, DOWNLOAD if moved else limit, began, now, down))
+            if probe == "policy":
+                found += [(NEVER, "FAIL", text) for text in came_through(args.dir, nodes, began)]
+            bad = [one for one in found if one[0]]
+            code = NEVER if NEVER in [one[0] for one in bad] else LATER if bad else 0
+            level, text = "FAIL" if bad else "PASS", "; ".join(one[2] for one in bad or found)
             longest = max((stop[0] for rows in seen.values() for stop in stops(rows)), default=0)
             if moved and level == "PASS" and longest > limit:
                 line("WARN", "cni-traefik", "the ingress stood still for %d s, more than the %d s that it may "
@@ -330,10 +408,8 @@ def cmd_traffic(args):
             code, level, text = 0, "WARN", "not measured: this run has no guest"
         line(level, "cni-" + probe, text)
         codes.append(code)
-    if not names:
-        codes = [NEVER]
-        line("FAIL", "cni-probes", "the nodes are not known, so nobody looked")
-    code, level, text = judge_new_pods(load(args.dir, "cni-agents.txt"), names, args.hop)
+    code, level, text = judge_new_pods(load(args.dir, "cni-agents.txt"), names, args.hop, *(
+        agents_of(load(args.dir, name)) for name in ("cni-agents-before.json", "pods.json")))
     line(level, "cni-new-pod", text)
     codes.append(code)
     return NEVER if NEVER in codes else max(codes)
@@ -354,6 +430,7 @@ def main(argv=None):
             p.add_argument("--nodes", type=int, required=True)
             p.add_argument("--name", default="cni")
         if name == "traffic":
+            p.add_argument("--now", required=True)
             p.add_argument("--hop", action="store_true")
     args = parser.parse_args(argv)
     return args.run(args)

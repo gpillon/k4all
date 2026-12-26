@@ -129,12 +129,23 @@ spec:
               look() {
                 name=$1; shift
                 while :; do
-                  if "$@" >/dev/null 2>&1; then echo "$name ok"; else echo "$name no"; fi
+                  "$@" >/dev/null 2>&1
+                  case $? in 0) echo "$name ok" ;; 120) echo "$name open" ;; *) echo "$name no" ;; esac
                   sleep 1
                 done
               }
+              # The pod answers /clientip with 200, so 403 can only be of Envoy. A 5xx is Envoy
+              # without the pod. What else there is came from the pod: 120, which curl never says.
+              refused() {
+                case $(curl -s -o /dev/null -m 1 -w '%{http_code}' http://10.96.0.79/clientip) in
+                  403) return 0 ;;
+                  "" | 000 | 5??) return 1 ;;
+                  *) return 120 ;;
+                esac
+              }
               look service curl -sf -m 1 http://10.96.0.78/hostname &
               look policy curl -sf -m 1 http://10.96.0.79/hostname &
+              look forbidden refused &
               look guest /agnhost connect --timeout=1s 10.96.0.77:22 &     # guest only
               wait
 ---

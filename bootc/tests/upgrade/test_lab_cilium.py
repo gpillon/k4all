@@ -2,11 +2,14 @@
 notices (lab-cni-checks.py), the script that looks (lab-cni.sh), the one that makes a pod
 when an agent goes away (lab-cni-agents.sh), and the scenarios around them."""
 
+import contextlib
 import datetime
 import itertools
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tomllib
@@ -31,11 +34,11 @@ NODES = {"control": "kube-b", "worker1": "kube-w1", "worker2": "kube-w2"}
 
 
 def checks(*args, stdin="", limits=None):
-    """lab-cni-checks.py ARGS. ``limits``: other LIMITS."""
+    """lab-cni-checks.py ARGS. ``limits``: other LIMITS, and "hop" for HOP_LIMIT."""
     program = [CHECKS] if limits is None else ["-c", (
-        "import runpy, sys; names = runpy.run_path(%r); names['LIMITS'].update(%r); "
-        "names['judge_probe'].__globals__['LIMITS'].update(%r); sys.exit(names['main'](sys.argv[1:]))"
-        % (CHECKS, limits, limits))]
+        "import runpy, sys; names = runpy.run_path(%r); known = names['judge_probe'].__globals__; new = %r; "
+        "known.update(HOP_LIMIT=new.pop('hop', known['HOP_LIMIT'])); known['LIMITS'].update(new); "
+        "sys.exit(names['main'](sys.argv[1:]))" % (CHECKS, limits))]
     return subprocess.run([sys.executable, *program, *map(str, args)], input=stdin, capture_output=True,
                           text=True, check=False, timeout=HANG)
 
@@ -162,22 +165,46 @@ def at(second):
     return (BEGIN + datetime.timedelta(seconds=second)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def looks(probe, stop=(), length=100, gap=(), log=True):
-    """A look each second. ``stop``: the seconds without an answer; ``gap``: without a look."""
+def looks(probe, stop=(), length=100, gap=(), log=True, opened=()):
+    """A look each second. ``stop``: the seconds without an answer; ``gap``: without a look;
+    ``opened``: with an answer that the rule forbids. The two of "policy" go together: both
+    need Envoy."""
     return "".join("%s.123456789Z%s %s %s\n" % (at(n), " stdout F" if log else "", probe,
-                                                "no" if n in stop else "ok")
-                   for n in range(length) if n not in gap)
+                                                "open" if n in opened else "no" if n in stop else "ok")
+                   for n in range(length) if n not in gap) + (
+                       looks("forbidden", stop, length, gap, log) if probe == "policy" else "")
 
 
-def traffic(directory, change=None, agents="", args=(), probes=ALL, **kwargs):
-    names = {"cni-nodes.txt": "".join("%s %s\n" % item for item in NODES.items()), "cni-agents.txt": agents,
-             "cni-traefik.txt": "".join(host + "\n" for host in NODES.values())}
+def only(what, text):
+    """The looks of TEXT at that one"""
+    return "".join(line for line in text.splitlines(True) if " %s " % what in line)
+
+
+def agents(gone=(), after=None):
+    """Cilium's agents, before or AFTER those of the nodes GONE were replaced. Of the new ones
+    it is not known when they were made."""
+    return [{"metadata": {"namespace": "kube-system", "name": "cilium-" + node, "labels": {"k8s-app": "cilium"},
+                          "uid": "uid-%s%s" % (node, "-new" if after and node in gone else ""),
+                          "creationTimestamp": None if after and node in gone else at(-9000) + "Z"},
+             "spec": {"nodeName": host, "containers": []}} for node, host in NODES.items()]
+
+
+def traffic(directory, change=None, rows="", args=(), probes=ALL, gone=None, now=99, **kwargs):
+    """``rows``: what the watcher wrote. ``gone``: the nodes whose agent was replaced, else those
+    of the rows. ``now``: the second in which the logs were asked for."""
+    if gone is None:
+        gone = {row.split()[1].removeprefix("uid-") for row in rows.splitlines()}
+    names = {"cni-nodes.txt": "".join("%s %s\n" % item for item in NODES.items()), "cni-agents.txt": rows,
+             "cni-traefik.txt": "".join(host + "\n" for host in NODES.values()), "cni-began.txt": at(0) + ".000Z\n",
+             "cni-agents-before.json": {"items": agents()}, "pods.json": {"items": []}}
     for node in NODES:
         names["cni-probe-%s.txt" % node] = "".join(looks(probe) for probe in ("service", "policy", "guest"))
         names["cni-ingress-%s.txt" % node] = looks("ingress", log=False)
     names.update(change or {})
+    if names["pods.json"]:
+        names["pods.json"] = {"items": names["pods.json"]["items"] + agents(gone, after=True)}
     base.write(directory, names)
-    proc = checks("traffic", directory, "--probes", probes, *args, **kwargs)
+    proc = checks("traffic", directory, "--probes", probes, "--now", at(now) + ".000Z", *args, **kwargs)
     return proc.returncode, said(proc)
 
 
@@ -189,7 +216,7 @@ def agent(node, second, wait=30):
 
 
 def test_traffic_that_never_stops(tmp_path):
-    code, found = traffic(tmp_path, agents="".join(agent(node, 10 * n) for n, node in enumerate(NODES)))
+    code, found = traffic(tmp_path, rows="".join(agent(node, 10 * n) for n, node in enumerate(NODES)))
     assert code == 0 and {level for level, _ in found.values()} == {"PASS"}, found
     assert set(found) == {"cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod"}
     assert "control 0 s, worker1 0 s, worker2 0 s" in found["cni-policy"][1]
@@ -207,12 +234,12 @@ def test_each_node_has_its_longest_stop_and_when_it_began(tmp_path):
     assert found["cni-policy"][1].endswith("worker2 0 s (limit: 300 s)")
     # a node that reboots takes its own traffic with it
     _, found = traffic(tmp_path, args=["--hop"])
-    assert found["cni-policy"][1].endswith("worker2 0 s (no limit: only told)")
+    assert found["cni-policy"][1].endswith("worker2 0 s (limit: 300 s, without the time in which nobody looked)")
 
 
 @pytest.mark.parametrize("probe, file", [("service", "probe"), ("policy", "probe"), ("guest", "probe"),
                                          ("ingress", "ingress")])
-def test_a_limit_makes_a_long_stop_red_and_a_hop_has_none(tmp_path, probe, file):
+def test_a_limit_makes_a_long_stop_red(tmp_path, probe, file):
     good = {"probe": ("service", "policy", "guest"), "ingress": ("ingress",)}[file]
     change = {"cni-%s-worker2.txt" % file: "".join(
         looks(name, stop=range(30, 50) if name == probe else ()) for name in good)}
@@ -222,8 +249,48 @@ def test_a_limit_makes_a_long_stop_red_and_a_hop_has_none(tmp_path, probe, file)
     assert "20 s on worker2 is more than 19" in found["cni-" + probe][1]
     assert [name for name, (level, _) in found.items() if level == "FAIL"] == ["cni-" + probe]
     assert traffic(tmp_path, change, limits={probe: 20})[0] == 0
+    # a hop has another one
     code, found = traffic(tmp_path, change, limits=limits, args=["--hop"])
     assert code == 0 and "worker2 20 s" in found["cni-" + probe][1]
+    assert traffic(tmp_path, change, limits={"hop": 20}, args=["--hop"])[0] == 0
+    code, found = traffic(tmp_path, change, limits={"hop": 19}, args=["--hop"])
+    assert code == 1 and "20 s on worker2 is more than 19" in found["cni-" + probe][1]
+
+
+def test_the_time_in_which_a_node_is_away_in_a_hop_is_not_counted(tmp_path):
+    # as worker1 in 51924805907, and the control plane: it is asked from outside all the time
+    away = {"stop": range(20, 267), "gap": range(49, 239), "length": 300}
+    change = {"cni-probe-control.txt": "".join(looks(name, **away) for name in ("service", "policy", "guest")),
+              "cni-ingress-control.txt": looks("ingress", stop=range(20, 267), length=300, log=False)}
+    code, found = traffic(tmp_path, change, args=["--hop"], limits={"hop": 57})
+    assert code == 0, found
+    for name in ("cni-service", "cni-policy", "cni-ingress", "cni-guest"):
+        assert "control 247 s from 23:00:20" in found[name][1]
+    assert "nobody looked there for 191 s from 23:00:48" in found["cni-service"][1]
+    code, found = traffic(tmp_path, change, args=["--hop"], limits={"hop": 55})
+    assert code == 1 and {name for name, (level, _) in found.items() if level == "FAIL"} == {
+        "cni-service", "cni-policy", "cni-ingress", "cni-guest"}
+    # and with a new Traefik it is no news that the ingress was away for longer than 300 s
+    longer = {"stop": range(20, 340), "gap": range(49, 300), "length": 400}
+    code, found = traffic(tmp_path, {
+        "cni-probe-control.txt": "".join(looks(name, **longer) for name in ("service", "policy", "guest")),
+        "cni-ingress-control.txt": looks("ingress", stop=range(20, 340), length=400, log=False),
+        "pods-before.json": traefik("t:v1"), "pods.json": traefik("t:v2")}, args=["--hop"])
+    assert code == 0 and "control 320 s" in found["cni-ingress"][1] and "cni-traefik" not in found
+    # what its own node does not explain counts
+    change["cni-probe-control.txt"] = "".join(looks(name, length=300) for name in ("service", "policy", "guest"))
+    code, found = traffic(tmp_path, change, args=["--hop"], limits={"hop": 246})
+    assert code == 1 and "247 s on control is more than 246" in found["cni-ingress"][1]
+
+
+def test_a_hop_whose_traffic_stays_away_for_long_is_red(tmp_path):
+    change = {"cni-probe-worker1.txt": looks("service", length=400) + looks("guest", length=400)
+              + looks("policy", stop=range(20, 321), length=400)}
+    code, found = traffic(tmp_path, change, args=["--hop"])
+    assert code == 1 and "301 s on worker1 is more than 300" in found["cni-policy"][1]
+    change["cni-probe-worker1.txt"] = looks("service", length=400) + looks("guest", length=400) + looks(
+        "policy", stop=range(20, 320), length=400)
+    assert traffic(tmp_path, change, args=["--hop"])[0] == 0
 
 
 def test_the_limits_have_room_for_what_the_good_runs_had(tmp_path):
@@ -231,27 +298,27 @@ def test_the_limits_have_room_for_what_the_good_runs_had(tmp_path):
     policy = dict(zip(NODES, (37, 136, 55)))
     change = {"cni-probe-%s.txt" % node: looks("service") + looks("policy", stop=range(10, 10 + wait), length=300) + looks("guest")
               for node, wait in policy.items()}
-    agents = "".join(agent(node, 10, wait) for node, wait in zip(NODES, (113, 139, 87)))
-    code, found = traffic(tmp_path, change, agents=agents)
+    rows = "".join(agent(node, 10, wait) for node, wait in zip(NODES, (114, 140, 97)))
+    code, found = traffic(tmp_path, change, rows=rows)
     assert code == 0 and {level for level, _ in found.values()} == {"PASS"}, found
     assert {name[4:]: int(text.split("(limit: ")[1].split()[0]) for name, (_, text) in found.items()} == {
         "service": 30, "policy": 300, "ingress": 30, "guest": 30, "new-pod": 300}
     # twice as long, as with a slower line for the images
     change = {"cni-probe-worker1.txt": looks("service") + looks("policy", stop=range(10, 282), length=400) + looks("guest")}
-    assert traffic(tmp_path, change, agents=agent("worker1", 10, 278))[0] == 0
+    assert traffic(tmp_path, change, rows=agent("worker1", 10, 278))[0] == 0
     # and none for one that stays away for long
     change = {"cni-probe-worker1.txt": looks("service", stop=range(10, 45)) + looks("policy") + looks("guest")}
     code, found = traffic(tmp_path, change)
     assert code == 1 and "35 s on worker1 is more than 30" in found["cni-service"][1]
     change = {"cni-probe-worker1.txt": looks("service") + looks("policy", stop=range(10, 311), length=400) + looks("guest")}
-    code, found = traffic(tmp_path, change, agents=agent("worker1", 10, 301))
+    code, found = traffic(tmp_path, change, rows=agent("worker1", 10, 301))
     assert code == 1 and "301 s on worker1 is more than 300" in found["cni-policy"][1]
     assert "301 s on worker1 is more than 300" in found["cni-new-pod"][1]
 
 
 def traefik(*images, namespace="traefik"):
-    return json.dumps({"items": [{"metadata": {"namespace": namespace}, "spec": {"containers": [{"image": image}]}}
-                                 for image in images] + [pod("other", "quay.io/x:v%d" % len(images))]})
+    return {"items": [{"metadata": {"namespace": namespace}, "spec": {"containers": [{"image": image}]}}
+                       for image in images] + [pod("other", "quay.io/x:v%d" % len(images))]}
 
 
 @pytest.mark.parametrize("stop, before, after, code, level, warns", [
@@ -277,11 +344,11 @@ def test_the_ingress_may_wait_for_a_new_image_of_traefik(tmp_path, stop, before,
         said_level, text = found["cni-traefik"]
         assert said_level == "WARN" and "for %d s, more than the 30 s" % stop in text
         assert text.endswith("Traefik's image changed: t:v1 -> t:v2")
-    # for no other probe, and a hop has no limit to go over
+    # for no other probe, and a hop has the one limit
     change["cni-probe-control.txt"] = looks("service", stop=range(10, 41)) + looks("policy") + looks("guest")
     assert traffic(tmp_path, change)[1]["cni-service"][0] == "FAIL"
     rc, found = traffic(tmp_path, change, args=["--hop"])
-    assert rc == 0 and "cni-traefik" not in found
+    assert rc == (stop > 300) and "cni-traefik" not in found
 
 
 @pytest.mark.parametrize("args", [(), ("--hop",)])
@@ -326,6 +393,74 @@ def test_a_time_in_which_nobody_looked_is_no_time_without_a_stop(tmp_path, args,
     assert traffic(tmp_path, {"cni-probe-worker1.txt": seen})[0] == 0
 
 
+@pytest.mark.parametrize("args", [(), ("--hop",)])
+def test_a_probe_that_ends_early_or_begins_late_is_no_good_one(tmp_path, args):
+    """As when its pod is gone, or was made anew and took its log with it."""
+    whole = "".join(looks(name) for name in ("service", "policy", "guest"))
+    for file, text, names in (("probe", whole, ("service", "policy", "guest")),
+                              ("ingress", looks("ingress", log=False), ("ingress",))):
+        name = "cni-%s-worker1.txt" % file
+        rows = text.splitlines(True)
+        # its last look is 31 s old. It may ask again: its node may still be on its way
+        code, found = traffic(tmp_path, {name: "".join(row for row in rows if row[:19] <= at(68))}, args=args)
+        assert code == 10
+        for what in names:
+            assert found["cni-" + what][0] == "FAIL" and "nobody asks from worker1 since 23:01:08" in found["cni-" + what][1]
+        assert traffic(tmp_path, {name: "".join(row for row in rows if row[:19] <= at(69))}, args=args)[0] == 0
+        # what was before its first look nobody will ever know
+        code, found = traffic(tmp_path, {name: "".join(row for row in rows if row[:19] >= at(31))}, args=args)
+        assert code == 1
+        for what in names:
+            assert found["cni-" + what][0] == "FAIL" and "nobody asked from worker1 for 31 s from 23:00:00" in found["cni-" + what][1]
+        assert traffic(tmp_path, {name: "".join(row for row in rows if row[:19] >= at(30))}, args=args)[0] == 0
+
+
+@pytest.mark.parametrize("what, name", [("service", "service"), ("policy", "policy"), ("forbidden", "policy"), ("guest", "guest")])
+def test_one_loop_of_a_probe_that_ends_is_seen(tmp_path, what, name):
+    whole = "".join(looks(each) for each in ("service", "policy", "guest"))
+    rows = "".join(row for row in whole.splitlines(True) if " %s " % what not in row or row[:19] < at(40))
+    code, found = traffic(tmp_path, {"cni-probe-worker2.txt": rows})
+    assert code == 10 and [key for key, (level, _) in found.items() if level == "FAIL"] == ["cni-" + name]
+
+
+@pytest.mark.parametrize("name", ["service", "policy", "guest"])
+def test_in_a_hop_only_a_node_that_is_away_may_leave_a_gap(tmp_path, name):
+    seen = "".join(looks(what, gap=range(20, 60) if what == name else ()) for what in ("service", "policy", "guest"))
+    code, found = traffic(tmp_path, {"cni-probe-worker1.txt": seen}, args=["--hop"])
+    assert code == 1 and "nobody asked from worker1 for 41 s from 23:00:19" in found["cni-" + name][1]
+    assert [key for key, (level, _) in found.items() if level == "FAIL"] == ["cni-" + name]
+
+
+def test_a_beginning_that_is_not_known_is_red(tmp_path):
+    code, found = traffic(tmp_path, {"cni-began.txt": ""})
+    assert code == 1 and found["cni-probes"][0] == "FAIL"
+
+
+@pytest.mark.parametrize("args", [(), ("--hop",)])
+def test_a_path_that_the_rule_forbids_must_be_refused(tmp_path, args):
+    def policy(**forbidden):
+        return {"cni-probe-worker1.txt": looks("service") + only("policy", looks("policy")) + looks("guest")
+                + looks("forbidden", **forbidden)}
+    code, found = traffic(tmp_path, policy(), args=args)
+    assert code == 0 and "Envoy's refusal of a path that this rule forbids stood still" in found["cni-policy"][1]
+    # one answer is enough, and all is well again after it
+    code, found = traffic(tmp_path, policy(opened={50}), args=args)
+    assert code == 1 and [name for name, (level, _) in found.items() if level == "FAIL"] == ["cni-policy"]
+    assert "the HTTP rule does not hold on worker1: a path that it forbids was answered 1 times, first at 23:00:50" \
+        in found["cni-policy"][1]
+    # no answer is no proof that the rule holds, and none that it does not
+    code, found = traffic(tmp_path, policy(stop=range(60, 100)), args=args)
+    assert code == 10 and "it has not come back on worker1 since 23:01:00; Envoy's refusal" in found["cni-policy"][1]
+    code, found = traffic(tmp_path, policy(stop=range(60, 80)), args=args)
+    assert code == 0 and "worker1 20 s from 23:01:00" in found["cni-policy"][1].partition("Envoy's refusal")[2]
+    # nobody asked for it
+    assert traffic(tmp_path, {"cni-probe-worker1.txt": looks("service") + only("policy", looks("policy"))
+                              + looks("guest")}, args=args)[0] == 1
+    # what was before the test does not count: the rule comes after the pod
+    change = dict(policy(opened={2}), **{"cni-began.txt": at(3) + ".000Z\n"})
+    assert traffic(tmp_path, change, args=args)[0] == 0
+
+
 def test_a_node_from_which_nobody_asked_is_red(tmp_path):
     code, found = traffic(tmp_path, {"cni-probe-worker2.txt": ""}, args=["--hop"])
     assert code == 1 and "nobody asked from worker2" in found["cni-policy"][1]
@@ -346,34 +481,87 @@ def test_what_this_run_does_not_have_is_said_and_is_no_pass(tmp_path):
 
 def test_how_long_a_new_pod_waits(tmp_path):
     three = [agent(node, 10, wait) for node, wait in zip(NODES, (30, 64, 78))]
-    code, found = traffic(tmp_path, agents="".join(three))
+    code, found = traffic(tmp_path, rows="".join(three))
     level, text = found["cni-new-pod"]
     assert (code, level) == (0, "PASS")
     assert "control 30 s from 23:00:10, worker1 64 s from 23:00:10, worker2 78 s from 23:00:10" in text
-    code, found = traffic(tmp_path, agents="".join(three), limits={"new-pod": 70})
+    code, found = traffic(tmp_path, rows="".join(three), limits={"new-pod": 70})
     assert code == 1 and "78 s on worker2 is more than 70" in found["cni-new-pod"][1]
-    assert traffic(tmp_path, agents="".join(three), limits={"new-pod": 70}, args=["--hop"])[0] == 0
+    assert traffic(tmp_path, rows="".join(three), limits={"new-pod": 70}, args=["--hop"])[0] == 0
     # of two on one node, the longer one: agents may go away twice
     again = agent("control", 60, 5).replace("uid-", "uid-2-")
     for rows in (three[0] + again, again + three[0]):
-        assert "control 30 s from 23:00:10" in traffic(tmp_path, agents=rows)[1]["cni-new-pod"][1]
+        assert "control 30 s from 23:00:10" in traffic(tmp_path, rows=rows)[1]["cni-new-pod"][1]
+    # and the first word of each: who looks may begin again, and see the same one go
+    first, pod = three[0].splitlines(True)
+    late = first + pod.replace(at(10), at(20)) + agent("control", 90, 5)
+    assert "control 30 s from 23:00:10" in traffic(tmp_path, rows=late)[1]["cni-new-pod"][1]
     # an agent that stayed is said
-    _, found = traffic(tmp_path, agents=three[0])
+    _, found = traffic(tmp_path, rows=three[0])
     assert found["cni-new-pod"][1].endswith("The agent did not go away on worker1, worker2")
+
+
+def test_an_agent_that_nobody_saw_go_is_red_in_a_sync(tmp_path):
+    # the connection of the one who looks ended, and all three were replaced before the next one
+    code, found = traffic(tmp_path, gone=NODES)
+    assert code == 1 and found["cni-new-pod"] == (
+        "FAIL", "not measured: nobody saw the agent go away on control, worker1, worker2, so nobody made a pod there")
+    # one that was seen does not speak for the others
+    code, found = traffic(tmp_path, rows=agent("control", 10), gone=("control", "worker2"))
+    level, text = found["cni-new-pod"]
+    assert (code, level) == (1, "FAIL") and "nobody saw the agent go away on worker2, so" in text
+    assert "control 30 s" in text and text.endswith("The agent did not go away on worker1")
+    # in a hop the control plane reboots, and with it the one who looks: it is said, and no PASS
+    for rows in ("", agent("control", 10)):
+        code, found = traffic(tmp_path, rows=rows, gone=("control", "worker2"), args=["--hop"])
+        assert (code, found["cni-new-pod"][0]) == (0, "WARN") and "worker2, so nobody made a pod" in found["cni-new-pod"][1]
+
+
+@pytest.mark.parametrize("change", [{"cni-agents-before.json": ""}, {"pods.json": ""}])
+def test_agents_that_are_not_known_did_not_stay(tmp_path, change):
+    code, found = traffic(tmp_path, change)
+    assert code == 1 and "it is not known which agents" in found["cni-new-pod"][1]
+    code, found = traffic(tmp_path, change, args=["--hop"])
+    assert (code, found["cni-new-pod"][0]) == (0, "WARN")
+
+
+def test_a_new_pod_waits_from_when_the_agent_went(tmp_path):
+    def late(made, ready):
+        return "agent uid-worker1 kube-w1 %sZ\nnew-pod uid-worker1 kube-w1 %sZ %sZ\n" % (at(4), at(made), at(ready))
+    # it could be made only after a long time
+    code, found = traffic(tmp_path, rows=late(290, 292))
+    assert code == 0 and "worker1 288 s from 23:00:04" in found["cni-new-pod"][1]
+    assert traffic(tmp_path, rows=late(302, 305))[0] == 1
+    # the row is written when somebody sees that it went, so the pod can be older
+    assert "worker1 11 s from 23:00:03" in traffic(tmp_path, rows=late(3, 14))[1]["cni-new-pod"][1]
+
+
+def test_an_agent_that_was_seen_late_went_before_the_next_one_was_made(tmp_path):
+    # the connection was away for five minutes, and a pod was made at once after it
+    made = {"items": [dict(one, metadata=dict(one["metadata"], uid=one["metadata"]["uid"] + "-next",
+                                              creationTimestamp=at(second) + "Z"))
+                      for one, second in zip(agents()[:2], (8, 12))]}
+    rows = agent("control", 9, 60) + agent("worker1", 330, 2)
+    _, found = traffic(tmp_path, {"pods.json": made}, rows=rows)
+    assert found["cni-new-pod"][0] == "FAIL" and "320 s on worker1 is more than 300" in found["cni-new-pod"][1]
+    assert "control 61 s from 23:00:08" in found["cni-new-pod"][1]
+    # one that is still going at the end is not its own next one
+    _, found = traffic(tmp_path, rows=agent("control", 9, 60), gone=())
+    assert "control 60 s from 23:00:09" in found["cni-new-pod"][1]
 
 
 def test_a_new_pod_that_waits_for_ever_is_red(tmp_path):
     good = agent("control", 10)
-    code, found = traffic(tmp_path, agents=good + agent("worker2", 20, "never"))
+    code, found = traffic(tmp_path, rows=good + agent("worker2", 20, "never"))
     assert code == 1 and "made on worker2 at 23:00:20 never got Ready" in found["cni-new-pod"][1]
-    assert traffic(tmp_path, agents=good + agent("worker2", 20, "never"), args=["--hop"])[0] == 1
+    assert traffic(tmp_path, rows=good + agent("worker2", 20, "never"), args=["--hop"])[0] == 1
     # while it waits, so does this
-    code, found = traffic(tmp_path, agents=good + agent("worker2", 20, None))
+    code, found = traffic(tmp_path, rows=good + agent("worker2", 20, None))
     assert code == 10 and "has not been seen Ready" in found["cni-new-pod"][1]
     # in a hop the node that looks may have rebooted in between
-    code, found = traffic(tmp_path, agents=good + agent("worker2", 20, None), args=["--hop"])
+    code, found = traffic(tmp_path, rows=good + agent("worker2", 20, None), args=["--hop"])
     assert code == 0 and "Not seen to its end on worker2" in found["cni-new-pod"][1]
-    code, found = traffic(tmp_path, agents=agent("worker2", 20, None), args=["--hop"])
+    code, found = traffic(tmp_path, rows=agent("worker2", 20, None), args=["--hop"])
     assert (code, found["cni-new-pod"][0]) == (0, "WARN")
 
 
@@ -384,6 +572,13 @@ def test_every_probe_has_to_answer_before_the_test_begins(tmp_path):
     (tmp_path / "cni-ingress-worker2.txt").write_text(looks("ingress", stop={99}, log=False))
     proc = checks("answers", tmp_path, "--probes", ALL)
     assert proc.returncode == 10 and said(proc)["cni-before"] == ("FAIL", "no answer yet: ingress from worker2")
+    # a rule that is there and does not hold yet is no answer, and nobody looks without the agents
+    (tmp_path / "cni-ingress-worker2.txt").write_text(looks("ingress", log=False))
+    (tmp_path / "cni-probe-worker1.txt").write_text(looks("service") + only("policy", looks("policy")) + looks("guest")
+                                                    + looks("forbidden", opened={99}))
+    (tmp_path / "cni-agents-before.json").write_text(json.dumps({"items": agents()[:2]}))
+    assert said(checks("answers", tmp_path, "--probes", ALL))["cni-before"] == (
+        "FAIL", "no answer yet: forbidden from worker1, the agent of worker2 is not known")
     (tmp_path / "cni-probe-control.txt").unlink()
     assert "guest from control" in said(checks("answers", tmp_path, "--probes", ALL))["cni-before"][1]
     (tmp_path / "cni-nodes.txt").unlink()
@@ -414,9 +609,41 @@ def test_the_probes_ask_what_is_there():
     assert rule["fromEndpoints"] == [{"matchLabels": found["DaemonSet", "probe"]["spec"]["selector"]["matchLabels"]}]
     [port] = rule["toPorts"]
     assert port["rules"]["http"] == [{"method": "GET", "path": "/hostname"}]
+    [script] = found["DaemonSet", "probe"]["spec"]["template"]["spec"]["containers"][0]["args"]
+    assert set(re.findall(r"http://%s/\w+" % found["Service", "guarded"]["spec"]["clusterIP"].replace(".", r"\."), script)) == {
+        "http://10.96.0.79/hostname", "http://10.96.0.79/clientip"}
     [ingress] = found["Ingress", "web"]["spec"]["rules"]
     with open(os.path.join(LAB, "lab-cni.sh"), encoding="utf-8") as fh:
         assert "\nHOST=%s\n" % ingress["host"] in fh.read()
+
+
+PROBE_CURL = r"""#!/bin/sh
+echo "$*" >>"$C/asked"
+case "$*" in
+*/clientip) [ "$(cat "$C/code")" != none ] || exit 7
+    printf %s "$(cat "$C/code")"; [ "$(cat "$C/code")" != 000 ] || exit 28 ;;
+*10.96.0.78*) ;;
+*) exit 22 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize("code, word", [
+    ("403", "ok"), ("200", "open"), ("404", "open"), ("301", "open"), ("503", "no"), ("000", "no"), ("none", "no")])
+def test_only_envoys_403_is_a_refusal(tmp_path, code, word):
+    """The probe's own script, with a curl that gets this answer."""
+    [script] = probes()["DaemonSet", "probe"]["spec"]["template"]["spec"]["containers"][0]["args"]
+    (tmp_path / "curl").write_text(PROBE_CURL)
+    (tmp_path / "curl").chmod(0o755)
+    (tmp_path / "code").write_text(code)
+    with subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                          start_new_session=True, env=dict(os.environ, C=str(tmp_path), PATH="%s:%s" % (
+                              tmp_path, os.environ["PATH"]))) as proc:
+        try:
+            seen = dict(line.split() for line in itertools.islice(proc.stdout, 8))
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+    assert seen == {"service": "ok", "policy": "no", "forbidden": word, "guest": "no"}
 
 
 def test_no_pod_of_the_probes_stops_a_drain():
@@ -444,6 +671,7 @@ hostname) echo "kube-$name" ;;
 *"sudo sh -s"*) cat >/dev/null; echo alive; cat "$C/agents" 2>/dev/null; while echo alive; do sleep 0.1; done ;;
 */var/log/pods/*) [ ! -e "$C/gone-$name" ] || exit 255
     cat "$C/log-$name" ;;
+*"-n kube-system get pods -l k8s-app=cilium -o json"*) cat "$C/facts/agents.json" ;;
 *"get daemonsets -A"*) cat "$C/facts/daemonsets.json" ;;
 *"get pods -A"*) cat "$C/facts/pods.json" ;;
 *"get clusterconfig "*) cat "$C/facts/clusterconfig.json" ;;
@@ -455,6 +683,11 @@ hostname) echo "kube-$name" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
+# The clock of the runner stands still, at $C/clock seconds after BEGIN, where the logs of the
+# nodes begin too. They go on for 100 seconds.
+DATE = r"""#!/bin/bash
+exec %s -d "@$((%d + $(cat "$C/clock")))" "$@"
+""" % (shutil.which("date"), BEGIN.timestamp())
 CURL = r"""#!/bin/bash
 echo "curl $*" >>"$C/curls"
 [ ! -e "$C/no-ingress" ] || exit 28
@@ -471,9 +704,11 @@ def three(tmp_path):
                  "lab-network.sh", "network.env"):
         (there / name).symlink_to(os.path.join(LAB, name))
     (tmp_path / "bin").mkdir()
-    for path, text in ((there / "lab-cluster.sh", NODES_SSH), (tmp_path / "bin" / "curl", CURL)):
+    for path, text in ((there / "lab-cluster.sh", NODES_SSH), (tmp_path / "bin" / "curl", CURL),
+                       (tmp_path / "bin" / "date", DATE)):
         path.write_text(text)
         path.chmod(0o755)
+    (tmp_path / "clock").write_text("0")
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "nodes").write_text("control\nworker1\nworker2\n")
     facts = cilium_cluster()
@@ -481,8 +716,10 @@ def three(tmp_path):
         (tmp_path / ("log-" + name)).write_text("".join(looks(p) for p in ("service", "policy", "guest")))
         facts["pods.json"]["items"].append(dict(
             pod("cilium-%d" % number, "quay.io/cilium/cilium:v1.20.6"),
-            metadata={"namespace": "kube-system", "name": "cilium-%d" % number, "labels": {"k8s-app": "cilium"}},
+            metadata={"namespace": "kube-system", "name": "cilium-%d" % number, "labels": {"k8s-app": "cilium"},
+                      "uid": "uid-" + name},
             spec={"nodeName": "kube-" + name, "containers": [{"image": "quay.io/cilium/cilium:v1.20.6"}]}))
+    facts["agents.json"] = {"items": facts["pods.json"]["items"][-3:]}
     base.write(tmp_path / "facts", facts)
     yield tmp_path
     cluster.end_children(tmp_path)
@@ -510,22 +747,27 @@ class SimpleProc:
 def test_what_looks_is_there_before_the_test_and_ends_after_it(three):
     (three / "guest").touch()
     (three / "agents").write_text(agent("control", 5).replace("kube-b", "kube-control"))
+    (three / "clock").write_text("3")
     proc = cni(three, "before")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert of_cluster(three)["cni-before"] == (
-        "PASS", "every node gets an answer from: service, policy, ingress, guest. Traefik runs on: control")
+        "PASS", "every node gets an answer from: service, policy, ingress, guest. Envoy refuses a path that the "
+        "rule forbids. Traefik runs on: control")
     assert probes((three / "applied").read_text()) == probes()
     # the ingress where Traefik runs, for both of its ports: Traefik may send the first to the second
     asked = (three / "curls").read_text()
     assert "--resolve web.k4all.lab:80:%s --resolve web.k4all.lab:443:%s" % ((cluster.CONTROL,) * 2) in asked
     assert cluster.WORKER1 not in asked and cluster.WORKER2 not in asked
     # what the probes waited for until now is no stop
-    began = (three / "out/evidence/cluster/cni-began.txt").read_text()
-    assert abs((datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(
-        began.strip().replace("Z", "+00:00"))).total_seconds()) < 60
+    assert (three / "out/evidence/cluster/cni-began.txt").read_text() == at(3) + ".000Z\n"
     assert "alive" not in (three / "out/evidence/cluster/cni-agents.txt").read_text()
     pid = int((three / "state" / "watch" / "pid").read_text())
     os.killpg(pid, 0)
+    # the sync gave each node a new agent, and the watcher saw them go
+    (three / "agents").write_text("")
+    pods = json.loads((three / "facts" / "pods.json").read_text())
+    pods["items"][-3]["metadata"]["uid"] = "uid-new"
+    (three / "facts" / "pods.json").write_text(json.dumps(pods))
     proc = cni(three, "after")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     found = of_cluster(three)
@@ -576,7 +818,8 @@ def test_a_cluster_without_a_guest_has_no_probe_of_it(three):
     applied = probes((three / "applied").read_text())
     assert ("Service", "guest") not in applied and set(applied) | {("Service", "guest")} == set(probes())
     [script] = applied["DaemonSet", "probe"]["spec"]["template"]["spec"]["containers"][0]["args"]
-    assert re.findall(r"^look (\w+)", script, re.M) == ["service", "policy"] and script.rstrip().endswith("wait")
+    assert re.findall(r"^look (\w+)", script, re.M) == ["service", "policy", "forbidden"]
+    assert script.rstrip().endswith("wait")
     assert cni(three, "after").returncode == 0
     assert of_cluster(three)["cni-guest"][0] == "WARN"
 
@@ -593,13 +836,26 @@ def test_a_user_who_gets_no_answer_before_the_test_ends_it(three):
 def test_a_cluster_that_is_not_whole_is_red_and_the_traffic_is_told_all_the_same(three, args):
     assert cni(three, "before").returncode == 0
     (three / "brief").write_text("error: cannot reach the agent\n")
-    # a node that does not answer keeps the log that it had
-    (three / "gone-worker2").touch()
     proc = cni(three, "after", *args, CILIUM_TIMEOUT="2")
     assert proc.returncode == 1
     found = of_cluster(three)
     assert found["cni"][0] == "FAIL" and "the agent of kube-worker1 says: error: cannot reach the agent" in found["cni"][1]
     assert found["cni-policy"][0] == "PASS" and "worker2 0 s" in found["cni-policy"][1]
+
+
+@pytest.mark.parametrize("args", [(), ("--hop",)])
+def test_a_node_that_does_not_answer_at_the_end_is_red(three, args):
+    assert cni(three, "before").returncode == 0
+    # it keeps the log that it had, and the others go on
+    (three / "gone-worker2").touch()
+    for name in ("control", "worker1"):
+        (three / ("log-" + name)).write_text("".join(looks(p, length=200) for p in ("service", "policy")))
+    (three / "clock").write_text("150")
+    assert cni(three, "after", *args, BACK_TIMEOUT="2").returncode == 1
+    found = of_cluster(three)
+    for name in ("cni-service", "cni-policy"):
+        assert found[name][0] == "FAIL" and "nobody asks from worker2 since 23:01:39" in found[name][1]
+        assert "nobody asks from worker1" not in found[name][1]
 
 
 @pytest.mark.parametrize("args, level", [((), "FAIL"), (("--hop",), "PASS")])
@@ -674,13 +930,19 @@ def control(tmp_path):
     (tmp_path / "kubectl").chmod(0o755)
     (tmp_path / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1= ")
     (tmp_path / "pod").write_text("False 2026-12-25T23:00:01Z\n")
-    with subprocess.Popen(["sh", os.path.join(LAB, "lab-cni-agents.sh")], stdout=subprocess.PIPE, text=True,
-                          env=dict(os.environ, C=str(tmp_path), WAIT="5",
-                                   PATH="%s:%s" % (tmp_path, os.environ["PATH"]))) as proc:
+    with connected(tmp_path) as proc:
         yield tmp_path, proc
+    cluster.end_children(tmp_path)
+
+
+@contextlib.contextmanager
+def connected(there):
+    with subprocess.Popen(["sh", os.path.join(LAB, "lab-cni-agents.sh")], stdout=subprocess.PIPE, text=True,
+                          env=dict(os.environ, C=str(there), WAIT="5", KNOWN=str(there / "known"),
+                                   PATH="%s:%s" % (there, os.environ["PATH"]))) as proc:
+        yield proc
         proc.stdout.close()     # as a connection that ends
         assert proc.wait(timeout=HANG) != 0
-    cluster.end_children(tmp_path)
 
 
 def row(proc, what):
@@ -718,6 +980,20 @@ def test_an_agent_that_went_between_two_looks_is_seen_too(control):
     assert row(proc, "new-pod")[1:3] == ["22222222-b", "kube-w1"]
     assert (there / "calls").read_text().count("get replicaset new-") == (there / "calls").read_text().count(
         "get replicaset new-22222222")
+
+
+def test_an_agent_that_went_between_two_connections_is_seen_too(tmp_path):
+    (tmp_path / "kubectl").write_text(KUBECTL)
+    (tmp_path / "kubectl").chmod(0o755)
+    (tmp_path / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1= ")
+    (tmp_path / "pod").write_text("True 2026-12-25T23:00:09Z\n")
+    with connected(tmp_path) as proc:
+        assert next(proc.stdout) == next(proc.stdout) == "alive\n"
+    (tmp_path / "agents").write_text("33333333-c=kube-b= 22222222-b=kube-w1= ")
+    with connected(tmp_path) as proc:
+        assert row(proc, "agent")[1:3] == ["11111111-a", "kube-b"]
+        assert row(proc, "new-pod")[1:3] == ["11111111-a", "kube-b"]
+    cluster.end_children(tmp_path)
 
 
 def test_a_pod_that_never_gets_ready_stays_for_its_events(control):

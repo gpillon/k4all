@@ -632,7 +632,9 @@ hardest to upgrade:
   migrates every guest once more. Then the guest must have been
   migrated live, and its last migration must be a good one; `guest` lists them with
   their causes, a drain or KubeVirt's update. One that failed before is a WARN,
-  unless a node [refused](#what-a-warn-means-for-a-release) it. It must be the same
+  unless a node [refused](#what-a-warn-means-for-a-release) it, and that at most as often
+  as there are nodes. KubeVirt keeps only the five newest migrations that ended: with five
+  in the list an older one may have failed, so that is a WARN too. It must be the same
   VirtualMachineInstance, with the same boot id, which the guest writes on its
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
@@ -770,8 +772,8 @@ wrong is red. For a release that is not enough: see
 | Check | Red | WARN |
 |---|---|---|
 | `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | a crash or a slow operation in its history |
-| `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, Ceph counts more crashes than there are dumps from before that, or a node did not list its dumps |
-| `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
+| `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, Ceph counts more crashes than there are dumps from before that, or a node did not list its dumps or is not in the list |
+| `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update; five migrations that ended, so an older one may be gone |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
@@ -872,23 +874,34 @@ for as long as the test takes. These checks come from there, and from the cluste
 | Check | Red | It tells |
 |---|---|---|
 | `cni-first` | right after the install, before all else, and for 8 minutes: the same as `cni`. The run then ends at once, and does not wait for what needs a network | as `cni` |
-| `cni-before` | a probe has no answer on a node before the test, 10 minutes long | |
+| `cni-before` | a probe has no answer on a node before the test, 10 minutes long, or a path that the HTTP rule forbids is not refused | |
 | `cni` | 15 minutes after the hop or the sync: an agent or an Envoy does not run on every node with its newest version, one of the two pods of cilium-operator does not run, an agent's own `cilium-dbg status` is not OK, the component `cilium` is not Installed or `calico` not Skipped, or there is a pod or a DaemonSet of Calico | the version of the agents, and whether kube-proxy runs |
 | `cni-service` | a Service does not answer on a node at the end | how long it stood still, on each node |
-| `cni-policy` | the same for a pod behind an HTTP rule of a CiliumNetworkPolicy: that is the traffic that goes through Envoy | the same |
+| `cni-policy` | the same for a pod behind an HTTP rule of a CiliumNetworkPolicy: that is the traffic that goes through Envoy. And a path that the rule forbids was answered, once is enough | the same, and how long Envoy did not refuse that path |
 | `cni-ingress` | the same for the ingress, asked from outside at the address of each node where Traefik runs. That is the control plane | the same, for these nodes |
 | `cni-guest` | the same for the guest | the same; WARN without a guest |
-| `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready | how long it waited, on each node; WARN when no agent went away |
+| `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready. In a sync also: an agent was replaced and nobody saw it go | how long it waited from then on, on each node; WARN when no agent went away, and in a hop when nobody saw one go |
 
-In a sync the times have limits too (`LIMITS` in `lab-cni-checks.py`), and a longer one is red. In
-a hop they are only told: a node that reboots takes its own traffic with it. The first two good
-syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the control plane, the
-first worker and the second one:
+For the forbidden path only Envoy's own answer, 403, is good. No answer is no proof that the rule
+holds: it counts as a stop. Any other answer comes from the pod behind the rule, so the rule was
+open.
+
+Every probe must have looked from the beginning of the test to its end. A log that begins or ends
+more than 30 s off, or has a gap of that length, is red: nobody knows what was in that time. In a
+hop only a node that is away may leave a gap.
+
+The times have limits too (`LIMITS` and `HOP_LIMIT` in `lab-cni-checks.py`), and a longer one is
+red. In a hop a node that reboots takes its own traffic and its probe with it. So the limit there
+is 300 s for each of the four probes, and the time in which nobody looked on that node does not
+count. Without it, the first two hops had 28 to 58 s. How long a new pod waited is only told there.
+
+The first two good syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the
+control plane, the first worker and the second one:
 
 | | [First run](https://github.com/gpillon/k4all/actions/runs/51877290798) | [Second run](https://github.com/gpillon/k4all/actions/runs/51884264761) | Limit |
 |---|---|---|---|
 | `cni-policy`, through Envoy | 37, 103, 55 s | 28, 136, 48 s | 300 s |
-| `cni-new-pod` | 106, 106, 87 s | 113, 139, 87 s | 300 s |
+| `cni-new-pod` | 106, 107, 97 s | 114, 140, 88 s | 300 s |
 | `cni-service` | 0, 0, 0 s | 2, 1, 1 s | 30 s |
 | `cni-ingress`, control plane only | 0 s | 3 s | 30 s |
 | `cni-guest` | 0, 0, 0 s | 0, 3, 3 s | 30 s |
@@ -1065,13 +1078,15 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `ceph-rollout`: a daemon without the new Rook or Ceph after 30 minutes | yes | the update did not finish, and Ceph can be healthy all the same |
 | `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
 | `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for. In a hop, a migration for a drain that a node refused is not one of these: see `pods` below |
+| `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well. The hops so far had two to four |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
 | `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
 | `component`: not on this cluster | no, but for Cilium on a cluster with Cilium | the promotion lists it as NOT TESTED |
 | `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
 | `cni-service`, `cni-policy`, `cni-ingress`, `cni-guest`: not measured | yes | they are what the test with Cilium is for |
-| `cni-new-pod`: no agent of Cilium went away | no | a release that restarts no agent is a good one |
+| `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then, so nobody measured how long a new pod waits. Else a release that restarts no agent is a good one. An agent that was replaced and that nobody saw go is red in a sync |
+| `cni-new-pod`, in a hop: nobody saw an agent go away | no | the control plane, from where the lab looks, reboots too. `cni` says that the new agents run |
 | `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
 | `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
@@ -1086,7 +1101,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
 | `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
 | `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
-| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
+| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration, and is a WARN when there are more of them than nodes. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
 
@@ -1111,7 +1126,7 @@ ones, first with Calico and then with Cilium, when, since the Latest release,
 Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
 after the first one is green, so three hours later at most: one lab does one job at a time. The
 promotion says why there are two, with the names of the files, five at most, waits for both, and
-names both in its record and in "What was tested" of the release. A release that has no change
+names both in "What was tested" of the release. A release that has no change
 about Cilium needs the first test only. If somebody tests it with Cilium all the same and that test
 is red, it is not promoted.
 

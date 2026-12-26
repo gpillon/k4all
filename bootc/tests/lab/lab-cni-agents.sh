@@ -12,7 +12,9 @@
 # The pod has a controller: one without would stop the drain of a hop on that node.
 export KUBECONFIG=/etc/kubernetes/admin.conf
 NAMESPACE=k4all-lab-cni WAIT="${WAIT:-600}"
-seen=" " known=
+# What the connection before this one knew: an agent may go between the two.
+KNOWN="${KNOWN:-/run/k4all-lab-cilium-agents}"
+seen=" " known=$(cat "$KNOWN" 2>/dev/null)
 
 new_pod() { # UID HOST
     name=new-$(echo "$1" | cut -c1-8) ready=never made=
@@ -59,6 +61,7 @@ while echo alive; do
         case " $now" in *" ${agent%%=*}="*) ;; *) host=${agent#*=}; gone "${agent%%=*}" "${host%%=*}" ;; esac
     done
     known=${now:-$known}
+    echo "$known" >"$KNOWN"
     for agent in $now; do
         host=${agent#*=}
         [ -z "${host#*=}" ] || gone "${agent%%=*}" "${host%%=*}"
