@@ -3157,73 +3157,6 @@ operator's verdict and stops, but applies nothing: see [Drains that never end](#
   - `k4all-bridge.sh` gives it 300 seconds (`K4ALL_BOOTC_STATUS_TIMEOUT`) and
     stops without changing anything.
 
-- A cluster restored from 1.x keeps its 1.x Headlamp, `Unmanaged` like the
-  other components found at the restore, so Headlamp has no k4all section.
-  Headlamp keeps no state of its own, so handing it to k4all is safe:
-
-  ```bash
-  kubectl patch releasemanifest k4all --type merge \
-    -p '{"spec":{"components":{"headlamp":{"management":"Managed"}}}}'
-  ```
-
-  The operator upgrades the same Helm release in place, with the k4all
-  plugin. NodePort 32323 and the 1.x Secret `headlamp/admin-user` stay, and
-  it adds the Secret `headlamp/headlamp-admin-token`. If the component turns
-  Failed with `not taking over: …` (`ValuesDropRefused`), carry or accept
-  the listed values as for Cilium above.
-- From v2.7.2 the login message of a control plane comes from
-  `k4all-login-info`. `k4all-login-info.service` rewrites the `K4ALL HELPER`
-  block of `/root/.bash_profile` into a call of that script at every boot,
-  and the block is written only when it differs. It shows the token of
-  `headlamp/headlamp-admin-token`, else of the 1.x `headlamp/admin-user`,
-  else how to get one (`kubectl -n headlamp create token headlamp-admin`).
-
-- From v2.6.5 (k4all-operator v0.5.4) the KubeVirt CR's `useEmulation`
-  follows `features.virt.emulation`. `auto` (the default) decides from the
-  nodes where virt-handler runs: `false` once a node offers KVM
-  (`devices.kubevirt.io/kvm` allocatable) for 30 seconds, `true` once no node
-  has offered KVM for 10 minutes. `"true"` and `"false"` apply at once. A
-  manual edit of `useEmulation` in the KubeVirt CR is reverted at the next
-  reconcile: change `features.virt.emulation` in the ClusterConfig instead.
-  Up to v2.6.4 `auto` always turned emulation on, because the operator looked
-  for `/dev/kvm` in its own pod. Running VMs keep running as they are; VMs
-  started or restarted after the change use KVM, so they run only on nodes
-  with KVM. To run VMs on the nodes without KVM too (software emulation), set
-  `features.virt.emulation: "true"`.
-- On a cluster with no KVM node, emulation turns on 10 minutes after
-  virt-handler starts. A VM started in those minutes stays Pending on
-  `devices.kubevirt.io/kvm` until it is restarted.
-- From v2.6.5 TopoLVM's `topolvm-node` waits for lvmd's socket (init
-  container `wait-for-lvmd`) instead of crash-looping on a node that joins or
-  boots. The v2.6.5 manifest sync re-applies TopoLVM with the same chart:
-  `topolvm-node` restarts once on every node, one node at a time; lvmd does
-  not restart. A `componentOverrides.topolvm` that sets
-  `node.lvmdEmbedded: true` must also set `node.initContainers: []`.
-
-- From v2.6.6 (k4all-operator v0.5.5 and later) an apply of KubeVirt or CDI
-  keeps the feature gates set on the cluster
-  (`spec.configuration.developerConfiguration.featureGates` of the KubeVirt
-  CR, `spec.config.featureGates` of the CDI CR): the operator applies the
-  cluster's gates plus the ones upstream's CR requires. Before, every apply
-  (an upgrade step, a new spec, a hop with a component change) replaced them
-  with upstream's list, empty for KubeVirt. After the first apply by v0.5.5
-  the operator owns the list (`managedFields`): a gate removed by hand stays
-  removed, unless upstream requires it (CDI's `HonorWaitForFirstConsumer`).
-  A gate lost to an apply of v0.5.4 or earlier does not come back: set it
-  again. Fields upstream's CR does not set, such as `permittedHostDevices`,
-  were never touched.
-- From v2.6.6 (k4all-operator v0.5.6), when the operator recreates the
-  `topolvm-provisioner` StorageClass for a new `volumeBindingMode` (a
-  `componentOverrides.topolvm`, or TopoLVM switched from Unmanaged to
-  Managed), it saves the spec of the class's CDI StorageProfile
-  (`cloneStrategy`, `claimPropertySets`, ...) in the ConfigMap
-  `topolvm-system/topolvm-storageprofile-saved` and puts it back on the
-  profile CDI creates for the new class. Recreations done by older
-  operators are not covered: see the next item.
-
-- From v2.6.6 a fresh KubeVirt or CDI shows `Pending` ("reports no version
-  yet; waiting for it") while its operator starts, instead of `Failed` until
-  the next 5-minute reconcile.
 - From v2.6.6 (k4all-operator v0.5.7) a Helm release left `pending-install`,
   `pending-upgrade` or `pending-rollback` by an operator that stopped in the
   middle of the operation (on a fresh install k4all moves the operator pod
@@ -3233,19 +3166,7 @@ operator's verdict and stops, but applies nothing: see [Drains that never end](#
   install's stuck record is deleted and the install adopts what it created,
   an upgrade is rolled back to the last deployed revision and done again.
   Nothing is uninstalled.
-- From v2.6.6 (k4all-operator v0.5.7) turning Virtualization off
-  (`features.virt.enabled: false`) is refused while VMs, VMIs, DataVolumes or
-  PVCs made by CDI exist: KubeVirt, CDI and kubevirt-manager stay
-  `Installed`, with "uninstall refused: <reason>" in their status and in the
-  k4all addon. Without them, the operator deletes the KubeVirt and CDI CRs
-  first (both carry `uninstallStrategy: BlockUninstallIfWorkloadsExist`),
-  waits up to 15 minutes for their operators to remove their webhooks,
-  APIServices and CRDs, and only then deletes the operators. Up to v2.6.5
-  it deleted the operators first, from under running VMs; the webhooks and
-  APIServices left behind blocked VM changes, the eviction of VMs during a
-  drain and every namespace deletion, and the ReleaseManifest still said
-  Ready. A cluster already hit: see issue #94 for the recovery, which keeps
-  the VM disks.
+
 - From v2.7.0 (k4all-operator v0.6.0) the operator never moves a component
   below the version it has installed. A release that pins a component
   lower leaves it as it runs: the component is `Failed` with "not
@@ -3266,19 +3187,6 @@ operator's verdict and stops, but applies nothing: see [Drains that never end](#
   component is refused like any other, so a manifest sync that pins an
   older operator does not get Ready, and the hop stops in HOLD on the
   bootstrap node.
-- From v2.7.0, a Ceph cluster that `features.rook.smallCluster: Allow`
-  creates on 2 nodes, with one disk each, stays in HEALTH_WARN
-  `TOO_FEW_OSDS` for good. Ceph warns while it has fewer OSDs than its
-  `osd_pool_default_size`, 3 by default, although k4all's pool `vm-pool` has
-  size 2 and is clean. The pool works, and `RookReady` stays True
-  (`CephHealthWarn`, with the check in its message). To clear the warning,
-  give the default the pool's size in the CephCluster, which k4all leaves to
-  you once it is created. Pools created later then default to 2 copies too:
-
-  ```bash
-  kubectl -n rook-ceph patch cephcluster rook-ceph --type merge \
-    -p '{"spec":{"cephConfig":{"global":{"osd_pool_default_size":"2"}}}}'
-  ```
 
 ## Moved
 

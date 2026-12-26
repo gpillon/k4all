@@ -88,3 +88,20 @@ sudo pvcreate /dev/<disk>
 sudo vgextend vg_data /dev/<disk>
 sudo lvextend -l +100%FREE vg_data/thin-pool
 ```
+
+## What k4all does with its class and its pods
+
+- From v2.6.5 TopoLVM's `topolvm-node` waits for lvmd's socket (init
+  container `wait-for-lvmd`) instead of crash-looping on a node that joins or
+  boots. The v2.6.5 manifest sync re-applies TopoLVM with the same chart:
+  `topolvm-node` restarts once on every node, one node at a time; lvmd does
+  not restart. A `componentOverrides.topolvm` that sets
+  `node.lvmdEmbedded: true` must also set `node.initContainers: []`.
+- From v2.6.6 (k4all-operator v0.5.6), when the operator recreates the
+  `topolvm-provisioner` StorageClass for a new `volumeBindingMode` (a
+  `componentOverrides.topolvm`, or TopoLVM switched from Unmanaged to
+  Managed), it saves the spec of the class's CDI StorageProfile
+  (`cloneStrategy`, `claimPropertySets`, ...) in the ConfigMap
+  `topolvm-system/topolvm-storageprofile-saved` and puts it back on the
+  profile CDI creates for the new class. Recreations done by older
+  operators are not covered: see the next item.
