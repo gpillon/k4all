@@ -74,50 +74,50 @@ How a hop works, and what to do when one stops, is in [upgrades.md](upgrades.md)
 ## The bridge: from v2.0 to v2.2.3
 
 v2.0 to v2.2.3 have no `k4all-upgrade`. v2.2.4, the bridge, brings it. Go one node at a time: the bootstrap node, then
-the other control planes, then the workers. On a single node do only the steps 2 and 4.
+the other control planes, then the workers.
 
-1. Drain the node, from a control plane. The script does not do it:
+1. On the node, **before you drain it**:
+
+   ```bash
+   curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/k4all-bridge.sh | sudo bash -s --
+   ```
+
+   It checks the node, and changes nothing when a check fails. Then it downloads the bridge for the next reboot. The
+   pods go on.
+
+   On a control plane that is drained already it stops with `nodes not Ready: <node>`. Then run
+   `kubectl uncordon <node>`, and start again. Do not use `--force` for it: that lets a node pass that is really not
+   Ready.
+
+2. Drain the node, from a control plane:
 
    ```bash
    kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
    ```
 
-2. On the node:
+3. On the node. The reboot waits until its last pods have ended, which can take some minutes:
 
    ```bash
-   curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/k4all-bridge.sh \
-     | sudo bash -s -- --now
+   sudo systemctl reboot
    ```
 
-   It checks the node, and changes nothing when a check fails. Then it stops the kubelet and the pods, and reboots. Each
-   pod gets its own time to stop, between 30 and 300 seconds. Without `--now` the node goes to the bridge at its next
-   reboot.
-
-   **On a control plane that you drained it stops with `nodes not Ready: <node>`**, and has changed nothing: it takes a
-   drained node for one that is not Ready. Look at `kubectl get nodes`, then run it again with `--now --force`, but only
-   when all of this is true:
-
-   - the message names only the node that you drained;
-   - that node says `Ready,SchedulingDisabled`, and every other node says `Ready`.
-
-   `--force` also goes on when the script does not know the image or the release of the node, or cannot reach the
-   cluster. So never use it for another message, or for a node that says `NotReady`: repair that first. A worker does
-   not ask the cluster, and needs no `--force`.
-
-3. Wait until `kubectl get nodes` shows the node Ready, and `sudo k4all-upgrade status` on it says `Release:   v2.2.4`.
-   Then:
+4. Wait until `kubectl get nodes` says `Ready,SchedulingDisabled` for the node, and `sudo k4all-upgrade status` on it
+   says `Release:   v2.2.4`. Then:
 
    ```bash
    kubectl uncordon <node>
    ```
 
-4. Keep the timer away, on the node:
+5. Keep the timer away, on the node:
 
    ```bash
    printf 'mode: manual\n' | sudo tee /etc/k4all-upgrade.yaml
    ```
 
-5. Go to the next node.
+6. Go to the next node.
+
+**On a single node** there is no drain. Run the command of step 1 with `--now` at its end, then do step 5. It stops the
+pods and reboots at once. Each pod gets its own time to stop, between 30 and 300 seconds.
 
 The operator can drive the hops from v2.4.0 on. When **every** node runs v2.4.0 or later, you can set `mode: managed` in
 that file, and start the next upgrades in Headlamp.
