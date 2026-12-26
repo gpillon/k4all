@@ -135,10 +135,17 @@ export interface DiskInfo {
   mounts: string[];
   /** Its /dev/disk/by-id names (without the directory); absent from older agents. */
   byId?: string[];
+  /** How it is connected (sata, nvme, usb...); "cdrom" for a CD or DVD drive. */
+  transport?: string;
 }
 
 export interface DiskCandidate extends DiskInfo {
-  /** No partition, filesystem, LVM or other signature, not held or mounted. */
+  /**
+   * What makes it no disk at all: a DVD drive, or a device with no size (a
+   * card reader without a card). Never an OSD, although it looks blank.
+   */
+  noDisk?: 'DVD drive' | 'no medium';
+  /** No partition, filesystem, LVM or other signature, not held or mounted; a disk. */
   blank: boolean;
   /** The device name matches the deviceFilter (or there is none). */
   matches: boolean;
@@ -171,6 +178,18 @@ export function diskPaths(d: DiskInfo): string[] {
 }
 
 /**
+ * Rook takes no device of the type rom (supportedDeviceType), and nothing
+ * fits on a device with no size. An empty DVD drive often reports a size (1
+ * GiB in a virtual machine), so its size alone does not tell.
+ */
+function noDisk(d: DiskInfo): DiskCandidate['noDisk'] {
+  if (d.transport === 'cdrom' || /^sr\d+$/.test(d.name)) {
+    return 'DVD drive';
+  }
+  return d.sizeBytes === 0 ? 'no medium' : undefined;
+}
+
+/**
  * Which disks Rook would take: blank ones whose name matches the filter;
  * with named devices (the node's paths in storage.nodes), the blank ones
  * named.
@@ -181,8 +200,11 @@ export function diskCandidates(
   named?: string[]
 ): DiskCandidate[] {
   const re = filterRegExp(filter);
-  return disks.map(d => {
+  return disks.map(disk => {
+    const no = noDisk(disk);
+    const d = no ? { ...disk, noDisk: no } : disk;
     const blank =
+      !no &&
       d.partitions.length === 0 &&
       d.signatures.length === 0 &&
       d.holders.length === 0 &&
