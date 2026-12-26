@@ -115,10 +115,11 @@ restore_etcd_snapshot_podman() {
 
 # find_backup_archive: sets ARCHIVE to the backup to restore, "" when no file
 # has a backup's name. The first folder with such a file decides, and in it the
-# last name: of one node's backups the newest. When that file is no backup that
-# can be read, it fails, with the reason in LAST_ERROR and in the log. It does
-# not go on to another one: that may be older, or of another node, and nobody
-# would know. Not for $(...), which would lose both variables.
+# last path by name: of one node's backups next to each other the newest. When
+# that file is no backup that can be read, it fails, with the reason in
+# LAST_ERROR and in the log. It does not go on to another one: that may be
+# older, or of another node, and nobody would know. Not for $(...), which would
+# lose both variables.
 find_backup_archive() {
     local dir names reason
     ARCHIVE=""
@@ -131,7 +132,7 @@ find_backup_archive() {
         # at the match, tar dies of SIGPIPE, and with pipefail a good backup
         # counts as none (#423).
         if ! names="$(tar -tzf "$ARCHIVE" 2>&1)"; then
-            reason="$(awk '/^(tar|gzip): / && !n++' <<<"$names")"
+            reason="$(awk '/^(tar|gzip)( \(child\))?: / && !n++' <<<"$names")"
             err "$ARCHIVE cannot be read, it may be cut or damaged: ${reason:-tar failed}"
             return 1
         fi
@@ -468,13 +469,16 @@ REPORTED=""          # set when the login prompt already says why
 # unit, so a restore that fails stops the first boot: say so at the login
 # prompt, with what to do. The unit runs again at every boot until it succeeds.
 finish() {
-    local rc="$1" failed="$2" todo
+    local rc="$1" failed="$2" todo what="The restore of the backup ${ARCHIVE##*/} failed"
     [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
     if [ "$rc" -eq 0 ]; then
         clear_first_boot_error
         return 0
     fi
-    if [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
+    if [ -z "$ARCHIVE" ]; then
+        what="There is no backup to restore, but this step failed"
+        todo="Fix the cause and reboot: every boot tries this step again."
+    elif [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
         # Moving the archive away is not enough: find_backup_archive then
         # takes one of the node's own backups.
         todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
@@ -483,10 +487,10 @@ finish() {
     elif [ -n "$RESTORE_STARTED" ]; then
         todo="A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
     else
-        todo="Nothing was restored. Fix the cause (put a good copy in the place of a damaged file) and reboot: every boot tries the restore again. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
+        todo="Nothing was restored. The safe way to a full restore: install the node again with a good copy of the backup. If you only fix the cause (or put a good copy in the place of the file) and reboot, the backup's data comes back, but the firewall and role settings of the installer can stay. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
     fi
     echo "[k4all-restore] $todo" >&2
-    report_first_boot_error "The restore of the backup ${ARCHIVE##*/} failed: ${LAST_ERROR:-this command failed: $failed}
+    report_first_boot_error "$what: ${LAST_ERROR:-this command failed: $failed}
 $todo
 The log: journalctl -u fck8s-restore"
 }

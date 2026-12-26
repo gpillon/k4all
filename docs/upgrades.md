@@ -2364,17 +2364,20 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
   certificates, and without the archive it would make a new cluster with them.
+- For a full restore after a stop, the safe way is a new installation with a
+  good copy of the backup. If you only put the good copy in the place of the
+  file and reboot, the backup's data comes back, but the firewall and role
+  settings of the installer can stay on the node.
 - From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
-  cut, damaged or no k4all backup stops the first boot too. Nothing was
-  restored: put a good copy in its place and reboot. Before v2.8.3 the node was
-  set up as a new one, and the only sign was the line "No backup archive found"
-  in the log. That could happen with a good backup too
+  cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
+  node was set up as a new one, and the only sign was the line "No backup
+  archive found" in the log. That could happen with a good backup too
   ([#423](https://github.com/gpillon/k4all/issues/423)).
-- The node looks for a backup in `/var/opt/k4all/restore` (where the installer
-  puts the one you chose), `/var/opt/k4all/backups`, `/run/media` and `/mnt`, in
-  this order. The first folder with such a file decides, and in it the last
-  name: of one node's backups the newest. When that file is not good, the node
-  takes no other one by itself, also not from the next folder.
+- The node looks for a backup in `/var/opt/k4all/restore`, where the installer
+  puts the one you chose, and then in `/var/opt/k4all/backups`. The first
+  folder with such a file decides, and in it the last path by name: of one
+  node's backups next to each other the newest. When that file is not good, the
+  node takes no other one by itself, also not from the next folder.
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
