@@ -412,9 +412,10 @@ def orange_a_request_waits(page):
     a_minor(page, "waiting", run=WEB + "/actions/runs/901", since="2026-12-24")
 
 
-LOOK = ("v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium "
-        "from 1.20.6 to 1.20.7, and v2.9.0 moved it too: check by hand that this is not why v2.9.0 was "
-        "given up. When all of it is right: gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false")
+LOOK = ("v2.8.1 comes from a branch, and a person looks at it before it is Latest: it is a patch of the "
+        "stream before v2.9.0, which was given up: gh workflow run promotion.yaml -f version=v2.8.1 -f "
+        "dry_run=false")
+LOOK_AT = "v2.8.1, to look at: it moves cilium from 1.20.6 to 1.20.7, and v2.9.0 moved it too"
 
 
 def orange_a_person_looks_at_an_urgent_patch(page):
@@ -1562,6 +1563,8 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
                      "automatic test runs Cilium: test it on a cluster with Cilium, then promote it "
                      "by hand: " + BY_COMMAND),
     ("look", LOOK),
+    ("look", LOOK_AT),
+    ("look", "v2.8.1 may come from a branch, and a person looks at it before it is Latest: nobody could read"),
     ("asked", "v2.8.1 has no result of the check kind-e2e (the operator's end-to-end test)"),
     ("required-check", "the required check kind-e2e is red (failure)"),
     ("required-check", "the required check kind-e2e did not end in time"),
@@ -1645,7 +1648,7 @@ def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, rea
 
 def test_an_urgent_patch_that_a_person_looks_at_is_no_fault(page):
     orange_a_person_looks_at_an_urgent_patch(page)
-    page.issues = [an_issue("promotion", LOOK)]
+    page.issues = [an_issue("promotion", LOOK, LOOK_AT)]
     page.runs["promotion"] = [a_run("2026-12-24", "success")]
     page.make()
     assert page.kinds() == ["candidate-look"] and page.machine("promotion")["colour"] == "green"

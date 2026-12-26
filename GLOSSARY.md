@@ -100,7 +100,7 @@ An urgent release that does not wait for the candidate: the candidate never beco
 _Avoid_: superseding, replacing, skipping a candidate
 
 **Promotion**:
-Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor waits for the maintainer: an approval request, or a start by hand. A release that was taken back is promoted only by hand. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
+Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor waits for the maintainer: an approval request, or a start by hand. A patch that does not come from `main` waits for a start by hand. A release that was taken back is promoted only by hand. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
 _Avoid_: publishing (a candidate is already published), release (as a verb), go-live
 
 **Approval request**:

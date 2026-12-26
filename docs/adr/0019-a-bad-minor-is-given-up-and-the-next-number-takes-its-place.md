@@ -80,17 +80,17 @@ it:
   exit patch starts at the image release for that reason. v2.8.4 starts at the
   cluster patch all the same, because a branch is judged with the code of its own
   tree, and an old image release can lack these rules. So the check reads what came
-  to main between the image release and the cluster patch. It refuses a change of
-  the host with `class: minor` until the branch takes it back, and it names the
-  other ones to a person. What main took back itself before the tag does not count.
+  to main between the image release and the cluster patch, and refuses a change of
+  the host with `class: minor` that nobody took back.
 
-Git cannot know why v2.9.0 was given up. So the check names what a person has to
-look at: a component that both releases move, a change of the host that no image
-of the stream has, a commit that is not the same change as its source on main, a
-revert of main that can leave a part of the change that it takes back, a single
-commit out of a pull request of `class: minor`, and a pick whose change fragment
-has no class that can be read. The schedule does not promote a release that has
-one of these. A person does.
+**The schedule never promotes v2.8.4. A person does,** also when every check is
+green. The checks refuse what is certain. They cannot know why v2.9.0 was given up,
+and git has only what people wrote: a commit that says "This reverts commit" can
+leave a part, and a change can have no class. So the check says what to look at, and
+the person who cut the patch by hand gives one more yes. All other patches go out by
+the schedule. It takes only a release that surely comes from main: the list of
+given-up releases can lack an entry, so the promotion also asks GitHub whether main
+has the commit of the tag. When it has not, or nobody can tell, a person decides too.
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and
@@ -200,6 +200,10 @@ branch.
   fixes and its pins can be older. Neither holds here: the next stream is not
   there yet. The build and the promotion accept a node release from a branch
   today, as they do for an exit patch.
+- **Let the schedule promote v2.8.4 when nothing in it needs a look.** Rejected: to
+  know that, the check has to read from the messages in git what people meant, and
+  each such reading has a gap. A wrong one gives a change of a minor to every node of
+  the stream, and nobody sees it. The case is rare, and one more yes costs little.
 - **Let a minor that was Latest leave without a replacement.** Rejected for the
   saved plans above.
 
@@ -220,7 +224,8 @@ branch.
   `releases.yaml` of its own commit and does not know. So the promotion and the
   start of the lab, which run main's code, read main's `givenUp`.
 - A check holds the rules for v2.8.4: its fix is on main, no pin is newer than
-  main's, and no change of `class: minor` goes out in it.
+  main's, and no change that is known to be of `class: minor` goes out in it. The
+  rest is for the person who promotes it.
 - The pull request check that compares pins asks for the pins of a given-up
   release only with `wasLatest: true`, and always for the operator's.
 - The rules "no release below the highest tag" and "Latest goes to the highest

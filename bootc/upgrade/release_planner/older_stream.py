@@ -10,7 +10,8 @@ When Latest is a cluster patch, its tag is on main, and its tree can have change
 host that no image has shipped. The new patch has an image of its own and would ship them.
 
 problems() refuses only what is certain. Git does not know why the minor was given up, or
-whether a revert took back all of it, so look_at() says what a person has to look at.
+whether a revert took back all of it, so look_at() says what a person has to look at. The
+schedule promotes no such patch, whatever these two say: needs_a_person().
 
 The facts are of branch-facts.py: which commits the release has that Latest does not have,
 where each comes from, and the versions that it pins.
@@ -35,6 +36,31 @@ def above(version, listed):
     key = versions.release_key
     return max((other for other in listed if key(other) > key(version)
                 and candidates.of_given_up_minor(other, listed)), key=key, default=None)
+
+
+def needs_a_person(facts, version, listed):
+    """Why the schedule does not promote ``version``, or None for a release that surely comes
+    from main. ``listed`` can lack the given-up minor, so GitHub is asked too: on-main.json of
+    promote-facts.sh. What nobody could read is no yes."""
+    gone = above(version, listed)
+    if gone:
+        return ("%s comes from a branch, and a person looks at it before it is Latest: it is a patch of the "
+                "stream before %s, which was given up, and no check can tell whether it has what was wrong "
+                "there. Read each point \"%s, to look at\"" % (version, gone, version))
+    try:
+        on_main = facts.json("%s/on-main.json" % version)["onMain"]
+    except (FactError, KeyError, TypeError):
+        on_main = None
+    if on_main is True:
+        return None
+    if on_main is not False:
+        return ("%s may come from a branch, and a person looks at it before it is Latest: nobody could read "
+                "whether main has the commit of its tag. The next run asks again" % version)
+    return ("%s comes from a branch, and a person looks at it before it is Latest: main does not have the commit "
+            "of its tag. When nobody merged its release branch yet, merge it with a merge commit, and the "
+            "promotion of the next Thursday takes %s. When it is a patch of an older stream, put the given-up "
+            "minor into `givenUp` on main, and the next run says what to look at (docs/upgrades.md, \"Giving up "
+            "a minor\")" % (version, version))
 
 
 def too_early(minor, latest, has_rules):

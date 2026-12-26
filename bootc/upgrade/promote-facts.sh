@@ -13,8 +13,9 @@
 # same one, and of their images, when the prerelease has one. For
 # the maintainer's yes to a minor (release_planner/approval.py): the commit of the
 # prerelease's tag, the protection of the environment, and the requests that runs of
-# approval.yaml left, with their reviews. For a patch of the stream before a minor that was
-# given up: where its commits come from (branch-facts.py). A file is there only when its fetch
+# approval.yaml left, with their reviews. Whether main has that commit, and for a patch of the
+# stream before a minor that was given up where its commits come from (branch-facts.py): only a
+# person promotes what does not come from main. A file is there only when its fetch
 # succeeded: the planner turns a gap into a red reason, or into a lab test with
 # Cilium too. Exit 1 when something is missing.
 #
@@ -171,6 +172,13 @@ commit() {
   gh api "repos/$REPOSITORY/commits/refs/tags/$1" --jq '{sha}'
 }
 
+# on_main TAG: whether main has the commit of TAG, that is, whether GitHub finds nothing in it
+# that main does not have
+on_main() {
+  gh api "repos/$REPOSITORY/compare/$(jq -r .sha "$OUT/$1/commit.json")...main" \
+    --jq '{onMain: (.status | IN("ahead", "identical"))}'
+}
+
 # environment: how the environment is protected in which a job waits for the
 # maintainer's yes, without the names of people. null when GitHub does not have it.
 environment() {
@@ -284,7 +292,7 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
-    keep "$tag/commit.json" commit "$tag"
+    keep "$tag/commit.json" commit "$tag" && keep "$tag/on-main.json" on_main "$tag"
     if grep -qxF "$tag" "$WORK/older"; then
       keep "$tag/branch.json" branch_of "$latest" "$tag"
     fi

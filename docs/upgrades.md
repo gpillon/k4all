@@ -909,8 +909,10 @@ cannot go past a blocked minor, so nobody could reach the release after it.
 If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
 delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
-(["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
-reads `releases.yaml` there.
+(["How releases are cut"](#how-releases-are-cut)). List it on main too, in a pull request of its
+own and not with a merge of that branch: the promotion reads `releases.yaml` there. v2.8.4 waits
+for a person, like every release whose commit `main` does not have. No check says what to look
+at: that needs a given-up minor.
 
 ### Giving up a minor
 
@@ -972,46 +974,54 @@ there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
 3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
    `releases`. It is a patch with an image of its own. It may sync its manifest.
 4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
-   reads it there. It is a candidate like every other one, with the same tests and the same
-   promotion.
+   reads it there. It is a candidate like every other one, with the same tests.
+5. When all is green, a person looks at it and promotes it: see below.
 
 The check `next-release` of a pull request into the branch, the first job of the build, and the
 promotion ask the same questions. They are red when v2.8.4:
 
 - does not contain the Latest release, or has another commit of main that the Latest release
   does not have: it would bring the content of v2.9.0 to the nodes;
-- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
+- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree,
+  and no commit says that it was taken back;
 - picks a change with `class: minor` from main, of the host or of the release manifest, such as a
-  new major version of a component. The class is the one that the change fragment has on main at
-  that moment, also when the fragment came in a later pull request: it has the number of the pull
-  request of the change. A pull request whose title on main has no number, for example after a
-  rebase, has only the fragments that it brought itself. A title that ends with `(#450)` counts as
-  the squash of #450, unless main has a merge of #450;
+  new major version of a component. The class is the one that the change fragment has on main, or
+  the last one that it had there, also when the fragment came in a later pull request: it has the
+  number of the pull request of the change. A title on main that ends with `(#450)` counts as the
+  squash of #450. A pull request without its number in the title on main, for example after a
+  rebase, has only the fragments that it brought itself;
 - has a commit that names no source on main, and no such change that it takes back. A commit that
   changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
 - pins a component newer than main does, because v2.10.0 would take it back;
 - is a cluster patch. Only main builds one.
 
-They cannot know why v2.9.0 was given up. So they name, for a person to look at:
+**A person promotes it, always.** No check knows why v2.9.0 was given up, or whether a revert took
+back all of a change. So the promotion on Thursday never takes v2.8.4. When all is green, its run
+is green too, and the issue of the promotion has the points to look at. The check `next-release`
+shows them before that:
 
-- each component that both v2.8.4 and v2.9.0 move;
-- each change of the host that no image of the stream has yet, when the Latest release is a
-  cluster patch;
-- each commit that is not the same change as its source on main, or that stands between other
-  lines there;
-- each pick of a revert of main that is not the exact opposite of what it takes back, because a
-  part of that change can be left. Two reverts of one file in one pull request look like that too;
-- each pick of a single commit out of a pull request of `class: minor`, and each pick whose change
-  fragment has no class that can be read, when it changes the host or the release manifest.
+- each component that v2.8.4 moves, and whether v2.9.0 moved it too;
+- each change that it picks from main, with its class, or "no class known". The point also says
+  when the commit is only a part of a pull request of another class, and when it is not the same
+  change as on main, or stands between other lines there;
+- each commit that takes a change of v2.8.3 back, and whether it is the exact opposite;
+- when v2.8.3 is a cluster patch, each change of `class: minor` of the host in its tree, also one
+  that was taken back, with the files that are not as in the last image. The other changes of the
+  host that no image has are one point together;
+- each release that v2.8.4 takes over.
 
-With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
-promotion says what to look at. When all of it is right, a person promotes the release:
+A point is not a fault. Look at the pull request of a change with no class known, and ask whether
+it needs a minor. For a file that is not as in the last image, `git diff v2.8.2 v2.8.4 -- FILE`
+shows what is left: a change of another class can have moved it too. When something is wrong, the
+next patch has the repair, and v2.8.4 gets `fixedBy`. When all of it is right, this command is the
+yes:
 
 ```bash
 gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
 ```
 
-With none of them, v2.8.4 becomes Latest by itself, like every patch.
+It means that a person read the points, and that each node of the 2.8 stream gets v2.8.4. It makes
+no red check green: the promotion asks all its questions again.
 
 The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
 main, because it would bring the content of v2.9.0 along.
@@ -1071,8 +1081,8 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
 **Nobody has to do anything for a release that is green.** Only a minor waits for a
-click: ["Approving a minor"](#approving-a-minor). An urgent patch of an older stream can wait
-for a look: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
+click: ["Approving a minor"](#approving-a-minor). And a patch of an older stream waits for a
+person who looks at it: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
 `ready-for-human` issue. The first run with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
@@ -1106,8 +1116,11 @@ not:
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that, also when the minor was rejected. It is red when nobody can be asked:
   ["Approving a minor"](#approving-a-minor);
-- it is no patch of the stream before a given-up minor that has something for a person to
-  look at. The run is not red for that: ["Giving up a minor"](#giving-up-a-minor);
+- it comes from `main`. A patch of the stream before a given-up minor always waits for a person
+  (["Giving up a minor"](#giving-up-a-minor)), and so does every other patch when GitHub does not
+  say that `main` has the commit of its tag. The run is not red for that. A tag on a release
+  branch waits until the branch is merged with a merge commit: a squash or a rebase leaves the
+  commit out of `main`;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
