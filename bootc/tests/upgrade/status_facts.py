@@ -259,8 +259,9 @@ class Status:
         write(self.repo / HOLDS, yaml.safe_dump({"holds": self.holds}))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
         write_pins(self.repo, self.pins, self.dockerfile)
-        for name, cron in self.crons.items():
-            on = {"schedule": [{"cron": cron}]} if cron else {"workflow_dispatch": None}
+        for name, cron in self.crons.items():       # one, or a list of them
+            crons = [cron] if isinstance(cron, str) else cron
+            on = {"schedule": [{"cron": each} for each in crons]} if cron else {"workflow_dispatch": None}
             write(self.repo / ".github/workflows" / (name + ".yaml"), yaml.safe_dump({"on": on}))
         facts = {
             "releases": self.releases, "tags": self.tags, "issues": self.issues,
