@@ -113,31 +113,34 @@ restore_etcd_snapshot_podman() {
         "${extra_args[@]}"
 }
 
+# find_backup_archive: sets ARCHIVE to the backup to restore, "" when no file
+# has a backup's name. The first folder with such a file decides, and in it the
+# last name: of one node's backups the newest. When that file is no backup that
+# can be read, it fails, with the reason in LAST_ERROR and in the log. It does
+# not go on to another one: that may be older, or of another node, and nobody
+# would know. Not for $(...), which would lose both variables.
 find_backup_archive() {
-    local search_paths=(
-        "$RESTORE_DIR"
-        "/var/opt/k4all/backups"
-        "/run/media"
-        "/mnt"
-    )
-
-    for dir in "${search_paths[@]}"; do
-        if [ -d "$dir" ]; then
-            local found
-            found=$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null | sort -r | head -1)
-            if [ -n "$found" ]; then
-                # Not grep -q: it stops at the match, tar then dies of SIGPIPE,
-                # and with pipefail the backup counts as none.
-                if tar -tzf "$found" 2>/dev/null | awk '
-                        /(^|\/)metadata\/backup-info\.json$/ { found = 1 }
-                        END { exit !found }'; then
-                    echo "$found"
-                    return 0
-                fi
-            fi
+    local dir names reason
+    ARCHIVE=""
+    for dir in "$RESTORE_DIR" /var/opt/k4all/backups /run/media /mnt; do
+        [ -d "$dir" ] || continue
+        ARCHIVE="$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null \
+            | sort | tail -n 1)" || true
+        [ -n "$ARCHIVE" ] || continue
+        # All names first, then the search in them. Behind a pipe, grep -q ends
+        # at the match, tar dies of SIGPIPE, and with pipefail a good backup
+        # counts as none (#423).
+        if ! names="$(tar -tzf "$ARCHIVE" 2>&1)"; then
+            reason="$(awk '/^(tar|gzip): / && !n++' <<<"$names")"
+            err "$ARCHIVE cannot be read, it may be cut or damaged: ${reason:-tar failed}"
+            return 1
         fi
+        if ! grep -Eq '(^|/)metadata/backup-info\.json$' <<<"$names"; then
+            err "$ARCHIVE is not a k4all backup: it has no metadata/backup-info.json"
+            return 1
+        fi
+        return 0
     done
-    return 1
 }
 
 restore_selinux_contexts() {
@@ -480,7 +483,7 @@ finish() {
     elif [ -n "$RESTORE_STARTED" ]; then
         todo="A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
     else
-        todo="Nothing was restored. Fix the cause and reboot (every boot tries the restore again). For a new install without the backup, delete it from $RESTORE_DIR and reboot."
+        todo="Nothing was restored. Fix the cause (put a good copy in the place of a damaged file) and reboot: every boot tries the restore again. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
     fi
     echo "[k4all-restore] $todo" >&2
     report_first_boot_error "The restore of the backup ${ARCHIVE##*/} failed: ${LAST_ERROR:-this command failed: $failed}
@@ -489,7 +492,9 @@ The log: journalctl -u fck8s-restore"
 }
 trap 'finish "$?" "$BASH_COMMAND"' EXIT
 
-ARCHIVE="$(find_backup_archive || true)"
+# A file that is there and cannot be used is not "no backup": the node would be
+# set up as a new one. finish says what to do.
+find_backup_archive || exit 1
 
 if [ -z "$ARCHIVE" ]; then
     log "No backup archive found — fresh installation, skipping restore."
