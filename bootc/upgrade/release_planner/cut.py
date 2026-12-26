@@ -30,7 +30,7 @@ The facts, of bootc/upgrade/cut-facts.sh, in one directory:
   classify-*.json  what came to main since the last release (watch-facts/classify.sh)
   written-by.json  {version without a tag: the addresses of who last changed its entry
                    in releases.yaml and its notes}
-  head.json        {commit, tree} of the checkout: the main that all this is about
+  head.json        {commit} of the checkout: the main that all this is about
   latest.yaml      the release manifest of the Latest release
 
 and with `notes` also charts/ (chart-facts.sh, with its plan.json), upstream.json and
@@ -47,15 +47,21 @@ from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, PolicyError, load_components
 
 NOTHING, WAIT, STOP, WRITE, TAG = "nothing", "wait", "stop", "write", "tag"
+# What the job with the bot's key has in the place of the notes on the versions and the
+# images: it never renders upstream's charts. No text has this character.
+NOT_KNOWN = "\0"
 OTHER = 3       # exit code: nothing is red, and nothing may be cut
 
 # GitHub and main, read once. holds: [in_flight.Hold]. mine: the version whose entry
-# the release bot wrote on main and that has no tag, or None.
-World = collections.namedtuple("World", "latest tags releases published was_latest doc holds mine")
+# the release bot wrote on main and that has no tag, or None. pull: the number of the
+# bot's own open release pull request, or None.
+World = collections.namedtuple(
+    "World", "latest tags releases published was_latest doc holds mine pull")
 
 # red: reasons for a person. waits: what a cut waits for, nobody has to act. since:
-# {one of these texts: since when, when that is known}.
-Plan = collections.namedtuple("Plan", "action version image files red waits lines since")
+# {one of these texts: since when, when that is known}. mine, pull: as in the World.
+Plan = collections.namedtuple(
+    "Plan", "action version image files red waits lines since mine pull")
 
 
 # --- the facts ----------------------------------------------------------------------
@@ -74,7 +80,8 @@ def _list(facts, name):
 
 
 def _pulls(facts):
-    """[(pull request, the versions of its releases.yaml)], for in_flight.pulls()."""
+    """[(pull request, the versions of its releases.yaml)], for in_flight.pulls(). None in
+    their place: nobody can say which version is new there."""
     found = []
     for pull in _list(facts, "pulls.json"):
         listed = ()
@@ -82,6 +89,8 @@ def _pulls(facts):
             path = os.path.join(facts.directory, "pulls", "%d.yaml" % pull["number"])
             try:
                 listed = _listed(read_file(path, dict, yaml=True))
+                for version in listed:
+                    versions.tool().parse_version(version)
             except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 listed = None
         found.append((pull, listed))
@@ -146,7 +155,8 @@ def read_world(facts, now):
         raise FactError("the facts are not in the format of cut-facts.sh: %r" % exc) from None
     return World(latest.tag, tags, releases,
                  {release.tag for release in releases if not release.draft},
-                 promotion.was_latest(facts, releases, latest), doc, holds, (mine or [None])[0])
+                 promotion.was_latest(facts, releases, latest), doc, holds, (mine or [None])[0],
+                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull)), None))
 
 
 def read_text(path):
@@ -234,12 +244,22 @@ def version_of(world):
             release.tag for release in world.releases})
 
 
-def decide(facts, now, sections):
+def as_written(text, made):
+    """Whether ``text`` is what the planner writes, ``made``; anything may be where that
+    has NOT_KNOWN."""
+    before, hole, after = made.partition(NOT_KNOWN)
+    if not hole or text is None:
+        return text == made
+    return text.startswith(before) and text[len(before):].endswith(after)
+
+
+def decide(facts, now, sections=None):
     """The Plan. sections(world): the text of the notes on the versions and the images,
-    and why it is not complete."""
-    plan = Plan(STOP, None, None, {}, [], [], [], {})
+    and why it is not complete. Without it the notes have NOT_KNOWN there."""
+    plan = Plan(STOP, None, None, {}, [], [], [], {}, None, None)
     try:
         world = read_world(facts, now)
+        plan = plan._replace(mine=world.mine, pull=world.pull)
         red, waits, ships = stands_in_the_way(facts, world)
         plan = plan._replace(red=red, waits=waits, lines=classifier.lines(ships),
                              since={hold.why: hold.since for hold in world.holds})
@@ -248,30 +268,30 @@ def decide(facts, now, sections):
         if ships["class"] is None:
             return plan._replace(action=NOTHING)
         version = version_of(world)
-        text, problems = sections(world)
+        text, problems = sections(world) if sections else (NOT_KNOWN, [])
         image, files, wrong = make(facts, world, version, ships, text)
         plan = plan._replace(version=version, image=image, files=files, red=problems + wrong)
         if plan.red:
             return plan
-        same = all(read_text(facts.repo_path(path)) == text for path, text in files.items())
-        return plan._replace(action=TAG if same else WRITE)
+        right = all(as_written(read_text(facts.repo_path(path)), text)
+                    for path, text in files.items())
+        return plan._replace(action=TAG if right else WRITE)
     except FactError as exc:
         return plan._replace(action=STOP, red=plan.red + ["could not check: %s" % exc])
 
 
 # --- the release pull request on top of main ---------------------------------------------------
-def wrong_merge(entries, merged, files, only=None):
+def wrong_merge(entries, merged, files):
     """Why the merge of the pull request would not give main the three ``files`` and
     nothing else. entries: the diff from main to that merge, of bot_owned.read_diff().
-    merged: {path: text} of the merge. only: the files whose text is compared; then the
-    text of the others is not looked at here."""
+    merged: {path: text} of the merge."""
     wrong = ["%s changes too" % bot_owned.cell(path) for *_, path in entries if path not in files]
     for old, new, status, path in entries:
         if path in files and (new != bot_owned.FILE or status not in "AM"
                               or old not in (bot_owned.FILE, bot_owned.NONE)):
             wrong.append("%s is not changed as a file of text" % bot_owned.cell(path))
     return wrong + ["%s is not what the bot writes today" % bot_owned.cell(path)
-                    for path in (only or files) if merged.get(path) != files[path]]
+                    for path in files if not as_written(merged.get(path), files[path])]
 
 
 # --- the texts -----------------------------------------------------------------------------------
@@ -281,6 +301,15 @@ DOCS = "https://github.com/gpillon/k4all/blob/main/docs/upgrades.md" \
 
 def title(version):
     return "chore(release): %s" % version
+
+
+def closing(run_url):
+    """The comment on the release pull request that the bot closes."""
+    return ("The release bot closes this: its files are not the ones of the next release any more. "
+            "A release that somebody makes goes first, or `main` has nothing left that a cluster "
+            "patch ships: [the run](%s) says which. When a cluster patch can be cut again, the "
+            "cluster track opens a new pull request.\n\n"
+            "[How the cluster track cuts a cluster patch](%s)\n" % (run_url, DOCS))
 
 
 def body(version, image, run_url):

@@ -98,8 +98,8 @@ autoMerge: report-only
 #                  entry in releases.yaml and its notes, and changes nothing
 #   cluster-patch  when nothing is in the way, the release bot opens the release
 #                  pull request, merges it and tags the merge
-# It does not need autoMerge. What counts is the value on main at the moment of
-# the merge and of the tag. The maintainer turns it on (k4all#260).
+# It does not need autoMerge. What counts is the value on main: the bot reads it
+# there each time before it writes. The maintainer turns it on (k4all#260).
 autoCut: report-only
 
 # readyUpdates: whether the release bot opens a pull request for each update that needs

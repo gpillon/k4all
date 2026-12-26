@@ -48,16 +48,20 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule
 #                 that says why the pull request waits.
 #   release       looks at main as it is now: may a cluster patch be cut, and does
 #                 main have its files already? It writes them. It has no secret,
-#                 because it renders upstream's charts for the notes.
+#                 because it renders upstream's charts for the notes. For the same
+#                 reason the jobs with the token take none of its words as true.
 #   release-pull-request
 #                 has the App's token. It opens or updates the release pull request
-#                 with the three files of the job before it.
-#   release-owned waits for the required checks of that one, makes the files again on
-#                 a runner of its own, and compares them with what the merge would
-#                 give. No secret.
+#                 with the three files of the job before it, or closes an old one. It
+#                 makes no token before GitHub said that the switch is on and that the
+#                 commit of those files is on main, and it runs main's scripts.
+#   release-owned waits for the required checks of that one. Then it makes the files
+#                 again, from main as it is after the wait, and compares them with what
+#                 the merge would give. No secret: it renders the charts too.
 #   cut           has the App's token. It asks again, merges the release pull request,
 #                 asks once more on main, and tags. When main had the files already,
-#                 because an earlier run stopped half-way, it only tags.
+#                 because an earlier run stopped half-way, it only tags. What it cannot
+#                 make again itself is the notes' part on versions and images.
 #   report        the issue of the track.
 #
 # The wait is a job and not a second workflow that the end of the checks starts
@@ -355,7 +359,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      go: ${{ steps.plan.outputs.go }}   # write, tag, or nothing
+      # Of a job that ran upstream's charts: the jobs with the key ask themselves.
+      go: ${{ steps.plan.outputs.go }}   # write, tag, close, or nothing
       commit: ${{ steps.plan.outputs.commit }}
       decision: ${{ steps.plan.outputs.decision }}
     env:
@@ -392,12 +397,12 @@ jobs:
           set -o pipefail
           status=0
           python3 bootc/upgrade/release-planner.py cut plan --now "$(date -u +%FT%TZ)" \
-            --facts facts --dry-run "$DRY_RUN" --run-url "$RUN_URL" --output release \
+            --facts facts --dry-run "$DRY_RUN" --output release \
             --verdict release/verdict-release.json | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           {
             echo "go=$(jq -r .go release/decision.json)"
             echo "commit=$(jq -r .commit release/decision.json)"
-            echo "decision=$(jq -c 'del(.title, .body)' release/decision.json)"
+            echo "decision=$(jq -c . release/decision.json)"
           } >> "$GITHUB_OUTPUT"
           exit "$status"
 
@@ -414,14 +419,42 @@ jobs:
   release-pull-request:
     name: release pull request
     needs: release
-    if: ${{ !cancelled() && needs.release.outputs.go == 'write' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    if: ${{ !cancelled() && (needs.release.outputs.go == 'write' || needs.release.outputs.go == 'close') && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
     outputs:
       head: ${{ steps.write.outputs.head }}   # the commit that it pushed, or nothing
     steps:
+      - name: Is the switch on, and is that commit on main
+        # Before the token and the checkout, and with nothing of the repository: the job
+        # before ran upstream's charts, and may say anything. GitHub answers.
+        id: may
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          REPO="repos/${GITHUB_REPOSITORY}"
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
+              [ "$(gh api "${REPO}/compare/${COMMIT}...main" --jq .behind_by)" != 0 ]; then
+            echo "::error::the job release names a commit that is not on main, or GitHub did not say"
+            exit 1
+          fi
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "${REPO}/contents/bootc/upgrade/bump-policy.yaml?ref=main" > "$RUNNER_TEMP/policy"
+          if grep -Eq '^autoCut: cluster-patch *(#.*)?$' "$RUNNER_TEMP/policy"; then
+            echo "write=true" >> "$GITHUB_OUTPUT"
+          else
+            WHY="The release bot writes nothing: autoCut is not cluster-patch on main now."
+            echo "$WHY" | tee -a "$GITHUB_STEP_SUMMARY"
+            jq -n --arg why "$WHY" '{track: "cluster", red: [], person: [],
+              sections: [{title: "Release pull request", red: [], lines: [$why]}]}' \
+              > "$RUNNER_TEMP/verdict-release-pull-request.json"
+          fi
+
       - name: Token of the release bot
+        if: steps.may.outputs.write == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         id: app
         with:
@@ -430,20 +463,25 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Check out the main that the files are about
+      - name: Check out main as it is now
+        # Never a commit that another job names: the scripts run next to the token.
+        if: steps.may.outputs.write == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          ref: ${{ needs.release.outputs.commit }}
+          ref: main
+          fetch-depth: 0   # the files go on the commit that they were made from
           token: ${{ steps.app.outputs.token }}
 
       - name: Download the release files
+        if: steps.may.outputs.write == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: release
           path: ${{ runner.temp }}/release
 
-      - name: Open or update the release pull request
+      - name: Open, update or close the release pull request
         id: write
+        if: steps.may.outputs.write == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -491,6 +529,15 @@ jobs:
 
       - name: Wait for the required checks
         run: bash bootc/upgrade/wait-for-checks.sh "$WAIT_MINUTES" "$WRITTEN"
+
+      - name: Check out main as it is after the wait
+        # In half an hour somebody merges something. If it ships, the files miss it: this
+        # job then says so, before anything with the bot's key looks at them.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Which Helm the image ships
         id: helm

@@ -24,6 +24,7 @@ BASE, HEAD, OTHER = "b" * 40, "a" * 40, "c" * 40
 FRAGMENT = "bootc/upgrade/changes/300.yaml"
 RELEASES = "bootc/upgrade/releases.yaml"
 CHECKS = ["lint-and-test", "chart-pins", "coupled-pins", "kind-e2e"]
+AGAIN = "gh workflow run cluster-track.yaml --ref main -f dry_run=false"
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
 NOW = TODAY + "T10:00:00Z"
 MARKER = "<!-- k4all: bot-owned -->\n"
@@ -561,7 +562,7 @@ def test_no_merge_while_a_release_is_on_its_way(pull, tags, tagged):
     assert "#300 waits: " + why in text
     # and nothing starts the track after the promotion
     for said in (text, decision["text"]):
-        assert why in said and "v2.8.0" in said and "start the cluster track again" in said
+        assert why in said and "v2.8.0" in said and AGAIN in said
     assert "waits for a release" in decision["text"] and "by hand" not in decision["text"]
     decision, red, _ = pull.confirm()
     assert (decision["merge"], red) == (False, []) and why in decision["comment"]["body"]
@@ -573,7 +574,7 @@ def test_a_release_that_hangs_is_red(pull):
     pull.tags["v2.8.1"] = "2026-12-14T09:59:59Z"
     [reason] = pull.refused(owned=True)
     assert "the release v2.8.1 was tagged more than 8 days ago" in reason
-    assert "start the cluster track again" in reason
+    assert AGAIN in reason
     decision, red, _ = pull.confirm()
     assert decision["merge"] is False and len(red) == 1
     # one more that is only on its way changes nothing in that
@@ -886,13 +887,16 @@ def test_the_texts_say_how_to_stop_it_and_what_the_yes_does_not_say(monkeypatch)
 # --- the jobs of cluster-track.yaml, on the fake GitHub ------------------------------------------
 TRACK = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])
 SLEEP = """#!/usr/bin/env python3
-# A minute of the wait: the next of state["later"] happens.
-import json, os
+# A minute of the wait: the next of state["later"] happens; "main" is its new commit.
+import json, os, subprocess
 path = os.environ["STATE"]
 state = json.load(open(path))
 state["slept"] = state.get("slept", 0) + 1
 state.update((state.get("later") or [{}]).pop(0))
 assert state["slept"] < 20, "it waits for ever"
+if state.get("main"):
+    subprocess.run(["git", "-C", os.environ["ORIGIN"], "update-ref", "refs/heads/main",
+                    state.pop("main")], check=True)
 json.dump(state, open(path, "w"))
 """
 
@@ -977,7 +981,7 @@ class Run:
         work, temp = self.github.path / "checkout", self.github.path / "temp"
         for old in (work, temp):
             shutil.rmtree(old, ignore_errors=True)
-        temp.mkdir()
+            old.mkdir()
         return work, temp
 
     def says(self):
@@ -1007,8 +1011,9 @@ class Run:
         steps, needs = {}, job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         for step in job["steps"]:
             condition = step.get("if", "")
-            assert condition in ("", "${{ !cancelled() }}")
-            if mine["result"] == "failure" and not condition:
+            if condition != "${{ !cancelled() }}" and (
+                    mine["result"] == "failure"
+                    or condition and not self.expression(condition, steps)):
                 continue
             options = {key: self.expand(value, steps) for key, value in step.get("with", {}).items()}
             if "run" in step:
@@ -1020,9 +1025,14 @@ class Run:
             action = step["uses"].partition("@")[0]
             if action == "actions/create-github-app-token":
                 steps[step["id"]] = {"token": "app-token"}
+                mine["token"] = True
             elif action == "actions/checkout":
-                self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
-                self.github.git(work, "checkout", "--quiet", "-B", "main",
+                if (work / ".git").exists():        # a second one, over the first
+                    self.github.git(work, "fetch", "--quiet", "--prune", "origin")
+                    self.github.git(work, "clean", "--quiet", "-ffdx")
+                else:
+                    self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
+                self.github.git(work, "checkout", "--quiet", "--force", "-B", "main",
                                 self.commit_of(options["ref"]) if "ref" in options else self.sha)
             elif action == "azure/setup-helm":
                 assert options["version"].startswith("v")

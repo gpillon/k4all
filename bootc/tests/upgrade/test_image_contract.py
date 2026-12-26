@@ -19,6 +19,7 @@ import yaml
 from conftest import REPO, ku, release
 from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
 from release_planner import cluster_patches
+from test_graph import missing_tag
 
 BOOTC = os.path.join(REPO, "bootc")
 BIN = os.path.join(BOOTC, "overlay", "usr", "local", "bin")
@@ -149,9 +150,14 @@ def operator_of(notes):
     return found and ku.parse_version(found[1])
 
 
-def may_pin(doc, pinned):
-    """Whether main may pin the operator ``pinned``, with releases.yaml ``doc``."""
+def may_pin(doc, pinned, tags):
+    """Whether main may pin the operator ``pinned``, with releases.yaml ``doc``. tags: of
+    the releases. One that is listed and has no tag is being prepared: it brings what
+    main pins, so it has to name that."""
     wanted = ku.parse_version(pinned)
+    last = last_sync(doc)
+    if last and last[0] not in tags:
+        return wanted == operator_of(last[1])
     named = [operator_of(sync[1]) for sync in (last_sync(doc), withdrawn_sync(doc)) if sync]
     return wanted in named or (named[0] is not None and wanted > named[0])
 
@@ -161,14 +167,19 @@ def test_the_pinned_operator_comes_with_a_sync():
     # patch may carry one: v2.6.1). The newest release that syncs names the
     # operator that main pins, or main pins a newer one: that one waits for the
     # next release, which the cluster track may cut by itself (k4all#257). The
-    # release has to name it: `release-planner.py next-release` asks that of the
-    # pull request that prepares it, and of the build of its tag.
+    # release has to name it, from the pull request on that prepares it: until its tag is
+    # there only the operator that it names is right here. `release-planner.py next-release`
+    # asks the same, also in the build of its tag.
     # When that release is withdrawn, main still has its pins, and `blocked:
     # true` must be able to go in alone, at once (k4all#368): until the next
     # release the pin may also be the one that the withdrawn release names.
     doc = yaml.safe_load(read(BOOTC, "upgrade", "releases.yaml"))
     pinned = release_components()["k4all-operator"]["version"]
-    assert may_pin(doc, pinned), (last_sync(doc), withdrawn_sync(doc), pinned)
+    tags = subprocess.run(["git", "-C", REPO, "tag", "--list", "v*"], capture_output=True,
+                          text=True, check=True).stdout.split()
+    if not tags:
+        missing_tag("v2.8.0")       # nobody knows which release is being prepared
+    assert may_pin(doc, pinned, tags), (last_sync(doc), withdrawn_sync(doc), pinned)
 
 
 @pytest.mark.parametrize("blocked, pinned, right", [
@@ -181,7 +192,18 @@ def test_main_may_pin_an_operator_that_waits_for_its_release(blocked, pinned, ri
                                 syncManifest=True, notes="k4all-operator v0.8.0")],
            "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0", "blocked": blocked,
                                "notes": "It has k4all-operator\nv0.8.1."}]}
-    assert may_pin(doc, pinned) is right
+    assert may_pin(doc, pinned, ["v2.8.0", "v2.8.1"]) is right
+
+
+@pytest.mark.parametrize("pinned, right", [("v0.8.1", True), ("v0.8.2", False), ("v0.8.0", False)])
+def test_a_release_that_is_prepared_names_the_operator_that_main_pins(pinned, right):
+    # lint-and-test is required, and next-release is not: with an older one in its notes
+    # it would be merged, and only the build of its tag would stop
+    doc = {"releases": [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45,
+                                syncManifest=True, notes="k4all-operator v0.8.0")],
+           "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0",
+                               "notes": "It has k4all-operator v0.8.1."}]}
+    assert may_pin(doc, pinned, ["v2.8.0"]) is right
 
 
 @pytest.mark.parametrize("patches, version", [

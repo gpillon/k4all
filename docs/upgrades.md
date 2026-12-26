@@ -454,11 +454,13 @@ What happens, in one run:
    - the shared row of the automatic patches in the table of this page.
 2. The release bot opens a **release pull request** with these three files, from the
    branch `bot/release`. `main` takes no change in another way, also not from the bot.
-3. When the required checks are green, the planner makes the files again. The bot merges
-   the pull request only when the merge gives `main` the same three files, byte for byte,
-   and nothing else.
+3. When the required checks are green, the planner makes the files again, from `main` as it
+   is then. The bot merges the pull request only when the merge gives `main` the same three
+   files, byte for byte, and nothing else.
 4. The planner asks all its questions once more, on `main` after the merge. Then the bot
-   tags the merge. The build of the tag is the one of every cluster patch: see steps 3 to 7
+   tags the merge. If a change that ships came to `main` in the meantime, there is no tag,
+   and the next run makes the files again. A change that ships nothing, for example in the
+   docs, stops nothing. The build of the tag is the one of every cluster patch: see steps 3 to 7
    of ["Cutting a cluster patch"](#cutting-a-cluster-patch).
 
 **The version** is the next patch number of the stream of the Latest release. Cluster
@@ -471,12 +473,16 @@ is never used again.
 - the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed;
 - a draft release;
 - an open pull request that adds a version to `releases.yaml`, or one from a branch
-  `release/...`; also such a branch with no pull request;
+  `release/v2.8.3` or `release-v2.8.3`; also such a branch with no pull request. A branch
+  without a version in its name, like `release-notes-typo`, does not count, and a pull
+  request from a fork never does: anybody can open one;
 - an entry on `main` that has no tag and is not as the bot wrote it;
 - a change that needs a node patch or a minor.
 
-A release that a person makes always goes first, and the track touches nothing of it. A
-tag or a pull request that is there for more than 8 days makes the run red. A draft, a
+A release that a person makes always goes first, and the track touches nothing of it. Its
+own open release pull request is then an old one, and the bot closes it with a comment. It
+does the same when nothing is left to ship. A tag or a pull request that is there for more
+than 8 days makes the run red. Of the rehearsals only the last one counts. A draft, a
 branch and an entry never do, so nobody gets a message about them. The summary of each run
 says what it waits for and since when. The same is in `decision.json` of the run's artifact
 `release`, as `waits`. For a draft the time is not known.
@@ -487,19 +493,29 @@ says what it waits for and since when. The same is in `decision.json` of the run
 - a fact that cannot be read. That is never the same as "nothing is in the way";
 - a release that was given up, when its entry does not say which release follows it
   (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
-- a release pull request that waits for a human.
+- a release pull request that waits for a human;
+- an entry of the bot on `main` with no tag, when this run will not make the tag. For
+  example a person merged the release pull request, or turned the switch off after the
+  merge. The run says what to do.
 
-**To stop it**, add the label `hold` to the release pull request, make it a draft, or ask
-for changes in a review. Or set `autoCut` to `report-only` on `main`: the bot reads it
-again right before the merge and before the tag. With the commit of a person on
+**To hold one release**, add the label `hold` to the release pull request, make it a draft,
+or ask for changes in a review. The run stays green. With the commit of a person on
 `bot/release` the pull request is not the bot's any more. The run is red and says so. Then
-that person merges it and tags the version on `main`, or closes it.
+that person merges it and tags the version on `main`, or closes it. The same is true for a
+person's change of the entry or of the notes on `main`, also when it was squashed into the
+bot's commit. The row in the table of this page is always the bot's: it writes it again.
 
-**When a run stops half-way**, start the track again. It asks the same question: does
-`main` have the files of today? If not, it makes them. If a change that ships came to
-`main` in between, it makes them again, with the same version. If `main` has them, only the
-tag is missing, and the run makes only that. GitHub refuses a second tag with the same
-name, so two runs never make two.
+**To stop the track for longer**, set `autoCut` to `report-only` on `main`. That is a pull
+request with the required checks, so it takes about half an hour. The bot reads the switch
+again before each thing that it writes. When there is no time for that, see
+["Stop the track at once"](#stop-the-track-at-once).
+
+**When a run stops half-way**, start the track again. "Re-run failed jobs" does not help: a
+new attempt of an old run writes nothing for the release. The new run asks the same
+question: does `main` have the files of today? If not, it makes them. If a change that ships
+came to `main` in between, it makes them again, with the same version. If `main` has them,
+only the tag is missing, and the run makes only that. GitHub refuses a second tag with the
+same name, so two runs never make two.
 
 To see what the track would do now, start a dry run. It writes nothing: no pull request, no
 comment, no tag and no issue. Its summary says which pins would move, what would happen to
@@ -517,8 +533,8 @@ cuts. With the switch off you get only the pins:
 gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main -f dry_run=false
 ```
 
-Wherever a message says "start the cluster track again", it means the second one. A dry run
-does not count as a run of the track: when only dry runs happen, the watch still says that
+The messages of the track that say "start the cluster track again" name the second one. A
+dry run does not count as a run of the track: when only dry runs happen, the watch still says that
 the track is late.
 
 A person can use the same writer in a checkout of `main`. `cut-facts.sh` needs `gh`,
@@ -533,6 +549,77 @@ python3 bootc/upgrade/release-planner.py entry --facts facts --now "$(date -u +%
 The operator that `main` pins may be newer than the one that the clusters have. It then
 waits for the next release, whoever cuts it, and the entry of that release names it. The
 check `next-release` refuses a release that does not.
+
+#### Stop the track at once
+
+1. Cancel the run. What it did until then stays:
+
+   ```bash
+   gh run list --repo gpillon/k4all --workflow cluster-track.yaml --limit 3
+   gh run cancel <the number of the run> --repo gpillon/k4all
+   ```
+
+2. Turn the workflow off, so that no other run starts. `enable` turns it on again:
+
+   ```bash
+   gh workflow disable cluster-track.yaml --repo gpillon/k4all
+   ```
+
+   The watch says after some time that the cluster track did not run. That is right.
+
+3. Look how far it came, with `V` as the version of the release pull request:
+
+   ```bash
+   V=v2.8.2
+   gh pr list --repo gpillon/k4all --head bot/release --state all --limit 1
+   git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"
+   gh release view "$V" --repo gpillon/k4all --json isPrerelease,url
+   ```
+
+   - **The release pull request is open, and there is no tag.** Nothing happened. Close
+     the pull request, or leave it.
+   - **It is merged, and there is no tag.** `main` has the entry and the notes, and nobody
+     gets anything from them. Take both out with a pull request, or leave them there: with
+     the track on again, its next run makes the tag.
+   - **The tag is there, and no release.** The build of the tag runs. Cancel it, and look
+     that it published nothing. Then delete the tag, and take the entry and the notes out:
+
+     ```bash
+     gh run list --repo gpillon/k4all --workflow build.yaml --branch "$V"
+     gh run cancel <the number of the run> --repo gpillon/k4all
+     git push https://github.com/gpillon/k4all ":refs/tags/$V"
+     ```
+
+   - **The release is there, as a prerelease.** Never delete it, or its tag. No cluster takes
+     it by itself. Only the promotion makes it Latest. To keep it from that, set
+     `blocked: true` on its entry on `main`. Then the next release repairs it or takes it
+     over (["One candidate at a time"](#one-candidate-at-a-time)).
+   - **It is Latest.** Go on with the next section.
+
+### Blocking a cluster patch
+
+This is for one that was Latest, so clusters can have it. A candidate, which no
+cluster takes by itself, is blocked by the next release: see
+["One candidate at a time"](#one-candidate-at-a-time).
+
+Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
+the entry: the next release's build fails when a cluster patch of the graph
+before is gone or changed.
+
+The block reaches the nodes with the graph of the next Latest release, so it
+is as fast as that release. A cluster that has not synced the blocked cluster
+patch never will; it takes the next one that is not blocked. A cluster that
+already runs it stays on it. The fix ships as the next cluster patch, which
+needs no image and no ISO.
+
+The stop that needs no release: make the release before the bad one Latest
+again (`gh release edit <the release before> --latest`). Its graph does not
+list the bad cluster patch. Then also take the steps of "To take a promotion
+back", below.
+
+A release that was already built when you set the block does not have it in its
+graph. If one waits for its promotion, it stays a prerelease: let the next release
+take it over.
 
 ### Updates that need the maintainer
 
@@ -605,31 +692,6 @@ gh workflow disable update-answers.yaml --repo gpillon/k4all
 To stop only one pull request with answers, add the label `hold` to it, make it a draft, or
 ask for changes in a review. A switch that you turn off on `main` counts from the next
 write on, also in a run that already waits for the tests.
-
-### Blocking a cluster patch
-
-This is for one that was Latest, so clusters can have it. A candidate, which no
-cluster takes by itself, is blocked by the next release: see
-["One candidate at a time"](#one-candidate-at-a-time).
-
-Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
-the entry: the next release's build fails when a cluster patch of the graph
-before is gone or changed.
-
-The block reaches the nodes with the graph of the next Latest release, so it
-is as fast as that release. A cluster that has not synced the blocked cluster
-patch never will; it takes the next one that is not blocked. A cluster that
-already runs it stays on it. The fix ships as the next cluster patch, which
-needs no image and no ISO.
-
-The stop that needs no release: make the release before the bad one Latest
-again (`gh release edit <the release before> --latest`). Its graph does not
-list the bad cluster patch. Then also take the steps of "To take a promotion
-back", below.
-
-A release that was already built when you set the block does not have it in its
-graph. If one waits for its promotion, it stays a prerelease: let the next release
-take it over.
 
 ### One candidate at a time
 

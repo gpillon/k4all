@@ -717,6 +717,7 @@ if args[:2] == ["pr", "merge"]:
     tree = git("merge-tree", "--write-tree", "main", head).strip()
     who = {"GIT_%s_%s" % (role, what): "x" for role in ("AUTHOR", "COMMITTER")
            for what in ("NAME", "EMAIL")}
+    who["GIT_COMMITTER_EMAIL"] = WEB
     merged = git("commit-tree", tree, "-p", "main", "-p", head, "-m", args[7], "-m",
                  open(args[9]).read(), **who).strip()
     git("update-ref", "refs/heads/main", merged)
@@ -745,11 +746,12 @@ if args[:2] == ["release", "list"]:
                       for each in state["releases"] if not each["isDraft"] or TOKEN == "app-token"]))
     sys.exit()
 assert args.pop(0) == "api"
-method, fields, jq, url, every_page = "GET", {}, None, None, False
+method, fields, jq, url, every_page, accept = "GET", {}, None, None, False, None
 head_too = "--include" in args
 while args:
     arg = args.pop(0)
     if arg == "-X": method = args.pop(0)
+    elif arg == "-H": accept = args.pop(0)
     elif arg == "-f":
         key, _, value = args.pop(0).partition("="); fields[key] = value
     elif arg == "--jq": jq = args.pop(0)
@@ -758,6 +760,11 @@ while args:
         args.pop(0); fields = json.load(sys.stdin)
     elif not arg.startswith("--"): url = arg
 state["calls"].append([method, url, sorted(fields)])
+if "{owner}" in url:
+    # gh takes it from the checkout: there is none before the checkout
+    here = os.getcwd()
+    assert any(os.path.exists(os.path.join(here[:i], ".git")) for i in range(1, len(here) + 1)
+               if here[i:i + 1] in ("", "/")), "not a git repository"
 if method != "GET":
     save()      # who tried it is known, also without the right to do it
     only_the_bot()
@@ -775,12 +782,13 @@ def shown(p):
                  "merged_at": "x" if p.get("merged") else None}, **dict(
         p, base={"ref": p.get("base", "main"), "repo": repo},
         head={"sha": p.get("sha") or git("rev-parse", "refs/heads/" + p["ref"]).strip(), "ref": p["ref"],
-              "repo": repo}))
+              "repo": {"full_name": p["fork"]} if p.get("fork") else repo}))
 parts, asked = url.partition("?")[0].split("/")[3:], urllib.parse.parse_qs(url.partition("?")[2])
 out = {}
 if method == "GET" and parts == ["pulls"]:
     out = [shown(p) for p in state["pulls"] if p["state"] == "open"
-           and asked.get("head", ["gpillon:" + p["ref"]]) == ["gpillon:" + p["ref"]]
+           and asked.get("head", [None])[0] in (
+               None, p.get("fork", "gpillon/").split("/")[0] + ":" + p["ref"])
            and p.get("base", "main") in asked.get("base", [p.get("base", "main")])]
 elif method == "GET" and parts[0] == "pulls" and not parts[2:]:
     out = shown(number_of(parts[1]))
@@ -793,6 +801,14 @@ elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["files"]:
     out = [{"filename": name} for name in git("diff", "--name-only", "main..." + ref).split()]
 elif method == "GET" and parts[0] == "commits" and parts[2:] == ["pulls"]:
     out = [shown(p) for p in state["pulls"] if p.get("merge_commit_sha") == parts[1]]
+    if out and state.get("unknown", {}).get(parts[1]):
+        state["unknown"][parts[1]] -= 1     # merged a moment ago
+        out = []
+elif method == "GET" and parts[0] == "contents":
+    assert accept == "Accept: application/vnd.github.raw+json"
+    save()
+    print(git("show", "%s:%s" % (asked["ref"][0], "/".join(parts[1:]))), end="")
+    sys.exit()
 elif method == "GET" and parts[:2] == ["releases", "tags"]:
     out = {"assets": []}
 elif method == "GET" and parts[:3] == ["git", "ref", "tags"]:
@@ -805,8 +821,10 @@ elif method == "GET" and parts[0] == "commits" and parts[2:] == ["check-runs"]:
 elif method == "GET" and parts == ["releases", "latest"]:
     out = {"tag_name": state["latest"]}
 elif method == "GET" and parts[0] == "compare":
+    base, head = parts[1].split("...")
     out = {"commits": [commit(sha) for sha in
-                       git("log", "--reverse", "--format=%H", parts[1].replace("...", "..")).split()]}
+                       git("log", "--reverse", "--format=%H", base + ".." + head).split()],
+           "behind_by": int(git("rev-list", "--count", head + ".." + base))}
 elif method == "GET" and parts[:2] == ["rules", "branches"]:
     out = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
         {"context": each} for each in state["required"]]}}]

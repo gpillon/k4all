@@ -65,7 +65,8 @@ def decide(track, red, person, issues, run_url):
             decision.update(action="close", numbers=[issue["number"] for issue in mine],
                             comment="Green again: %s" % run_url)
         return decision
-    listed = "".join("- %s\n" % reason for reason in reasons)
+    # two jobs can find the same one
+    listed = "".join("- %s\n" % reason for reason in dict.fromkeys(reasons))
     titles = ["Release automation: the %s %s" % (TRACKS[track], what)
               for what in ("is red", "waits for a person")]
     text = ("%s\nThe %s of the release automation is red and needs a human:\n\n%s\n"

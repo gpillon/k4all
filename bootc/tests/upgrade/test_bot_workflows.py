@@ -119,21 +119,25 @@ def test_upstreams_charts_are_never_rendered_next_to_the_key():
 
 
 def test_the_scripts_that_judge_and_merge_are_never_the_ones_of_the_pull_request():
-    # One checkout in each job: of the run's own commit, or of main. git gets
-    # the commits of the pull request, and no work tree does.
+    # Each checkout is of the run's own commit, or of main. git gets the commits of the
+    # pull request, and no work tree does.
     jobs = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["jobs"]
     for name, options in (("bot-owned", {}), ("merge", {"ref": "main"}),
                           ("release", {"ref": "${{ github.ref }}"}),
                           ("release-owned", {"ref": "main"}), ("cut", {"ref": "main"})):
-        [checkout] = steps_with(jobs[name], "actions/checkout")
-        assert checkout == jobs[name]["steps"][name in WITH_THE_KEY]
-        assert checkout["with"] == dict(options, **{"fetch-depth": 0,
-                                                    "persist-credentials": False})
+        checkouts = steps_with(jobs[name], "actions/checkout")
+        assert checkouts[0] == jobs[name]["steps"][name in WITH_THE_KEY]
+        # after the wait main is another one, and the files are compared with that
+        assert len(checkouts) == 1 + (name == "release-owned")
+        for checkout in checkouts:
+            assert checkout["with"] == dict(options, **{"fetch-depth": 0,
+                                                        "persist-credentials": False})
         for step in jobs[name]["steps"]:
             assert not re.search(r"\bgit\b|\bgh\b", step.get("run", ""))
-    # the files of the release go on the commit of main that they were made from
-    [checkout] = steps_with(jobs["release-pull-request"], "actions/checkout")
-    assert checkout["with"]["ref"] == "${{ needs.release.outputs.commit }}"
+    steps = jobs["release-owned"]["steps"]
+    order = [steps.index(steps_with(jobs["release-owned"], text)[at])
+             for text, at in (("wait-for-checks.sh", 0), ("actions/checkout", 1), ("cut-facts.sh", 0))]
+    assert order == sorted(order)
     # and of their scripts, only those that write a pull request change their
     # work tree, before anybody can have pushed to it
     texts = texts_of_the_bot()
@@ -147,6 +151,25 @@ def test_the_scripts_that_judge_and_merge_are_never_the_ones_of_the_pull_request
         if name not in ("bot-pull-request.sh", "release-pull-request.sh", "bot-lib.sh"):
             assert not re.search(r"\bgit (-\S+ )*(checkout|switch|restore|reset|merge(?!-)|pull|worktree|"
                                  r"stash|apply|am|rebase|cherry-pick)\b", text), name
+
+
+def test_no_job_with_the_key_runs_what_another_job_names():
+    # The job `release` renders upstream's charts, and may say anything. What runs next to
+    # the key is main's, by its name, or the run's own commit.
+    jobs = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["jobs"]
+    for name in WITH_THE_KEY:
+        [checkout] = steps_with(jobs[name], "actions/checkout")
+        assert checkout["with"].get("ref", "main") == "main", name
+        assert ("ref" in checkout["with"]) is (name != "pull-request")
+    # the first job after it asks GitHub before anything else, and with nothing of the
+    # repository: there is no token of the bot before the yes, and no checkout
+    may, *others, upload = jobs["release-pull-request"]["steps"]
+    assert may["id"] == "may" and "uses" not in may and "if" not in may
+    assert not re.search(r"python|bash |\.sh\b|\.py\b", may["run"])
+    assert may["env"] == {"GH_TOKEN": "${{ github.token }}",
+                          "COMMIT": "${{ needs.release.outputs.commit }}"}
+    assert [step.get("if") for step in others] == ["steps.may.outputs.write == 'true'"] * 4
+    assert "upload-artifact" in upload["uses"]
 
 
 def test_the_judge_installs_nothing():
@@ -200,7 +223,8 @@ def test_a_dispatch_writes_nothing_unless_somebody_says_so():
     assert says["run"] == "bash bootc/upgrade/bot-pull-request.sh bump dry-run"
     assert says["if"].endswith(" && !(%s) }}" % WRITES)
     # no job that writes starts without the planner's word
-    for name, wants in (("release-pull-request", "needs.release.outputs.go == 'write'"),
+    for name, wants in (("release-pull-request", "(needs.release.outputs.go == 'write' || "
+                                                 "needs.release.outputs.go == 'close')"),
                         ("release-owned", "needs.release.outputs.go == 'write'"),
                         ("cut", "(needs.release.outputs.go == 'tag' || "
                                 "needs.release-owned.outputs.decision != '')")):

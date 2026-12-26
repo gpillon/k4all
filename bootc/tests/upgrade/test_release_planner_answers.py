@@ -511,6 +511,20 @@ def test_an_old_yes_does_not_count(merging, args):
     assert decision["merge"] is False and "Update answers" in proc.stdout
 
 
+def test_what_github_refused_waits_for_the_next_run_of_this_workflow(merging):
+    merging.judge()
+    merging.confirm()
+    answer = merging.path / "answer"
+    answer.write_text("the base branch policy prohibits the merge `x`")
+    proc = run("answers", "refused", "--facts", merging.facts, "--told",
+               merging.path / "confirmed.json", "--answer", answer, "--decision", merging.told)
+    decision = json.loads(merging.told.read_text())
+    assert proc.returncode == 1 and decision["merge"] is False
+    for text in (decision["comment"]["body"], merging.confirm(attempt=2)[1].stdout):
+        assert "cluster track" not in text and "cluster-track" not in text
+    assert "GitHub did not merge it: `the base branch policy" in decision["comment"]["body"]
+
+
 def test_a_second_answer_in_the_meantime_waits_for_the_next_run(merging):
     merging.judge()
     merging.issues.append(issue(no("gateway-api v9.0.0"), 513))

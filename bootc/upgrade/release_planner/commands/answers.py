@@ -49,7 +49,8 @@ from release_planner.policy import (POLICY, PinError, PolicyError, load_pinned, 
 HELP = "write the maintainer's answers to updates into holds.yaml"
 TITLE, MERGE = "Answers to updates", "Merge of the answers"
 OFF = "`updateAnswers` in `%s` is not `merge` on main now" % POLICY
-AGAIN = "the workflow \"Update answers\""
+AGAIN = ("start the workflow \"Update answers\" again with "
+         "`gh workflow run update-answers.yaml --ref main -f dry_run=false`")
 ISSUE = {"number": int, "author": str, "type": str, "created": str, "edited": bool, "body": str}
 ERRORS = (FactError, PolicyError, PinError, EntryError)
 
@@ -152,7 +153,7 @@ def plan(facts, output, dry, attempt):
     acts, red = _on(facts) and not dry, []
     if acts and attempt != 1:
         acts, red = False, ["this is a new attempt of an older run, and those write nothing: "
-                            "start %s itself again" % AGAIN]
+                            + AGAIN]
     decision = {
         "write": acts and bool(found.to_write),
         "close": acts and not found.to_write and open_pull is not None,
@@ -300,7 +301,8 @@ def confirm(facts, told, now, attempt, run_url):
     return merge.look_again(
         _pull_facts(facts), told, now, attempt, answers.BRANCH,
         lambda pull, told: _look(facts, pull, told["head"], _numbers(told["answers"])), _weigh,
-        lambda pull, told: answers.merge_message(pull, _numbers(told["answers"]), run_url), AGAIN)
+        lambda pull, told: answers.merge_message(pull, _numbers(told["answers"]), run_url),
+        again=AGAIN)
 
 
 # --- the command --------------------------------------------------------------------------------------
@@ -333,7 +335,8 @@ def run(args):
         elif args.mode == "confirm":
             decision, red, lines = confirm(facts, args.told, args.now, args.attempt, args.run_url)
         else:
-            decision, red, lines = merge.refused(_pull_facts(facts), args.told, args.answer)
+            decision, red, lines = merge.refused(_pull_facts(facts), args.told, args.answer,
+                                                lambda why: answers.waits([why], []))
     except ERRORS + (KeyError, TypeError) as exc:
         red, lines = ["could not check the answers: %s" % (exc if str(exc) else repr(exc))], []
     if decision is not None:

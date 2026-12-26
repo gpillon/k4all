@@ -80,6 +80,9 @@ PULL = {"number": int, "head": str, "headRef": str, "base": str}
 # A yes is for now: a job that waited longer for its runner, or for somebody's
 # approval, asks again.
 YES = datetime.timedelta(minutes=30)
+OLD_RUN = "this is a new attempt of an older run, and those merge and tag nothing: "
+NEW_ATTEMPT = OLD_RUN + bot_owned.AGAIN
+SAID_NO = "the job that makes the files again said no: the summary of the run has its reasons"
 OVER, NOT_YET, NOT_IT = 0, 1, 3     # exit codes of `ended`; argparse has 2
 
 # Why the bot does not merge. others: what is no news while a human merges
@@ -323,23 +326,24 @@ def confirm(facts, told, now, attempt, run_url):
         lambda pull, told: bot_owned.merge_message(pull, run_url))
 
 
-def late(told, now, attempt, track="the cluster track"):
-    """Why the verdict ``told`` does not count any more. track: what to start again."""
+def late(told, now, attempt, again=bot_owned.AGAIN):
+    """Why the verdict ``told`` does not count any more. again: what to do then."""
     reasons = []
     if attempt != 1:
-        reasons.append("this is a new attempt of an older run, and those never merge: start %s "
-                       "itself again" % track)
+        reasons.append(OLD_RUN + again)
     if not datetime.timedelta() <= now - told["judged"] <= YES:
-        reasons.append("the verdict was older than %d minutes: start %s again"
-                       % (YES.total_seconds() / 60, track))
+        reasons.append("the verdict was older than %d minutes: %s"
+                       % (YES.total_seconds() / 60, again))
     return reasons
 
 
-def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message,
-               track="the cluster track"):
+def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message, believes=True,
+               again=bot_owned.AGAIN):
     """(the decision, red reasons, lines) of the job with the bot's key. told: the path
     of the decision of the job before. look_now(pull, told): the Look. weigh_now(pull,
-    look): what weigh() gives. message(pull, told): of the merge commit."""
+    look): what weigh() gives. message(pull, told): of the merge commit. believes: whether
+    a no of that job is taken as it is, with its comment. Else only what is found here
+    gets into the comment: a job that ran upstream's charts must not write one."""
     decision = {"number": None, "head": None, "merge": False, "subject": "", "message": "",
                 "comment": None}
     try:
@@ -358,9 +362,11 @@ def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message,
                           for reason in wrong], []
     name = "#%d" % pull["number"]
     merge, text, red, lines = False, told["text"], [], ["%s is not merged." % name]
-    if told["merge"]:
+    if told["merge"] or not believes:
         look = look_now(pull, told)
-        look.others.extend(late(told, now, attempt, track))
+        look.others.extend(late(told, now, attempt, again))
+        if not told["merge"] and not any(look[:5]):
+            look.others.append(SAID_NO)
         merge, text, red, lines = weigh_now(pull, look)
     comment, unread = comment_of(facts, text)
     subject, message = message(pull, told)
@@ -371,14 +377,14 @@ def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message,
     return decision, red, lines + unread
 
 
-def refused(facts, told, answer):
+def refused(facts, told, answer, words=lambda why: bot_owned.waits([why], [], [], True)):
     """(the decision, red reasons, lines). told: the path of the decision of
-    `confirm`."""
+    `confirm`. words(reason): the text of the comment."""
     with open(told, encoding="utf-8") as fh:
         decision = json.load(fh)
     with open(answer, encoding="utf-8", errors="replace") as fh:
         reason = "GitHub did not merge it: %s" % cluster_track.cell(fh.read()[:500])
-    comment, unread = comment_of(facts, bot_owned.waits([reason], [], [], True))
+    comment, unread = comment_of(facts, words(reason))
     return (dict(decision, merge=False, comment=comment),
             ["#%d waits for a human: %s" % (decision["number"], reason)], unread)
 

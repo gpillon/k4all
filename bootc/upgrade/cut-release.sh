@@ -8,9 +8,10 @@
 # again before the merge (bot-merge.sh), and "cut tag" before the tag, on main as it is
 # after the merge. GitHub makes the tag, and only when there is none with that name, so
 # two runs never make two. A run that stops between the two steps leaves main with the
-# entry and the notes: the next one only tags.
+# entry and the notes, and is red: the next one only tags.
 # VERDICT, for track-issue.sh, is written when everything worked, or when a human must
-# act; a verdict that is missing is red. Exit 1 when red.
+# act; a verdict that is missing is red. Exit 1 when red. To do nothing for a reason that
+# needs nobody, a hold or a release of a person, is not red.
 #
 # Runs in a checkout of main with its history and tags, with GH_TOKEN (contents,
 # pull-requests and checks: read), GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER,
@@ -23,7 +24,8 @@ VERDICT="$(realpath "$2")"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
 WORK="$(mktemp -d)"
-trap 'git worktree remove --force "$WORK/main" 2> /dev/null; rm -rf "$WORK"' EXIT
+# without a merge there is no such work tree
+trap 'git worktree remove --force "$WORK/main" 2> /dev/null || true; rm -rf "$WORK"' EXIT
 
 planner() {
   python3 "$UPGRADE/release-planner.py" cut "$@" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

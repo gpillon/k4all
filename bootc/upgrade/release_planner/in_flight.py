@@ -23,7 +23,8 @@ Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
 BRANCH = "bot/release"
-# A branch with one of these names is somebody's release: release/v2.8.3, release-v2.8.3.
+# A branch with one of these names and a version is somebody's release: release/v2.8.3,
+# release-v2.8.3. One without a version (release-notes-typo) is not.
 OF_A_RELEASE = ("release/", "release-")
 
 
@@ -47,18 +48,24 @@ def releases(latest, tags, graph, now):
 
 # --- a release that a person makes -----------------------------------------------------
 def rehearsals(tags, now):
-    """[Hold] for the tags of rehearsals (v2.9.0-rc.1) that are newer than every final
-    release: somebody prepares that one. tags: {tag: when it was made}. ValueError."""
+    """[Hold], one at most, for the tags of rehearsals (v2.9.0-rc.1) that are newer than
+    every final release: somebody prepares that one. Its time is the one of the tag that
+    was made last: a release with many rehearsals takes longer, and nobody forgot it.
+    tags: {tag: when it was made}. ValueError."""
     tool = versions.tool()
     newest = max(filter(None, map(versions.release_key, tags)), default=None)
     if newest is None:
         raise ValueError("no tag is one of a final release")
     found = [tag for tag in tags if tool.is_version(tag) and versions.release_key(tag) is None
              and tool.parse_version(tag) > newest]
+    if not found:
+        return []
+    last = max(found, key=lambda tag: (tags[tag], tool.parse_version(tag)))
+    older = ", ".join(sorted((tag for tag in found if tag != last), key=tool.parse_version))
     return [Hold("the rehearsal %s is tagged, and no final release is newer: somebody prepares "
-                 "one. If nobody does, delete that tag" % tag, _too_old(tags[tag], now),
-                 tags[tag])
-            for tag in sorted(found, key=tool.parse_version)]
+                 "one. If nobody does, delete that tag%s"
+                 % (last, older and ", and the older ones: " + older),
+                 _too_old(tags[last], now), tags[last])]
 
 
 def drafts(latest, names):
@@ -84,26 +91,26 @@ def is_the_bots(pull):
 
 def _of_a_release(name, latest):
     """Whether the branch ``name`` is one of a release that is not out yet."""
-    prefix = next((each for each in OF_A_RELEASE if name.startswith(each)), None)
-    if prefix is None:
-        return False
-    tool, version = versions.tool(), name[len(prefix):]
-    return not tool.is_version(version) or \
-        tool.parse_version(version) > versions.release_key(latest)
+    tool = versions.tool()
+    return any(name.startswith(prefix) and tool.is_version(name[len(prefix):])
+               and tool.parse_version(name[len(prefix):]) > versions.release_key(latest)
+               for prefix in OF_A_RELEASE)
 
 
 def pulls(latest, on_main, found, now):
-    """[Hold] for the open release pull requests of somebody else. on_main: the versions
-    that releases.yaml of main lists. found: [({number, author, headRef, sameRepo,
-    created}, the versions of its releases.yaml, None when that cannot be read, or
-    ``on_main`` when it does not change the file)]. ValueError."""
+    """[Hold] for the open release pull requests of somebody who can write here. One of a
+    fork is none: anybody can open it, and only we decide what stops the track. Once it
+    is merged, its entry on main counts. on_main: the versions that releases.yaml of main
+    lists. found: [({number, author, headRef, sameRepo, created}, the versions of its
+    releases.yaml, None when that cannot be read, or an empty list when it does not change
+    the file)]. ValueError."""
     holds = []
     for pull, listed in found:
-        if is_the_bots(pull):
+        if is_the_bots(pull) or not pull["sameRepo"]:
             continue
         new = sorted(set(listed or ()) - set(on_main), key=versions.tool().parse_version)
         if listed is None:
-            why = "it changes releases.yaml, and that file cannot be read"
+            why = "it changes releases.yaml, and its versions cannot be read"
         elif new:
             why = "it lists %s" % " and ".join(new)
         elif _of_a_release(pull["headRef"], latest):
