@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -780,7 +781,13 @@ class Steps:
         return self.run("ask", self.site, self.work, env=env)
 
     def keep(self):
-        return self.run("keep", self.site, self.work)
+        """With answers.json alone, in a folder of its own, as the artifact brings it."""
+        left = self.folder / "left"
+        left.mkdir(exist_ok=True)
+        (left / "answers.json").unlink(missing_ok=True)
+        if self.has("answers.json"):
+            shutil.move(os.path.join(self.work, "answers.json"), left / "answers.json")
+        return self.run("keep", self.site, self.work, str(left))
 
     def json(self, name, folder=None):
         with open(os.path.join(folder or self.work, name), encoding="utf-8") as fh:
@@ -1018,7 +1025,8 @@ def test_the_four_ids_are_in_one_step_and_there_is_no_key():
 
 def test_only_a_file_with_text_leaves_that_job():
     [upload] = [step for step in JOBS["ai"]["steps"] if "upload-artifact" in step.get("uses", "")]
-    assert upload["with"]["path"] == "ai/answers.json" and "outputs" not in JOBS["ai"]
+    assert upload["with"]["path"] == "${{ runner.temp }}/ai/answers.json"
+    assert "outputs" not in JOBS["ai"]
     # and only the next job reads it, which has no right but to read the repository
     readers = [name for name, job in JOBS.items() for step in job["steps"]
                if step.get("with", {}).get("name") == "ai-answers" and "download" in step["uses"]]
@@ -1032,7 +1040,31 @@ def test_nothing_from_outside_gets_into_a_shell():
     for name in ("ai", "texts"):
         runs = [step["run"] for step in JOBS[name]["steps"] if "run" in step]
         assert not re.search(r"\$\(|`|\beval\b|\bcat\b|\bjq\b", "\n".join(runs))
-        assert "answers" not in "\n".join(runs).replace("rm -f ai/answers.json", "")
+        assert "answers" not in "\n".join(runs).replace(' "$RUNNER_TEMP/answers"\n', "\n")
+
+
+def test_what_a_job_fetches_is_not_beside_the_scripts():
+    """An archive can hold names that lead out of its folder. So none is unpacked in the
+    checkout, and what the job with the AI left is in a folder of its own."""
+    found = {}
+    for name, job in JOBS.items():
+        for step in job["steps"]:
+            if "download-artifact" in step.get("uses", ""):
+                assert step["with"]["path"].startswith("${{ runner.temp }}/")
+                found.setdefault(name, []).append((step["with"]["name"], step["with"]["path"][19:]))
+    assert found == {"ai": [("ai-texts", "ai")], "texts": [
+        ("status-page", "site"), ("ai-texts", "ai"), ("ai-answers", "answers")]}
+
+
+def test_other_files_of_the_job_with_the_ai_are_not_read(steps):
+    steps.ask()
+    before = steps.json("kept.json")
+    (steps.folder / "left").mkdir()
+    for name in ("kept.json", "status.json", "asks.json"):
+        (steps.folder / "left" / name).write_text('{"format": 1, "texts": {}, "months": {}}')
+    steps.keep()
+    assert steps.json("kept.json")["months"] == before["months"] and before["texts"]
+    assert steps.json("kept.json")["texts"].keys() == before["texts"].keys()
 
 
 def test_the_page_is_published_whatever_the_ai_does():

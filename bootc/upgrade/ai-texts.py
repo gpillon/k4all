@@ -10,8 +10,10 @@ a step of another job of status-page.yaml, and hands DIR to the next:
                                 answer is only in the summary of the run
     ai-texts.py call DIR        asks the AI service, and writes DIR/answers.json.
                                 Nothing else is in that job
-    ai-texts.py keep SITE DIR   checks the answers, and puts the good ones on the
-                                pages and in DIR/kept.json
+    ai-texts.py keep SITE DIR ANSWERS
+                                checks ANSWERS/answers.json, and puts the good ones
+                                on the pages and in DIR/kept.json. ANSWERS is what
+                                the job with the AI left: nothing else in it is read
 
 release_planner/ai_texts.py has the rules, ai_services.py the services, and
 ai-texts.yaml the settings. An AI only adds text to pages that are complete
@@ -226,13 +228,13 @@ def call(folder):
     write(ai_texts.as_json(rows), folder, "answers.json")
 
 
-def keep(site, folder, today):
+def keep(site, folder, left, today):
     settings, state = ai_texts.settings(), json.loads(read(site, "status.json"))
     asks = {each["key"]: each for each in json.loads(read(folder, "asks.json"))}
     kept = ai_texts.Kept(today, settings["limits"], settings["keepDays"],
                          json.loads(read(folder, "kept.json")))
     try:
-        found = ai_texts.answers(read(folder, "answers.json"), asks)
+        found = ai_texts.answers(read(left, "answers.json"), asks)
     except (OSError, ValueError):
         found = {}
         say("AI texts: the job that asks left no answers.")
@@ -254,7 +256,7 @@ def keep(site, folder, today):
 def main(argv):
     today = datetime.datetime.now(datetime.timezone.utc).date()
     steps = {"ask": (2, lambda *names: ask(*names, today)), "call": (1, call),
-             "keep": (2, lambda *names: keep(*names, today))}
+             "keep": (3, lambda *names: keep(*names, today))}
     if len(argv) < 1 or argv[0] not in steps or len(argv) - 1 != steps[argv[0]][0]:
         print(__doc__, file=sys.stderr)
         return 2
