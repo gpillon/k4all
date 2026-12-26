@@ -44,10 +44,10 @@ each severity, so a "high" one does not disappear behind a newer "medium" one.
 An entry of the Kubernetes feed without versions in a CVE record can be about
 another project (CVE-2025-14269 is about Headlamp), so its own text is compared
 with the release manifest of the Latest release: when that says for certain that
-k4all's version has the fix, or that k4all does not ship the project, the entry is
-only a line of the summary, and when k4all's version is affected, it is an advisory
-about that component. In any doubt the entry is listed with its title, and a person
-has to look.
+k4all's version has the fix, or that it is about a CSI driver that k4all does not
+ship, the entry is only a line of the summary, and when k4all's version is affected,
+it is an advisory about that component. In any doubt the entry is listed with its
+title, and a person has to look.
 
 What cannot be told counts as critical: an advisory with no rating, or one
 that is critical and does not say which versions it affects. A feed, or a CVE

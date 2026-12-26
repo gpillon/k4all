@@ -249,7 +249,11 @@ def test_a_fix_for_each_minor_line(world, shipped, says):
     "- Headlamp <= v0.38.0\n- Headscale <= v0.20.0",
     # these are no headings, and end no section
     "- Headlamp <= v0.38.0\n**and v0.39.0**", "- Headlamp <= v0.38.0\n## v0.39.0",
-    "- Headlamp <= v0.38.0\n/ v0.39.0", "- Headlamp <= v0.38.0\n#### " + " #" * 50000 + "x"])
+    "- Headlamp <= v0.38.0\n/ v0.39.0", "- Headlamp <= v0.38.0\n##### " + " #" * 50000 + "x",
+    "- Headlamp <= v0.38.0\n#4300 has more", "- Headlamp <= v0.38.0\n/ and what comes after it",
+    "- Headlamp <= v0.38.0\n/and v0.39.0 too",
+    "- Headlamp <= v0.38.0\n\n/area security\n- its plugins",
+    "- Headlamp <= v0.38.0\n\n#### Fixed Versions\n\n- Headlamp v0.39.0"])
 def test_another_form_of_the_affected_versions(world, affected):
     world.feed(entry(replace={AFFECTED: affected}))
     assert a_person_has_to_look(world)
@@ -261,15 +265,66 @@ def test_another_form_of_the_affected_versions(world, affected):
     "- metrics-server v0.39.0", "- Headlamp v0.39.0, only in part", "- Headlamp v0.39.0-rc.1",
     "- Headlamp v0.39.0\n- Headlamp v0.50.0 for the desktop",
     "- Headlamp v0.39.0\n- the desktop: not yet", "- Headlamp v0.39.0\n- Headscale v0.20.0",
+    "- Headlamp v0.39.0\n\nTo upgrade, refer to the documentation: the desktop has no release",
     "- Headlamp v0.50.0"])              # users have not got it
 def test_another_form_of_the_fixed_versions(world, fixed):
     world.feed(entry(replace={FIXED: fixed}))
     assert a_person_has_to_look(world)
 
 
+# A small heading in a section is a line of it, and says something that nobody reads
+SMALL = ["**This fix is not complete, a new release will follow**",
+         "**All later versions are affected too**", "##### Helm chart\n\n- all versions, no fix yet",
+         "**Its plugins too**", "**Its plugins too:**", "_Its plugins too_", "__Its plugins too__",
+         "*Its plugins too*", "##### Its plugins", "###### Its plugins", "- all versions of the Helm chart"]
+
+
+@pytest.mark.parametrize("line", [AFFECTED, FIXED])
+@pytest.mark.parametrize("small", SMALL)
+def test_a_small_heading_does_not_end_a_section(world, line, small):
+    world.feed(entry(replace={"High (8.8)": "Critical (9.8)"}))
+    red, lines = world.check()
+    assert not about(red, HEADLAMP) and about(lines, "headlamp 0.46.0 (v2.7.6) is not affected")
+    world.feed(entry(replace={"High (8.8)": "Critical (9.8)", line: line + "\n\n" + small}))
+    red, lines = world.check()
+    [reason] = about(red, HEADLAMP)
+    assert "Kubernetes 1.36.7 (v2.7.6) may be affected by" in reason and not about(lines, HEADLAMP)
+
+
+@pytest.mark.parametrize("marks", ["##", "###", "####"])
+def test_a_heading_of_the_same_level_or_a_higher_one_ends_a_section(world, marks):
+    world.feed(entry(replace={"#### Affected Versions": "#### Affected versions: ####", AFFECTED: AFFECTED + "\n\n%s Who found it ##\n\nA person." % marks,
+                              FIXED: FIXED + "\n\n%s Who found it\n\nA person." % marks}))
+    assert "is not affected" in world.says()[0]
+
+
+@pytest.mark.parametrize("says", [
+    "The fix is incomplete and a new one is on its way.", "The fix is not complete.",
+    "It is **not** yet fixed for all users.", "There is no fix for the plugins.",
+    "There is no known fix.", "Versions 0.45 and 0.46 are open.", "It is back in version v0.46.",
+    "It is back in 0.46.x.", "It is affected again.", "Reintroduced by a change of its cache.",
+    "A regression of its cache.", "The fix was reverted.", "All versions of Headlamp are affected.",
+    "All\nversions are affected.", "All Headlamp versions are affected.", "So are later releases.",
+    "Newer versions too.", "And all unsupported versions.", "It is still vulnerable with a proxy.",
+    "_2026/12/10 update: the first text was wrong_", "This is a partial fix.",
+    "#### Affected Versions (Helm chart)\n\n- all", "#### Unfixed Versions\n\n- the desktop",
+    "##### Affected Versions\n\n- the desktop", "**Affected Versions**\n\n- the desktop",
+    "**Unfixed versions:**\n\n- the desktop", "_Versions of the chart_\n\n- the desktop",
+    "#### What is not fixed by it\n\n- the desktop", "## Also affected\n\n- the desktop",
+    "#### Affected Versions before v0.39.0\n\n- the desktop",
+    "**Versions of the desktop**:\n\n- each", "#### Fix for the desktop\n\nA new release.",
+    "Unsupported versions have it too.", "It stays unfixed there.", "The desktop is unpatched.",
+    "#### This is incomplete\n\nA person.", "/triage all later versions"])
+@pytest.mark.parametrize("place", ["### Am I", "### Detection", "/area security"])
+def test_words_that_are_a_doubt(world, says, place):
+    world.feed(entry(replace={place: says + "\n\n" + place}))
+    assert a_person_has_to_look(world)
+
+
 @pytest.mark.parametrize("change", [
     {"#### Affected Versions": "#### Versions"}, {"#### Fixed Versions": "#### Fix"},
     {"#### Affected Versions": "Affected Versions"},
+    {"#### Affected Versions": "**Affected Versions**"},
     {"#### Affected Versions": "#### Affected Versions of the desktop"},
     # somebody added a word later
     {"### Am I": "The fix in v0.39.0 is not complete, v0.50.0 has it.\n\n### Am I"},
@@ -430,7 +485,37 @@ def test_a_critical_one_is_not_red_as_with_a_record(world):
     "cri-tools", "Headlamp Backend", "Gateway API CRDs", "CSI Driver for NFS sidecar",
     "Hubble Relay", "KubeVirt", "argo helm", "kustomize scheduler", "frobnicator", "Gadget"])
 def test_a_name_that_is_near_to_something_of_ours_is_a_doubt(world, name):
-    world.edit("shipped", lambda doc: doc["packages"].update({"cri-tools": "1.36.0-1"}))
+    a_name_is_a_doubt(world, name)
+
+
+@pytest.mark.parametrize("name", [
+    # they are in k4all, or built into something of it, under another name
+    "crictl", "kustomize", "Konnectivity", "apiserver-network-proxy", "mount-utils", "component-base",
+    "endpointslice", "kms", "streaming", "csi-lib-utils", "cloud-provider", "cluster-api",
+    "cluster-api-provider-frob", "Image Builder", "ingress-nginx", "frob", "Frob Driver"])
+def test_only_a_csi_driver_is_certainly_not_in_a_cluster(world, name):
+    a_name_is_a_doubt(world, name)
+
+
+@pytest.mark.parametrize("name", [
+    "CSI Driver", "Kubernetes CSI driver", "CSI Driver for Frobnicator", "Ceph CSI Driver",
+    "KubeVirt CSI Driver", "gadget-csi-driver", "csi-driver-registrar", "csi-driver-nfs-sidecar",
+    "CSI drivers for FTP", "driver for CSI FTP",
+    # words that only one of the lists has: a package, a program of Kubernetes, the policy
+    "CSI Driver for Quux", "CSI Driver for the Scheduler", "CSI Driver for Hubble"])
+def test_a_csi_driver_with_a_name_of_ours_is_a_doubt(world, name):
+    a_name_is_a_doubt(world, name)
+
+
+@pytest.mark.parametrize("name", ["csi-driver-iscsi", "azuredisk-csi-driver", "vSphere CSI Driver"])
+def test_a_csi_driver_that_k4all_does_not_ship(world, name):
+    world.feed(about_another(name, SMB))
+    assert "not in the image: CVE-2026-3865 (%s, medium)" % name in world.says(SMB)[0]
+
+
+def a_name_is_a_doubt(world, name):
+    world.edit("shipped", lambda doc: doc["packages"].update(
+        {"cri-tools": "1.36.0-1", "quux-libs": "1.0.0-1"}))
     # an image in the manifest, and a component that the policy does not have
     world.edit("manifest", lambda doc: doc["components"].update(
         gadget={"values": {"image": "quay.io/k4all/frobnicator:v1"}}))

@@ -935,7 +935,7 @@ class State:
         for match in filter(None, map(ADVISORY.match, doc["lines"])):
             if match["acknowledged"]:
                 continue
-            if match["name"] in parts and self._still_has(match["name"], match["release"]):
+            if match["name"] in parts and self._still_has(match):
                 found["parts"].append({"name": match["name"], "from": match["version"],
                                        "to": match["fixed"],
                                        "link": self.links.safe(match["link"]) or run})
@@ -949,12 +949,15 @@ class State:
                 found["high"][match["name"]] = found["high"].get(match["name"], 0) + 1
         return found
 
-    def _still_has(self, name, release):
-        """Whether the release that users have now has the version of a component
-        that ``release`` has. So it is when nobody can compare them."""
-        latest = self._latest()["tag"]
-        then, now = (self._optional(self._pins, tag) for tag in (release, latest))
-        return release == latest or not then or not now or then.get(name) == now.get(name)
+    def _still_has(self, match):
+        """Whether the release that users have now can have the problem of an
+        ADVISORY line about a component: its version is not the one with the fix or
+        a later one, or nobody can compare them."""
+        then, now = ((self._optional(self._pins, tag) or {}).get(match["name"])
+                     for tag in (match["release"], self._latest()["tag"]))
+        then, now, said, fixed = map(bumps.parse, (then, now, match["version"], match["fixed"]))
+        # the pin can be the number of a chart, and the line has the application's
+        return None in (then, now, fixed) or then != said or now < fixed
 
     # --- the pull request of the bot ---
     def _pull(self):
