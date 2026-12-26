@@ -150,7 +150,8 @@ first_text() {
 
 # The tickets of the tracks; the API lists pull requests with them. first: the text that each
 # was opened with. main: whether the run named in it was one of main, and not somebody's
-# experiment; null: not asked, the ticket is older than what this run looks for.
+# experiment; null: not asked, the ticket is older than what this run looks for. An issue
+# starts "Update answers", and a change of main "Ready updates".
 tickets() {
   local row number text run main rows='[]'
   while read -r row; do
@@ -163,7 +164,7 @@ tickets() {
       run="$(jq -er --argjson text "${text}" '$text // .body
         | capture("(^|\n)Last red run: \\S*/actions/runs/(?<id>[0-9]+)") | .id' <<< "${row}")" &&
         main="$(get "actions/runs/${run}" |
-          jq '.head_branch == "main" and (.event | IN("schedule", "workflow_dispatch"))')" || return 1
+          jq '.head_branch == "main" and (.event | IN("schedule", "workflow_dispatch", "push", "issues"))')" || return 1
     fi
     rows="$(jq --argjson row "${row}" --argjson first "${text}" --argjson main "${main}" \
       '. + [$row + {$first, $main}]' <<< "${rows}")" || return 1
@@ -253,6 +254,8 @@ while read -r key workflow; do
 done << 'MACHINES'
 watch release-watch.yaml
 cluster cluster-track.yaml
+ready-updates ready-updates.yaml
+update-answers update-answers.yaml
 node node-track.yaml
 promotion promotion.yaml
 approval approval.yaml

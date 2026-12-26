@@ -31,6 +31,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != fals
 #   merge         has the App's token, made after the wait. It does not believe the verdict,
 #                 and asks main of now, the issues and the pull request again.
 #   reply         comments on the issues and closes them.
+#   report        opens, updates and closes the one issue of this workflow: red, or green
+#                 again. Not in a dry run, and not while the switch is off. An answer that only
+#                 waits for its tests is not red: a run each day tries again.
 
 on:
   issues:
@@ -80,6 +83,7 @@ jobs:
     outputs:
       write: ${{ steps.plan.outputs.write }}
       reply: ${{ steps.plan.outputs.reply }}
+      verdict: ${{ steps.plan.outputs.verdict }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -95,12 +99,18 @@ jobs:
         run: |
           set -o pipefail
           bash bootc/upgrade/answer-facts.sh facts || echo "::warning::answer-facts.sh failed"
+          status=0
           python3 bootc/upgrade/release-planner.py answers plan --facts facts --output answers \
-            --attempt "$GITHUB_RUN_ATTEMPT" ${DRY_RUN:+"$DRY_RUN"} | tee -a "$GITHUB_STEP_SUMMARY"
-          {
-            echo "write=$(jq '.write or .close' answers/decision.json)"
-            echo "reply=$(jq .reply answers/decision.json)"
-          } >> "$GITHUB_OUTPUT"
+            --attempt "$GITHUB_RUN_ATTEMPT" --verdict verdict.json ${DRY_RUN:+"$DRY_RUN"} |
+            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "verdict=$(jq -c '{red}' verdict.json)" >> "$GITHUB_OUTPUT"
+          if [ -e answers/decision.json ]; then
+            {
+              echo "write=$(jq '.write or .close' answers/decision.json)"
+              echo "reply=$(jq .reply answers/decision.json)"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
 
   pull-request:
     name: pull request
@@ -117,6 +127,7 @@ jobs:
       head: ${{ steps.write.outputs.head }}   # the commit that it pushed, or nothing
       branch: ${{ steps.write.outputs.branch }}
       answers: ${{ steps.write.outputs.answers }}
+      verdict: ${{ steps.write.outputs.verdict }}
     steps:
       - name: Token of the release bot
         # What the default token pushes or opens starts no workflow, so the required
@@ -158,6 +169,7 @@ jobs:
     outputs:
       # An output and not an artifact: no other job of the run can replace it.
       decision: ${{ steps.judge.outputs.decision }}
+      verdict: ${{ steps.judge.outputs.verdict }}
     env:
       GH_TOKEN: ${{ github.token }}
       BOT_BRANCH: ${{ needs.pull-request.outputs.branch }}
@@ -184,9 +196,12 @@ jobs:
           bash bootc/upgrade/answer-facts.sh facts pull || echo "::warning::answer-facts.sh failed"
           status=0
           python3 bootc/upgrade/release-planner.py answers judge --now "$(date -u +%FT%TZ)" \
-            --facts facts --written "$WRITTEN" --answers "$ANSWERS" --decision decision.json |
-            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
-          echo "decision=$(jq -c . decision.json)" >> "$GITHUB_OUTPUT"
+            --facts facts --written "$WRITTEN" --answers "$ANSWERS" --decision decision.json \
+            --verdict verdict.json | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          {
+            echo "decision=$(jq -c . decision.json)"
+            echo "verdict=$(jq -c '{red}' verdict.json)"
+          } >> "$GITHUB_OUTPUT"
           exit "$status"
 
   merge:
@@ -202,6 +217,9 @@ jobs:
       issues: read
       pull-requests: read
       checks: read
+    outputs:
+      commit: ${{ steps.merge.outputs.commit }}   # the merge that it made, or nothing
+      verdict: ${{ steps.merge.outputs.verdict }}
     steps:
       - name: Token of the release bot
         # A merge of the default token starts no workflow, and ready-updates.yaml has to
@@ -222,14 +240,20 @@ jobs:
           persist-credentials: false
 
       - name: Look again, and merge
+        id: merge
         env:
           GH_TOKEN: ${{ github.token }}
           BOT_TOKEN: ${{ steps.app.outputs.token }}
           DECISION: ${{ needs.wait.outputs.decision }}
         run: |
           printf '%s' "$DECISION" > "$RUNNER_TEMP/decision.json"
+          status=0
           bash bootc/upgrade/bot-merge.sh "$RUNNER_TEMP/decision.json" \
-            "$RUNNER_TEMP/verdict.json" answers
+            "$RUNNER_TEMP/verdict.json" answers || status=$?
+          if [ -e "$RUNNER_TEMP/verdict.json" ]; then
+            echo "verdict=$(jq -c '{red}' "$RUNNER_TEMP/verdict.json")" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
 
   reply:
     name: reply
@@ -253,3 +277,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash bootc/upgrade/answer-replies.sh
+
+  report:
+    name: report
+    needs: [read, pull-request, wait, merge, reply]
+    # Also when they are red: that is what it tells. An issue that is no answer started nothing,
+    # and a new attempt of an old run writes nothing, so they say nothing either.
+    if: ${{ !cancelled() && needs.read.result != 'skipped' && github.run_attempt == 1 && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Open, update or close the issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          WAITS: ${{ needs.pull-request.outputs.head != '' && needs.merge.outputs.commit == '' }}
+        run: bash bootc/upgrade/report-run.sh update-answers updateAnswers
