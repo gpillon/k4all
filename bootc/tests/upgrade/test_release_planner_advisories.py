@@ -447,6 +447,7 @@ def check_file(world, text):
 @pytest.mark.parametrize("text", [
     "acknowledgements: []\n", as_yaml(), as_yaml(decidedBy='"#290"'),
     as_yaml(advisory="GHSA-xvf6-j2xc-68w3"), as_yaml(advisory="FEDORA-2026-90a71a0b18"),
+    as_yaml(public="k4all does not use the affected program."),
 ])
 def test_valid_acknowledgements(world, text):
     proc = check_file(world, text)
@@ -463,6 +464,7 @@ def test_valid_acknowledgements(world, text):
     (as_yaml(advisory="CVE-2026"), "CVE-2026"),
     (as_yaml(advisory="runc"), "runc"),
     (as_yaml(expires="2027-02-01"), "unknown field expires"),
+    (as_yaml(public="see runc.yaml"), "public"),
     ("acknowledgements:\n  - CVE-2026-151720\n", "mapping"),
     ("acknowledgements:\n", "not a list"),
     ("", "not a list"),
