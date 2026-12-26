@@ -31,7 +31,7 @@ NOBODY = {"runner_id": 0, "runner_name": "", "steps": [],
 
 
 def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none", name="smoke",
-           size="lab-3node", workloads="none", untested=None):
+           size="lab-3node", workloads="none", untested=None, more=()):
     facts = tmp_path / "jobs.json"
     facts.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
     path = tmp_path / "result.json"
@@ -41,7 +41,7 @@ def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none"
     proc = run("lab", "--jobs", facts, "--job", name, "--result", path, "--output", output,
                "--scenario", name.split("-")[0], "--version", version, "--start", start, "--fault", fault,
                "--size", size, "--workloads", workloads,
-               *(["--untested", untested] if untested else []))
+               *(["--untested", untested] if untested else []), *more)
     return proc, output.read_text() if output.exists() else ""
 
 
@@ -115,6 +115,8 @@ def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
                   hop_seconds=1500, workloads="ceph-vm", golden=golden, checks=[
                       {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK, 3 OSDs"},
                       {"node": "cluster", "name": "guest", "result": "PASS", "text": "migrated live"},
+                      {"node": "cluster", "name": "component", "result": "PASS", "text": "headlamp v1 -> v2: installed"},
+                      {"node": "cluster", "name": "component", "result": "WARN", "text": "velero v1 -> v2: not installed"},
                       {"node": "control", "name": "pods", "result": "PASS", "text": "all"}])
     asked = {"name": "hop", "version": "v2.7.7", "start": "v2.7.6", "workloads": "ceph-vm"}
     proc, output = report(tmp_path, [job(name="hop")], result, **asked)
@@ -123,6 +125,8 @@ def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
         in proc.stdout
     assert "never all Ready" not in proc.stdout
     assert "ceph: PASS HEALTH_OK, 3 OSDs" in proc.stdout and "guest: PASS migrated live" in proc.stdout
+    # a green hop says nothing about what its cluster does not have
+    assert "- NOT TESTED: velero v1 -> v2: not installed\n" in proc.stdout and "headlamp" not in proc.stdout
     assert "WARN" not in proc.stdout and "No golden disks" not in proc.stdout
 
 
@@ -198,6 +202,16 @@ def test_a_failed_test_names_its_failures(tmp_path):
     assert "not Running and ready: x/y" in proc.stdout
 
 
+@pytest.mark.parametrize("made,wanted,outcome", [
+    (None, "calico", "passed"), ("cilium", "cilium", "passed"),
+    (None, "cilium", "error"), ("cilium", "calico", "error")])
+def test_a_result_with_the_other_network_is_no_answer(tmp_path, made, wanted, outcome):
+    result = dict(PASSED, scenario="hop", size="lab-3node", workloads="none",
+                  **({"cni": made} if made else {}))
+    proc, output = report(tmp_path, [job(name="hop")], result, name="hop", more=("--cni", wanted))
+    assert output == "outcome=%s\n" % outcome, proc.stdout
+
+
 @pytest.mark.parametrize("change", [
     {"scenario": "install"}, {"version": "v2.7.5"}, {"start": "v2.7.4"}, {"fault": "failed-unit"},
     {"version": None}, {"fault": None}, {"size": "lab-2node"}, {"size": None},
@@ -250,6 +264,24 @@ def test_a_hop_says_when_a_drain_was_blocked(tmp_path):
         assert "- Drain blocked: %s\n" % check["text"] in proc.stdout
     assert "- Waited for an approval: 9 s\n" in proc.stdout
     assert "fine" not in proc.stdout
+
+
+def test_a_hop_says_when_a_node_refused_a_migration(tmp_path):
+    text = "a node refused a live migration (k4all-operator #205), and the guest runs elsewhere: k4all-lab-guest/x"
+    checks = [{"node": node, "name": "pods", "result": level, "text": said}
+              for node in ("control", "worker1", "worker2") for level, said in (("PASS", "105 pods"), ("WARN", text))]
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", path=["v2.7.7"], nodes=3,
+                  size="lab-3node", download_seconds=1, install_seconds=1, hop_seconds=1500, workloads="none",
+                  checks=checks)
+    asked = {"name": "hop", "version": "v2.7.7", "start": "v2.7.6"}
+    proc, output = report(tmp_path, [job(name="hop")], result, **asked)
+    # once, though every node saw it
+    assert output == "outcome=passed\n" and proc.stdout.count("- pods: WARN %s\n" % text) == 1
+    assert "105 pods" not in proc.stdout
+    # in the hop before a sync too
+    sync = dict(result, scenario="sync", version="v2.7.8", hop=dict(result), checks=[], sync_seconds=60, image="v2.7.7")
+    proc, _ = report(tmp_path, [job(name="sync")], sync, name="sync", version="v2.7.8", start="v2.7.6")
+    assert "- In that hop, pods: WARN %s\n" % text in proc.stdout
 
 
 # GitHub's docs disagree on the conclusion of a job nobody took in 24 hours.

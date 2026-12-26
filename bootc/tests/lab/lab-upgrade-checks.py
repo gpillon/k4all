@@ -23,7 +23,10 @@ state: the upgrade in one line. Exit 0 when it is over and the cluster runs V,
 when it has failed.
 
 cluster: the end of the hop: the ClusterUpgrade, the nodes, and that no
-PodDisruptionBudget would hold the next drain. Exit 1 when a check fails.
+PodDisruptionBudget would hold the next drain. Exit 1 when a check fails. Then one line
+`component` for each component that the release changes (releasemanifest-before.json
+and releasemanifest.json), as after a sync: a WARN when this cluster does not have it,
+because then a green hop says nothing about it.
 
 Checks are printed as node-checks.py does: PASS, WARN or FAIL, name, text.
 """
@@ -201,6 +204,29 @@ def pdb_problems(pdb):
                status.get("desiredHealthy"), status["expectedPods"])]
 
 
+def pins(manifest):
+    return {name: (str((comp or {}).get("version") or ""), str((comp or {}).get("image") or ""))
+            for name, comp in ((manifest.get("spec") or {}).get("components") or {}).items()}
+
+
+def say_components(directory):
+    """Whether each one runs in its new version is the check `components` of a node."""
+    now = read(directory, "releasemanifest.json")
+    old, new = pins(read(directory, "releasemanifest-before.json")), pins(now)
+    if not old or not new:
+        line("WARN", "component", "which components the release changes, and which of them this cluster has, "
+             "could not be read")
+        return
+    states = (now.get("status") or {}).get("components") or {}
+    for name in sorted(name for name in new if new[name] != old.get(name)):
+        state = (states.get(name) or {}).get("state")
+        what = "%s %s -> %s: " % (name, old.get(name, ("none",))[0], new[name][0])
+        if state == "Installed":
+            line("PASS", "component", what + "installed")
+        else:
+            line("WARN", "component", what + "not installed on this cluster (%s), not compared" % state)
+
+
 def cmd_cluster(args):
     meta, _, status = upgrade(args.dir)
     ok = verdict("cluster-upgrade", cluster_upgrade_problems(meta, status, args.target, args.nodes),
@@ -214,6 +240,7 @@ def cmd_cluster(args):
         problems.append("the budgets could not be read")
     ok &= verdict("pdb", problems, "%d PodDisruptionBudgets, none would hold a drain"
                   % len(pdbs.get("items") or []))
+    say_components(args.dir)
     return 0 if ok else 1
 
 

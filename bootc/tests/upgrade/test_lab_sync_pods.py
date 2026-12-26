@@ -102,6 +102,14 @@ def test_a_pod_that_should_have_been_left_alone_is_told_and_is_no_drain(tmp_path
     assert ("an eviction by the API leaves no event" in said) is ("was replaced" in text), said
 
 
+def test_cilium_s_envoy_is_of_cilium(tmp_path):
+    # its tag is a version of its own. The cluster patch of these facts moves Cilium.
+    envoy = "quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306"
+    [said] = lines(judged(tmp_path, both(pod("cilium-envoy", envoy, "new"), before=[pod("cilium-envoy", envoy, "old")])),
+                   "no-drain")
+    assert said.startswith("PASS") and said.endswith("replaced: cert-manager 1, cilium 1"), said
+
+
 @pytest.mark.parametrize("change", [
     put("events.json", events((-5, "NodeNotSchedulable", "Node", "w"), (9, "Pulled", "Pod", "p"))),  # the hop's
     both(pod("job", OPERATOR, "new", owner="Job", phase="Succeeded"), before=[pod("job", OPERATOR, "old", owner="Job")]),

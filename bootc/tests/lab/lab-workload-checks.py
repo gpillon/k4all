@@ -7,10 +7,11 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
     lab-workload-checks.py ceph DIR --nodes N --since T
     lab-workload-checks.py guest-ready DIR [--stays]
     lab-workload-checks.py kubevirt DIR
-    lab-workload-checks.py guest DIR [--sync]
+    lab-workload-checks.py guest DIR --nodes N [--sync]
     lab-workload-checks.py ceph-rollout DIR
     lab-workload-checks.py ceph-sync DIR --nodes N --since T
     lab-workload-checks.py ceph-hop DIR --nodes N --since T [--hops N]
+    lab-workload-checks.py ceph-crash DIR --nodes N --since T
     lab-workload-checks.py memory DIR --since T
     lab-workload-checks.py sample DIR ANSWERS
 
@@ -47,8 +48,13 @@ After the sync of a cluster patch no node was away. guest --sync wants the same 
 which need not have moved; a silence before its last lines, and any migration that is not
 KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout, after a hop and
 after a sync: Rook has restarted every daemon with the versions of the ReleaseManifest;
-exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, and RESTART_LIMIT, for the time of the sync, all
-of them untested: a WARN, never red.
+exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, for the time of the sync. RESTART_LIMIT, and
+a Ceph that warns although the cluster patch does not change it, are untested: a WARN.
+ceph-crash: the crashes of Ceph's daemons: a PASS without one, or when all of them are
+from before T, else a WARN. A cluster in use has old ones, so `ceph` accepts them. This
+one is hours old, and before T only the older release was on it. They are all old when
+Ceph counts no more of them than there are old dumps: not each crash leaves one.
+crash-dumps.txt: the paths of the dumps on each node after "## NODE", or "not read".
 memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
@@ -67,6 +73,8 @@ line is the check, as node-checks.py prints them: PASS, WARN or FAIL, name, text
 
 import argparse
 import datetime
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -76,6 +84,14 @@ LATER, NEVER = 10, 1
 # What the operator's gate lets go on 3 nodes: cephHealthAllowlist in its
 # internal/readiness/rules/ceph.yaml. All of it is history.
 HISTORY = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH", "BLUESTORE_SLOW_OP_ALERT"}
+CRASHED = ("RECENT_CRASH", "RECENT_MGR_MODULE_CRASH")
+# The directory of a crash: its time, by the clock of its node, and a UUID.
+DUMP_RE = re.compile(r"/(\d{4}-\d\d-\d\d)[T_](\d\d:\d\d:\d\d)[.\d]*Z_[0-9a-f-]{36}$")
+NAMED = 5               # crashes that the line names
+# KubeVirt keeps that many finished migrations of a guest, and deletes an older one with its
+# pod, also one that failed (v1.9.1, garbageCollectFinalizedMigrations).
+KEPT = 5
+OLDER_GONE = "KubeVirt keeps %d migrations that ended, so an older one may be gone" % KEPT
 BY_DRAIN, BY_UPDATE = "kubevirt.io/evacuationMigration", "kubevirt.io/workloadUpdateMigration"
 # Why Ceph may be in HEALTH_WARN while one node is drained and reboots.
 EXPECTED = HISTORY | {
@@ -135,9 +151,10 @@ PACE, SILENCE = 10, 45
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
 # nothing may touch Ceph at all. PROPOSED and untested: how long one daemon of a kind
-# may be away. No lab has shown a good one, so ceph-sync is never red.
+# may be away (96 s at most in the first three good syncs, all of v2.8.1). The limits
+# of a hop held in all three, so a sync that breaks one of them is red.
 RESTART_LIMIT = 300     # seconds
-UNTESTED = " (the limits are untested: no verdict)"
+UNTESTED = " (untested: no verdict)"
 MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
 CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
                         r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
@@ -278,8 +295,18 @@ def cmd_guest_ready(args):
     return 0
 
 
-def moves(vmims, vmi_name):
-    """[{cause, phase, text}] of the guest's migrations, oldest first."""
+def refused_migrations(pods):
+    """The uids of the migrations whose new pod a node refused, by the rule of node-checks.py."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vm", "node-checks.py")
+    loader = importlib.machinery.SourceFileLoader("node_checks", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("node_checks", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return set(module.refused_launchers(pods).values())
+
+
+def moves(vmims, vmi_name, refused=()):
+    """[{cause, phase, text, refused}] of the guest's migrations, oldest first."""
     found = []
     for item in sorted(vmims.get("items") or [], key=lambda i: i["metadata"].get("creationTimestamp") or ""):
         if (item.get("spec") or {}).get("vmiName") != vmi_name:
@@ -291,7 +318,8 @@ def moves(vmims, vmi_name):
             "drain": "a drain", "update": "KubeVirt's update", "unknown": "cause unknown"}[cause])
         if status.get("phase") == "Failed" and state.get("failureReason"):
             text += ": " + state["failureReason"]
-        found.append({"cause": cause, "phase": status.get("phase"), "text": text})
+        found.append({"cause": cause, "phase": status.get("phase"), "text": text,
+                      "refused": item["metadata"].get("uid") in refused})
     return found
 
 
@@ -338,9 +366,12 @@ def cmd_kubevirt(args):
     return code
 
 
-def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
+def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=False, refused=()):
     """(exit code, level, text). SAID: spoken(), all of it. SYNC: after the sync of a
-    cluster patch, which drains no node: the guest need not move."""
+    cluster patch, which drains no node: the guest need not move. REFUSED: refused_migrations().
+    In a hop such a one is no news of the release: the operator drained a node while KubeVirt
+    still replaced its own pods on another (k4all-operator #205), and KubeVirt tried again.
+    That explains one or two of them, and not more than there are NODES."""
     if "items" not in vmis:
         return LATER, "FAIL", "the guest could not be read"
     vmi = the_guest(vmis)
@@ -366,11 +397,15 @@ def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
     longest, start = max(quiet, default=(0, None))
     if not sync and quiet and longest > SILENCE and quiet[-1][0] != longest:
         return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
-    moved = moves(vmims, vmi["metadata"]["name"])
+    moved = moves(vmims, vmi["metadata"]["name"], refused)
     failed = [move["text"] for move in moved if move["phase"] == "Failed"]
+    known = [move["text"] for move in moved
+             if (move["phase"], move["cause"], move["refused"]) == ("Failed", "drain", True)]
+    # What KubeVirt has deleted may have failed.
+    cut = sum(1 for move in moved if move["phase"] in ("Succeeded", "Failed")) >= KEPT
     problems = []
     if sync:
-        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims)
+        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut)
     if phase != "Running":
         problems.append("the guest is %s" % phase)
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -389,16 +424,23 @@ def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
     path, causes = ", ".join(move["text"] for move in good), {move["cause"] for move in good}
     if "drain" not in causes:
         path += "; no drain had to move it"
-    if failed:
+    if len(failed) > len(known):
         path += "; before that a migration failed: " + ", ".join(failed)
-    level = "WARN" if failed or "unknown" in causes or "drain" not in causes else "PASS"
+    elif known:
+        path += "; before that a node refused a migration (k4all-operator #205): " + ", ".join(known)
+    if len(known) > nodes:
+        path += "; that is more often than there are nodes"
+    if cut:
+        path += "; " + OLDER_GONE
+    level = "WARN" if len(failed) > len(known) or len(known) > nodes or cut \
+        or "unknown" in causes or "drain" not in causes else "PASS"
     return 0, level, ("migrated live and never stopped: %s; up for %s s, wrote and read back %d "
                        "times, silent for %d s at most (%d lines not saved)"
                        % (path, said[-1]["up"], said[-1]["n"], longest,
                           said[-1]["n"] - len({line["n"] for line in said})))
 
 
-def judge_guest_sync(phase, moved, failed, said, quiet, longest, known):
+def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut):
     """The end of judge_guest for a sync: the same guest, the same boot, no bad round."""
     if phase != "Running" or not said or quiet[-1][0] > SILENCE:
         return LATER, "FAIL", "the guest is %s" % phase if phase != "Running" else \
@@ -408,6 +450,8 @@ def judge_guest_sync(phase, moved, failed, said, quiet, longest, known):
     notes = [] if known else ["the migrations could not be read"]
     if failed:
         notes.append("a migration failed: %s" % ", ".join(failed))
+    if cut:
+        notes.append(OLDER_GONE)
     if any(move["cause"] != "update" for move in moved):
         notes.append("something else than KubeVirt's update moved it")
     if longest > SILENCE:
@@ -422,7 +466,8 @@ def cmd_guest(args):
     code, level, text = judge_guest(
         load(args.dir, "guest-before.json"), newest(spoken(load(args.dir, "console-before.txt"))),
         load(args.dir, "vmis.json"), load(args.dir, "vmims.json"),
-        spoken(load(args.dir, "console.log")), now(), args.sync)
+        spoken(load(args.dir, "console.log")), now(), args.nodes, args.sync,
+        refused_migrations(load(args.dir, "guest-pods.json")))
     line(level, "guest", text)
     return code
 
@@ -731,10 +776,58 @@ def cmd_ceph_hop(args):
     return code
 
 
+def how_many(message):
+    """The number with which one of Ceph's warnings begins. Without one: any number."""
+    found = re.match(r"\d+", str(message))
+    return int(found[0]) if found else float("inf")
+
+
+def judge_crashes(said, dumps, since, count):
+    """(level, text). SAID: {name: message} of Ceph's own warnings. DUMPS: the lines of
+    crash-dumps.txt. COUNT: how many nodes there are."""
+    new, old, unread, nodes = [], [], [], []
+    for text in dumps:
+        found = DUMP_RE.search(text)
+        if text.startswith("## "):
+            nodes.append(text[3:])
+        elif text == "not read":
+            unread += nodes[-1:]
+        elif found:
+            at = "%sT%sZ" % found.groups()
+            (new if when(at) >= since else old).append("%s at %s" % (nodes[-1], at))
+    counted = sum(how_many(said[name]) for name in CRASHED if name in said)
+
+    def named(found):
+        return ", ".join(found[:NAMED]) + (" and %d more" % len(found[NAMED:]) if found[NAMED:] else "")
+    told = ["%s (%s)" % (name, said[name]) for name in CRASHED if name in said]
+    parts = ["Ceph says " + ", ".join(told)] if told else []
+    parts += ["Ceph counts more of them than there are dumps"] if counted > len(old + new) else []
+    parts += ["%d since the guest was ready: %s" % (len(new), named(new))] if new else []
+    parts += ["the crash dumps on %s could not be read" % ", ".join(unread)] if unread else []
+    parts += ["%d before that, of the older release: %s" % (len(old), named(old))] if old else []
+    parts += [] if len(nodes) == count else [
+        "%s of %d nodes was asked for its crash dumps" % (len(nodes) or "none", count)]
+    return ("WARN" if new or unread or len(nodes) != count or counted > len(old) else "PASS",
+            "crashes of Ceph: " + ("; ".join(parts) or "none, on %d nodes" % len(nodes)))
+
+
+def cmd_ceph_crash(args):
+    ceph = (load(args.dir, "cephcluster.json").get("status") or {}).get("ceph") or {}
+    looks = [(row.get("ceph") or {}).get("checks") or {} for row in load_samples(args.dir)] + [
+        {name: (check or {}).get("message") for name, check in (ceph.get("details") or {}).items()}]
+    said = {}
+    for name, message in ((name, look[name]) for look in looks for name in look):
+        # Rook's last look can be older than one of the sampler: the highest number counts
+        said[name] = max(said.get(name, message), message, key=how_many)
+    level, text = judge_crashes(said, load(args.dir, "crash-dumps.txt").splitlines(), when(args.since), args.nodes)
+    line(level, "ceph-crash", text)
+    return 0
+
+
 def judge_ceph_sync(samples, nodes, since, until, changed):
-    """(0, PASS or WARN, text). CHANGED: the cluster patch changes Rook or Ceph."""
-    _, level, text = judge_ceph_hop(samples, nodes, since, until, sync=True)
-    level, notes = "WARN" if level == "FAIL" else level, []
+    """(exit code, level, text). CHANGED: the cluster patch changes Rook or Ceph."""
+    code, level, text = judge_ceph_hop(samples, nodes, since, until, sync=True)
+    notes = []
     rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph") and since <= when(row["at"]) <= until]
     for name in ("MON_DOWN", "OSD_DOWN"):
         notes += ["%s for more than %d s from %s" % (name, RESTART_LIMIT, clock(first))
@@ -743,7 +836,10 @@ def judge_ceph_sync(samples, nodes, since, until, changed):
     warned = sorted({name for _, ceph in rows for name in ceph["checks"]} - HISTORY)
     if not changed and warned:
         notes.append("the cluster patch does not change Rook or Ceph, and: %s" % ", ".join(warned))
-    return 0, "WARN" if notes else level, "; ".join(notes + [text]).replace("during the hop", "during the sync") + UNTESTED
+    text = text.replace("during the hop", "during the sync")
+    if code or not notes:
+        return code, level, text
+    return 0, "WARN", "%s%s; %s" % ("; ".join(notes), UNTESTED, text)
 
 
 def rook_pins(manifest):
@@ -819,7 +915,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for name, run in (("setup", cmd_setup), ("ceph", cmd_ceph), ("guest-ready", cmd_guest_ready),
                       ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
-                      ("ceph-rollout", cmd_ceph_rollout), ("ceph-sync", cmd_ceph_sync),
+                      ("ceph-rollout", cmd_ceph_rollout), ("ceph-sync", cmd_ceph_sync), ("ceph-crash", cmd_ceph_crash),
                       ("sample", cmd_sample)):
         p = sub.add_parser(name)
         p.set_defaults(run=run)
@@ -828,7 +924,7 @@ def main(argv=None):
             p.add_argument("--sync", action="store_true")
         if name == "guest-ready":
             p.add_argument("--stays", action="store_true")
-        if name in ("setup", "ceph", "ceph-hop", "ceph-sync"):
+        if name in ("setup", "ceph", "ceph-hop", "ceph-sync", "guest", "ceph-crash"):
             p.add_argument("--nodes", type=int, required=True)
         if name not in ("guest-ready", "kubevirt", "guest", "ceph-rollout", "sample"):
             p.add_argument("--since", required=True)

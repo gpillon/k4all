@@ -16,7 +16,8 @@ docstring documents it, and it has
     add_arguments(parser)   its arguments
     run(args)               the work; returns the exit code
 
-Exit codes: 0 green or done, 1 red or failed.
+Exit codes: 0 green or done, 1 red or failed. A command with another one says so
+in its help, as `promote` does.
 """
 
 import argparse

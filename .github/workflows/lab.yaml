@@ -1,7 +1,8 @@
 name: Lab
-# The status page reads this name (status-facts.sh): a test that was broken on
-# purpose is no news, and one of a release that fails is.
-run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release' }}${{ inputs.graph && ', with another graph' || '' }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}"
+# For people, for the status page (status-facts.sh), and for the promotion: it is TITLE of
+# release_planner/lab_gate.py. No lab can write it. A test that was broken on purpose is no
+# news for the page, and one of a release that fails is.
+run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release' }}${{ inputs.cni == 'cilium' && ', with Cilium' || '' }}${{ inputs.graph && ', with another graph' || '' }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}"
 
 # The tests that need more than a hosted runner has: k4all nodes as nested
 # VMs on a lab runner, a VM that a lab owner lends (docs/lab-runner.md).
@@ -25,6 +26,12 @@ run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest rele
 #            a new manifest and no image, so no node reboots. When the start
 #            release is not its image release, the hop's steps come first. It
 #            starts from golden disks too
+#
+# With cni cilium, install, hop and sync have a cluster with Cilium in place of Calico.
+#
+# lab-candidate.yaml starts it on main for a release that waits as a candidate, with
+# the inputs that release_planner/lab_gate.py has for its class. Of such a run the
+# report job keeps the result for the promotion.
 #
 # By dispatch only, never for a pull request: code of a fork must not run in
 # a lab. The lab job has no secret and no environment, and only reads the
@@ -63,6 +70,11 @@ on:
         type: choice
         options: [none, ceph-vm]
         default: none
+      cni:
+        description: Install, hop and sync, the network of the cluster, as an admin chooses it in the installer
+        type: choice
+        options: [calico, cilium]
+        default: calico
       via:
         description: Sync, who asks for it. command = k4all-upgrade run on the control plane; operator = targetRelease of the ClusterUpgrade; timer = the node's own timer in mode auto, up to 35 minutes more (never a prerelease, which the tool takes only by its name)
         type: choice
@@ -73,9 +85,9 @@ on:
         type: boolean
         default: false
       fault:
-        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down. Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down. Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, wrong-sha256, hold]
+        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, wrong-sha256, hold, cilium-agent]
         default: none
 
 permissions:
@@ -93,6 +105,9 @@ jobs:
       version: ${{ steps.graph.outputs.version }}
       # [{name, start}]: the lab jobs, and the release a hop starts from
       hops: ${{ steps.graph.outputs.hops }}
+      # Hop and sync, the sha256 of {graph: as published, given: as the lab gets
+      # it, manifest: of the cluster patch}
+      files: ${{ steps.graph.outputs.files }}
       # Latest, when this run asked for it and tests its image release instead
       untested: ${{ steps.latest.outputs.sync }}
     steps:
@@ -108,7 +123,8 @@ jobs:
           WORKLOADS: ${{ inputs.workloads }}
           FAULT: ${{ inputs.fault }}
           VIA: ${{ inputs.via }}
-        run: bootc/tests/lab/lab-inputs.sh "$SCENARIO" "$SIZE" "$WORKLOADS" "$FAULT" "$VIA"
+          CNI: ${{ inputs.cni }}
+        run: bootc/tests/lab/lab-inputs.sh "$SCENARIO" "$SIZE" "$WORKLOADS" "$FAULT" "$VIA" "$CNI"
 
       - name: Which release is the Latest, or its image release
         # A cluster patch has no ISO: the run tests its image release, as with
@@ -137,7 +153,8 @@ jobs:
           set -euo pipefail
           case "$SCENARIO $FAULT" in
             *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
-              | "hop ceph-unhealthy" | "hop lost-vmi" | "sync no-join" | "sync wrong-sha256" | "sync hold") ;;
+              | "hop ceph-unhealthy" | "hop lost-vmi" | "sync no-join" | "sync wrong-sha256" | "sync hold" \
+              | "sync cilium-agent") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
           esac
           if [ "$SCENARIO" = sync ] && [ -z "$VERSION_ASKED" ]; then
@@ -145,6 +162,7 @@ jobs:
           fi
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           mkdir graph
+          sha() { sha256sum "$1" | cut -d' ' -f1; }
           get() { curl -fsSL --proto '=https' --retry 5 -o graph/found.json "$1"; }
           if [[ $SCENARIO = hop || $SCENARIO = sync ]] && [ -n "$GRAPH_URL" ]; then
             get "$GRAPH_URL"
@@ -167,9 +185,12 @@ jobs:
             PLAN="$(bootc/tests/lab/lab-sync-graph.sh graph/found.json "$VERSION" "$START" "$RUNNER_TEMP/sync")"
             echo "$PLAN"
             mv graph/found.json graph/upgrade-graph.json
+            FILES="$(jq -c --arg graph "$(sha graph/upgrade-graph.json)" \
+              '{graph: $graph, given: $graph, manifest: .sha256}' <<<"$PLAN")"
             { echo "version=$(jq -r .version <<<"$PLAN")"
               # One job: a hop to the image release, if it needs one, is part of it.
-              echo "hops=$(jq -c '[{name: "sync", start}]' <<<"$PLAN")"; } | tee -a "$GITHUB_OUTPUT"
+              echo "hops=$(jq -c '[{name: "sync", start}]' <<<"$PLAN")"
+              echo "files=${FILES}"; } | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$SCENARIO" != hop ]; then
@@ -184,8 +205,11 @@ jobs:
             -o graph/upgrade-graph.json)"
           HOPS="$(python3 bootc/tests/vm/vm-graph.py hops \
             graph/found.json "$VERSION" --from "$START")"
+          FILES="$(jq -nc --arg graph "$(sha graph/found.json)" \
+            --arg given "$(sha graph/upgrade-graph.json)" '{graph: $graph, given: $given}')"
           { echo "version=$(jq -r '.path[-1]' <<<"$PLAN")"
-            echo "hops=$(jq -c . <<<"$HOPS")"; } | tee -a "$GITHUB_OUTPUT"
+            echo "hops=$(jq -c . <<<"$HOPS")"
+            echo "files=${FILES}"; } | tee -a "$GITHUB_OUTPUT"
 
       - name: The release to install has the ISOs
         env:
@@ -262,6 +286,7 @@ jobs:
           LAB_WORKLOADS: ${{ inputs.workloads }}
           LAB_FRESH: ${{ inputs.fresh }}
           LAB_VIA: ${{ inputs.via }}
+          LAB_CNI: ${{ inputs.cni }}
         run: |
           set -euo pipefail
           export WORK_DIR="$RUNNER_TEMP/work"
@@ -318,15 +343,34 @@ jobs:
           HOPS: ${{ needs.release.outputs.hops }}   # empty when that job failed
           FAULT: ${{ inputs.fault }}
           VIA: ${{ inputs.via }}
+          CNI: ${{ inputs.cni }}
+          START: ${{ inputs.start }}
           UNTESTED: ${{ needs.release.outputs.untested }}
+          FILES: ${{ needs.release.outputs.files }}
         run: |
           set -o pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > run.json || true
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
             > jobs.json || true
           ARGS=(--scenario "$SCENARIO" --version "$VERSION" --size "$SIZE"
-                --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA")
+                --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA" --cni "$CNI" --files "$FILES"
+                --asked-start "$START" --run run.json --check-result lab.json)
           [ -z "$UNTESTED" ] || ARGS+=(--untested "$UNTESTED")
           while read -r name start; do
             ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
           done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")
           python3 bootc/upgrade/release-planner.py lab --jobs jobs.json "${ARGS[@]}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the result for the promotion
+        # Written for every run that has the name of the lab test of a candidate. The
+        # promotion reads it when GitHub says that this whole run was green, so this
+        # job, on a hosted runner, has the last word: a file of this name from a lab
+        # is replaced.
+        if: ${{ always() && github.ref == 'refs/heads/main' && hashFiles('lab.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-result-lab
+          path: lab.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true

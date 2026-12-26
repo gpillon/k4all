@@ -1,6 +1,7 @@
 """bootc/tests/test-iso-install.sh, offline: with stand-ins for QEMU, the ISO
 tools and the SSH connection. What it does on a real VM only a real VM shows."""
 
+import json
 import os
 import subprocess
 
@@ -24,6 +25,9 @@ SSHPASS = r"""
 all="$*"; cmd="${all##*core@127.0.0.1 }"
 echo "$cmd" >>"$C/ssh.log"
 case "$cmd" in
+*"daemonset/traefik"*) eval "awk ${cmd##*| awk }" <"$C/pods" ;;     # phase E: its look at the pods
+*"get nodes,pods"*) cat "$C/pods.json" ;;
+*"kubectl get nodes"*) [ -e "$C/pods" ] ;;
 *setup-ph3.done*) [ -e "$C/ready" ] ;;
 *"vg_size rootvg"*) echo 80 ;;
 *"vg_size vg_data"*) echo 20 ;;
@@ -76,6 +80,61 @@ def test_a_worker_is_installed_when_it_can_join_a_cluster(host, ready):
     # it has no cluster yet: nothing asks it for one
     assert "kubectl" not in (host / "ssh.log").read_text()
     assert alive(host) == []
+
+
+def operator(name, ready=True, namespace="kube-system", app="operator", reason="Unschedulable", phase=None, of="7c9"):
+    """A pod of cilium-operator, as the API gives it. The words are those of a real cluster of
+    one node: they name the port, not the anti-affinity."""
+    status = {"phase": "Running", "containerStatuses": [{"ready": True}]} if ready else {
+        "phase": phase or "Pending", "conditions": [
+            {"type": "PodScheduled", "status": "False", "reason": reason,
+             "message": "0/1 nodes are available: 1 node(s) didn't have free ports for the requested pod ports."}]}
+    return {"kind": "Pod", "metadata": {"namespace": namespace, "name": "cilium-operator-7c9-" + name,
+                                        "labels": dict({"io.cilium/app": app}, **(
+                                            {"pod-template-hash": of} if of else {}))}, "status": status}
+
+
+def phase_e(host, pods, nodes=1, rows=""):
+    """(whether the first node's install calls these pods ready, whether it asked for more of them)"""
+    (host / "work").mkdir()
+    (host / "pods").write_text("traefik traefik-x 1/1 Running 0 5m\n" + rows + "".join(
+        "%s %s %s %s 0 5m\n" % (pod["metadata"]["namespace"], pod["metadata"]["name"],
+                                "1/1" if pod["status"]["phase"] == "Running" else "0/1", pod["status"]["phase"])
+        for pod in pods))
+    (host / "pods.json").write_text(json.dumps({"items": [{"kind": "Node"}] * nodes + pods}))
+    proc = install(host, CLUSTER_TIMEOUT="20", OPERATOR_TIMEOUT="20")
+    good = "all non-completed pods are ready" in proc.stdout
+    assert ("did not become ready within 20s" in proc.stdout) is not good, proc.stdout + proc.stderr
+    return good, "get nodes,pods" in (host / "ssh.log").read_text()
+
+
+@pytest.mark.parametrize("row, good", [
+    ("default job 0/1 Completed 0 5m\n", True), ("default web 0/1 Running 0 5m\n", False),
+    ("default web 0/1 Pending 0 5m\n", False)])
+def test_the_first_node_waits_for_every_pod(host, row, good):
+    # and without Cilium it asks for nothing more
+    assert phase_e(host, [], rows=row) == (good, False)
+
+
+def test_a_cluster_of_one_node_has_no_place_for_the_second_cilium_operator(host):
+    assert phase_e(host, [operator("a"), operator("b", ready=False)]) == (True, True)
+
+
+@pytest.mark.parametrize("pods, nodes, rows", [
+    ([operator("a"), operator("b", ready=False)], 2, ""),       # it has a place now
+    ([operator("a", ready=False), operator("b", ready=False)], 1, ""),
+    ([operator("b", ready=False)], 1, ""),
+    # a new template: a roll-out that stands still
+    ([operator("a"), operator("b", ready=False, of="5ff")], 1, ""),
+    ([operator("a", of=None), operator("b", ready=False, of=None)], 1, ""),
+    ([operator("a"), operator("b", ready=False)], 1, "default web 0/1 Pending 0 5m\n"),
+    ([operator("a"), operator("b", ready=False, phase="Failed")], 1, ""),
+    ([operator("a"), operator("b", ready=False, reason="SchedulingGated")], 1, ""),
+    ([operator("a"), operator("b", ready=False, app="other")], 1, ""),
+    ([operator("a"), operator("c"), operator("b", ready=False, app="other")], 1, ""),
+    ([operator("a"), operator("b", ready=False, namespace="default")], 1, "")])
+def test_no_other_pod_that_waits_is_left_out(host, pods, nodes, rows):
+    assert phase_e(host, pods, nodes, rows)[0] is False
 
 
 def test_an_install_that_hangs_leaves_no_vm(host):

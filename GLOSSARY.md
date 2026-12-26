@@ -79,6 +79,18 @@ _Avoid_: withdrawn, yanked, deprecated release
 A release whose manifest sync applies its own ReleaseManifest to the cluster: at the end of its hop, or alone for a cluster patch.
 _Avoid_: syncing release, "sync" alone
 
+**Candidate**:
+A published release that waits for its promotion: it has its final name, and GitHub shows it as a prerelease. No node and no operator reads its upgrade graph by itself. Only one waits at a time; one that fails its tests is never promoted, and the next release blocks it. A version with a suffix (`v2.8.1-rc.1`) is a rehearsal, never a candidate. In the inputs of the test workflows (`candidate_version`) and in the lab's docs it is any release under test.
+_Avoid_: release candidate, rc (a rehearsal), dark release, staged release
+
+**Promotion**:
+Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
+_Avoid_: publishing (a candidate is already published), release (as a verb), go-live
+
+**Lab test of a candidate**:
+The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. A release that may change something about Cilium needs two, first with Calico and then with Cilium. Another run in the lab, by hand with other inputs, is a lab run and not this.
+_Avoid_: lab round (the test by hand before it), lab gate
+
 ## Moving a node
 
 **Host**:

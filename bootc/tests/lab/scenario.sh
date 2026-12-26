@@ -11,9 +11,12 @@ export KNOWN_UNITS="$HERE/../vm/known-failed-units.txt"
 trap '"$HERE/lab-cluster.sh" down' EXIT
 
 limited() { # SECONDS TOOL ARGS...: lab-TOOL.sh ARGS
-    local rc=0 limit=$1 tool=$2; shift 2
+    local rc=0 limit=$1 tool=$2 began=$SECONDS; shift 2
+    # The log of the job is all there is to see until its end.
+    echo "$(date -u +%T) == $tool $1: begins, at most $limit s"
     timeout -k 30 "$limit" "$HERE/lab-$tool.sh" "$@" || rc=$?
     [ "$rc" != 124 ] || echo "$1: not done after ${limit}s" | tee -a "$CLUSTER_DIR/failures"
+    echo "$(date -u +%T) == $tool $1: ended after $((SECONDS - began)) s, exit code $rc"
     return "$rc"
 }
 
@@ -21,6 +24,10 @@ within() { # SECONDS TOOL ARGS...: limited, and not past SCENARIO_TIMEOUT
     local limit=$1 left=$((${SCENARIO_TIMEOUT:?} - SECONDS)); shift
     [ "$left" -gt 0 ] || { echo "$2: no time left after ${SECONDS}s" | tee -a "$CLUSTER_DIR/failures"; return 1; }
     limited $((limit < left ? limit : left)) "$@"
+}
+
+with_cilium() { # COMMAND...: only on a cluster with Cilium
+    [ "${LAB_CNI:-calico}" != cilium ] || "$@"
 }
 
 # Rook moves Ceph's daemons one by one, also after a hop, and a node check sees a pod that is

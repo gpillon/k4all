@@ -17,8 +17,10 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
     release-path.py body VERSION --image-release V --repository OWNER/REPO
                     [--notes-dir DIR]
     release-path.py make-latest VERSION --repository OWNER/REPO
+                    [--releases releases.yaml]
     release-path.py draft VERSION < releases (API)
-    release-path.py stale-assets < assets (API)
+    release-path.py stale-assets [--files SHA256SUMS] < assets (API)
+    release-path.py in-order VERSION LATEST [--releases releases.yaml]
     release-path.py leftovers PREFIX --github-releases FILE [--runs FILE]
                     [--branch NAME] [--image-tags FILE] < refs
 
@@ -100,9 +102,10 @@ body         Prints the GitHub release body of the cluster patch VERSION:
              release-body-cluster-patch-rehearsal.md: no cluster takes it by
              itself, so the body gives the URL of its graph and the commands
              that name it (`--to VERSION`).
-make-latest  Prints, as Markdown, how a person makes the published cluster
-             patch VERSION the Latest release, after the lab run on its
-             files. It changes nothing. Fails for a prerelease version: a
+make-latest  Prints, as Markdown, how a person makes the published release
+             VERSION the Latest one, after the tests and the lab run on its
+             files: a cluster patch or a release with an image, as `decide`
+             says. It changes nothing. Fails for a prerelease version: a
              rehearsal is never Latest.
 draft        Prints the id of each draft GitHub release of VERSION (stdin:
              the release list of GitHub's API, which shows drafts to a token
@@ -111,6 +114,15 @@ stale-assets Prints `ID<TAB>NAME<TAB>STATE` for each asset that is not
              `uploaded` (stdin: the asset list of one release, from GitHub's
              API). An upload that stalls leaves the asset in state `starter`:
              the release object does not show it, and its name is taken.
+             With --files, what `sha256sum` prints for the files of the
+             build, also each finished asset that has another sha256 than
+             its file. One whose sha256 GitHub did not make yet stays.
+in-order     Fails when a release with an image is newer than LATEST (the tag of
+             the Latest release), older than VERSION, and not blocked: it
+             waits for its promotion, or its build failed. The graph of
+             VERSION would offer it to nodes, and with two candidates neither
+             can be promoted. A cluster patch that waits is found by
+             build-graph.py: the graph has no manifest for it.
 leftovers    Fails when a rehearsal left something whose name starts with
              PREFIX, for example v2.8.1-rc: a tag (stdin, as `git ls-remote`
              prints the refs), a GitHub release, a run of build.yaml for
@@ -315,8 +327,9 @@ def cut_problems(tool, data, version, github_releases, rehearsal=False):
                  "is a draft" if rel.get("isDraft") else "is a prerelease")
         problems.append(
             "the image release %s of %s %s: its ISOs are the ones the notes "
-            "of %s send people to, and the VM test installs one. Publish %s "
-            "first" % (image_release, version, state, version, image_release))
+            "of %s send people to, and the VM test installs one. %s %s first"
+            % (image_release, version, state, version,
+               "Promote" if state == "is a prerelease" else "Publish", image_release))
     return problems
 
 
@@ -565,15 +578,49 @@ MAKE_LATEST = """\
 It is a prerelease and not Latest. Clusters read the upgrade graph of the
 Latest release, and that graph does not list %(version)s.
 
-**First the lab run.** Leave its input `graph` empty: the lab then takes the
-graph of this release, and the manifest that the graph names.
+**First the tests of the published files.** This run does them now: wait until
+all of it is green.
+
+**Then the lab run.** lab-candidate.yaml starts it by itself when this run has ended.
+To start it now, use these inputs and no other ones: the promotion counts no
+other run. Leave its input `graph` empty: the lab then takes the graph of this
+release%(lab_takes)s.
 
 ```bash
-gh workflow run lab.yaml --repo %(repository)s -f scenario=sync -f size=lab-3node -f version=%(version)s
+gh workflow run lab.yaml --repo %(repository)s --ref main %(lab)s
 ```
 
-**If the lab run is red, stop: never do step 3.** docs/upgrades.md says what to
-do then. If it is green, do this by hand, in this order, in a checkout of main:
+A release that changes something about Cilium needs a second one, with
+`-f cni=cilium` added. It starts by itself when the first one is green.
+
+**If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
+do then.
+
+**Then nothing: promotion.yaml makes it Latest on Thursday, at 07:37 UTC,** when
+both are green. It leaves a minor to you. This says what it would do, and changes
+nothing. With `-f dry_run=false` it promotes the release now, with the same
+checks: for a minor, or for a release that cannot wait.
+
+```bash
+gh workflow run promotion.yaml --repo %(repository)s -f version=%(version)s
+```
+
+Open the run at https://github.com/%(repository)s/actions/workflows/promotion.yaml
+and read the lines of its summary, not its colour. Every red line comes first: do
+what it says. "is waiting for a lab" means that the lab run did not end, or does
+not count, and says why.
+
+**First look at the clock.** Do not promote a release now, that way or by hand,
+while clusters sync by themselves, or in the hours before. By default that is on
+Saturday, 02:30 to 04:30 in the local time of each node, and nodes installed from
+our ISOs have UTC. Around the world that is from Friday 12:30 UTC to Saturday 16:30
+UTC.
+
+**By hand, only when that workflow cannot do it.** Look at the dry run all the
+same: it finds what the steps below do not look for, a bad release that was blocked
+after %(version)s was built.
+
+If both are green, do this, in this order, in a checkout of main:
 
 1. Is it still the highest tag? This must print `true`:
 
@@ -582,42 +629,76 @@ do then. If it is green, do this by hand, in this order, in a checkout of main:
    ```
 
    `false` means that a higher tag exists. If its release is published, stop:
-   %(version)s is never made Latest. If its build stopped with "no manifest for
-   cluster patch %(version)s", go on, and re-run the failed jobs of that build
-   after step 4.
+   %(version)s is never made Latest. %(higher)s
 
 2. Did the lab use the graph of this release? Both commands must print the same
-   sha256. The graph has the sha256 of the manifest, and the lab checks it.
+   sha256. The graph has the %(pinned)s, and the lab checks it.
 
    ```bash
    gh run download LAB_RUN_ID --repo %(repository)s --name lab-graph --dir lab-graph && sha256sum lab-graph/upgrade-graph.json
    gh release view %(version)s --repo %(repository)s --json assets --jq '.assets[] | select(.name == "upgrade-graph.json").digest'
    ```
 
-3. Make it Latest. Not in the hours before Saturday 02:30: that is when
-   clusters sync it by themselves, by default.
+3. Leave the record of the promotion on the release. With it, a release that
+   somebody takes back later is never promoted again by the schedule. If GitHub
+   says that the file exists, go on. After any other error stop: without the
+   record, do not go on.
 
    ```bash
-   gh release edit %(version)s --repo %(repository)s --prerelease=false --latest
+   echo '{"version": "%(version)s", "run": "by hand"}' > promotion.json && gh release upload %(version)s promotion.json --repo %(repository)s
    ```
 
-4. Did it work? After a minute this must print `%(version)s` and the sha256 of
-   step 2. If not, do step 3 again.
+4. Make it Latest. Not in the hours above. The first line takes the notice
+   "In test" out of its text.
+
+   ```bash
+   gh release view %(version)s --repo %(repository)s --json body --jq .body | python3 bootc/upgrade/release-planner.py release-text promoted > notes.md \\
+     && gh release edit %(version)s --repo %(repository)s --prerelease=false --latest --notes-file notes.md
+   ```
+
+5. Did it work? After a minute this must print `%(version)s` and the sha256 of
+   step 2. If not, do step 4 again.
 
    ```bash
    gh api repos/%(repository)s/releases/latest --jq .tag_name
    curl -fsSL https://github.com/%(repository)s/releases/latest/download/upgrade-graph.json | sha256sum
    ```
+
+To take it back: docs/upgrades.md, "To take a promotion back".
 """
 
 
-def make_latest_steps(tool, version, repository):
-    """The steps that make the cluster patch ``version`` the Latest release.
-    ValueError for a version that is never Latest."""
+# What differs between the two classes.
+MAKE_LATEST_OF = {
+    CLUSTER_PATCH: {
+        "lab": "-f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator -f version=%s",
+        "lab_takes": ", and the manifest that the graph names",
+        "pinned": "sha256 of the manifest",
+        "higher": """If its build stopped with "no manifest for
+   cluster patch %s", go on, and re-run the failed jobs of that build
+   after step 5.""",
+    },
+    IMAGE: {
+        "lab": "-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both -f version=%s",
+        "lab_takes": "",
+        "pinned": "digest of the image",
+        "higher": """If it has none yet, do not wait for its
+   build: with two candidates neither can be promoted. Cancel its run and delete
+   its tag, go on, and tag it again after step 5.""",
+    },
+}
+
+
+def make_latest_steps(tool, version, repository, path=CLUSTER_PATCH):
+    """The steps that make the published release ``version`` the Latest one.
+    ``path``: its class, as decide() says. ValueError for a version that is never
+    Latest."""
     if not version.startswith("v") or "-" in version or not tool.is_version(version):
         raise ValueError("%r is not a final release (vX.Y.Z): it is never "
                          "the Latest release" % (version,))
-    return MAKE_LATEST % {"version": version, "repository": repository}
+    parts = {name: text % version if "%s" in text else text
+             for name, text in MAKE_LATEST_OF[path].items()}
+    return MAKE_LATEST % dict(parts, version=version, repository=repository)
 
 
 # --- draft, stale-assets --------------------------------------------------------
@@ -629,11 +710,39 @@ def draft_ids(releases, version):
             and rel.get("id") is not None]
 
 
-def stale_assets(assets):
+def stale_assets(assets, files=None):
     """The assets (the API's asset list of a release) whose upload did not
-    finish: any state but `uploaded`."""
+    finish: any state but `uploaded`. With ``files``, {name: sha256}, also those
+    that are not the file of that name. A sha256 that GitHub did not make yet
+    says nothing."""
     return [asset for asset in assets if isinstance(asset, dict)
-            and asset.get("id") is not None and asset.get("state") != "uploaded"]
+            and asset.get("id") is not None
+            and (asset.get("state") != "uploaded" or _another_file(asset, files or {}))]
+
+
+def _another_file(asset, files):
+    return bool(asset.get("digest")) and asset["digest"] != files.get(
+        asset.get("name"), asset["digest"])
+
+
+def read_sums(path):
+    """{name: "sha256:..."} of what sha256sum printed."""
+    with open(path, encoding="utf-8") as fh:
+        return {name: "sha256:" + digest
+                for digest, name in (line.rstrip("\n").split("  ", 1) for line in fh)}
+
+
+# --- in-order -------------------------------------------------------------------
+def not_promoted(tool, data, version, latest):
+    """The releases with an image between ``latest``, the Latest release, and
+    ``version`` that are not blocked, oldest first."""
+    if not latest.startswith("v") or not tool.is_version(latest):
+        raise ValueError("%r is not the Latest release" % (latest,))
+    low, high = tool.parse_version(latest), tool.parse_version(version)
+    found = [entry["version"] for entry in entries_of(data, "releases")
+             if not entry.get("blocked")
+             and low < tool.parse_version(entry["version"]) < high]
+    return sorted(found, key=tool.parse_version)
 
 
 # --- leftovers ----------------------------------------------------------------
@@ -753,12 +862,18 @@ def main(argv=None):
     p.add_argument("--repository", required=True, help="OWNER/REPO")
     p.add_argument("--notes-dir", default=NOTES_DIR)
     p = sub.add_parser("make-latest",
-                       help="print how to make a cluster patch the Latest release")
+                       help="print how to make a release the Latest one")
     p.add_argument("version")
     p.add_argument("--repository", required=True, help="OWNER/REPO")
+    p.add_argument("--releases", default=RELEASES_YAML)
     p = sub.add_parser("draft", help="print the ids of the drafts of VERSION")
     p.add_argument("version")
-    sub.add_parser("stale-assets", help="print the assets that are not uploaded")
+    p = sub.add_parser("stale-assets", help="print the assets that are not uploaded")
+    p.add_argument("--files", metavar="SHA256SUMS")
+    p = sub.add_parser("in-order", help="fail when a release before VERSION waits")
+    p.add_argument("version")
+    p.add_argument("latest")
+    p.add_argument("--releases", default=RELEASES_YAML)
     p = sub.add_parser("leftovers", help="fail when a rehearsal left something")
     p.add_argument("prefix")
     p.add_argument("--github-releases", required=True, metavar="FILE")
@@ -850,7 +965,9 @@ def run(args):
             warning(problem)
         sys.stdout.write(text)
     elif args.command == "make-latest":
-        sys.stdout.write(make_latest_steps(load_tool(), args.version, args.repository))
+        tool = load_tool()
+        path, _ = decide(tool, load_yaml(args.releases), args.version)
+        sys.stdout.write(make_latest_steps(tool, args.version, args.repository, path))
     elif args.command == "draft":
         releases = json.loads(sys.stdin.read())
         if not isinstance(releases, list):
@@ -861,8 +978,21 @@ def run(args):
         assets = json.loads(sys.stdin.read())
         if not isinstance(assets, list):
             raise ValueError("the asset list is not a JSON array")
-        for asset in stale_assets(assets):
-            print("%s\t%s\t%s" % (asset["id"], asset.get("name"), asset.get("state")))
+        for asset in stale_assets(assets, read_sums(args.files) if args.files else None):
+            state = asset.get("state")
+            print("%s\t%s\t%s" % (asset["id"], asset.get("name"),
+                                  "another sha256" if state == "uploaded" else state))
+    elif args.command == "in-order":
+        found = not_promoted(load_tool(), load_yaml(args.releases), args.version, args.latest)
+        for waits in found:
+            error("%s is neither promoted nor blocked, and the graph of %s would offer it to "
+                  "nodes. Nothing is published yet. Delete the tag %s. If %s waits for its "
+                  "promotion, promote it. If its build failed, set `blocked: true` on it in "
+                  "releases.yaml, on main. Then tag %s again (docs/upgrades.md, \"Cutting a node "
+                  "patch or a minor\")" % (waits, args.version, args.version, waits, args.version))
+        if found:
+            return 1
+        print("no release between %s, the Latest one, and %s waits" % (args.latest, args.version))
     elif args.command == "leftovers":
         image_tags = load_json(args.image_tags) if args.image_tags else []
         if isinstance(image_tags, dict):        # skopeo list-tags
