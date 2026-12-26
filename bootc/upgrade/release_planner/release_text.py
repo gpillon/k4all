@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The two places in the text of a final release that change when it is promoted
+(k4all#254). A comment marks each, and GitHub does not show comments:
+
+  in-test  after the title: no cluster takes the release yet. The promotion
+           removes it
+  tested   after the notes: what was tested (release_notes.py). Empty until the
+           promotion
+
+Everything else belongs to people and stays, byte for byte. Nobody's text stops a
+promotion: without its place, what was tested comes at the end."""
+
+import re
+
+from release_planner import results
+
+IN_TEST, TESTED = "in-test", "tested"
+
+# True also when a person promotes the release and leaves the text: it says what
+# GitHub shows.
+SAID = "In test: clusters do not take it yet"
+NOTICE = """\
+> [!IMPORTANT]
+> **%s.** As long as GitHub shows this release
+> as a pre-release, no cluster is offered it. Its files are tested first.
+""" % SAID
+
+
+def _marked(name, text=""):
+    return "<!-- k4all:%s -->\n%s<!-- /k4all:%s -->\n" % (name, text, name)
+
+
+def _place(name, more=""):
+    # Never over another mark: one that lost its end would take the text after it.
+    return re.compile(r"<!-- k4all:%s -->(?:(?!<!-- /?k4all:).)*<!-- /k4all:%s -->%s"
+                      % (name, name, more), re.S)
+
+
+def _checked(body):
+    if not body.strip():
+        raise ValueError("the text of the release is empty")
+    return body
+
+
+def candidate(body):
+    """The text of a release that is published and not promoted."""
+    title, _, rest = _checked(body).partition("\n")
+    return "%s\n\n%s%s\n%s" % (title, _marked(IN_TEST, NOTICE), rest.rstrip("\n") + "\n",
+                               _marked(TESTED))
+
+
+def promoted(body, found=None):
+    """The text of the release when it becomes Latest. ``found``: the results
+    [{check, result, run}] of the checks, or None when nobody has them: then
+    only the notice goes away."""
+    # with the empty line after it. GitHub's form sends CRLF
+    text = _place(IN_TEST, r"(?:\r?\n){0,2}").sub("", _checked(body))
+    if found is None:
+        return text
+    if not found:
+        raise ValueError("the decision has no result of a check")
+    tested = _marked(TESTED, results.tested(found))
+    text, there = _place(TESTED).subn(lambda _: tested.rstrip("\n"), text)
+    if there:
+        return text
+    ends = re.search(r"(?:\r?\n){0,2}\Z", text).group().count("\n")
+    return text + "\n" * (2 - ends) + tested
+
+
+def still_in_test(text):
+    """Whether the notice, or a mark of it, is still in the text of a promoted
+    release: one of the two marks was gone."""
+    return SAID in text or "k4all:%s" % IN_TEST in text

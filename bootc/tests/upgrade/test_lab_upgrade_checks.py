@@ -132,11 +132,52 @@ def test_the_state_of_the_hop(tmp_path):
         {"type": "Blocked", "status": "True", "reason": "Remediating"}])[0] == 10
 
 
+def release_manifest(**components):
+    """{name: (version, image, state)} as the operator has it."""
+    return {"spec": {"components": {name: {"version": version, "image": image}
+                                    for name, (version, image, _) in components.items()}},
+            "status": {"components": {name: {"state": state} for name, (_, _, state) in components.items()}}}
+
+
+OLD = release_manifest(headlamp=("v1", "", "Installed"), velero=("v1", "", "Skipped"), traefik=("v1", "", "Installed"),
+                       ceph=("v1", "ceph:v20.2.5", "Installed"))
+NEW = release_manifest(headlamp=("v2", "", "Installed"), velero=("v2", "", "Skipped"), traefik=("v1", "", "Installed"),
+                       ceph=("v1", "ceph:v20.2.6", "Installed"), hubble=("v1", "", "Unmanaged"))
+OLD_NAME, NEW_NAME = "releasemanifest-before.json", "releasemanifest.json"
+
+
 def test_a_cluster_after_a_good_hop_passes(tmp_path):
+    (tmp_path / OLD_NAME).write_text(json.dumps(OLD))
+    (tmp_path / NEW_NAME).write_text(json.dumps(OLD))
     code, out = run(tmp_path, "cluster", "--target", "v2.7.7", "--nodes", "2")
     assert code == 0
     assert [row.split()[:2] for row in out.splitlines()] == [
         ["PASS", "cluster-upgrade"], ["PASS", "nodes"], ["PASS", "pdb"]]
+
+
+def test_a_hop_says_which_new_component_this_cluster_does_not_have(tmp_path):
+    # as a sync does: a green hop says nothing about them
+    (tmp_path / OLD_NAME).write_text(json.dumps(OLD))
+    (tmp_path / NEW_NAME).write_text(json.dumps(NEW))
+    code, out = run(tmp_path, "cluster", "--target", "v2.7.7", "--nodes", "2")
+    assert code == 0
+    assert [" ".join(row.split()) for row in out.splitlines()[3:]] == [
+        "PASS component ceph v1 -> v1: installed",
+        "PASS component headlamp v1 -> v2: installed",
+        "WARN component hubble none -> v1: not installed on this cluster (Unmanaged), not compared",
+        "WARN component velero v1 -> v2: not installed on this cluster (Skipped), not compared"]
+
+
+@pytest.mark.parametrize("name", [OLD_NAME, NEW_NAME])
+@pytest.mark.parametrize("doc", [None, {}, {"spec": {"components": {}}}])
+def test_a_hop_whose_changes_are_not_known_says_so(tmp_path, name, doc):
+    for which, good in ((OLD_NAME, OLD), (NEW_NAME, NEW)):
+        if (which, doc) != (name, None):
+            (tmp_path / which).write_text(json.dumps(doc if which == name else good))
+    code, out = run(tmp_path, "cluster", "--target", "v2.7.7", "--nodes", "2")
+    assert code == 0
+    assert [" ".join(row.split()) for row in out.splitlines()[3:]] == [
+        "WARN component which components the release changes, and which of them this cluster has, could not be read"]
 
 
 @pytest.mark.parametrize("change,check,want", [

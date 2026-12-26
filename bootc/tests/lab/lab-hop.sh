@@ -33,6 +33,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
+GIVEN=$GRAPH
 UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
 WORKLOADS_TIMEOUT="${WORKLOADS_TIMEOUT:-3300}" GUEST_START_TIMEOUT="${GUEST_START_TIMEOUT:-600}"
@@ -113,5 +114,5 @@ mkdir -p "$OUT/evidence/cluster"
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
     --size "$SIZE" --workloads "$LAB_WORKLOADS" --fault "${LAB_FAULT:-none}" \
     --exit-code "$RC" --seconds "$SECONDS" \
-    --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")" || RC=1
+    --start "$START" --graph "$GRAPH" --given "$GIVEN" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")" || RC=1
 exit "$RC"

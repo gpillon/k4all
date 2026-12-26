@@ -59,6 +59,8 @@ jobs:
       # clusterPatches; then image_release is the release whose image it keeps.
       path: ${{ steps.path.outputs.path }}
       image_release: ${{ steps.path.outputs.image_release }}
+      # true: this tag has a published release already ("Re-run all jobs").
+      released: ${{ steps.released.outputs.released }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -100,6 +102,40 @@ jobs:
           set -euo pipefail
           git ls-remote --tags --refs origin \
             | python3 bootc/upgrade/release-checks.py new-version "$VERSION"
+
+      - name: Is the release of this tag already published?
+        # "Re-run all jobs" on a published release must not push its image
+        # again: nodes follow the tag, and the published graph has the digest
+        # of the image. build-image is then skipped, and the jobs that need
+        # it; only the published files are tested again (section 6).
+        id: released
+        if: steps.version.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          RELEASED=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json tagName,isDraft \
+            | python3 bootc/upgrade/release-checks.py published "$VERSION")
+          echo "released=${RELEASED}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: One candidate at a time
+        # Another release that waits for its promotion, or whose build failed, stops
+        # this one before anything is built (k4all#255): the graph of this one would
+        # offer it to nodes, and with two candidates neither can be promoted. Unless
+        # releases.yaml, as it is in this commit, says that this release takes it
+        # over. The rules, and the way out: release-planner.py next-release --help.
+        if: steps.version.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/promote-facts.sh "$RUNNER_TEMP/facts" next
+          python3 bootc/upgrade/release-planner.py next-release --tag "$VERSION" \
+            --facts "$RUNNER_TEMP/facts"
 
       - name: Which path this build takes
         # A version that releases.yaml, as it is in this commit, lists in
@@ -177,11 +213,12 @@ jobs:
   # ------------------------------------------------------------------
   # 1. Build the bootc OCI image (per arch) — always runs
   # ------------------------------------------------------------------
-  # Always, but for a cluster patch, which has no image (k4all#300). The
-  # jobs 2 to 4 need this one, so they are skipped with it.
+  # Always, but for a cluster patch, which has no image (k4all#300), and for a
+  # tag whose release is published. The jobs 2 to 4 need this one, so they are
+  # skipped with it.
   build-image:
     needs: [test, version]
-    if: needs.version.outputs.path != 'cluster-patch'
+    if: needs.version.outputs.path != 'cluster-patch' && needs.version.outputs.released != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -475,6 +512,11 @@ jobs:
   # ------------------------------------------------------------------
   # 4. Create GitHub Release — only on tags
   # ------------------------------------------------------------------
+  # First a draft with every file, then published as a prerelease, not as
+  # Latest, whatever its class: a candidate (k4all#254). Nodes read the graph of
+  # the Latest release, so none takes it by itself. The tests of the published
+  # files (section 6) follow, and the promotion makes it Latest later
+  # (docs/upgrades.md, "Promoting a candidate"). No job of this workflow does.
   release:
     # A tag is released only once its node passed the VM test (ADR-0012).
     needs: [version, build-image, build-iso, release-pins, vm-test]
@@ -482,20 +524,30 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - name: The tag of this run is the version
+        # As in release-cluster-patch: a dispatch on a tag ref with another
+        # version would publish a release whose tag does not exist.
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
+            echo "::error::this run is on the ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME} and builds ${VERSION}: a release is published only by the run of its own tag. Push the tag ${VERSION}."
+            exit 1
+          fi
+
       - name: Check out the repository
         uses: actions/checkout@v4
 
       - name: Is the release already published?
-        # A rerun of this job for a published release (not a draft) keeps
-        # its upgrade-graph.json and k4all-bridge.sh, its notes and its
-        # Latest flag: built again, the graph would carry what the registry
-        # and the code say today, not what nodes were offered. It uploads
-        # the ISOs again (what a failed upload leaves missing), nothing else.
+        # A rerun of this job for a published release writes nothing to it,
+        # before and after it was made Latest: its files, its notes, its
+        # prerelease mark and its Latest flag stay. It had all its files
+        # before it was published. A graph built again would carry what the
+        # registry and the code say today, not what nodes were offered.
         id: published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           PUBLISHED=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
@@ -503,10 +555,13 @@ jobs:
             | python3 bootc/upgrade/release-checks.py published "$VERSION")
           echo "published=${PUBLISHED}" >> "$GITHUB_OUTPUT"
           if [ "$PUBLISHED" = true ]; then
-            echo "::notice::${VERSION} is already published: its upgrade-graph.json, k4all-bridge.sh, notes and Latest flag stay as they are; only the ISOs are uploaded again."
+            echo "::notice::${VERSION} is already published: its ISOs, upgrade-graph.json, k4all-bridge.sh, notes, prerelease mark and Latest flag stay as they are."
           fi
 
       - name: Download all ISO artifacts
+        # Not for a published release: nothing is uploaded to it again, and
+        # after 3 days the artifacts are gone.
+        if: steps.published.outputs.published == 'false'
         uses: actions/download-artifact@v4
         with:
           path: isos
@@ -514,6 +569,7 @@ jobs:
           merge-multiple: true
 
       - name: Log in to GHCR
+        if: steps.published.outputs.published == 'false'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -522,8 +578,6 @@ jobs:
 
       - name: Build upgrade graph and bridge script
         if: steps.published.outputs.published == 'false'
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
         run: |
           python3 -m pip install --user pyyaml
           # every listed release must already be in the registry; the
@@ -550,52 +604,44 @@ jobs:
         run: python3 bootc/upgrade/release-checks.py graph isos/upgrade-graph.json
 
       - name: List release assets
-        run: ls -lh isos/
-
-      - name: Is this the highest release?
-        # softprops makes Latest whichever release it writes last: on
-        # 18 Nov v2.3.0, whose release job finished last, took it from
-        # v2.6.0. Latest goes only to the highest v* release tag.
-        id: latest
         if: steps.published.outputs.published == 'false'
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          LATEST=$(git ls-remote --tags --refs origin \
-            | python3 bootc/upgrade/release-checks.py latest "$VERSION")
-          echo "make_latest=${LATEST}" >> "$GITHUB_OUTPUT"
-          echo "${VERSION} becomes Latest: ${LATEST}"
+        run: ls -lh isos/
 
       - name: Release body
         # bootc/upgrade/release-body.md, then docs/release-notes/<version>.md:
         # the release appears with its notes (v2.6.7 was published without
         # them; they were added by hand half an hour later). Without the
         # notes file the job warns. The release step reads the file: the
-        # notes never go through a ${{ }} expression.
+        # notes never go through a ${{ }} expression. A final release says that
+        # clusters do not take it yet, until its promotion (release-text).
         if: steps.published.outputs.published == 'false'
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           python3 bootc/upgrade/release-checks.py body "$VERSION" \
             --repository "$GITHUB_REPOSITORY" --isos isos > release-body.md
+          if [ "$PRERELEASE" = false ]; then
+            mv release-body.md body.md
+            python3 bootc/upgrade/release-planner.py release-text candidate \
+              < body.md > release-body.md
+          fi
 
       - name: Clear what a stalled upload left in the draft
-        # The release step makes a draft, uploads every asset at once and
-        # publishes at the end. An upload that stalls (v2.7.8: seven 2 GB
-        # parts) leaves its asset in state "starter": the release object
-        # does not list it, and its name is taken. A rerun of this job
-        # finds that draft: the unfinished assets go first, so the upload
-        # does not depend on how the release step treats a name that is
-        # taken. Only a draft is touched, never a published release.
+        # The release step makes a draft and uploads every asset at once. An
+        # upload that stalls (v2.7.8: seven 2 GB parts) leaves its asset in
+        # state "starter": the release object does not list it, and its name is
+        # taken. A rerun of this job finds that draft: the unfinished assets go
+        # first, so the upload does not depend on how the release step treats a
+        # name that is taken. Only a draft is touched, never a published release.
         if: steps.published.outputs.published == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: bootc/upgrade/clear-stale-assets.sh "$VERSION"
+        run: bootc/upgrade/clear-stale-assets.sh "$VERSION" isos
 
-      - name: Create GitHub Release
+      - name: Create the release as a draft
+        # A draft until every file is there, also for a rehearsal: this action
+        # would publish a prerelease at once, with its files still uploading.
         if: steps.published.outputs.published == 'false'
         # v2.7.7's 18 assets took 9 minutes. The action has no timeout of
         # its own: without this one a stalled upload holds the job for six
@@ -606,28 +652,72 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.version }}
           name: "K4All ${{ needs.version.outputs.version }}"
-          prerelease: ${{ needs.version.outputs.prerelease }}
-          make_latest: ${{ steps.latest.outputs.make_latest }}
+          draft: true
+          prerelease: true
+          make_latest: false
           generate_release_notes: true
           body_path: release-body.md
+          fail_on_unmatched_files: true
+          # what a run before uploaded with the right sha256 stays (the step before)
+          overwrite_files: false
           files: |
             isos/k4all-*
             isos/upgrade-graph.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload the ISOs again to the published release
-        # isos/ holds only the ISOs here: no graph and no bridge were built.
-        # 60 minutes: gh sends five files at a time, not all at once as the
-        # release action does, and no tag run has ever timed this step. The
-        # workflow of a tag cannot be changed once the tag is cut.
-        if: steps.published.outputs.published == 'true'
-        timeout-minutes: 60
+      - name: The draft has the files of this build
+        # As in release-cluster-patch: a published release is never repaired.
+        # A part of an ISO that is missing or wrong would cost the version its
+        # number.
+        # GitHub can need minutes for the sha256 of a file: 12 of them are for that.
+        if: steps.published.outputs.published == 'false'
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: gh release upload "$VERSION" isos/k4all-* --clobber --repo "$GITHUB_REPOSITORY"
+        run: bootc/upgrade/draft-files.sh "$VERSION" isos/*
 
+      - name: Publish the release, not as Latest
+        # Also a final release is marked as a prerelease: see the step with this
+        # name in release-cluster-patch.
+        if: steps.published.outputs.published == 'false'
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # --verify-tag checks nothing without --tag: with both, gh stops
+          # when the tag is not in the repository.
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --tag "$VERSION" --verify-tag \
+            --draft=false --prerelease=true --latest=false
+
+      - name: How to make it Latest by hand
+        # It only says something. Red, it would keep the published files from
+        # their tests (section 6).
+        continue-on-error: true
+        # The last step only reads and prints. It also runs for a release
+        # that is already published: a rerun says where the release stands.
+        # Not for a rehearsal, which is never made Latest.
+        if: needs.version.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          HELD=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --json isPrerelease --jq .isPrerelease)
+          if [ "$HELD" != true ]; then
+            LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see \"Promoting a candidate\" in docs/upgrades.md."
+            exit 0
+          fi
+          echo "::notice::${VERSION} is published, but no cluster takes it by itself: it is a prerelease and not Latest. This run tests its files now. The steps that make it Latest by hand are in the summary of this run."
+          {
+            python3 bootc/upgrade/release-path.py make-latest "$VERSION" \
+              --repository "$GITHUB_REPOSITORY"
+            printf '\nThe sha256 of its files:\n\n'
+            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[] | "    \(.digest)  \(.name)"'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
   # ------------------------------------------------------------------
   # 5. A cluster patch (k4all#300) — a version listed in clusterPatches
   # ------------------------------------------------------------------
@@ -870,14 +960,13 @@ jobs:
   # First a draft with the three assets, then published as a prerelease, not
   # as Latest: nodes read the graph of the Latest release, so no cluster
   # takes this one by itself. The job ends there and never makes a release
-  # Latest. For a final cluster patch a person does that, after a lab run on
-  # the published files: the last step says how (docs/upgrades.md). k4all#254
-  # is to automate it.
+  # Latest: the tests of the published files follow (section 6), and then the
+  # promotion. The last step says how a person does that (docs/upgrades.md).
   release-cluster-patch:
     needs: [version, test, release-pins, cluster-patch, vm-sync]
     if: needs.version.outputs.path == 'cluster-patch' && needs.version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: write
     env:
@@ -954,19 +1043,27 @@ jobs:
         # bootc/upgrade/release-body-cluster-patch.md (no ISO table, no
         # image: it names the release that has the ISOs), then
         # docs/release-notes/<version>.md. The release step reads the file:
-        # the notes never go through a ${{ }} expression.
+        # the notes never go through a ${{ }} expression. A final release says
+        # that clusters do not take it yet, until its promotion (release-text).
         if: steps.published.outputs.published == 'false'
+        env:
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           python3 bootc/upgrade/release-path.py body "$VERSION" \
             --image-release "$IMAGE_RELEASE" \
             --repository "$GITHUB_REPOSITORY" > release-body.md
+          if [ "$PRERELEASE" = false ]; then
+            mv release-body.md body.md
+            python3 bootc/upgrade/release-planner.py release-text candidate \
+              < body.md > release-body.md
+          fi
 
       - name: Clear what a stalled upload left in the draft
         if: steps.published.outputs.published == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bootc/upgrade/clear-stale-assets.sh "$VERSION"
+        run: bootc/upgrade/clear-stale-assets.sh "$VERSION" assets
 
       - name: Create the release as a draft
         # A draft until its three assets are there: a published release
@@ -983,6 +1080,8 @@ jobs:
           generate_release_notes: true
           body_path: release-body.md
           fail_on_unmatched_files: true
+          # what a run before uploaded with the right sha256 stays (the step before)
+          overwrite_files: false
           files: |
             assets/k4all-release.yaml
             assets/upgrade-graph.json
@@ -993,19 +1092,12 @@ jobs:
       - name: The draft has the files the VM test synced
         # A published release is never repaired: a file that is missing or
         # wrong here would cost the version its number.
+        # GitHub can need minutes for the sha256 of a file: 12 of them are for that.
         if: steps.published.outputs.published == 'false'
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          (cd assets && sha256sum k4all-bridge.sh k4all-release.yaml upgrade-graph.json) \
-            | sed 's/^/sha256:/' > "$RUNNER_TEMP/tested"
-          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$RUNNER_TEMP/draft"
-          if ! diff "$RUNNER_TEMP/tested" "$RUNNER_TEMP/draft"; then
-            echo "::error::the draft of ${VERSION} does not have the three files that the VM test synced, and nothing else (<: tested, >: in the draft). Nothing was published. Delete every draft of ${VERSION}, then re-run the failed jobs."
-            exit 1
-          fi
+        run: bootc/upgrade/draft-files.sh "$VERSION" assets/k4all-bridge.sh assets/k4all-release.yaml assets/upgrade-graph.json
 
       - name: Publish the release, not as Latest
         # Also a final cluster patch is marked as a prerelease here. Without
@@ -1026,6 +1118,9 @@ jobs:
             --draft=false --prerelease=true --latest=false
 
       - name: How to make it Latest by hand
+        # It only says something. Red, it would keep the published files from
+        # their tests (section 6).
+        continue-on-error: true
         # The last step only reads and prints. It also runs for a release
         # that is already published: a rerun says where the release stands.
         # Not for a rehearsal, which is never made Latest.
@@ -1038,10 +1133,10 @@ jobs:
             --json isPrerelease --jq .isPrerelease)
           if [ "$HELD" != true ]; then
             LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see step 7 of \"Cutting a cluster patch\" in docs/upgrades.md."
+            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see \"Promoting a candidate\" in docs/upgrades.md."
             exit 0
           fi
-          echo "::notice::${VERSION} is published, but no cluster takes it by itself: it is a prerelease and not Latest. Run the lab on its files first, then make it Latest by hand. The steps are in the summary of this run."
+          echo "::notice::${VERSION} is published, but no cluster takes it by itself: it is a prerelease and not Latest. This run tests its files now. The steps that make it Latest by hand are in the summary of this run."
           {
             python3 bootc/upgrade/release-path.py make-latest "$VERSION" \
               --repository "$GITHUB_REPOSITORY"
@@ -1049,3 +1144,175 @@ jobs:
             gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
               --jq '.assets[] | "    \(.digest)  \(.name)"'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------
+  # 6. The published files, tested (k4all#254) — only on tags
+  # ------------------------------------------------------------------
+  # What the tests before the publishing had was a file of this run. Here each
+  # check downloads what nodes and people download, and compares it with the
+  # sha256 that GitHub gives for it. Each leaves its result for the promotion,
+  # which makes no release Latest without them (release_planner/promotion.py).
+  # A rehearsal takes these jobs too, and is never promoted.
+  #
+  # The conditions have !cancelled() or always(): a build skips the jobs of the
+  # other path, and without a status function GitHub skips every job behind a
+  # skipped one, however far above it is. So each names what it needs.
+  #
+  # No job of this workflow may have the name of a required check of main: a job
+  # that is skipped leaves a check with its own name, and that counts as green.
+
+  # 6a. The sha256 of each file, before any check downloads one
+  published:
+    needs: [version, release, release-cluster-patch]
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.is_tag == 'true' &&
+      (needs.release.result == 'success' || needs.release-cluster-patch.result == 'success' ||
+      needs.version.outputs.released == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      # {"upgrade-graph.json": "sha256:...", ...}
+      assets: ${{ steps.assets.outputs.assets }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: The files of the release
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          # GitHub can need a moment for a release that was published just now
+          for try in 1 2 3 4 5 6; do
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" \
+                > "$RUNNER_TEMP/release.json"; then
+              break
+            elif [ "$try" = 6 ]; then
+              echo "::error::GitHub does not give the release ${VERSION}. Re-run the failed jobs."
+              exit 1
+            fi
+            sleep 10
+          done
+          ASSETS="$(python3 bootc/upgrade/release-planner.py published-assets "$VERSION" \
+            < "$RUNNER_TEMP/release.json")"
+          echo "assets=${ASSETS}" | tee -a "$GITHUB_OUTPUT"
+
+  # 6b. The operator's end-to-end test, with the published manifest
+  published-kind-e2e:
+    needs: [version, published]
+    if: ${{ !cancelled() && needs.published.result == 'success' }}
+    uses: ./.github/workflows/kind-e2e.yaml
+    permissions:
+      contents: read
+    with:
+      candidate_version: ${{ needs.version.outputs.version }}
+      assets: ${{ needs.published.outputs.assets }}
+
+  # 6c. A cluster patch: the sync, from the graph and the manifest at their URLs
+  published-vm-sync:
+    needs: [version, cluster-patch, published]
+    if: ${{ !cancelled() && needs.published.result == 'success' && needs.version.outputs.path == 'cluster-patch' }}
+    uses: ./.github/workflows/vm-test.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      candidate_version: ${{ needs.version.outputs.version }}
+      assets: ${{ needs.published.outputs.assets }}
+      sync_from: ${{ needs.version.outputs.image_release }}
+      sync_assets: release
+      # A rehearsal can come before the release of its image: the ISO is then
+      # the artifact that vm-sync installed too.
+      iso_source: ${{ needs.cluster-patch.outputs.iso_source || 'release' }}
+      iso_release: ${{ needs.cluster-patch.outputs.iso_release }}
+      iso_run_id: ${{ needs.cluster-patch.outputs.iso_run_id }}
+      evidence_name: published-vm-test
+      graph_artifact: published-vm-test-graph
+
+  # 6d. A release with an image: its ISO, and the hops of its own graph
+  published-vm-test:
+    needs: [version, published]
+    if: ${{ !cancelled() && needs.published.result == 'success' && needs.version.outputs.path == 'image' }}
+    uses: ./.github/workflows/vm-test.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      candidate_version: ${{ needs.version.outputs.version }}
+      assets: ${{ needs.published.outputs.assets }}
+      iso_source: release
+      graph_source: release
+      evidence_name: published-vm-test
+      graph_artifact: published-vm-test-graph
+
+  # 6e. One result for each check, also for one that failed or did not run
+  # After "Re-run failed jobs" this job runs again too, and its new results
+  # replace the old ones. The lab writes its own result (k4all#259).
+  check-results:
+    needs: [version, test, release, release-cluster-patch, published, published-kind-e2e, published-vm-sync, published-vm-test]
+    if: >-
+      ${{ always() && needs.version.outputs.is_tag == 'true' &&
+      (needs.release.result != 'skipped' || needs.release-cluster-patch.result != 'skipped' ||
+      needs.version.outputs.released == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: What each check found
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-planner.py check-results --needs - --dir results \
+            --run "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            <<< "$NEEDS" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the result of lint-and-test
+        if: ${{ always() && hashFiles('results/lint-and-test.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-result-lint-and-test
+          path: results/lint-and-test.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+      - name: Keep the result of kind-e2e
+        if: ${{ always() && hashFiles('results/kind-e2e.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-result-kind-e2e
+          path: results/kind-e2e.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+      - name: Keep the result of vm-sync
+        if: ${{ always() && hashFiles('results/vm-sync.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-result-vm-sync
+          path: results/vm-sync.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+      - name: Keep the result of vm-test
+        if: ${{ always() && hashFiles('results/vm-test.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-result-vm-test
+          path: results/vm-test.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90

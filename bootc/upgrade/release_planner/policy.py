@@ -145,6 +145,15 @@ def load_policy(path):
     return entries
 
 
+def load_without_lab(path):
+    """The components of the release manifest that the policy says need no lab:
+    `lab: false`. One that says nothing is not among them. PolicyError."""
+    said = {name for name, fields in _yaml(path)["components"].items()
+            if fields.get("lab") is False}
+    return {pin[:-len(".version")] for entry in load_policy(path) if entry.name in said
+            for pin in entry.pins if pin.endswith(".version")}
+
+
 def load_auto_merge(path):
     """Whether the release bot merges its own pull requests by itself: the
     switch ``autoMerge``. PolicyError, also when it is not there."""
