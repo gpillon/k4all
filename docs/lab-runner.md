@@ -740,10 +740,19 @@ hardest to upgrade:
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
   them back from Ceph, twice. A guest that was shut down and started again is red.
-  The seconds are between the times that the node's log gives the lines, so lines that
-  reach the log late are red too. `console.log` tells the two apart: when several lines
-  have the same time, and their `up` goes on in steps of about 10 seconds, the guest and
-  its disk never stood still.
+
+  The node's log can get the lines of the console late, while the guest runs. So each line
+  has the guest's uptime too, and a silence counts only when both know of it: the times of
+  the log and the uptime. When lines came late the check `guest` says how many, by how many seconds
+  and when, and it stays a PASS. What else can happen to the two clocks:
+
+  | What | `guest` in a hop |
+  |---|---|
+  | the guest is paused, or its disk hangs, for more than 45 s, or one after the other | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
+  | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
+  | from some line on, the log is behind until the end | red: it looks like a pause |
+  | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
+  | the guest boots again, so its uptime starts at 0 | red, by its boot id |
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
@@ -763,7 +772,7 @@ does not have. A run with a fault, of any scenario, is never green. When the che
 the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
 gave no verdict, because the run ended before it, the line is "the fault NAME proved
 nothing", next to the line with the reason. Why the check is red is not looked at: read its
-line. With `ceph-vm` there are three more, and each is for exactly one check:
+line. With `ceph-vm` there are three more, and each must turn exactly one check red:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
@@ -772,11 +781,10 @@ line. With `ceph-vm` there are three more, and each is for exactly one check:
   KubeVirt's update leaves such a guest where it is, whatever the order of the nodes;
 - `old-image`: on the worker that hops last, a directory in `/run` that `virt-handler` mounts is
   a link to itself. The `virt-handler` that runs keeps what it has, and the new one cannot start.
-  After the reboot `/run` is new, so the hop ends well, and `old-image` fails. Its line can name
-  the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one that
-  worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
-  minutes after the hop and then moves the guest, which can fall into the checks of the nodes:
-  `pods` fails too when it meets the new launcher before that runs. The guest may run on every
+  After the reboot `/run` is new, so the hop ends well, and only `old-image` fails. Its line can
+  name the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one
+  that worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
+  minutes after the hop and then moves the guest. The guest may run on every
   node but the broken one, or its drain would have no end. The start release and the candidate
   must have another KubeVirt, else the fault breaks nothing, and the run says so.
 
@@ -854,7 +862,7 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
-| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. A WARN too: the sync is over an hour old, and its first events are gone |
+| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. With a new k4all-operator in the cluster patch the line says that it can have replaced the pod: the operator's own manifests can change a component that keeps its version. A WARN too: the sync is over an hour old, and its first events are gone |
 | `images` | always a WARN: the images that no check compared, by name |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
@@ -1173,8 +1181,9 @@ result after it. It cannot give the result of another check: the promotion takes
 job has a token that only reads the repository.
 
 **The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
-that changes nothing but cert-manager, MetalLB or Traefik since the Latest release. It is built
-and switched off: today every release needs the lab. To switch it on, change one word of this
+that changes nothing but cert-manager, MetalLB or Traefik, also for a cluster that skips the
+[releases before it](#since-which-release). It is built and switched off: today every release
+needs the lab. To switch it on, change one word of this
 line in `lab_gate.py`, `ALWAYS` of `cluster` to `BY_COMPONENT` (its test and this line go with
 it):
 
@@ -1231,7 +1240,8 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 ### A release that moves Cilium is tested twice
 
 A cluster has one network, so one lab test says nothing about the other. A release needs two green
-ones, first with Calico and then with Cilium, when, since the Latest release,
+ones, first with Calico and then with Cilium, when, for a cluster on one of
+[two older releases](#since-which-release),
 
 - the release manifest changes `cilium` or `cilium-cli`; or
 - it has another k4all-operator, and GitHub's comparison of the two operators says "cilium"
@@ -1242,8 +1252,8 @@ ones, first with Calico and then with Cilium, when, since the Latest release,
 - it has an image, and k4all's own files for it (`bootc/overlay`, `bootc/systemd` and
   `bootc/Containerfile`) changed something about Cilium: its name, or `lxc+`, the interfaces of its
   pods. The scripts there open the firewall for Cilium and restart its agents: v2.7.4 let `lxc+`
-  through, and v2.6.5 changed the list of ports. The image is compared with the one that a cluster
-  on the Latest release runs. The rules are those of the operator. The release manifest is left out,
+  through, and v2.6.5 changed the list of ports. The image is compared with the one that the nodes
+  have on the older release. The rules are those of the operator. The release manifest is left out,
   because its entries are the first point.
 
 Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
@@ -1254,10 +1264,39 @@ about Cilium needs the first test only. If somebody tests it with Cilium all the
 is red, it is not promoted.
 
 The rule is `OF_CILIUM`, `OPERATOR` and `IN_THE_IMAGE` in `lab_gate.py`, next to `NEEDS_LAB`. It asks
-often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5 and
-v2.7.6, Cilium was only in a comment or in a line beside the change, which costs one more run. It
-does not see a change for Cilium that never says its name, such as one in the operator's code for
-all charts, or in the packages of the image.
+often: of the 15 releases until v2.8.1 it finds fourteen. The word in a comment, or in a line beside
+the change, is enough, which costs one more run. It does not see a change for Cilium that never says
+its name, such as one in the operator's code for all charts, or in the packages of the image.
+
+#### Since which release
+
+A cluster can skip releases, and then gets at once what all of them changed. So a release is compared
+with two older ones, and one of them is enough to need the test with Cilium:
+
+- **the oldest release from which a cluster takes it in one step.** For a cluster patch that is its
+  image release: v2.8.2 can follow v2.8.0 directly, so it brings the Cilium of v2.8.1 too, whatever
+  it changes itself. For a node patch it is the oldest release that has one hop to it, as a rule its
+  `minFrom`. For a minor it is the last node patch before it. A blocked release counts like any
+  other: a cluster that has it stays on it until it takes the next one;
+- **the Latest release.** Most clusters have it, and a release can take back what that one changed:
+  the older one never had it.
+
+So when a cluster patch moves Cilium, every later one on the same image needs both tests, and so does
+the next node patch when its `minFrom` is that image. A cluster patch on the new image does not.
+
+`steps_to()` in `lab_gate.py` asks `k4all-upgrade` itself which step a cluster takes, with the upgrade
+graph that the candidate publishes: it has no rule of its own for that. `lab-candidate.yaml`, the
+promotion and the status page all have the answer from there. For a look at one release:
+
+```bash
+bootc/upgrade/release-planner.py lab-since --graph upgrade-graph.json --version v2.8.2 --latest v2.8.1
+```
+
+The size, the workloads and `start` depend only on the class of the release, and the lab starts from
+the first of the two: a sync from the image release, and of the hops one from the oldest release with
+one hop, blocked or not. No lab starts from a cluster patch, which has no ISO. So when Latest is one,
+a cluster on Latest takes a way that no run takes. What moves on it moves in the lab too, except what
+the release takes back.
 
 ## The result of a run
 
@@ -1294,6 +1333,13 @@ A failed pod of a Deployment, a DaemonSet, a StatefulSet or a Job may still be r
 the test waits as long as ever. So it does for a virtual machine that runs nowhere: KubeVirt may
 start it again. A pod that a node refused during a live migration, while the guest runs on, is only
 a WARN, and nobody waits for it (k4all-operator #205).
+
+The evidence of a node is collected after that wait. A pod that is made in between, for example
+by KubeVirt when it moves a guest, may not run yet when the pods are read. When only such pods are
+not ready, the pods are read again for up to 60 seconds, into `pods-again.json` beside
+`pods.json`. `pods` goes by the last look. When it is a PASS it names the pods that did not run at
+the first look, and says which of them are gone at the last one. A pod that was there when the wait
+ended, that has failed, or whose container has ended and started again gets no second look.
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 

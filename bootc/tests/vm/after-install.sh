@@ -42,6 +42,7 @@
 #   HOP_TIMEOUT          (default 5400 s) from `k4all-upgrade run` to COMMIT,
 #                        or to the end of the sync
 #   SETTLE_TIMEOUT       (default 1800 s) components final, pods ready
+#   START_TIMEOUT        (default 60 s) for a pod made after that to start
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -54,6 +55,7 @@ INSTALL_RESULT="${INSTALL_RESULT:-0}"
 GRAPH_PORT="${GRAPH_PORT:-8099}"
 HOP_TIMEOUT="${HOP_TIMEOUT:-5400}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-1800}"
+START_TIMEOUT="${START_TIMEOUT:-60}"
 # This host, as the guest reaches it, and the address to listen on for it.
 GUEST_HOST_IP="${GUEST_HOST_IP:-10.0.2.2}"
 GUEST_HOST_BIND="${GUEST_HOST_BIND:-127.0.0.1}"
@@ -342,6 +344,7 @@ wait_settled() {
         rc=0; msg=$(python3 "$HERE/node-checks.py" settled "$tmp") || rc=$?
         [ "$rc" != 0 ] || msg="settled: every component final, every pod ready"
         [ "$msg" != "$last" ] && say "$msg"
+        [ "$rc" != 0 ] || mv -f "$tmp/pods.json" "$SETTLED_PODS"
         # 3: what is left can never come. The check of the pods is red, and says why.
         case "$rc" in 0 | 3) rm -rf "$tmp"; return 0 ;; esac
         last=$msg
@@ -351,8 +354,31 @@ wait_settled() {
     say "not settled within ${SETTLE_TIMEOUT}s (the checks say what is left)"
 }
 
+# The evidence takes a while after that, and something may make a new pod meanwhile, as KubeVirt
+# does when it moves a guest. In its first seconds such a pod is not ready, and nothing is
+# wrong: the pods are read again, for START_TIMEOUT at most. Only for a pod that was not there
+# when the cluster settled, and next to pods.json: all else goes by the first look.
+wait_new_pods() {
+    local deadline names last="" next="$EVIDENCE_DIR/.pods-again"
+    deadline=$(( $(date +%s) + START_TIMEOUT ))
+    while names=$(python3 "$HERE/node-checks.py" starting "$EVIDENCE_DIR" "$SETTLED_PODS"); do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            say "still not ready after ${START_TIMEOUT}s: $names"
+            break
+        fi
+        [ "$names" = "$last" ] || say "made after the cluster settled, and not ready yet: $names"
+        last=$names
+        sleep 5
+        ! cluster "$KC" get pods -A -o json --request-timeout=20s >"$next" 2>/dev/null \
+            || mv -f "$next" "$EVIDENCE_DIR/pods-again.json"
+    done
+    rm -f "$next"
+}
+
 # --- main -------------------------------------------------------------------
 # Whatever fails before, the evidence is collected and every check runs.
+SETTLED_PODS="$EVIDENCE_DIR/.pods-settled"
+rm -f "$SETTLED_PODS" "$EVIDENCE_DIR/pods-again.json"
 if [ "$INSTALL_RESULT" != 0 ]; then
     failure "the install did not pass phases C-E: no ${VM_JOB}, evidence only"
 elif [ "$VM_JOB" = hop ]; then
@@ -378,6 +404,8 @@ fi
 [ "$FAILED" = 0 ] && wait_settled
 say "collecting the evidence in $EVIDENCE_DIR"
 "$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null || failure "collect.sh failed"
+wait_new_pods
+rm -f "$SETTLED_PODS"
 
 CHECK_ARGS=(--version "$VM_CANDIDATE" --nodes "${VM_NODES:-1}" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
             --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")

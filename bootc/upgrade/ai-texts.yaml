@@ -1,0 +1,39 @@
+# The short texts that an AI writes for the status page (k4all#397): which
+# service, which model, and how much of it at most. This is the only place for
+# them. bootc/upgrade/release_planner/ai_texts.py has the rules.
+
+# anthropic            the Claude API. The job has no key: GitHub says who it is,
+#                      and a federation rule in the Claude Console trusts that
+# openai-compatible    any service with /chat/completions. It needs `address`
+#                      (https, up to and with /v1) and its key in AI_API_KEY. It
+#                      is off: status-page.yaml passes no such key
+kind: anthropic
+model: claude-opus-5-6
+address: null
+
+# Dollars for a million tokens of this model, read on 2026-12-26 at
+# https://platform.claude.com/docs/en/about-claude/pricing. Only for the cost
+# that a run writes into its summary: change it together with the model.
+price:
+  input: 4.00
+  output: 20.00
+
+# perMonth is the switch. 0: the page gets no new text. 40: it does. A run that a
+# person starts with trial=true asks one invented question in both cases, and its
+# answer is never on the page (docs/status-page-ai-texts.md).
+#
+# With these a question costs less than 0.15 dollars whatever it is about, and 40 in
+# a month less than 6 dollars. The limit of the Claude Console comes on top. perRun
+# needs no count, but it is no limit of a month: should the count fail, 35 runs a
+# day cost up to 160 dollars a month, and only the limit of the Console holds.
+limits:
+  perRun: 1           # questions of one run of the page
+  perMonth: 40        # questions of a calendar month: 0 is off, 40 is on
+  tries: 2            # for one text, when the answer cannot be used
+  notes: 16000        # characters of upstream's release notes in a question
+  log: 12000          # characters of a log in a question
+  output: 3000        # tokens of an answer, with what the model thinks
+  seconds: 90         # until an answer has to be there; it is not asked again
+
+# A text that no page showed for so many days is forgotten.
+keepDays: 60

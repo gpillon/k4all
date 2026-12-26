@@ -35,7 +35,8 @@ have moved, not started again:
     own update, which moves every guest once more. A WARN: another cause; a guest
     that no drain had to move, because the update had moved it before; and one that
     failed before a good one, as KubeVirt's roll-out may end it without harm;
-  - it was never silent for more than SILENCE seconds, from its start until now;
+  - it was never silent for more than SILENCE seconds, from its start until now. Lines
+    that reached the node's log late are told, and are no silence (begun);
   - it read back from its disk on Ceph all that it wrote.
 
 ceph-hop: Ceph from T until now, in samples.jsonl: what a reboot of one node does
@@ -149,6 +150,10 @@ UNSEEN = 60
 # took 3; and an OSD that dies without a word holds a write for 20, until the others
 # miss it (osd_heartbeat_grace). The rest is margin, for slow disks.
 PACE, SILENCE = 10, 45
+# Seconds that a line takes at most from the guest to the node's log. What takes longer is
+# told. In 20 of 22 lab runs no line took one second; in run 51992221113 one took 4, and in
+# run 51985466077 nine took 4 to 63.
+LOG_DELAY = 3
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
 # nothing may touch Ceph at all. PROPOSED and untested: how long one daemon of a kind
@@ -157,6 +162,7 @@ PACE, SILENCE = 10, 45
 RESTART_LIMIT = 300     # seconds
 UNTESTED = " (untested: no verdict)"
 MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
+MUTE = "the guest says nothing on its console: it does not run, or its log does not come"
 CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
                         r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
 
@@ -248,7 +254,7 @@ def spoken(text):
     lines = [dict(zip(("at", "boot", "up", "n", "bad", "disk"), found))
              for found in CONSOLE_RE.findall(text)]
     for said in lines:
-        said.update(at=when(said["at"]), n=int(said["n"]), bad=int(said["bad"]))
+        said.update(at=when(said["at"]), up=int(said["up"]), n=int(said["n"]), bad=int(said["bad"]))
     return sorted(lines, key=lambda said: (said["n"], said["at"]))
 
 
@@ -256,12 +262,64 @@ def newest(said):
     return max(said, key=lambda line: line["at"], default=None)
 
 
-def silences(said, until):
-    """[(seconds, from)] between the lines, and since the last one. A line that was
-    not saved (its pod went) is no silence: the guest's own count has it."""
-    found = [(seconds(one["at"], two["at"]) - PACE * max(0, two["n"] - one["n"] - 1), one["at"])
-             for one, two in zip(said, said[1:])]
-    return found + [(seconds(said[-1]["at"], until), said[-1]["at"])]
+def begun(said):
+    """When the guest began the round of each line, at the latest. The time of a line in the
+    node's log says when it came there, which can be long after the guest wrote it. But each
+    line has the guest's uptime, read at the begin of its round, and that never goes faster
+    than the node's clock. So a later line that came in time dates the ones before it.
+
+    A guest that stands still stays visible, whatever its uptime does then. When it stops too
+    (a pause), every later line is late by as much. When it goes on (a disk that hangs, a
+    pause that the uptime counts), it is the uptime of the next line that jumps. A log that
+    is late from some line until the end looks like a pause, and counts as one."""
+    found, start = [], None
+    for line in reversed(said):
+        boot = line["at"] - datetime.timedelta(seconds=line["up"])
+        start = boot if start is None else min(start, boot)
+        found.append(start + datetime.timedelta(seconds=line["up"]))
+    return found[::-1]
+
+
+def written(said, began):
+    """When the guest wrote each line, at the latest: PACE seconds before it BEGAN the next
+    round, and before the line was in the log. In a log that is in time it is the time there."""
+    found, later, last = [], None, None
+    for line, start in reversed(list(zip(said, began))):
+        if last and last[0] != line["n"]:       # not the same line for the second time
+            later = last
+        last = line["n"], start
+        found.append(min(line["at"], later[1] - datetime.timedelta(seconds=PACE * (later[0] - line["n"])))
+                     if later else line["at"])
+    return found[::-1]
+
+
+def silences(said, times, until):
+    """[(seconds, from)] between the TIMES of the lines, and since the last one. A line that
+    was not saved (its pod went) is no silence: the guest's own count has it."""
+    found = [(seconds(one, two) - PACE * max(0, after["n"] - before["n"] - 1), one)
+             for one, two, before, after in zip(times, times[1:], said, said[1:])]
+    return found + [(seconds(times[-1], until), times[-1])]
+
+
+def heard(said, until):
+    """(silences(), what to tell of the log). By the times of the node's log or by the uptime
+    of the guest, whichever knows of the shorter silence: a log can be late, and an uptime can
+    jump. A guest that stood still shows in both. For the uptime the longer silence counts of
+    those between the begins and between the ends of its rounds: a stop can be partly before
+    and partly after the moment when the round reads the uptime."""
+    if not said:
+        return [], ""
+    began = begun(said)
+    wrote = written(said, began)
+    by_log = silences(said, [line["at"] for line in said], until)
+    by_uptime = max(silences(said, began, until), silences(said, wrote, until), key=max)
+    quiet, longest = min(by_log, by_uptime, key=max), max(by_uptime)[0]
+    if longest > max(by_log)[0] + LOG_DELAY:
+        return quiet, "; by the guest's own uptime that was %d s: its clock jumped, or the line before came late" % longest
+    late = [(seconds(moment, line["at"]), line["at"]) for line, moment in zip(said, wrote)]
+    late = [found for found in late if found[0] > LOG_DELAY]
+    return quiet, "; %d line%s came late to the node's log, by the guest's own uptime %d s at most, at %s" % (
+        len(late), "s" if len(late) > 1 else "", max(late)[0], clock(max(late)[1])) if late else ""
 
 
 def the_guest(vmis):
@@ -394,7 +452,7 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     if bad:
         return NEVER, "FAIL", ("the guest did not read back from Ceph what it wrote: %d of %d times"
                                % (bad, said[-1]["n"]))
-    quiet = silences(said, until) if said else []
+    quiet, log = heard(said, until)
     longest, start = max(quiet, default=(0, None))
     if not sync and quiet and longest > SILENCE and quiet[-1][0] != longest:
         return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
@@ -406,7 +464,7 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     cut = sum(1 for move in moved if move["phase"] in ("Succeeded", "Failed")) >= KEPT
     problems = []
     if sync:
-        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut)
+        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut, log)
     if phase != "Running":
         problems.append("the guest is %s" % phase)
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -418,7 +476,7 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     elif moved[-1]["phase"] == "Failed":
         problems.append("the last migration of the guest failed: %s" % failed[-1])
     if not said or longest > SILENCE:
-        problems.append("the guest says nothing on its console: it does not run")
+        problems.append(MUTE)
     if problems:
         return LATER, "FAIL", "; ".join(problems)
     good = [move for move in moved if move["phase"] == "Succeeded"]
@@ -436,16 +494,15 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     level = "WARN" if len(failed) > len(known) or len(known) > nodes or cut \
         or "unknown" in causes or "drain" not in causes else "PASS"
     return 0, level, ("migrated live and never stopped: %s; up for %s s, wrote and read back %d "
-                       "times, silent for %d s at most (%d lines not saved)"
+                       "times, silent for %d s at most (%d lines not saved)%s"
                        % (path, said[-1]["up"], said[-1]["n"], longest,
-                          said[-1]["n"] - len({line["n"] for line in said})))
+                          said[-1]["n"] - len({line["n"] for line in said}), log))
 
 
-def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut):
+def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log):
     """The end of judge_guest for a sync: the same guest, the same boot, no bad round."""
     if phase != "Running" or not said or quiet[-1][0] > SILENCE:
-        return LATER, "FAIL", "the guest is %s" % phase if phase != "Running" else \
-            "the guest says nothing on its console: it does not run"
+        return LATER, "FAIL", "the guest is %s" % phase if phase != "Running" else MUTE
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
         return LATER, "WARN", "a migration has not ended"
     notes = [] if known else ["the migrations could not be read"]
@@ -460,7 +517,7 @@ def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut):
     good = [move["text"] for move in moved if move["phase"] == "Succeeded"]
     text = "%s and never stopped; up for %s s, wrote and read back %d times, silent for %d s at most" % (
         "migrated live (%s)" % ", ".join(good) if good else "never moved", said[-1]["up"], said[-1]["n"], longest)
-    return 0, "WARN" if notes else "PASS", "; ".join(notes + [text])
+    return 0, "WARN" if notes else "PASS", "; ".join(notes + [text]) + log
 
 
 def cmd_guest(args):

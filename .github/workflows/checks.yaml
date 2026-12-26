@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 # A push to a pull request cancels the checks of the push before it: main asks only
 # for those of the last commit. The new ones start when lint-and-test of the old ones
@@ -56,13 +57,22 @@ jobs:
       - name: Install test dependencies
         run: python3 -m pip install --user pytest==9.2.0 pytest-xdist==3.8.0 execnet==2.1.2 pyyaml 'jsonschema>=4.18'
 
+      - name: Install Anthropic's package
+        # test_ai_texts.py asks a service of its own with it
+        run: |
+          python3 -m pip install --user \
+            --require-hashes --only-binary :all: --no-deps -r bootc/upgrade/ai-requirements.txt
+
       - name: Install yq (the version the image ships)
         # test_ingress_scripts.py runs the node scripts with mikefarah yq v4;
         # without it those tests are skipped.
+        env:
+          YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9  # v4.55.1
         run: |
           YQ_VERSION="$(sed -n 's/^ARG YQ_VERSION=//p' bootc/Containerfile)"
           curl -fsSL -o "$RUNNER_TEMP/yq" \
             "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          echo "${YQ_SHA256}  $RUNNER_TEMP/yq" | sha256sum --check
           chmod +x "$RUNNER_TEMP/yq"
           echo "K4ALL_TEST_YQ=$RUNNER_TEMP/yq" >> "$GITHUB_ENV"
 
