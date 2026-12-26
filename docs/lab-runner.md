@@ -1306,8 +1306,9 @@ a WARN, and nobody waits for it (k4all-operator #205).
 The evidence of a node is collected after that wait. A pod that is made in between, for example
 by KubeVirt when it moves a guest, may not run yet when the pods are read. When only such pods are
 not ready, the pods are read again for up to 60 seconds, into `pods-again.json` beside
-`pods.json`. `pods` goes by the last look, and names the pod when it is a PASS. A pod that was
-there when the wait ended, or that has failed, gets no second look.
+`pods.json`. `pods` goes by the last look. When it is a PASS it names the pods that did not run at
+the first look, and says which of them are gone at the last one. A pod that was there when the wait
+ended, that has failed, or whose container has ended and started again gets no second look.
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 

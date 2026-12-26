@@ -335,6 +335,7 @@ def made(name="new", uid="n1", phase="Pending", **changes):
 
 READY, SLOW, OLD = made(phase="Running"), made(phase="Running", containerStatuses=[{"ready": False}]), runs("old", SET)
 SICK = runs("old", SET, containerStatuses=[{"ready": False}])
+CRASHED = made(phase="Running", containerStatuses=[{"ready": False, "restartCount": 2}])
 
 
 def hidden(tmp_path):
@@ -344,9 +345,8 @@ def hidden(tmp_path):
 
 @pytest.mark.parametrize("looks, waits", [
     ([[OLD], [OLD, made()], [OLD, READY]], 5),
-    ([[], [made()], [made()], [SLOW], [READY]], 15),
-    # another one takes its place, and a moment has no answer
-    ([[], [made()], None, [made("other", "n2")], [made("other", "n2", "Running")]], 15),
+    # and a moment has no answer
+    ([[], [made()], None, [SLOW], [READY]], 15),
     # a new pod with an old name
     ([[made(uid="n0", phase="Running")], [made()], [READY]], 5),
 ])
@@ -362,6 +362,27 @@ def test_a_pod_made_after_the_cluster_settled_has_time_to_start(tmp_path, looks,
     last = json.loads((tmp_path / "out" / "pods-again.json").read_text())["items"]
     assert node_checks.pod_problems({"items": first}) and not node_checks.pod_problems({"items": last})
     assert not hidden(tmp_path)
+
+
+@pytest.mark.parametrize("looks, waits, told", [
+    # another one takes its place
+    ([[], [made()], [made("other", "n2")], [made("other", "n2", "Running")]], 10, "x/new was"),
+    ([[], [made()], [made(uid="n2", phase="Running")]], 5, "x/new was"),
+    # who makes them makes no more, or makes the next one in a moment
+    ([[OLD], [OLD, made(), made("too", "n2")], [OLD]], 5, "x/new, x/too were"),
+])
+def test_a_new_pod_that_went_away_is_not_told_as_one_that_started(tmp_path, looks, waits, told):
+    _, waited, checks = node_check(tmp_path, OLD, *looks)
+    [line] = [line for line in checks if line.split()[1] == "pods"]
+    assert waited == waits and line.startswith("PASS") and line.endswith(
+        "or Succeeded; %s not ready when they were read first, and gone at the last look" % told), line
+
+
+def test_one_that_started_and_one_that_went_away_are_told_apart(tmp_path):
+    _, _, checks = node_check(tmp_path, OLD, [OLD], [OLD, made(), made("too", "n2")], [OLD, READY])
+    [line] = [line for line in checks if line.split()[1] == "pods"]
+    assert "; x/new did not run yet when they were read first, and it was made after the cluster had settled; " \
+        "x/too was not ready when they were read first, and gone at the last look" in line, line
 
 
 @pytest.mark.parametrize("looks, said", [
@@ -387,6 +408,9 @@ def test_a_new_pod_that_does_not_start_is_red_as_ever_after_a_minute(tmp_path, l
     # it has ended
     ([[], [failed("new")], [READY]], "x/new Failed 0/0; the pod x/new failed on .*"),
     ([[], [failed("new", SET)], [READY]], "x/new Failed 0/0"),
+    # it ran and ended: a crash loop is ready for a moment at each turn
+    ([[], [CRASHED], [READY]], "x/new Running 0/1"),
+    ([[], [made(initContainerStatuses=[{"ready": False, "restartCount": 1}])], [READY]], "x/new Pending 0/1"),
 ])
 def test_any_other_pod_is_red_at_once(tmp_path, looks, said):
     proc, waited, checks = node_check(tmp_path, OLD, *looks)
@@ -398,6 +422,10 @@ def test_any_other_pod_is_red_at_once(tmp_path, looks, said):
 def test_what_the_second_look_finds_is_red_too(tmp_path):
     _, waited, checks = node_check(tmp_path, OLD, [OLD], [OLD, made()], [SICK, READY], [OLD, READY])
     assert waited == 5 and "FAIL pods               not Running and ready: x/old Running 0/1" in checks, checks
+    # and so is one that has crashed since
+    (tmp_path / "crash").mkdir()
+    _, waited, checks = node_check(tmp_path / "crash", OLD, [], [made()], [CRASHED], [READY])
+    assert waited == 5 and "FAIL pods               not Running and ready: x/new Running 0/1" in checks, checks
 
 
 @pytest.mark.parametrize("pod, waited", [(made(), 1800), (failed(at="@FAILED@"), 300)])

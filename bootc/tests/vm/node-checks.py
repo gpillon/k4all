@@ -21,8 +21,8 @@ exit 1 and say what it waits for; or exit 3 and say why it is no use to wait: al
 that is left are pods that failed for good (dead_pods), 300 seconds ago or more.
 
 starting: exit 0 and name them when pods in DIR are not ready and each of them was made after
-the cluster had settled: it is not in SETTLED, the pods.json of that time, and it has not
-failed. Whoever waits for such a pod reads the pods again into DIR/pods-again.json, which
+the cluster had settled: it is not in SETTLED, the pods.json of that time, it has not failed,
+and no container of it has ended and started again. Whoever waits for such a pod reads the pods again into DIR/pods-again.json, which
 `check` then goes by for its line `pods`. Else exit 1: no more waiting, `check` says it.
 
 units: the failed units of `systemctl --failed --plain --no-legend` on
@@ -349,17 +349,31 @@ def last_pods(d):
     return read_json(os.path.join(d, "pods.json")) if again is None else again
 
 
+def the_pod(pod):
+    """A new pod can have an old name."""
+    return name_of(pod), (pod.get("metadata") or {}).get("uid")
+
+
+def not_ready(pods):
+    """The pods that pod_problems() names."""
+    refused = refused_launchers(pods)
+    return [pod for pod in pods.get("items") or [] if name_of(pod) not in refused and pod_problems({"items": [pod]})]
+
+
+def has_restarted(pod):
+    status = pod.get("status") or {}
+    return any(c.get("restartCount") for key in ("containerStatuses", "initContainerStatuses")
+               for c in status.get(key) or [])
+
+
 def cmd_starting(args):
     pods, settled_pods = last_pods(args.dir), read_json(args.settled)
     if pods is None or settled_pods is None:
         return 1
 
-    def one(pod):       # a new pod can have an old name
-        return name_of(pod), (pod.get("metadata") or {}).get("uid")
-    known, refused = {one(pod) for pod in settled_pods.get("items") or []}, refused_launchers(pods)
-    left = [pod for pod in pods.get("items") or []
-            if name_of(pod) not in refused and pod_problems({"items": [pod]})]
-    if not left or any(one(pod) in known or (pod.get("status") or {}).get("phase") == "Failed" for pod in left):
+    known, left = {the_pod(pod) for pod in settled_pods.get("items") or []}, not_ready(pods)
+    if not left or any(the_pod(pod) in known or (pod.get("status") or {}).get("phase") == "Failed"
+                       or has_restarted(pod) for pod in left):
         return 1
     print(", ".join(name_of(pod) for pod in left))
     return 0
@@ -705,12 +719,17 @@ def check_pods(rep, d):
         rep.fail("pods", "; ".join(["not Running and ready: %s" % ", ".join(problems)]
                                    + [said for _, said in dead_pods(pods).values()]))
     else:
-        new = [] if pods == first else pod_problems(first)
+        here, text = {the_pod(pod) for pod in pods.get("items") or []}, ""
+        new = [] if pods == first else not_ready(first)
+        for there, one, more in (
+                (True, "did not run yet when they were read first, and it was made after the cluster had settled",
+                 "did not run yet when they were read first, and they were made after the cluster had settled"),
+                (False, "was not ready when they were read first, and gone at the last look",
+                 "were not ready when they were read first, and gone at the last look")):
+            names = [name_of(pod) for pod in new if (the_pod(pod) in here) is there]
+            text += "; %s %s" % (", ".join(names), one if len(names) == 1 else more) if names else ""
         rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s%s"
-               % (len(pods.get("items") or []), ", but for the next line" if refused else "",
-                  "; %s did not run yet when they were read first, and %s made after the cluster had settled"
-                  % (", ".join(problem.split()[0] for problem in new), "it was" if len(new) == 1 else "they were")
-                  if new else ""))
+               % (len(pods.get("items") or []), ", but for the next line" if refused else "", text))
     if refused:
         rep.warn("pods", "a node refused a live migration (k4all-operator #205), and the guest runs "
                  "elsewhere: %s" % ", ".join(refused))
