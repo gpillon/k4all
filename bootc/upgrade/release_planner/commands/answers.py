@@ -2,17 +2,17 @@
 """The answers "later" and "no" to the updates that need the maintainer: from the issues of
 the two forms into bootc/upgrade/holds.yaml, through a pull request (k4all#396).
 
-  plan          --facts DIR --output DIR [--dry-run] [--attempt N]
+  plan          --facts DIR --output DIR [--dry-run] [--attempt N] [--verdict FILE]
                 what the open answers become. Writes decision.json, {write, close, reply,
                 answers, title, body}, and with something to write files/holds.yaml.
                 write, close: whether the pull request is written, or closed because no
                 answer is left. reply: whether an issue gets its comment.
                 All of them are false in a dry run, and while the switch `updateAnswers`
                 in bootc/upgrade/bump-policy.yaml is not `merge`.
-  pull-request  --plan DIR --github DIR
+  pull-request  --plan DIR --github DIR [--verdict FILE]
                 prints {action, number, head, branch, title, body, stopAutoMerge, say, red}:
                 create, update, close, none, or leave, when the work of a person is in it
-                (exit 1). head: what the branch has to be at still, "" for a branch that is
+                (exit 1 when an answer waits for it). head: what the branch has to be at still, "" for a branch that is
                 not there. say: lines for the summary. red: reasons that stop nothing, and
                 make the run red after it.
                 --github: all-pulls.json and branches.json of bot_branches (bot-lib.sh).
@@ -31,6 +31,8 @@ holds.yaml and nothing else; that file is byte for byte the one that the bot mak
 the issues, which are open, never edited, and of people who can write here now; main's required
 checks are green; nobody stopped it; and the bot has no release pull request open.
 
+--verdict: the red reasons, for report-run.sh and the issue of this workflow.
+
 The facts are of bootc/upgrade/answer-facts.sh. release_planner/answers.py has the rules.
 """
 
@@ -48,6 +50,7 @@ from release_planner.policy import (POLICY, PinError, PolicyError, load_pinned, 
                                     load_update_answers, read_pins)
 
 HELP = "write the maintainer's answers to updates into holds.yaml"
+TRACK = "update-answers"
 TITLE, MERGE = "Answers to updates", "Merge of the answers"
 OFF = "`updateAnswers` in `%s` is not `merge` on main now" % POLICY
 AGAIN = ("start the workflow \"Update answers\" again with "
@@ -90,8 +93,8 @@ def add_arguments(parser):
             mode.add_argument("--answer", required=True, metavar="FILE")
         if name in ("judge", "confirm", "refused"):
             mode.add_argument("--decision", required=True, metavar="FILE")
-            mode.add_argument("--verdict", metavar="FILE",
-                              help="also write the verdict there, for bot-merge.sh")
+        if name != "replies":
+            mode.add_argument("--verdict", metavar="FILE", help="also write the verdict there")
 
 
 def _write(path, text):
@@ -163,6 +166,9 @@ def plan(facts, output, dry, attempt):
         "answers": list(found.to_write),
         "title": answers.title(found.to_write) if text else None,
         "body": answers.body(found.to_write) if text else None}
+    if acts and not (decision["write"] or decision["close"]):
+        # else the job that writes the pull request says it, after its work
+        red += bot_branches.strangers(pulls)
     _write(os.path.join(output, "decision.json"),
            json.dumps(decision, indent=1, ensure_ascii=False) + "\n")
     if text:
@@ -205,9 +211,12 @@ def pull_request(doc, pulls, branches):
     theirs = bot_branches.theirs(pull)
     if theirs:
         decision["action"] = "leave"
-        return decision, ["#%d has work of a person (%s), so the answers wait: merge it or close it, "
-                          "and the next run opens a new one. Close the issue of each answer that you "
-                          "took out of it" % (pull["number"], ", ".join(theirs))]
+        work = "#%d has work of a person (%s)" % (pull["number"], ", ".join(theirs))
+        if not doc["write"]:
+            decision["say"] = [work + ", and no answer waits: the bot leaves it as it is"]
+            return decision, []
+        return decision, [work + ", so the answers wait: merge it or close it, and the next run opens "
+                                 "a new one. Close the issue of each answer that you took out of it"]
     if doc["write"]:
         decision.update(action="update", stopAutoMerge=pull["autoMerge"])
     elif doc["close"] and not bot_owned.stops(pull["draft"], pull["labels"], pull["reviews"]):
@@ -245,7 +254,17 @@ def _release_open(facts):
         "the release pull request #%d is open, and nothing else goes into main before it" % number]
 
 
-def _look(facts, pull, written, numbers):
+def _checks(facts, numbers, now):
+    """[(whether it is red, which required check is not green, and why)]. Checks that did not end
+    are red only when one of the answers waits for longer than answers.PATIENCE."""
+    runs = _pull_facts(facts).json("checks.json")
+    waits = not bot_owned.red_checks(runs) and all(
+        now - merge.time_of(issue["created"]) <= answers.PATIENCE
+        for issue in _issues(facts) if issue["number"] in numbers)
+    return [(not waits, reason) for reason in bot_owned.wrong_checks(runs)]
+
+
+def _look(facts, pull, written, numbers, now):
     unknown = []
 
     def ask(check, *args):
@@ -263,9 +282,11 @@ def _look(facts, pull, written, numbers):
     others += ask(lambda: bot_owned.wrong_rules(theirs.json("rules.json")))
     on, unread = merge.checked(_on, facts)
     unknown += unread
+    checks = ask(_checks, facts, numbers, now)
     return merge.Look(
-        bot_owned.short(others), ask(_release_open, facts),
-        ask(lambda: bot_owned.wrong_checks(theirs.json("checks.json"))),
+        bot_owned.short(others),
+        ask(_release_open, facts) + [reason for red, reason in checks if not red],
+        [reason for red, reason in checks if red],
         ([] if on is True or unread else [OFF]) + ask(merge.read_stops, theirs, pull), unknown, [])
 
 
@@ -297,7 +318,7 @@ def judge(facts, written, numbers, now):
         return decision, ["could not check the pull request with the answers: %s" % exc], []
     if pull is None:
         return decision, [], ["The bot has no open pull request with answers."]
-    yes, text, red, lines = _weigh(pull, _look(facts, pull, written, numbers))
+    yes, text, red, lines = _weigh(pull, _look(facts, pull, written, numbers, now))
     decision.update(number=pull["number"], head=pull["head"], merge=yes, text=text, answers=numbers)
     return decision, red, lines
 
@@ -306,23 +327,31 @@ def confirm(facts, told, now, attempt, run_url):
     """(the decision, red reasons, lines)."""
     return merge.look_again(
         _pull_facts(facts), told, now, attempt, answers.BRANCH,
-        lambda pull, told: _look(facts, pull, told["head"], _numbers(told["answers"])), _weigh,
+        lambda pull, told: _look(facts, pull, told["head"], _numbers(told["answers"]), now), _weigh,
         lambda pull, told: answers.merge_message(pull, _numbers(told["answers"]), run_url),
         again=AGAIN)
 
 
 # --- the command --------------------------------------------------------------------------------------
+def _tell(args, sections):
+    """The red reasons, in the log and in the verdict."""
+    for _, red, _ in sections:
+        for reason in red:
+            error(reason)
+    if getattr(args, "verdict", None):
+        verdict.write(args.verdict, TRACK, sections)
+
+
 def _on_pull_request(args):
     try:
         with open(os.path.join(args.plan, "decision.json"), encoding="utf-8") as fh:
             decision, red = pull_request(json.load(fh), *bot_branches.read(
                 Facts(args.github, None, None)))
     except (FactError, OSError, ValueError, KeyError, TypeError) as exc:
-        error("cannot read the plan or the open pull requests: %r" % exc)
+        _tell(args, [(TITLE, ["cannot read the plan or the open pull requests: %r" % exc], [])])
         return 1
     print(json.dumps(decision, indent=1, ensure_ascii=False))
-    for reason in red + decision["red"]:
-        error(reason)
+    _tell(args, [(TITLE, red + decision["red"], [])])
     return 1 if red else 0
 
 
@@ -351,8 +380,5 @@ def run(args):
     sections = [(title, red, lines)]
     if args.mode != "replies":      # its output is JSON
         print(verdict.markdown(sections))
-    for reason in red:
-        error(reason)
-    if getattr(args, "verdict", None):
-        verdict.write(args.verdict, "cluster", sections)
+    _tell(args, sections)
     return 1 if red else 0

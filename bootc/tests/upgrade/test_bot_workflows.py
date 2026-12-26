@@ -314,6 +314,22 @@ def test_no_push_of_the_bot_goes_over_a_commit_that_it_did_not_see():
                              push.replace(lease, "")), (name, push)
 
 
+def test_the_verdict_never_takes_the_place_of_a_device(tmp_path):
+    # a pipe of the test, never a device of this computer
+    pipe, plain = tmp_path / "pipe", tmp_path / "verdict.json"
+    os.mkfifo(pipe)
+    plain.write_text("")
+    for verdict, code in ((pipe, 1), (tmp_path, 1), (plain, 0), (tmp_path / "new", 0), ("", 0)):
+        proc = subprocess.run(["bash", "-c", 'WORK="$2" VERDICT="$3"; . "$1"', "x",
+                               os.path.join(UPGRADE, "bot-lib.sh"), tmp_path, verdict],
+                              text=True, capture_output=True, stdin=subprocess.DEVNULL)
+        assert (proc.returncode, "not a plain file: %s" % verdict in proc.stdout) == (code, code == 1)
+    for name in ("bot-pull-request.sh", "release-pull-request.sh"):
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            text = fh.read()
+        assert text.index('\nVERDICT="$(realpath ') < text.index('/bot-lib.sh"\n'), name
+
+
 def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():
     # the planner leaves out the odd ISO weeks (cluster-due)
     crons = {name: yaml.safe_load(WORKFLOWS[name])[True]["schedule"][0]["cron"].split()

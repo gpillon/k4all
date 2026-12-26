@@ -699,8 +699,9 @@ def no_decision(tmp_path, pulls, branches=(), title="chore(pins): x"):
 @pytest.mark.parametrize("commits", [[], [BOT_EMAIL], [BOT_EMAIL, A_PERSON]])
 def test_nothing_is_written_when_the_last_commit_is_not_in_the_list(tmp_path, title, commits):
     late = dict(pull(BOT_EMAIL), head="c" * 40, commits=numbered(commits))
-    assert "GitHub does not list the last commit of `bot/cluster-track`" in no_decision(
-        tmp_path, [late], title=title)
+    reason = no_decision(tmp_path, [late], title=title)
+    assert "GitHub does not list the last commit of `bot/cluster-track`" in reason
+    assert "delete" not in reason       # it can be the work of a person
     if commits and title:
         late = dict(left(FIRST, *commits), head="c" * 40)
         assert "the last commit of `bot/cluster-track`" in no_decision(tmp_path, [], [late])
@@ -1022,6 +1023,8 @@ elif method == "POST" and parts == ["pulls"]:
     git("rev-parse", "--verify", "refs/heads/" + fields["head"])
     state["pulls"].append(dict(out, state="open", ref=fields["head"], title=fields["title"],
                                body=fields["body"]))
+    if state.get("between"):    # a person pushes before the bot adds the fragment
+        git("update-ref", *state.pop("between"))
 elif method == "POST" and parts[2:] == ["comments"]:
     state["comments"].append(fields["body"])
 elif method == "PATCH" and parts[:2] == ["issues", "comments"]:
@@ -1287,6 +1290,7 @@ def test_a_branch_that_only_the_bot_wrote_is_used_again(github):
 
 # When the person pushes: the bot read the branch before both.
 MOMENTS = ["while the bot makes its commit", "right before its push"]
+BETWEEN = "after the first of its two pushes for a new pull request"
 
 
 def race(hub, branch, start="main", moment=MOMENTS[1]):
@@ -1296,8 +1300,8 @@ def race(hub, branch, start="main", moment=MOMENTS[1]):
     (tree / "theirs").write_text("mine\n")
     hub.commit(tree, "race")
     sha, real = hub.git(hub.origin, "rev-parse", "race").strip(), shutil.which("git")
-    if moment == MOMENTS[0]:
-        hub.save(racer=["refs/heads/" + branch, sha])
+    if moment != MOMENTS[1]:
+        hub.save(**{"between" if moment == BETWEEN else "racer": ["refs/heads/" + branch, sha]})
         return sha
     git.write_text('#!/bin/bash\nif [ "$1" = push ] && [ ! -e "$0.done" ]; then\n  touch "$0.done"\n'
                    '  "%s" -C "$ORIGIN" update-ref "refs/heads/%s" %s\nfi\nexec "%s" "$@"\n'
@@ -1329,6 +1333,13 @@ def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(github, there, 
     assert github.at(FIRST) == theirs
     assert (red == []) is (there != "an open one"), proc.stderr
     assert github.branches() == [FIRST] + [SECOND] * (there != "an open one")
+
+
+def test_a_push_of_a_person_between_the_two_of_the_bot_is_not_lost(github):
+    theirs = race(github, FIRST, moment=BETWEEN)
+    proc, red = github.run(1)
+    assert proc.returncode == 1 and red == [refused(FIRST)], proc.stderr
+    assert github.at(FIRST) == theirs and len(github.pulls()) == 1
 
 
 def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(github):

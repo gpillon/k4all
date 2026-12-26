@@ -329,5 +329,5 @@ to close, and the run of the bot says so. Nobody needs the buttons there: when a
 touches the same lines, the next run of the bot makes its commit again.
 
 A branch that has only commits of the bot and no open pull request is used again. When somebody
-else opens a pull request from a branch of the bot, the bot uses the next name too. The run does its
-work, and is red until that pull request is closed.
+else opens a pull request from a branch of the bot, the bot uses the next name too. Each run that
+works on that kind of branch does its work, and is red until that pull request is closed.

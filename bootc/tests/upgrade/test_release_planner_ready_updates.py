@@ -15,7 +15,7 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
-from test_release_planner_cluster_track import (BOT_EMAIL, LOOK_ALIKES, MOMENTS, GitHub, changed,
+from test_release_planner_cluster_track import (BETWEEN, BOT_EMAIL, LOOK_ALIKES, MOMENTS, GitHub, changed,
                                                 look_alike, race, refused)
 from test_release_planner_holds import HOLDS
 from release_planner import answers, bot_branches, bot_owned, ready
@@ -596,7 +596,7 @@ def test_what_the_other_job_did_not_check_gets_no_pull_request_now(ready_updates
     assert ready_updates.plan()["checked"] == {}
     (ready_updates.repo / HOLDS).write_text("holds: []\n")
     actions, report = ready_updates.decide()
-    assert actions == [] and "hangar v0.4.0: could not check it, because `main` changed" in report
+    assert actions == [] and "hangar v0.4.0: could not check it, because `main` or upstream changed" in report
     # and one that is open stays as it is, with another version too
     ready_updates.opened(ready_updates.bot()[0])
     ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
@@ -904,7 +904,8 @@ class Hub(GitHub):
                         GITHUB_REPOSITORY="gpillon/k4all")
 
     def plan(self, minors=1):
-        """The facts of the job `plan`, with a new minor of MetalLB."""
+        """The facts of the job `plan`, with a new minor of MetalLB, and upstream as the other job
+        reads it itself."""
         old = yaml.safe_load((self.path / "seed" / MANIFEST).read_text())[
             "spec"]["components"]["metallb"]["version"]
         major, minor, _ = old[1:].split(".")
@@ -916,7 +917,9 @@ class Hub(GitHub):
         (folder / "plan.json").write_text(json.dumps({
             "on": True, "red": {}, "checked": {"metallb": ["metallb %s → %s" % (old, rows[1]["version"])]},
             "ships": {"cluster": "cluster", "node": "node", "minor": "minor"}}))
-        (folder / "upstream.json").write_text(json.dumps({"sources": {
+        self.upstream = self.path / "upstream"
+        self.upstream.mkdir(exist_ok=True)
+        (self.upstream / "upstream.json").write_text(json.dumps({"sources": {
             "github:metallb/metallb": {"versions": rows}}}))
         return folder
 
@@ -931,8 +934,16 @@ class Hub(GitHub):
         plan, checkout = self.plan(*args, **kwargs), self.path / "checkout"
         shutil.rmtree(checkout, ignore_errors=True)
         self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
-        return subprocess.run(["bash", os.path.join(UPGRADE, "ready-pull-requests.sh"), plan],
-                              cwd=checkout, env=self.env, capture_output=True, text=True, check=False)
+        output = self.path / "step-output"
+        output.write_text("")
+        proc = subprocess.run(
+            ["bash", os.path.join(UPGRADE, "ready-pull-requests.sh"), plan, self.upstream],
+            cwd=checkout, env=dict(self.env, GITHUB_OUTPUT=str(output)), capture_output=True,
+            text=True, check=False)
+        # what the job says to report-run.sh, or None
+        said = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.red = json.loads(said.get("verdict", '{"red": null}'))["red"]
+        return proc
 
     def writes(self):
         return [call for call in self.saved("calls") if call[0] != "GET"]
@@ -1051,12 +1062,19 @@ def test_what_only_looks_like_the_bots_is_never_lost(hub, name, closed):
     assert "does not list" in proc.stderr or theirs[:7] in proc.stdout
 
 
+def test_a_push_of_a_person_between_the_two_of_the_bot_is_not_lost(hub):
+    theirs = race(hub, BRANCH, moment=BETWEEN)
+    proc = hub.run_plan()
+    assert proc.returncode == 1 and hub.red == [refused(BRANCH)], proc.stderr
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs and len(hub.pulls()) == 1
+
+
 def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(hub):
     hub.run_plan()
     hub.on_hold()
     theirs = race(hub, BRANCH, BRANCH)
     proc = hub.run_plan()
-    assert proc.returncode == 1 and refused(BRANCH) in proc.stdout
+    assert proc.returncode == 1 and refused(BRANCH) in proc.stdout and hub.red == [refused(BRANCH)]
     assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
     assert [pull["state"] for pull in hub.pulls()] == ["open"] and hub.saved("comments") == []
 
@@ -1069,6 +1087,7 @@ def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there, mom
     theirs = race(hub, BRANCH, BRANCH if there else "main", moment)
     proc = hub.run_plan(minors=2)
     assert proc.returncode == 1 and refused(BRANCH) in proc.stdout, proc.stderr
+    assert hub.red == [refused(BRANCH)]     # for the issue
     assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
     assert [pull["title"] for pull in hub.pulls()] == ["chore(pins): metallb v0.17.0"] * there
 
@@ -1081,6 +1100,7 @@ def test_a_stranger_on_a_branch_that_was_left_makes_the_run_red_after_its_work(h
     left = hub.git(hub.origin, "rev-parse", BRANCH)
     proc = hub.run_plan()
     assert proc.returncode == 1 and "close #666 and delete its branch `%s`" % BRANCH in proc.stderr
+    assert [reason[:11] for reason in hub.red] == ["close #666 "]
     new = hub.pulls()[-1]
     assert (new["ref"], new["state"]) == (BRANCH + ".2", "open")
     assert hub.git(hub.origin, "rev-parse", BRANCH) == left
@@ -1121,18 +1141,44 @@ def test_with_the_switch_off_on_main_the_script_writes_nothing(hub):
     hub.commit(hub.path / "seed", "main")
     proc = hub.run_plan()
     assert proc.returncode != 0 and hub.writes() == [] and hub.pulls() == []
+    assert "`readyUpdates` in" in hub.red[0]
 
 
-@pytest.mark.parametrize("name", ["plan.json", "upstream.json"])
-def test_a_link_in_the_facts_of_the_other_job_is_not_followed(hub, name):
+def test_a_link_in_the_facts_of_the_other_job_is_not_followed(hub):
     # the checkout next to them has the token in its .git/config
     folder = hub.plan()
-    (folder / name).rename(hub.path / name)
-    (folder / name).symlink_to(hub.path / name)
+    (folder / "plan.json").rename(hub.path / "plan.json")
+    (folder / "plan.json").symlink_to(hub.path / "plan.json")
     hub.plan = lambda: folder
     proc = hub.run_plan()
-    assert proc.returncode == 1 and name + " of the job plan is not a plain file" in proc.stdout
+    assert proc.returncode == 1 and "plan.json of the job plan is not a plain file" in proc.stdout
     assert hub.writes() == [] and hub.pulls() == []
+
+
+def test_the_versions_of_the_other_job_do_not_count(hub):
+    """It renders other people's charts: what it leaves about upstream is not looked at, and what
+    it says it checked has to be what upstream has."""
+    plan = hub.plan(minors=2)
+    shutil.copy(hub.upstream / "upstream.json", plan)
+    told = (plan / "plan.json").read_text()
+    hub.plan()                                  # upstream has v0.17.0
+    (plan / "plan.json").write_text(told)       # and the other job says v0.18.0
+    hub.plan = lambda: plan
+    proc = hub.run_plan()
+    assert proc.returncode == 0, proc.stderr
+    assert hub.pulls() == [] and "`main` or upstream changed during this run" in proc.stdout
+
+
+def test_without_upstream_it_writes_nothing_and_says_why(hub):
+    hub.run_plan()
+    before, plan = hub.writes(), hub.plan(minors=2)
+    (hub.upstream / "upstream.json").unlink()
+    hub.plan = lambda: plan
+    proc = hub.run_plan()
+    assert proc.returncode == 1 and hub.writes() == before
+    assert "no upstream.json: its fetch failed" in hub.red[0]
+    (hub.upstream / "upstream.json.rate-limit").write_text("")
+    assert hub.run_plan().returncode == 1 and "GitHub's rate limit stopped its fetch" in hub.red[0]
 
 
 # --- the bot never merges one ----------------------------------------------------------------------------
@@ -1169,6 +1215,16 @@ def test_the_status_page_gets_the_three_links(ready_updates):
     ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
     choices = json.loads(ready_updates.command("choices", "--web", WEB).stdout)
     assert set(choices["update:hangar:v0.4.1"]) == {"later", "no"}
+
+
+def test_the_pull_request_of_a_stranger_is_never_the_accept_button(ready_updates):
+    # anybody could open one from a branch that was left, with the bot's own title
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    theirs = ready_updates.opened(ready_updates.bot()[0], checks=GREEN)
+    for author in ("@someone", "k4all-release-bot"):
+        theirs["author"] = author
+        choices = json.loads(ready_updates.command("choices", "--web", WEB).stdout)
+        assert set(choices["update:hangar:v0.4.0"]) == {"later", "no"}, author
 
 
 def test_the_status_page_has_no_button_that_does_nothing(ready_updates):
