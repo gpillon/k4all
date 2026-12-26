@@ -32,8 +32,9 @@ use it for a better message.
 | was Latest, even for an hour | the promotion is taken back, and the entry gets `blocked: true` | only in the pull request of its replacement |
 
 - **Why a minor that was Latest waits for its replacement.** A node can have a
-  saved plan that names it. The tool does not judge a saved hop to a release
-  that the graph does not list, so that node would still go to the bad release.
+  saved plan that names it. A tool older than v2.8.3 does not judge a saved hop to
+  a release that the graph does not list, so that node would still go to the bad
+  release, and so would a node of any version that cannot read the published graph.
   While the entry is there and blocked, the tool does not start that hop.
 - **When it is not sure, it was Latest.** A minor counts as never Latest only
   if it has no `promotion.json`, it is not Latest now, and the person who gives

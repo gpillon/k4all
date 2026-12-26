@@ -373,7 +373,8 @@ def test_an_unknown_event_is_shown_as_unknown(page):
 def test_the_place_for_the_ai_text_is_empty(page):
     page.make()
     assert [event["ai"] for event in page.record["events"]] == [None] * 3
-    assert "ai" in history.KEYS and EN["ai"] not in page.history
+    assert "ai" in history.KEYS
+    assert not [label for label, _ in EN["ai"].values() if label in page.history]
 
 
 def test_hostile_texts_add_no_html_and_no_link(page, tmp_path):

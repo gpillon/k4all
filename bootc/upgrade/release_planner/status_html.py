@@ -346,9 +346,15 @@ def _facts(rows):
 
 
 def _ai(item, texts):
+    """The text of an AI. It stands last and in a box of its own, away from the state,
+    the next step and the buttons. Its label links what the AI had read."""
     if not item["ai"]:
         return None
-    return tag("blockquote", tag("b", texts["ai"]), " ", item["ai"])
+    about, source = ("notes", item["data"].get("news")) if item["kind"] == "decision" \
+        else ("log", item["link"])
+    label, what = texts["ai"][about]
+    return tag("blockquote", tag("b", label, " ", _link(what, source) if source else what, ":"),
+               " ", item["ai"])
 
 
 def _rows(kind, facts):
@@ -402,11 +408,11 @@ def _thing(item, words, texts, heading=True):
     if tests:
         rows.append((texts["validation"], tests))
     said, steps = fill_all(kind.get("text", ()), facts), fill_all(following, facts)
-    main = [tag("p", " ".join(said)) if said else None, _ai(item, texts),
+    main = [tag("p", " ".join(said)) if said else None,
             tag("p", tag("b", texts["next"]), " ", " ".join(steps), class_="step")
             if steps else None,
             tag("p", tag("code", data["command"])) if data.get("command") else None,
-            _links(item, title, texts, colour)]
+            _links(item, title, texts, colour), _ai(item, texts)]
     return tag(
         "article",
         # what goes on by itself is not a result, so it has no check
@@ -652,7 +658,7 @@ def _update(item, part, state, words, texts):
                    "".join(fill_all(more, facts)))
     # what is open has its facts on the first page
     details = None if part or colour in OPEN else [
-        _facts(_rows(kind, facts)) if kind.get("facts") else None, _ai(item, texts),
+        _facts(_rows(kind, facts)) if kind.get("facts") else None,
         tag("p", _link(texts["news"], data["news"], name)) if data.get("news") else None]
     return [[tag("b", name), " ", tag("span", what, class_="quiet") if what else None],
             facts["from"] or texts["none"], facts["to"],

@@ -23,6 +23,14 @@ TOOL = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin", "k4all-upgr
 # Seconds. Only so that a script that hangs ends the test: no test may need it.
 HANG = 300
 
+# Tests make repositories of their own. git writes into the one that these name
+# instead: a git hook sets some, and so does a person who works from another folder.
+# The repository of this checkout is found by its folder, with its tags.
+for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
+             "GIT_GRAFT_FILE", "GIT_NAMESPACE"):
+    os.environ.pop(name, None)
+
 
 def wait_until(condition):
     """Wait for what another process does, however slow the machine is."""
@@ -192,6 +200,7 @@ class FakeHost(ku.Host):
         self.booted = {"version": version, "kubernetes": kubernetes}
         # {"version", "kubernetes", "image" (the ref), "digest" (imageDigest)}
         self.staged = None
+        self.cleanup_fails = False          # rpm-ostree cleanup --pending
         self.rollback_target = None
         self.apiserver = kubernetes
         self.cluster_version = kubernetes
@@ -411,6 +420,11 @@ class FakeHost(ku.Host):
         cmd = argv[0]
         if cmd == "bootc":
             return self._bootc(argv[1:])
+        if argv == ["rpm-ostree", "cleanup", "--pending"]:
+            if self.cleanup_fails:
+                return Proc(returncode=1, stderr="error: Transaction in progress")
+            self.staged = None
+            return Proc()
         if cmd == "kubelet":
             return Proc("Kubernetes v%s\n" % self.booted["kubernetes"])
         if cmd == "systemctl":
@@ -522,6 +536,8 @@ class FakeHost(ku.Host):
                            "image": args[2], "digest": manifest_digest(version)}
             return Proc()
         if args[:3] == ["upgrade", "--from-downloaded", "--apply"]:
+            if not self.staged:
+                return Proc(returncode=1, stderr="No staged deployment found")
             self.reboot_now()
             return Proc()
         if args[:1] == ["rollback"]:
