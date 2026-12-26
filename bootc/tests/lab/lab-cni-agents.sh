@@ -5,6 +5,7 @@
 #
 #   agent UID HOST TIME             the agent's pod is being deleted, or is gone: it has one
 #                                   second to end, so nobody may see it go
+#   waits UID HOST TIME             the pod made for it was not Ready yet, about every second
 #   new-pod UID HOST MADE READY     of the pod made for it, by the API's own times; READY
 #                                   is "never" after WAIT seconds
 #   alive                           every second, else this would outlive its connection
@@ -39,7 +40,10 @@ YAML
         at=$(kubectl -n "$NAMESPACE" get pods -l "new=$name" -o \
             'jsonpath={range .items[*].status.conditions[?(@.type=="Ready")]}{.status} {.lastTransitionTime}{"\n"}{end}' \
             | sed -n 's/^True //p' | head -n 1)
-        if [ -n "$at" ]; then ready=$at; else sleep 1; fi
+        if [ -n "$at" ]; then ready=$at; else
+            echo "waits $1 $2 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            sleep 1
+        fi
     done
     echo "new-pod $1 $2 ${made:-not-made} $ready"
     # One that never got ready stays: its events say why.

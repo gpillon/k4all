@@ -215,6 +215,11 @@ def agent(node, second, wait=30):
         node, NODES[node], at(second), wait if wait == "never" else at(second + wait) + "Z")
 
 
+def waits(node, first, last):
+    """Somebody saw the new pod wait, once a second"""
+    return "".join("waits uid-%s %s %sZ\n" % (node, NODES[node], at(second)) for second in range(first, last + 1))
+
+
 def test_traffic_that_never_stops(tmp_path):
     code, found = traffic(tmp_path, rows="".join(agent(node, 10 * n) for n, node in enumerate(NODES)))
     assert code == 0 and {level for level, _ in found.values()} == {"PASS"}, found
@@ -580,14 +585,40 @@ def test_a_new_pod_that_waits_for_ever_is_red(tmp_path):
     code, found = traffic(tmp_path, rows=good + agent("worker2", 20, "never"))
     assert code == 1 and "made on worker2 at 23:00:20 never got Ready" in found["cni-new-pod"][1]
     assert traffic(tmp_path, rows=good + agent("worker2", 20, "never"), args=["--hop"])[0] == 1
-    # while it waits, so does this
-    code, found = traffic(tmp_path, rows=good + agent("worker2", 20, None))
-    assert code == 10 and "has not been seen Ready" in found["cni-new-pod"][1]
+    # while it waits, so does this: somebody saw it 30 s ago
+    for args in ((), ("--hop",)):
+        code, found = traffic(tmp_path, rows=good + agent("worker2", 20, None) + waits("worker2", 21, 69), args=args)
+        assert code == 10 and "has not been seen Ready" in found["cni-new-pod"][1] and found["cni-agents"][0] == "PASS"
     # in a hop the node that looks may have rebooted in between
     code, found = traffic(tmp_path, rows=good + agent("worker2", 20, None), args=["--hop"])
     assert code == 0 and "Not seen to its end on worker2" in found["cni-new-pod"][1]
     code, found = traffic(tmp_path, rows=agent("worker2", 20, None), args=["--hop"])
     assert (code, found["cni-new-pod"][0]) == (0, "WARN")
+
+
+def test_a_new_pod_that_nobody_looks_at_any_more_is_told_and_is_not_red(tmp_path):
+    # the connection of the one who looks ended while the pod still waited
+    for rows, since in ((agent("worker2", 20, None) + waits("worker2", 21, 68), "23:01:08"),
+                        (agent("worker2", 20, None), "23:00:20")):
+        code, found = traffic(tmp_path, rows=agent("control", 10) + rows)
+        assert code == 0 and found["cni-agents"] == (
+            "WARN", "nobody looks at the new pod on worker2 since %s, and it still waited then" % since)
+        level, text = found["cni-new-pod"]
+        assert level == "WARN" and "control 30 s" in text and "Not seen to its end on worker2" in text
+    # the next connection may have seen the end
+    code, found = traffic(tmp_path, rows=agent("worker2", 20, None) + waits("worker2", 21, 40) + agent("worker2", 45, 5))
+    assert code == 0 and found["cni-agents"][0] == "PASS" and "worker2 30 s from 23:00:20" in found["cni-new-pod"][1]
+
+
+@pytest.mark.parametrize("last, now, code", [
+    (320, 340, 10), (321, 340, 1),      # it waits still, and cannot get well any more
+    (321, 600, 1), (320, 600, 0)])      # and nobody looks since
+def test_a_new_pod_that_was_seen_waiting_for_too_long_is_red(tmp_path, last, now, code):
+    logs = {"cni-%s-%s.txt" % (file, node): "".join(looks(name, length=now + 1, log=file == "probe") for name in names)
+            for file, names in (("probe", ("service", "policy", "guest")), ("ingress", ("ingress",))) for node in NODES}
+    got, found = traffic(tmp_path, logs, rows=agent("worker2", 20, None) + waits("worker2", 21, last), now=now)
+    assert got == code and found["cni-new-pod"][0] == ("FAIL" if code else "WARN")
+    assert ("made on worker2 at 23:00:20 was seen waiting for 301 s, more than 300" in found["cni-new-pod"][1]) is (code == 1)
 
 
 def test_every_probe_has_to_answer_before_the_test_begins(tmp_path):
@@ -982,6 +1013,9 @@ def test_a_pod_is_made_where_an_agent_goes_away_and_only_there(control):
     (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     assert row(proc, "agent")[1:3] == ["22222222-b", "kube-w1"]
     wait_until(lambda: (there / "applied").exists())
+    said = row(proc, "waits"), row(proc, "waits")
+    assert [each[1:3] for each in said] == [["22222222-b", "kube-w1"]] * 2 and re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", said[0][3]) and said[0][3] <= said[1][3]
     (there / "pod").write_text("True 2026-12-25T23:01:18Z\n")
     assert row(proc, "new-pod") == ["new-pod", "22222222-b", "kube-w1", "2026-12-25T23:00:00Z", "2026-12-25T23:01:18Z"]
     wait_until(lambda: (there / "deleted").exists())
@@ -1031,7 +1065,7 @@ def test_a_pod_that_never_gets_ready_stays_for_its_events(control):
 def test_the_pod_of_one_node_does_not_wait_for_the_one_of_another(control):
     there, proc = control
     (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
-    rows = [next(line for line in proc.stdout if line != "alive\n").split()[:2] for _ in range(4)]
+    rows = [next(line for line in proc.stdout if line.split()[0] not in ("alive", "waits")).split()[:2] for _ in range(4)]
     assert sorted(rows[:2]) == [["agent", "11111111-a"], ["agent", "22222222-b"]]
     assert sorted(rows[2:]) == [["new-pod", "11111111-a"], ["new-pod", "22222222-b"]]
 

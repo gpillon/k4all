@@ -39,8 +39,8 @@ traffic: a check for each probe, from the looks of a pod on each node once a sec
   cni-new-pod    how long a pod waited that was made on a node when its Cilium agent
                  went away (cni-agents.txt, by lab-cni-agents.sh), from then on
   cni-agents     whether each agent that is gone (cni-agents-before.json, pods.json) was
-                 seen going. A WARN when not: that can be the lab's own fault, and it
-                 means that cni-new-pod says nothing about that node
+                 seen going, and its new pod until the end. A WARN when not: that can be
+                 the lab's own fault, and cni-new-pod says nothing about that node then
 
 A stop is the time from the first look without an answer to the next one with one, so
 up to two seconds too long. What came before every probe had its first answer
@@ -280,50 +280,67 @@ def agents_of(pods):
             if (pod["metadata"].get("labels") or {}).get("k8s-app") == "cilium"}
 
 
-def judge_agents(text, names, before, after):
-    """(level, text). TEXT: cni-agents.txt. NAMES: {host: the lab's name}. BEFORE and AFTER:
-    agents_of() then and now"""
+def rows_of(text):
+    """({uid: (host, time)} of the agents that somebody saw go, {uid: (when its new pod was
+    made, when it was Ready)}, {uid: when somebody last saw it wait}). TEXT: cni-agents.txt"""
+    gone, made, waited = {}, {}, {}
+    for row in map(str.split, text.splitlines()):
+        # The first word counts: who looks may begin again, and see the same one go once more.
+        if len(row) == 4 and row[0] == "agent":             # agent UID HOST TIME
+            gone.setdefault(row[1], (row[2], when(row[3])))
+            waited.setdefault(row[1], when(row[3]))
+        elif len(row) == 4 and row[0] == "waits":           # waits UID HOST TIME
+            waited[row[1]] = when(row[3])
+        elif len(row) == 5 and row[0] == "new-pod":         # new-pod UID HOST MADE READY
+            made.setdefault(row[1], row[3:])
+    return gone, made, waited
+
+
+def judge_agents(rows, names, before, after, now):
+    """(level, text). ROWS: rows_of(). NAMES: {host: the lab's name}. BEFORE and AFTER:
+    agents_of() then and now. NOW: when the rows were asked for"""
     if not before or not after:
         return "WARN", "it is not known which agents of Cilium there were"
-    seen = {row[1] for row in map(str.split, text.splitlines()) if len(row) == 4 and row[0] == "agent"}
+    gone, made, waited = rows
     replaced = {uid: names.get(host, host) for uid, (host, _) in before.items() if uid not in after}
-    missed = sorted(node for uid, node in replaced.items() if uid not in seen)
-    if missed:
-        return "WARN", "nobody saw the agent go away on %s, so nobody made a pod there" % ", ".join(missed)
+    missed = sorted(node for uid, node in replaced.items() if uid not in gone)
+    said = ["nobody saw the agent go away on %s, so nobody made a pod there" % ", ".join(missed)] if missed else []
+    said += ["nobody looks at the new pod on %s since %s, and it still waited then" % (
+        names.get(host, host), clock(waited[uid]))
+        for uid, (host, _) in gone.items() if uid not in made and seconds(waited[uid], now) > UNSEEN]
+    if said:
+        return "WARN", "; ".join(said)
     return "PASS", "each agent of Cilium that was replaced was seen going away: %s" % ", ".join(
         sorted(replaced.values())) if replaced else "no agent of Cilium was replaced"
 
 
-def judge_new_pods(text, names, hop, before, after):
+def judge_new_pods(rows, names, hop, before, after, now):
     """(exit code, level, text). The same as in judge_agents(), which says what is missing"""
     limit = None if hop else LIMITS["new-pod"]
-    gone, made = {}, {}
-    for row in map(str.split, text.splitlines()):
-        # The first word counts: who looks may begin again, and see the same one go once more.
-        if len(row) == 4 and row[0] == "agent":             # agent UID HOST TIME
-            gone.setdefault(row[1], row[2:])
-        elif len(row) == 5 and row[0] == "new-pod":         # new-pod UID HOST MADE READY
-            made.setdefault(row[1], row[2:])
-    seen, missing = judge_agents(text, names, before, after)
+    gone, made, waited = rows
+    seen, missing = judge_agents(rows, names, before, after, now)
     if not gone:
         return 0, "WARN", "not measured: %s" % (
             missing if seen == "WARN" else "no agent of Cilium went away")
     later, never, waits, unseen = [], [], {}, set()
     for uid, (host, at) in gone.items():
         node = names.get(host, host)
-        _, first, last = made.get(uid, (host, None, None))
-        if last is None and hop:
-            unseen.add(node)        # the control plane, which looks, rebooted between
-        elif last is None:
-            later.append("the pod that was made on %s at %s has not been seen Ready" % (node, clock(when(at))))
-        elif last == "never":
-            never.append("the pod that was made on %s at %s never got Ready" % (node, clock(when(at))))
-        else:
-            # A user's wait begins when the agent goes, and not when the pod could be made. Who
-            # looks may see it late, but the next agent is only made when the old one is gone.
-            first = min([when(at), when(first)] + [when(made) for next_host, made in after.values()
-                                                   if made and next_host == host and uid not in after])
+        first, last = made.get(uid, (None, None))
+        # A user's wait begins when the agent goes, and not when the pod could be made. Who
+        # looks may see it late, but the next agent is only made when the old one is gone.
+        first = min([at] + ([when(first)] if first else []) + [
+            when(born) for next_host, born in after.values() if born and next_host == host and uid not in after])
+        if last == "never":
+            never.append("the pod that was made on %s at %s never got Ready" % (node, clock(at)))
+        elif last:
             waits[node] = max(waits.get(node, (0, None)), (seconds(first, when(last)), first))
+        elif limit is not None and seconds(first, waited[uid]) > limit:
+            never.append("the pod that was made on %s at %s was seen waiting for %d s, more than %d" % (
+                node, clock(at), seconds(first, waited[uid]), limit))
+        elif seconds(waited[uid], now) > UNSEEN:
+            unseen.add(node)        # who looks lost its connection, or rebooted, in a hop
+        else:
+            later.append("the pod that was made on %s at %s has not been seen Ready" % (node, clock(at)))
     if limit is not None:
         never += ["%d s on %s is more than %d" % (wait, node, limit)
                   for node, (wait, _) in waits.items() if wait > limit]
@@ -421,11 +438,11 @@ def cmd_traffic(args):
             code, level, text = 0, "WARN", "not measured: this run has no guest"
         line(level, "cni-" + probe, text)
         codes.append(code)
-    rows = load(args.dir, "cni-agents.txt")
+    rows = rows_of(load(args.dir, "cni-agents.txt"))
     before, after = (agents_of(load(args.dir, name)) for name in ("cni-agents-before.json", "pods.json"))
-    level, text = judge_agents(rows, names, before, after)
+    level, text = judge_agents(rows, names, before, after, now)
     line(level, "cni-agents", text)
-    code, level, text = judge_new_pods(rows, names, args.hop, before, after)
+    code, level, text = judge_new_pods(rows, names, args.hop, before, after, now)
     line(level, "cni-new-pod", text)
     codes.append(code)
     return NEVER if NEVER in codes else max(codes)
