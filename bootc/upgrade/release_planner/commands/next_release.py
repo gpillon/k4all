@@ -7,25 +7,28 @@ yet. Only one may be. So the new release waits, or its own releases.yaml says th
 it takes the other one over, or has its repair (release_planner/candidates.py).
 
 With --tag it answers for the build of that tag, before anything is built. A
-release that is published already, a rehearsal and an exit patch always pass.
+release that is published already, a rehearsal of a patch and an exit patch always pass.
 
 Without --tag it answers for a pull request: for each release that releases.yaml
 prepares, which is one with no tag that is newer than Latest and not blocked. The
 build of a tag answers for a release that has one.
 
 A patch of the stream before a minor that was given up comes from a branch, and has
-rules of its own (release_planner/older_stream.py).
+rules of its own (release_planner/older_stream.py). So a minor, and a rehearsal of one,
+waits until the Latest release has these rules.
 
 The facts are of `promote-facts.sh DIR next`. Exit 1 when a release may not be
 built, and when a fact is missing.
 """
 
 import datetime
+import re
 
 from release_planner import REPO, candidates, error, older_stream, promotion, versions, warning
 from release_planner.facts import FactError, Facts
 
 HELP = "tell whether a new release may be built while another one waits"
+REHEARSAL = re.compile(r"(v\d+\.\d+\.0)-.+")
 
 
 def add_arguments(parser):
@@ -67,6 +70,9 @@ def look(args):
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
         found = both + candidates.problems(version, latest.tag, tags, alone, before, published)
+        if version in listed and listed[version].minor and versions.release_key(version) > latest.key:
+            found += filter(None, [older_stream.too_early(
+                version, latest.tag, older_stream.read_rules(facts, latest.tag))])
         if found or versions.release_key(version) < latest.key:     # an exit patch
             return version, found, by_hand, []
         wrong, more, brings = older_stream.look(facts, "branch.json", version, latest.tag, listed)
@@ -76,11 +82,26 @@ def look(args):
         version for version in coming if version in tags and version not in published]
 
 
-def run(args):
-    if args.tag and versions.release_key(args.tag) is None:
-        print("%s is not a final release: it never becomes Latest, and waits for none" % args.tag)
+def rehearsal(args):
+    """The exit code for a tag that is no final release."""
+    print("%s is not a final release: it never becomes Latest, and waits for none" % args.tag)
+    minor = REHEARSAL.fullmatch(args.tag)
+    if not minor:
         return 0
+    facts = Facts(args.facts, datetime.date.today(), args.repo)
+    latest = promotion.the_latest(promotion.read_releases(facts))
+    if versions.release_key(minor[1]) < latest.key:
+        return 0
+    early = older_stream.too_early(minor[1], latest.tag, older_stream.read_rules(facts, latest.tag))
+    if early:
+        error(candidates.advice(args.tag, early, True))
+    return 1 if early else 0
+
+
+def run(args):
     try:
+        if args.tag and versions.release_key(args.tag) is None:
+            return rehearsal(args)
         found, listed, others = look(args)
     except FactError as exc:
         error("could not check which release is on its way: %s" % exc)

@@ -31,6 +31,27 @@ def above(version, listed):
                 and candidates.of_given_up_minor(other, listed)), key=key, default=None)
 
 
+def too_early(minor, latest, has_rules):
+    """The Problem of a minor whose stream before it could not get a patch, or None. Such a
+    patch is built with the code of its branch, so the Latest release has to have these rules
+    before a minor is tagged. has_rules: what promote-facts.sh found in its tree."""
+    if has_rules:
+        return None
+    stream = "v%d.%d" % versions.release_key(latest)[:2]
+    return Problem("%s is a minor, and when it is given up no urgent patch of %s could go out: %s, the "
+                   "Latest release, does not have the rules for one (k4all#413)" % (minor, stream, latest),
+                   wait="a patch of %s that is cut from main now is Latest" % stream)
+
+
+def read_rules(facts, latest):
+    """What older-stream.json of promote-facts.sh says. FactError."""
+    found = facts.json("older-stream.json")
+    if not isinstance(found, dict) or found.get("latest") != latest \
+            or not isinstance(found.get("olderStream"), bool):
+        raise FactError("older-stream.json is not about %s" % latest)
+    return found["olderStream"]
+
+
 def _is_own(path):
     return path in OWN_FILES or path.startswith(OWN_FOLDERS)
 

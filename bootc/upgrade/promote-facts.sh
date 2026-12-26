@@ -17,9 +17,10 @@
 # Cilium too. Exit 1 when something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
-# and the assets of each of those prereleases; and branch-facts.py of this checkout,
-# when its releases.yaml prepares such a patch. For "release-planner.py next-release"
-# and "take-over" (k4all#255).
+# and the assets of each of those prereleases; whether the Latest release has the rules
+# for a patch of an older stream; and branch-facts.py of this checkout, when its
+# releases.yaml prepares such a patch. For "release-planner.py next-release" and
+# "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -217,6 +218,22 @@ older_stream() {
     { echo "promote-facts: cannot tell which release comes from a branch" >&2 && status=1; }
 }
 
+# older_stream_after TAG: whether a branch that starts at TAG has the rules for a patch of
+# an older stream: such a patch is built with the code of its branch
+older_stream_after() {
+  local has
+  if gh api "repos/$REPOSITORY/contents/bootc/upgrade/release_planner/older_stream.py?ref=$1" \
+      --jq .sha > /dev/null 2> "$WORK/error"; then
+    has=true
+  elif grep -q 'HTTP 404' "$WORK/error"; then
+    has=false
+  else
+    cat "$WORK/error" >&2
+    return 1
+  fi
+  jq -n --arg tag "$1" --argjson has "$has" '{latest: $tag, olderStream: $has}'
+}
+
 # final KIND: the tags with a final name of the releases that jq's KIND takes
 final() {
   jq -r ".[] | select($1) | .tagName" "$OUT/releases.json" |
@@ -230,6 +247,7 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     for tag in $(final '.isPrerelease and (.isDraft | not)'); do
       keep "$tag/release.json" assets "$tag"
     done
+    keep older-stream.json older_stream_after "$(final .isLatest)"
     older_stream --unpublished
     [ ! -s "$WORK/older" ] ||
       keep branch.json python3 "$UPGRADE/branch-facts.py" "$(final .isLatest)" HEAD

@@ -297,6 +297,48 @@ def test_the_replacement_closes_the_older_stream(main):
     assert not good and "v2.10.0 is published already and is higher than v2.8.2" in said
 
 
+# --- before the first minor ------------------------------------------------------------------------------
+EARLY = ("v2.9.0 is a minor, and when it is given up no urgent patch of v2.8 could go out: v2.8.1, the "
+         "Latest release, does not have the rules for one (k4all#413)")
+CUT = "a patch of v2.8 that is cut from main now is Latest"
+
+
+def test_no_minor_is_prepared_before_the_stream_can_get_a_patch(tmp_path):
+    main = Main(tmp_path).minor("v2.9.0")
+    main.older_stream = False
+    assert main.pull() == (False, "error: %s: merge this after %s\n" % (EARLY, CUT))
+    for tag in ("v2.9.0-rc.1", "v2.9.0"):
+        good, said = main.tag(tag, published=False).build(tag)
+        assert not good and "%s. Nothing is built. When %s, re-run the failed jobs" % (EARLY, CUT) in said
+    main.older_stream = True
+    assert main.pull()[0] and main.build("v2.9.0-rc.1") == (True, "") and main.build("v2.9.0") == (True, "")
+
+
+@pytest.mark.parametrize("tag", ["v2.8.2-rc.1", "v2.8.0-rc.9"])
+def test_other_rehearsals_do_not_ask(tmp_path, tag):
+    main = Main(tmp_path)
+    main.older_stream = False
+    assert main.build(tag) == (True, "")
+
+
+def test_a_patch_does_not_ask(tmp_path):
+    main = Main(tmp_path).node("v2.8.2")
+    main.older_stream = False
+    assert main.pull()[0]
+
+
+@pytest.mark.parametrize("found", [None, {"latest": "v2.8.0", "olderStream": True}, {"latest": "v2.8.1"}, []])
+def test_what_is_not_known_stops_the_minor(tmp_path, found):
+    main = Main(tmp_path).minor("v2.9.0")
+    facts, repo = main.write()
+    (facts / "older-stream.json").unlink()
+    if found is not None:
+        (facts / "older-stream.json").write_text(json.dumps(found))
+    for more in ([], ["--tag", "v2.9.0-rc.1"]):
+        proc = run("next-release", "--facts", facts, "--repo", repo, *more)
+        assert proc.returncode == 1 and "could not check" in proc.stderr and "Traceback" not in proc.stderr
+
+
 # --- what the list says and GitHub knows better ---------------------------------------------------------
 @pytest.mark.parametrize("prepares", [None, "v2.10.0"])
 def test_a_minor_that_was_latest_is_not_given_up_as_one_that_never_was(main, prepares):
@@ -333,6 +375,7 @@ def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares,
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
     gh.write_text("#!/bin/bash\ncase \"$*\" in\n  'release list '*) cat %s/releases.json ;;\n"
+                  "  *older_stream.py*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n"
                   "  *) echo '{\"assets\": []}' ;;\nesac\n" % facts)
     gh.chmod(0o755)
     out = tmp_path / "fetched"
@@ -342,5 +385,6 @@ def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares,
                  BRANCH_FACTS_REPO=str(tree)), capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
     assert (out / "branch.json").exists() is fetched
+    assert json.loads((out / "older-stream.json").read_text()) == {"latest": "v2.8.1", "olderStream": False}
     if fetched:
         assert json.loads((out / "branch.json").read_text()) == facts_of(repo.path, latest="v2.8.1")

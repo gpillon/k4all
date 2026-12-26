@@ -43,6 +43,7 @@ class Main:
         self.tags = re.findall(r"^  - version: (\S+)$", self.text, re.M)
         self.releases = {tag: (False, False) for tag in self.tags}     # {tag: (draft, prerelease)}
         self.latest, self.records = "v2.8.1", []
+        self.older_stream = True        # Latest has the rules for a patch of an older stream
 
     def cluster(self, version, image="v2.8.0", **fields):
         """A cluster patch in releases.yaml, with no tag yet."""
@@ -89,6 +90,8 @@ class Main:
         (repo / RELEASES).write_text(self.text)
         os.makedirs(facts, exist_ok=True)
         (facts / "tags.json").write_text(json.dumps(self.tags))
+        (facts / "older-stream.json").write_text(json.dumps(
+            {"latest": self.latest, "olderStream": self.older_stream}))
         (facts / "releases.json").write_text(json.dumps([
             {"tagName": tag, "isDraft": draft, "isPrerelease": prerelease,
              "isLatest": tag == self.latest, "publishedAt": "2026-12-29T10:00:00Z"}

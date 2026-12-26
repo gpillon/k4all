@@ -1566,6 +1566,7 @@ else:
 """
 API = "repos/gpillon/k4all/"
 ENVIRONMENTS = API + "environments/release-approval"
+OLDER_STREAM = API + "contents/bootc/upgrade/release_planner/older_stream.py?ref=%s"
 REQUESTS = API + "actions/artifacts?name=release-request&per_page=100"
 LAB_RUNS = API + "actions/workflows/lab.yaml/runs?created=%%3E%%3D%s&per_page=100"
 
@@ -1615,6 +1616,9 @@ class GitHub:
         for tag in world.assets:
             api[API + "commits/refs/tags/" + tag] = {
                 "sha": world.commits.get(tag, COMMIT), "commit": {"message": "m"}}
+        for entry in world.releases:
+            if entry["isLatest"]:
+                api[OLDER_STREAM % entry["tagName"]] = {"sha": "0"}
         api[ENVIRONMENTS] = "404" if world.environment is None else dict(
             world.environment, id=1, protection_rules=[
                 dict(rule, id=2, **({"reviewers": [
@@ -1701,10 +1705,12 @@ def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
     github, out = GitHub(world), world.path / "fetched"
     proc, calls = github.script("promote-facts.sh", out, "next")
     assert proc.returncode == 0, proc.stderr
-    assert set(tree(out)) == {"releases.json", "tags.json", "v2.8.1/release.json"}
+    assert set(tree(out)) == {"releases.json", "tags.json", "older-stream.json", "v2.8.1/release.json"}
+    assert tree(out)["older-stream.json"] == {"latest": "v2.8.0", "olderStream": True}
     assert not writes_of(calls) and not any(call[2:3] == ["download"] for call in calls)
     for gone, name in (("releases", "releases.json"), ("tags", "tags.json"),
-                       (API + "releases/tags/v2.8.1", "v2.8.1/release.json")):
+                       (API + "releases/tags/v2.8.1", "v2.8.1/release.json"),
+                       (OLDER_STREAM % "v2.8.0", "older-stream.json")):
         github = GitHub(world)
         github.api[gone] = None
         out = world.path / ("without-" + gone.replace("/", "-"))
