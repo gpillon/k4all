@@ -588,8 +588,8 @@ fi
 phase "PHASE E: K4ALL OPERATOR VERIFICATION (timeout ${OPERATOR_TIMEOUT}s)"
 
 # cilium-operator has two pods that never share a node: on a cluster of one node the second
-# one is always Pending. The look at the pods lets one such pod go by and says so, and then
-# node-checks.py asks whether it is that one. Without Cilium there is none.
+# one is always Pending. The look at the pods leaves out a pod of that name and says so, and
+# then node-checks.py asks whether it is that one alone. Without Cilium there is none.
 second_cilium_operator_waits() {
     SSH "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get nodes,pods -A -o json" 2>/dev/null \
         | python3 "$SCRIPT_DIR/vm/node-checks.py" one-node
@@ -606,7 +606,7 @@ sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n k4all-opera
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n topolvm-system daemonset/topolvm-lvmd-0 --timeout=5s >/dev/null 2>&1 && \
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n topolvm-system daemonset/topolvm-node --timeout=5s >/dev/null 2>&1 && \
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n traefik daemonset/traefik --timeout=5s >/dev/null 2>&1 && \
-sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get pods -A --no-headers 2>/dev/null | awk '\$1 == \"kube-system\" && \$2 ~ /^cilium-operator-/ && \$4 == \"Pending\" && !waits++ { next } \$4 != \"Completed\" { split(\$3, ready, \"/\"); if (ready[1] != ready[2] || \$4 != \"Running\") exit 1 } END { if (waits) print \"cilium-operator\" }'") \
+sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get pods -A --no-headers 2>/dev/null | awk '\$2 ~ /^cilium-operator-/ && \$4 == \"Pending\" { waits = 1; next } \$4 != \"Completed\" { split(\$3, ready, \"/\"); if (ready[1] != ready[2] || \$4 != \"Running\") exit 1 } END { if (waits) print \"cilium-operator\" }'") \
             && { [ -z "$WAITS" ] || second_cilium_operator_waits; }; then
         OPERATOR_OK=true
         break

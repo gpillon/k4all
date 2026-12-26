@@ -127,6 +127,7 @@ def test_a_cluster_of_one_node_has_no_place_for_the_second_cilium_operator(host)
     ([operator("a"), operator("b", ready=False, phase="Failed")], 1, ""),
     ([operator("a"), operator("b", ready=False, reason="SchedulingGated")], 1, ""),
     ([operator("a"), operator("b", ready=False, app="other")], 1, ""),
+    ([operator("a"), operator("c"), operator("b", ready=False, app="other")], 1, ""),
     ([operator("a"), operator("b", ready=False, namespace="default")], 1, "")])
 def test_no_other_pod_that_waits_is_left_out(host, pods, nodes, rows):
     assert phase_e(host, pods, nodes, rows)[0] is False

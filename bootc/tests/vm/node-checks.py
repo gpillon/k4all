@@ -198,10 +198,8 @@ def second_cilium_operator_waits(items):
                  and (pod["metadata"].get("labels") or {}).get("io.cilium/app") == "operator"]
     if (len(items) - len(pods), len(operators), len(waiting)) != (1, 2, 1) or waiting[0] not in operators:
         return False
-    status = waiting[0].get("status") or {}
-    return status.get("phase") == "Pending" and any(
-        (c.get("type"), c.get("status"), c.get("reason")) == ("PodScheduled", "False", "Unschedulable")
-        for c in status.get("conditions") or [])
+    return any((c.get("type"), c.get("status"), c.get("reason")) == ("PodScheduled", "False", "Unschedulable")
+               for c in (waiting[0].get("status") or {}).get("conditions") or [])
 
 
 def cmd_one_node():
