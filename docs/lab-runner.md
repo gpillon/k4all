@@ -740,10 +740,6 @@ hardest to upgrade:
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
   them back from Ceph, twice. A guest that was shut down and started again is red.
-  The seconds are between the times that the node's log gives the lines, so lines that
-  reach the log late are red too. `console.log` tells the two apart: when several lines
-  have the same time, and their `up` goes on in steps of about 10 seconds, the guest and
-  its disk never stood still.
 
   The node's log can get the lines of the console late, while the guest runs. So each line
   has the guest's uptime too, and a silence counts only when both know of it: the times of
@@ -776,7 +772,7 @@ does not have. A run with a fault, of any scenario, is never green. When the che
 the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
 gave no verdict, because the run ended before it, the line is "the fault NAME proved
 nothing", next to the line with the reason. Why the check is red is not looked at: read its
-line. With `ceph-vm` there are three more, and each is for exactly one check:
+line. With `ceph-vm` there are three more, and each must turn exactly one check red:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
@@ -785,11 +781,10 @@ line. With `ceph-vm` there are three more, and each is for exactly one check:
   KubeVirt's update leaves such a guest where it is, whatever the order of the nodes;
 - `old-image`: on the worker that hops last, a directory in `/run` that `virt-handler` mounts is
   a link to itself. The `virt-handler` that runs keeps what it has, and the new one cannot start.
-  After the reboot `/run` is new, so the hop ends well, and `old-image` fails. Its line can name
-  the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one that
-  worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
-  minutes after the hop and then moves the guest, which can fall into the checks of the nodes:
-  `pods` fails too when it meets the new launcher before that runs. The guest may run on every
+  After the reboot `/run` is new, so the hop ends well, and only `old-image` fails. Its line can
+  name the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one
+  that worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
+  minutes after the hop and then moves the guest. The guest may run on every
   node but the broken one, or its drain would have no end. The start release and the candidate
   must have another KubeVirt, else the fault breaks nothing, and the run says so.
 

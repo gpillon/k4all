@@ -151,7 +151,8 @@ UNSEEN = 60
 # miss it (osd_heartbeat_grace). The rest is margin, for slow disks.
 PACE, SILENCE = 10, 45
 # Seconds that a line takes at most from the guest to the node's log. What takes longer is
-# told. In 20 of 21 lab runs no line took one second; in run 51985466077 nine took 4 to 63.
+# told. In 20 of 22 lab runs no line took more than one second; in run 51992221113 one took
+# 5, and in run 51985466077 nine took 4 to 63.
 LOG_DELAY = 3
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
