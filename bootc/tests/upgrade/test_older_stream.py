@@ -257,7 +257,43 @@ def test_a_pick_that_changes_more_than_its_source_is_said_to_a_person(repo):
     branch = facts_of(repo.path)
     assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
     (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
-    assert "`fix: the bug`" in said and "(`other`)" in said
+    assert "`fix: the bug`" in said and "is not the same change as its source on main" in said
+    assert "and it changes other files too (`other`): check by hand that this is only the fix" in said
+
+
+@pytest.mark.parametrize("files, pins", [
+    ({FIX: "something else\n"}, {}),
+    ({FIX: " repaired\n"}, {}),                     # in YAML and in Python that is content
+    ({FIX: "repaired\n"}, {"traefik": "43.3.0"}),
+    ({}, {})])                                      # the fix is not in it
+def test_a_pick_with_other_content_is_said_to_a_person(repo, files, pins):
+    repo.start()
+    repo.commit("fix: the bug\n\n(cherry picked from commit %s)" % repo.fix, files, **pins)
+    branch = facts_of(repo.path)
+    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
+    assert any("`fix: the bug`" in said and "is not the same change as its source on main" in said
+               for said in older_stream.compare_by_hand("v2.8.4", LISTED, branch))
+
+
+def test_two_picks_in_one_commit_are_the_same_change(repo):
+    repo.git("checkout", "-q", "main")
+    second = repo.commit("fix: another", {"other": "2\n"})
+    repo.push("main")
+    repo.start()
+    repo.commit("fix: both\n\n(cherry picked from commit %s)\n(cherry picked from commit %s)" % (
+        repo.fix, second), {FIX: "repaired\n", "other": "2\n", "docs/x": "for this release\n"})
+    assert older_stream.compare_by_hand("v2.8.4", LISTED, facts_of(repo.path)) == []
+
+
+def test_a_revert_that_is_not_the_opposite_is_said_to_a_person(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    repo.start().revert(repo.small)
+    repo.commit("Revert the big one\n\nThis reverts commit %s." % repo.big, {"other": "x\n"})
+    branch = facts_of(repo.path)
+    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
+    (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
+    assert "`Revert the big one`" in said and "is not the exact opposite of the change that it takes back, and " \
+        "it changes other files too (`other`): check by hand that this is only that change" in said
 
 
 def test_a_release_that_it_takes_over_is_said_to_a_person(repo):

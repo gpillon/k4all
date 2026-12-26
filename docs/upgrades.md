@@ -838,8 +838,8 @@ promotion ask the same questions. They are red when v2.8.4:
 - is a cluster patch. Only main builds one.
 
 They cannot know why v2.9.0 was given up. So they name each component that v2.8.4 moves, each
-change of the host that no image of its stream has, and each commit that changes more than its
-source: a person looks at those.
+change of the host that no image of its stream has, and each commit that is not the same change
+as its source, or that stands between other lines: a person looks at those.
 
 The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
 main, because it would bring the content of v2.9.0 along.

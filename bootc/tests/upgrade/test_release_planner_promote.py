@@ -782,7 +782,7 @@ def from_a_branch(world, **fields):
     world.node("v2.8.1", checks=NODE)
     pins = {name: spec["version"] for name, spec in world.components.items()}
     commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/x"], "sources": [
-        {"commit": "b" * 40, "onMain": True, "paths": ["bootc/x"]}], "reverts": []}
+        {"commit": "b" * 40, "onMain": True, "paths": ["bootc/x"]}], "reverts": [], "same": True}
     world.branches["v2.8.1"] = dict({"latest": "v2.8.0", "hasLatest": True, "fromMain": [], "own": [commit],
                                      "image": None, "unshipped": [],
                                      "pins": {"own": pins, "main": pins, "latest": pins}}, **fields)

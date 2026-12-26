@@ -65,7 +65,9 @@ class Repository:
     def commit(self, message, files, **pins):
         self.pins.update(pins)
         files = dict(files, **{MANIFEST: yaml.safe_dump({"spec": {"components": {
-            name: {"version": version} for name, version in self.pins.items()}}})})
+            # as many lines as the real one has at least between two versions
+            name: {"chart": name, "management": "Managed", "namespace": name, "priority": 1,
+                   "version": version} for name, version in self.pins.items()}}})})
         for name, text in files.items():
             os.makedirs(os.path.dirname(self.path / name), exist_ok=True)
             (self.path / name).write_text(text)

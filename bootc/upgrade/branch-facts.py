@@ -16,7 +16,10 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      merge only what it has from no side. sources: the commits that its
                      message names, in the line of `git cherry-pick -x`:
                      [{commit, onMain, paths}]. reverts: the commits that its message
-                     names, in the line of `git revert`
+                     names, in the line of `git revert`. same: whether its patch is the one
+                     of its sources, or the opposite of what it reverts, by `git patch-id`;
+                     null when it names none. The lines around a change count, and
+                     whitespace too. What each release writes for itself does not
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
                      first: the commits on the first-parent line of main from `image` to
@@ -38,6 +41,8 @@ import subprocess
 import sys
 
 import yaml
+
+from release_planner.older_stream import OWN_FILES, OWN_FOLDERS
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
@@ -117,6 +122,29 @@ def own_paths(repo, commit):
                      "--no-renames", "-z", commit))
 
 
+def patch_id(repo, pairs):
+    """The id of the changes from the first to the second commit of each of ``pairs``. Two
+    of them in one file are not the same as one."""
+    text = b"".join(subprocess.run(
+        ["git", "-C", repo, "diff-tree", "-p", "--binary", "--full-index", "--no-renames", old, new, "--",
+         "."] + [":(exclude)" + path for path in OWN_FILES + OWN_FOLDERS],
+        stdout=subprocess.PIPE, check=True).stdout for old, new in pairs)
+    return subprocess.run(["git", "-C", repo, "patch-id", "--verbatim"], input=text,
+                          stdout=subprocess.PIPE, check=True).stdout.split()[:1]
+
+
+def is_same(repo, row, there):
+    """`same` of an own commit. there: the commits that it can name."""
+    named = [each["commit"] for each in row["sources"]] + row["reverts"]
+    if not named:
+        return None
+    if not set(named) <= there:
+        return False
+    return patch_id(repo, [(row["commit"] + "^1", row["commit"])]) == patch_id(
+        repo, [(each["commit"] + "^1", each["commit"]) for each in row["sources"]]
+        + [(one, one + "^1") for one in row["reverts"]])
+
+
 def source(repo, commit, on_main):
     if commit not in on_main:
         return {"commit": commit, "onMain": False, "paths": []}
@@ -141,6 +169,8 @@ def facts(repo, latest, commit):
                 source(repo, name, on_main) for name in SOURCE.findall(message)],
                                reverts=REVERT.findall(message)))
     image = image_of(repo, latest, old)
+    for row in own:
+        row["same"] = is_same(repo, row, on_main)
     return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,
             "own": own, "image": image, "unshipped": unshipped(repo, image, old), "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
                                  "latest": pins(repo, old)}}

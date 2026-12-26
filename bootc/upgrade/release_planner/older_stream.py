@@ -87,7 +87,9 @@ def check(branch, latest):
                  and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
                          and isinstance(source["paths"], list)
                          for row in branch["own"] for source in row["sources"])
-                 and all(shas(row["reverts"]) for row in branch["own"])
+                 and all(shas(row["reverts"]) and row["same"] in (
+                     (True, False) if row["sources"] or row["reverts"] else (None,))
+                         for row in branch["own"])
                  and (isinstance(branch["image"], str) if branch["unshipped"]
                       else branch["image"] is None or isinstance(branch["image"], str))
                  and commits(branch["unshipped"])
@@ -234,12 +236,18 @@ def compare_by_hand(version, listed, branch):
             % (version, _many(first, "change", "changes"), branch["latest"], above(version, listed),
                _commits(first), above(version, listed))]
     for row in branch["own"]:
-        known = {path for source in row["sources"] for path in source["paths"]}
+        if row["same"] is not False:
+            continue
+        known = {path for source in row["sources"] for path in source["paths"]} | {
+            path for change in branch["unshipped"] if change["commit"] in row["reverts"]
+            for path in change["paths"]}
         other = [path for path in row["paths"] if path not in known and not _is_own(path)]
-        if row["sources"] and other:
-            found.append("%s: its commit %s changes files that its source on main does not change (%s): "
-                         "check by hand that this is only the fix"
-                         % (version, _commits([row]), _some(map(code, other))))
+        found.append("%s: its commit %s is not %s%s: check by hand that this is only %s" % (
+            version, _commits([row]),
+            "the same change as its source on main, or the lines around it are others" if row["sources"]
+            else "the exact opposite of the change that it takes back",
+            ", and it changes other files too (%s)" % _some(map(code, other)) if other else "",
+            "the fix" if row["sources"] else "that change"))
     taken = [old for old in listed if (listed[old].field, listed[old].next) == (
         candidates.TAKEN_OVER, version)]
     return found + ["%s takes %s over: check by hand that its branch has each change of %s" % (
