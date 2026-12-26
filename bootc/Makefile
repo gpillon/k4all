@@ -232,7 +232,7 @@ test-iso-install-attended:
 # Unit, graph and contract tests of the upgrade path (no build needed)
 test-upgrade:
 	@echo "=== Running k4all-upgrade tests ==="
-	python3 -m pytest -q tests/upgrade
+	python3 tests/upgrade/parts.py
 
 # Test everything
 test-all: test test-addon test-upgrade

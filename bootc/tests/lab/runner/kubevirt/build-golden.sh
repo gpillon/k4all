@@ -3,7 +3,8 @@
 # (docs/lab-runner.md, "Golden disks"): the clusters that hops start from. A VM of
 # the size of a job installs them with lab-golden.sh on a new disk, and that disk
 # becomes a VolumeSnapshot with a name of its own. Run it with the lab paused: its
-# VM takes the place of a job's.
+# VM takes the place of a job's. refresh-golden.sh runs it by itself, after a
+# promotion and when the lab is idle.
 #
 # Jobs use the newest golden snapshot that is ready (launcher.sh). The ones before
 # are deleted only once the new one is, so an interruption at any point leaves
@@ -13,6 +14,8 @@
 # ones it has already are copied; those you do not name are gone afterwards.
 # LAB_REF: the commit or branch whose scripts install them (default main).
 # KUBECTL: the command to use, for example "sudo kubectl".
+# OWNER_NAME, OWNER_UID: the pod that this runs in. The cluster then removes the VM
+# and its disks when that pod is gone.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ $# -gt 0 ] || { echo "usage: build-golden.sh RELEASE/SIZE/WORKLOADS..." >&2; exit 1; }
@@ -78,6 +81,10 @@ build() {
 EOF
 k create secret generic "$VM" --from-file=userdata="$WORK/userdata"
 
+owned() { # each object below, by the pod that this runs in
+    awk -v uid="${OWNER_UID:-}" -v name="${OWNER_NAME:-}" '{ print } uid && $0 == "metadata:" {
+        printf "  ownerReferences: [{apiVersion: v1, kind: Pod, name: \"%s\", uid: \"%s\"}]\n", name, uid }'
+}
 disk() { # NAME SOURCE_SNAPSHOT
     cat <<YAML
 ---
@@ -108,7 +115,7 @@ WITHOUT='/# golden-old$/d'
     sed -e "$WITHOUT" -e "s|@VM@|$VM|g" -e "s|@SHA256@|$SHA256|g" "$HERE/template-vm.yaml"
     disk "$VM-golden" ""
     [ -z "$OLD" ] || disk "$VM-old" "$OLD"
-} | k create -f -
+} | owned | k create -f -
 
 say "building $VM: $*"
 START=$SECONDS
@@ -117,7 +124,7 @@ if ! wait_build k4all-lab-golden "$WORK/console"; then
     exit 1
 fi
 # The disk must be free before the snapshot.
-if ! { k delete vm "$VM" --wait && snapshot "$VM" "$VM-golden" "$GOLDEN"; }; then
+if ! { k delete vm "$VM" --wait && snapshot "$VM" "$VM-golden" "$GOLDEN" "$*"; }; then
     say "FAIL: no snapshot of the disk that is ready; ${OLD:-no golden disks} as before"
     exit 1
 fi

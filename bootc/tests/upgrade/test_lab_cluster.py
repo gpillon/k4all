@@ -5,6 +5,7 @@ VM test's checks."""
 
 import base64
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -179,7 +181,11 @@ elif "get clusterupgrade" in args:
                 for n in names])
     answer = cu
 elif "get releasemanifest" in args:
-    answer = {"spec": {"components": {}}}
+    moved = "v2" if os.path.exists(os.path.join(C, "hopped")) else "v1"
+    answer = {"spec": {"components": {"headlamp": {"version": moved}, "velero": {"version": moved}}},
+              "status": {"components": {
+                  "headlamp": {"state": "Installed", "installedVersion": moved},
+                  "velero": {"state": "Skipped", "message": "disabled by ClusterConfig feature gate"}}}}
 elif "get nodes" in args:
     answer = {"items": [node(n) for n in names]}
 elif "get pods" in args or "get poddisruptionbudgets" in args:
@@ -222,10 +228,33 @@ GRAPH = {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc", "releases": [
                                      ("v2.7.8", "v2.7.6", "08"))]}
 
 
+TAKEN = []      # sockets that hold, until this process ends, the ports it was given
+
+
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return str(sock.getsockname()[1])
+    """A port for a script that listens later. Tests run next to each other, so no
+    other process may get it until then: the kernel by itself gives out higher ones
+    (from 32768 on), and here the same UDP port says that it is taken."""
+    for port in range(20000, 32000):
+        mark = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            mark.bind(("127.0.0.1", port))
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", port))
+        except OSError:
+            mark.close()
+            continue
+        TAKEN.append(mark)
+        return str(port)
+    raise AssertionError("no free port")
+
+
+def test_no_two_tests_get_the_same_port():
+    ask = [sys.executable, "-c", "from test_lab_cluster import free_port; print(free_port())"]
+    mine = [free_port(), free_port()]
+    other = subprocess.run(ask, cwd=os.path.dirname(__file__), capture_output=True, text=True,
+                           check=True).stdout.strip()
+    assert len({*mine, other}) == 3
 
 
 def children(lab):
@@ -760,17 +789,36 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert (got["scenario"], got["fault"], got["version"], got["start"], got["digest"], got["path"],
             got["size"], got["nodes"], got["passed"], got["failures"]) == (
         "hop", "none", "v2.7.7", "v2.7.6", digest, ["v2.7.7"], "lab-2node", 2, True, [])
+    # what the run gave to the lab, and not the one that the nodes read
+    assert got["graph_sha256"] == hashlib.sha256((lab / "graph.json").read_bytes()).hexdigest()
     # no Ceph was asked for, so none is judged
     assert not {"ceph", "ceph-hop", "guest"} & {c["name"] for c in got["checks"]}
     assert got["node_hops"] == 2 * [{"role": "worker", "seconds": 300}]
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
-    assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
+    assert [(c["name"], c["result"]) for c in got["checks"]
+            if c["node"] == "cluster" and c["name"] != "component"] == [
         (name, "PASS") for name in ("start", "readiness-before", "drain-blocked", "hop", "readiness-after",
                                     "cluster-upgrade", "nodes", "pdb", "memory")]
+    # what the release changes, and this cluster has or does not have
+    assert [(c["result"], c["text"]) for c in got["checks"] if c["name"] == "component"] == [
+        ("PASS", "headlamp v1 -> v2: installed"),
+        ("WARN", "velero v1 -> v2: not installed on this cluster (Skipped), not compared")]
     # who read the graph, and when: a node check counts on it
     assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
     assert alive(lab) == []
+
+
+def test_a_hop_does_not_take_the_old_manifest_for_the_new_one(lab):
+    # with the one from before the hop nothing would seem to change, and nothing be untested
+    operator = lab / "operator"
+    old = 'elif "get releasemanifest" in args:\n'
+    assert operator.read_text().count(old) == 1
+    operator.write_text(operator.read_text().replace(old, old + '    if broken("hopped"):\n        sys.exit(1)\n'))
+    proc = hop(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [row] = [c for c in result(lab)["checks"] if c["name"] == "component"]
+    assert row["result"] == "WARN" and "could not be read" in row["text"], row
 
 
 def drain_blocked(lab):

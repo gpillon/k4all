@@ -78,15 +78,18 @@ if ! DECODED=$(printf "%s" "$AUTOJOIN" | base64 -d 2>/dev/null); then
   exit 0
 fi
 
-if ! printf "%s\n" "$DECODED" | grep -q '^kubeadm join '; then
+# No pipe into grep -q: printf writes line by line, and a join command over more
+# than one line (as kubeadm init prints it) then has a writer that dies of
+# SIGPIPE when grep ends first (pipefail).
+if ! grep -q '^kubeadm join ' <<<"$DECODED"; then
   log "Decoded autoJoin does not start with 'kubeadm join'; skipping."
   exit 0
 fi
-if ! printf "%s\n" "$DECODED" | grep -q ' --token [A-Za-z0-9]\+\.[A-Za-z0-9]\+'; then
+if ! grep -q ' --token [A-Za-z0-9]\+\.[A-Za-z0-9]\+' <<<"$DECODED"; then
   log "Join token missing or malformed; skipping."
   exit 0
 fi
-if ! printf "%s\n" "$DECODED" | grep -q ' --discovery-token-ca-cert-hash sha256:[0-9A-Fa-f]\{64\}'; then
+if ! grep -q ' --discovery-token-ca-cert-hash sha256:[0-9A-Fa-f]\{64\}' <<<"$DECODED"; then
   log "Discovery token CA cert hash missing or malformed; skipping."
   exit 0
 fi

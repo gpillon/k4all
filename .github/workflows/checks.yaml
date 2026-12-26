@@ -8,8 +8,10 @@ name: Checks
 # - before every build: build.yaml calls this workflow as its test job,
 #   on pushes to main and dev/bootc*, tags, the nightly run and dispatches.
 #
-# The branch protection names the job: "lint-and-test". Renaming it
-# needs the same change in the protection rule of main.
+# The tests of the upgrade tool run in parts, one runner each. The branch
+# protection names one job: "lint-and-test". It is the last one, and green only
+# when every other job is and the parts together ran every test and skipped
+# none. Renaming it needs the same change in the protection rule of main.
 
 on:
   pull_request:
@@ -19,9 +21,21 @@ permissions:
   contents: read
 
 jobs:
-  lint-and-test:
-    name: lint-and-test
+  tests:
+    name: tests ${{ matrix.part }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false   # a red test in one part hides none in another
+      matrix:
+        # Which test runs in which part follows from these numbers alone. For
+        # another number of parts change them and the outputs below.
+        part: [1, 2, 3, 4]
+    outputs:
+      part-1: ${{ steps.part.outputs.part-1 }}
+      part-2: ${{ steps.part.outputs.part-2 }}
+      part-3: ${{ steps.part.outputs.part-3 }}
+      part-4: ${{ steps.part.outputs.part-4 }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -31,8 +45,8 @@ jobs:
           # <tag>:...), and fails in CI when a tag is missing.
           fetch-depth: 0
 
-      - name: Install test and lint dependencies
-        run: python3 -m pip install --user pytest pyyaml pre-commit 'jsonschema>=4.18'
+      - name: Install test dependencies
+        run: python3 -m pip install --user pytest==9.2.0 pytest-xdist==3.8.0 execnet==2.1.2 pyyaml 'jsonschema>=4.18'
 
       - name: Install yq (the version the image ships)
         # test_ingress_scripts.py runs the node scripts with mikefarah yq v4;
@@ -45,12 +59,23 @@ jobs:
           echo "K4ALL_TEST_YQ=$RUNNER_TEMP/yq" >> "$GITHUB_ENV"
 
       - name: Upgrade tool, graph and image contract tests
-        run: python3 -m pytest -q bootc/tests/upgrade
+        id: part
+        run: python3 bootc/tests/upgrade/parts.py ${{ matrix.part }}/${{ strategy.job-total }}
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install test and lint dependencies
+        run: python3 -m pip install --user pytest==9.2.0 pyyaml pre-commit 'jsonschema>=4.18'
 
       - name: Anaconda addon tests
         # From the addon directory: the tests import com_k4all_installer
         # from there.
-        if: ${{ !cancelled() }}
         working-directory: k4all-anaconda-addon
         run: python3 -m pytest -q tests
 
@@ -58,3 +83,20 @@ jobs:
         # The hooks of .pre-commit-config.yaml, on every tracked file.
         if: ${{ !cancelled() }}
         run: python3 -m pre_commit run --all-files --show-diff-on-failure
+
+  lint-and-test:
+    name: lint-and-test
+    needs: [tests, lint]
+    # GitHub skips a job when one that it needs is red, and takes a required
+    # check that is skipped for passed: this one always runs.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Every job is green, and the parts ran every test
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 bootc/tests/upgrade/parts.py --verdict
