@@ -244,8 +244,8 @@ keep lab.json lab
 keep declined.json declined
 changes || { rm -f "${facts}/changes.json"; missing changes.json; }
 
-# MACHINES of release_planner/status.py. A workflow that is not in the repository
-# is not built yet, and has no fact.
+# MACHINES of release_planner/status.py, and the runs in which somebody approved a
+# release. A workflow that is not in the repository is not built yet, and has no fact.
 while read -r key workflow; do
   if [ -e ".github/workflows/${workflow}" ]; then
     keep "runs-${key}.json" runs "${workflow}"
@@ -255,6 +255,7 @@ watch release-watch.yaml
 cluster cluster-track.yaml
 node node-track.yaml
 promotion promotion.yaml
+approval approval.yaml
 vm-weekly vm-test-weekly.yaml
 MACHINES
 # After the runs: one that ends in between is not in their list yet, and so no red that

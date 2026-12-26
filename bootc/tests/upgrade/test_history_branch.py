@@ -481,6 +481,19 @@ def test_the_facts_are_the_ones_the_planner_reads(github):
     assert not re.search(r"somebody-by-name|login|pve1", json.dumps(files))
 
 
+def test_the_runs_in_which_somebody_approved_a_release_are_facts(github):
+    """Without them nobody can say that a person made a minor the current release."""
+    assert "runs-approval.json" not in github.fetch()[1]        # a workflow that is not there yet
+    (github.seed / ".github/workflows/approval.yaml").write_text("name: x\n")
+    github.commit(github.seed, "x")
+    answers = dict({"approval.yaml/runs?branch=main": {"total_count": 1, "workflow_runs": [
+        a_row(811, event="schedule")]}}, **ANSWERS)
+    proc, files = github.fetch(answers)
+    assert proc.returncode == 0, proc.stderr
+    assert [(run["id"], run["event"]) for run in files["runs-approval.json"]["runs"]] == [
+        (811, "schedule")]
+
+
 def test_a_merge_is_a_fact_with_its_files_and_who_decided(github):
     seed = github.seed
     github.git("checkout", "-q", "-b", "bot", cwd=seed)
