@@ -207,13 +207,13 @@ def _first_shipped(branch):
 
 def _picked_of_a_minor(branch):
     """([the own commits that pick a change of `class: minor`], [those that pick one commit
-    of such a pull request]), of those that change the host. What a cluster patch has in its
-    tree is in _first_shipped()."""
+    of such a pull request]), of those that change something for a cluster. What a cluster
+    patch has in its tree is in _first_shipped()."""
     there = {commit for change in branch["unshipped"] for commit in change["commits"]}
     whole, part = [], []
     for row in branch["own"]:
         sources = [source for source in row["sources"] if source["commit"] not in there]
-        if "host" not in fragments.touched(REPO, row["paths"]):
+        if not fragments.touched(REPO, row["paths"]):
             continue
         if any(_class_of(source["fragments"]) == "minor" for source in sources):
             whole.append(row)

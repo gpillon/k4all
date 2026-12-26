@@ -111,13 +111,17 @@ class Repository:
     def start(self, at=None):
         """The branch of the patch."""
         self.git("checkout", "-q", "-B", self.branch, at or self.latest)
+        return self.read_pins()
+
+    def read_pins(self):
+        """The next commit goes on with the pins that are there."""
         self.pins = {name: spec["version"] for name, spec in yaml.safe_load(
             (self.path / MANIFEST).read_text())["spec"]["components"].items()}
         return self
 
     def pick(self, *args):
         self.git("cherry-pick", "-x", *args)
-        return self
+        return self.read_pins()
 
     def revert(self, commit):
         merge = len(self.git("rev-list", "--parents", "-1", commit).split()) > 2

@@ -927,8 +927,9 @@ promotion ask the same questions. They are red when v2.8.4:
 - does not contain the Latest release, or has another commit of main that the Latest release
   does not have: it would bring the content of v2.9.0 to the nodes;
 - would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
-- picks a change of the host with `class: minor` from main. The class is the one that the change
-  fragment has on main at that moment;
+- picks a change with `class: minor` from main, of the host or of the release manifest, such as a
+  new major version of a component. The class is the one that the change fragment has on main at
+  that moment;
 - has a commit that names no source on main, and no such change that it takes back. A commit that
   changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
 - pins a component newer than main does, because v2.10.0 would take it back;
@@ -941,7 +942,8 @@ They cannot know why v2.9.0 was given up. So they name, for a person to look at:
   cluster patch;
 - each commit that is not the same change as its source on main, or that stands between other
   lines there;
-- each pick of a single commit out of a pull request of `class: minor`, when it changes the host.
+- each pick of a single commit out of a pull request of `class: minor`, when it changes the host or
+  the release manifest.
 
 With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
 promotion says what to look at. When all of it is right, a person promotes the release:

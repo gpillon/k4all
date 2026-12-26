@@ -346,19 +346,29 @@ def test_a_release_with_an_image_of_its_own_has_nothing_unshipped(repo):
 
 
 # --- what the branch picks ------------------------------------------------------------------------------
-def a_change_of_the_host(repo, release_class, apart=False, **more):
-    """A pull request on main that changes the host. apart: its fragment is a commit of its
-    own."""
+def a_change_of_the_host(repo, release_class, apart=False, squash=False, files=None, **pins):
+    """Pull request #450 on main, which changes the host, or ``files`` and ``pins``. apart:
+    its fragment is a commit of its own. release_class: None for no fragment."""
     repo.git("checkout", "-q", "main")
     repo.git("checkout", "-q", "-b", "host")
+    said = fragment(450, release_class) if release_class else {}
     if apart:
-        repo.commit("chore(release): the change fragment", fragment(450, release_class))
+        repo.commit("chore(release): the change fragment", said)
     repo.host = repo.commit("feat(host): a new tool", dict(
-        {} if apart else fragment(450, release_class), **{HOST: "new\n"}))
+        {} if apart else said, **({HOST: "new\n"} if files is None else files)), **pins)
     repo.git("checkout", "-q", "main")
-    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #450", "host")
+    if squash:
+        repo.git("merge", "-q", "--squash", "host")
+        repo.git("commit", "-q", "-m", "feat(host): a new tool, see #440 (#450)")
+    else:
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #450 from host", "host")
     repo.push("main")
     return repo.head()
+
+
+def picks(repo, pulled, merge=True):
+    """The branch with a pull request of main, or with the one commit ``repo.host`` of it."""
+    return repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).release()
 
 
 @pytest.mark.parametrize("merge", [True, False])
@@ -366,7 +376,7 @@ def test_a_change_of_a_minor_cannot_be_picked(repo, merge):
     pulled = a_change_of_the_host(repo, "minor")
     repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).pick(repo.fix).release()
     (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(repo.path))
-    title = "Merge pull request #450" if merge else "feat(host): a new tool"
+    title = "Merge pull request #450 from host" if merge else "feat(host): a new tool"
     assert problem.what.startswith("v2.8.4 picks 1 change of `class: minor` from main, which only a minor "
                                    "can bring: `%s` (" % title)
     assert "start its branch at the tag v2.8.3 again" in problem.edit and problem.branch
@@ -398,6 +408,18 @@ def test_a_part_of_a_change_of_a_minor_is_said_to_a_person(repo):
     assert red == [] and look == [
         "v2.8.4: its commit `feat(host): a new tool` (%s) is a part of a pull request of `class: minor`: check by "
         "hand that this part does not need a minor" % repo.git("rev-parse", "HEAD~2")[:12]]
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_component_of_a_minor_cannot_be_picked_either(repo, merge):
+    # a new major version: only the release manifest changes
+    pulled = a_change_of_the_host(repo, "minor", files={}, traefik="44.0.0")
+    assert "picks 1 change of `class: minor` from main" in one(picks(repo, pulled, merge).path)
+
+
+def test_a_component_of_a_cluster_patch_can(repo):
+    pulled = a_change_of_the_host(repo, "cluster", files={}, traefik="43.3.2")
+    assert said_of(picks(repo, pulled)) == ([], [])
 
 
 def test_only_what_the_pick_brings_to_a_node_counts(repo):
@@ -649,13 +671,11 @@ def test_a_change_of_a_minor_in_the_tree_of_a_cluster_patch_stops_it(main, tmp_p
 
 
 @pytest.mark.parametrize("ask", ["build", "pull"])
-def test_a_picked_change_of_a_minor_stops_it(main, tmp_path, ask):
+@pytest.mark.parametrize("change", [{}, {"files": {}, "traefik": "44.0.0"}])
+def test_a_picked_change_of_a_minor_stops_it(main, tmp_path, ask, change):
     os.makedirs(tmp_path / "git")
-
-    def picks(repo):
-        pulled = a_change_of_the_host(repo, "minor")
-        repo.start().pick("-m", "1", pulled).release()
-    with_facts(main.node("v2.8.2"), tmp_path, picks)
+    with_facts(main.node("v2.8.2"), tmp_path,
+               lambda repo: picks(repo, a_change_of_the_host(repo, "minor", **change)))
     good, said = main.tag("v2.8.2", published=False).build("v2.8.2") if ask == "build" else main.pull()
     assert not good and "v2.8.2 picks 1 change of `class: minor` from main, which only a minor can bring" in said
 
