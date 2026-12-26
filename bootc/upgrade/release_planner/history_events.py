@@ -196,12 +196,25 @@ class Events:
                          for record in latest["records"] if RECORD.fullmatch(record["name"]))
         records = [record for record in records if not ends or record[0] > max(ends)]
         time, name, run = records[-1] if records else (self.now, None, None)
-        # the promotion that a schedule started decided by itself, and any other was asked for
-        starts = {str(each["id"]): each["event"] for each in self._runs_of("promotion")} if run else {}
-        by = {"schedule": "automation", "workflow_dispatch": "maintainer"}.get(starts.get(str(run)))
+        if run is None and name not in (None, "promotion.json"):
+            # history-facts.sh could not read the record: the next run can
+            raise FactError("the run that left %s cannot be read" % name)
         self._add("release-current", "releases/%s/current-%d" % (tag, len(ends) + 1), time,
                   _run(run) if run else "%s/releases/tag/%s" % (site.OURS, tag), release=tag,
-                  by="maintainer" if name == "promotion.json" else by, seen=not records)
+                  by="maintainer" if name == "promotion.json" else self._promoted_by(run),
+                  seen=not records)
+
+    def _promoted_by(self, run):
+        """Who decided the promotion that left the record of ``run``: a schedule decided by
+        itself, and any other was asked for. approval.yaml promotes only what somebody
+        approved, whatever started it."""
+        if not run:
+            return None
+        starts = {str(each["id"]): each["event"] for each in self._runs_of("promotion")}
+        if str(run) in starts:
+            return {"schedule": "automation", "workflow_dispatch": "maintainer"}.get(starts[str(run)])
+        approved = str(run) in {str(each["id"]) for each in self._runs_of("approval")}
+        return "maintainer" if approved else None
 
     def _taken_back(self, tag):
         """When this release stopped to be the current one."""

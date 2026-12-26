@@ -23,7 +23,8 @@ Facts (history-facts.sh fetches them; no fact stops the others):
                     which), network, graph, fault} or null; reached: false when no lab took it
     runs-JOB.json   {complete: whether these are all of them, runs: [{id, created,
                     ended, event, conclusion}]} on main; JOB as in MACHINES of
-                    status.py
+                    status.py, or `approval`: the runs in which somebody approved
+                    a release
     tickets.json    [{number, opened, closed, closedBy, body, first, main}]: the
                     tickets that the bot wrote for its tracks. closedBy: bot, person or
                     null; first: the text that it was opened with, or null: not known;

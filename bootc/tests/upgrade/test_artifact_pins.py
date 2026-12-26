@@ -15,6 +15,10 @@ network, so a new version is tried by hand before it goes in:
      `x/../../../y`, the same name in the Unicode path field (0x7075), an absolute one;
      a link and a file behind it; and an answer that is no archive but a file with
      `../../x` in its Content-Disposition. Outside of `path` nothing may be new.
+
+It sees only actions with "artifact" in their name. It does not see `gh run download`
+(promote-facts.sh; gh leaves out a file that leads out), `unzip`, `tar`, another action
+that unpacks, or a workflow of another repository: read those by hand.
 """
 
 import glob
@@ -98,3 +102,32 @@ def test_a_job_that_may_write_unpacks_outside_of_its_checkout():
                     assert step["with"]["path"].startswith("${{ runner.temp }}/"), seen[-1]
     assert {("cluster-track.yaml", "pull-request"), ("cluster-track.yaml", "report"),
             ("history.yaml", "write"), ("promotion.yaml", "report")} <= set(seen)
+
+
+READ = [(name, job_name, position) for name, text in WORKFLOWS.items()
+        for job_name, job in yaml.safe_load(text)["jobs"].items()
+        for position, step in enumerate(job.get("steps", ())) if DOWNLOAD in step.get("uses", "")]
+
+
+@pytest.mark.parametrize("name, job, position", READ)
+def test_a_later_step_reads_the_folder_where_it_unpacked(name, job, position):
+    """Two lines of a workflow that have to name the same folder. With another one a run
+    can say nothing: a refused download would count as a real failure."""
+    steps = yaml.safe_load(WORKFLOWS[name])["jobs"][job]["steps"]
+    def in_a_shell(text):
+        return text.replace("${{ runner.temp }}", "$RUNNER_TEMP").replace("${{ env.VM_DIR }}", "$VM_DIR")
+
+    folder = in_a_shell(steps[position]["with"]["path"])
+    reads = re.compile(r"(?<![\w/.-])%s(?![\w.-])" % re.escape(folder))
+    assert any(reads.search(in_a_shell(str(text))) for step in steps[position + 1:]
+               for text in [step.get("run", ""), *step.get("env", {}).values()]), folder
+
+
+def test_the_report_of_the_lab_takes_what_the_lab_left():
+    """By a pattern each artifact has a folder of its own name: `lab-NAME`."""
+    doc = yaml.safe_load(WORKFLOWS["lab.yaml"])
+    pattern, = [step["with"]["pattern"] for step in doc["jobs"]["report"]["steps"]
+                if DOWNLOAD in step.get("uses", "")]
+    assert pattern == "lab-*"
+    assert "name: lab-${{ matrix.hop.name }}\n" in WORKFLOWS["lab.yaml"]
+    assert '--result "result/lab-$name/result.json"' in WORKFLOWS["lab.yaml"]

@@ -410,11 +410,12 @@ def _not_blocked_in(version, graph, blocked, latest):
             "a time\")" % (version, names, "were" if len(late) > 1 else "was", names, version))
 
 
-def _request(facts, decision, published, known, lab):
-    """What a click stands for. ``known``: what else a person should read."""
+def _request(facts, decision, published, known, by_hand, lab):
+    """What a click stands for. ``known``: what else a person should read. ``by_hand``:
+    what only a person can compare, which no test did either."""
     return approval.request_of(facts, decision["version"], decision["latest"], str(published.date()),
-                               decision, known,
-                               [line for line in lab.lines if line.startswith("NOT TESTED")])
+                               decision, [line for line in known if line not in by_hand],
+                               by_hand + [line for line in lab.lines if line.startswith("NOT TESTED")])
 
 
 def _decide(facts, name, kind, now, decision):
@@ -489,7 +490,8 @@ def _decide(facts, name, kind, now, decision):
         return False
     # What the build of the candidate asked. This is main, which can have changed.
     once_latest = was_latest(facts, releases, latest)
-    lines += candidates.compare_by_hand(version, entries, once_latest)
+    compare = candidates.compare_by_hand(version, entries, once_latest)
+    lines += compare
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
                 version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
@@ -522,7 +524,7 @@ def _decide(facts, name, kind, now, decision):
     early = kind != DISPATCH and now < published + WAIT
     if entries[version].minor and not asked and kind != APPROVED:
         decision["approval"], why = approval.look(
-            facts, _request(facts, decision, published, known, lab), not (red or missing or early))
+            facts, _request(facts, decision, published, known, compare, lab), not (red or missing or early))
         red += filter(None, [decision["approval"]["why"]])
         if decision["approval"]["state"] == approval.REJECTED:
             decision["person"].append(why)
@@ -540,7 +542,7 @@ def _decide(facts, name, kind, now, decision):
     red += missing
     if kind == APPROVED:
         red += filter(None, [approval.not_approved(facts, _request(
-            facts, decision, published, known, lab))])
+            facts, decision, published, known, compare, lab))])
     if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
         red.append("%s is green, but this run is not on a Thursday (UTC), and the schedule "
                    "promotes on no other day: start the promotion by hand, or wait for Thursday. "
