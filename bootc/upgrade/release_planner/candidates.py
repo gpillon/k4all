@@ -234,10 +234,18 @@ def _not_blocked(old, version, listed, was_latest, state):
                    _latest(old))
 
 
-def _higher(version, tagged, published):
+def of_given_up_minor(version, listed):
+    """Whether ``version`` is a minor that was given up, or a patch of one that was given up
+    with it. A patch of the stream before may follow it: see older_stream.py."""
+    return all(other in listed and listed[other].given_up
+               for other in (version, given_up.minor_of(version)))
+
+
+def _higher(version, tagged, published, listed):
     """The Problem of the tags that are higher than ``version``, or None."""
     key = versions.release_key
-    tags = sorted((tag for tag in tagged if key(tag) > key(version)), key=key)
+    tags = sorted((tag for tag in tagged if key(tag) > key(version)
+                   and not of_given_up_minor(tag, listed)), key=key)
     if not tags:
         return None
     final = [tag for tag in tags if tag in published]
@@ -272,12 +280,13 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
                         "none has" % latest, "take `blocked`, `%s` and `%s` off %s"
                         % (TAKEN_OVER, REPAIRED, latest))]
     tagged = {tag for tag in tags if key(tag) and key(tag) > key(latest)}
-    higher = _higher(version, tagged, published)
+    higher = _higher(version, tagged, published, listed)
     if higher:
         return [higher]
     found = []
     for old in sorted((old for old in tagged | set(listed)
-                       if key(old) > key(latest) and old != version), key=key):
+                       if key(old) > key(latest) and old != version
+                       and not (key(old) > key(version) and of_given_up_minor(old, listed))), key=key):
         state = "waits for its promotion" if old in published else "is tagged and not published yet"
         if key(old) > key(version):
             # The graph of ``version`` would offer it. One with a tag: _higher().

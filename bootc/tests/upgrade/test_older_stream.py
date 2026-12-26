@@ -1,6 +1,6 @@
 """A patch of the stream before a minor that was given up (k4all#413, ADR-0019): with
 real git, what branch-facts.py finds, and what release_planner/older_stream.py says of
-it. That the build and the promotion ask it is in test_release_planner_candidates.py and
+it; and what the build and the pull request say. The promotion is in
 test_release_planner_promote.py."""
 
 import json
@@ -11,9 +11,10 @@ import sys
 import pytest
 
 from older_stream_repo import FIX, Repository
-from planner import UPGRADE
+from planner import UPGRADE, run
 from release_planner import candidates, given_up, older_stream
 from release_planner.facts import FactError
+from test_release_planner_candidates import Main
 
 GONE = given_up.GivenUp("v2.9.0", "2027-01-08", "It loses routes.", False, None)
 
@@ -168,6 +169,14 @@ def test_a_pick_that_changes_more_than_its_source_is_said_to_a_person(repo):
     assert "`fix: the bug`" in said and "(`other`)" in said
 
 
+def test_a_release_that_it_takes_over_is_said_to_a_person(repo):
+    branch = facts_of(repo.start().pick(repo.fix).path)
+    listed = dict(LISTED, **{"v2.8.3": entry()._replace(why="blocked", next="v2.8.4",
+                                                        field="takenOverBy")})
+    assert older_stream.compare_by_hand("v2.8.4", listed, branch) == [
+        "v2.8.4 takes v2.8.3 over: check by hand that its branch has each change of v2.8.3"]
+
+
 # --- the start of the branch -------------------------------------------------------------------------
 def test_it_starts_at_the_latest_release(repo):
     repo.git("checkout", "-q", "-B", "older", "v2.8.3")
@@ -215,3 +224,100 @@ def test_facts_that_are_not_whole_are_no_facts(repo, tmp_path):
                           env=dict(os.environ, BRANCH_FACTS_REPO=str(repo.path)),
                           capture_output=True, text=True, check=False)
     assert proc.returncode == 1 and not proc.stdout and "cannot read where HEAD comes from" in proc.stderr
+
+
+# --- the build of the tag, and the pull request that prepares it --------------------------------------
+@pytest.fixture
+def main(tmp_path):
+    """v2.8.1 is Latest, v2.9.0 is published and given up, and v2.8.2 is the patch."""
+    return Main(tmp_path).minor("v2.9.0").tag("v2.9.0").give_up("v2.9.0")
+
+
+def with_facts(main, tmp_path, prepare):
+    """branch.json, as promote-facts.sh fetches it in the checkout of the release."""
+    repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
+    prepare(repo.start())
+    os.makedirs(tmp_path / "facts", exist_ok=True)
+    (tmp_path / "facts" / "branch.json").write_text(json.dumps(facts_of(repo.path, latest="v2.8.1")))
+    return main
+
+
+@pytest.mark.parametrize("ask", ["build", "pull"])
+def test_a_patch_from_a_branch_passes_the_minor_that_was_given_up(main, tmp_path, ask):
+    os.makedirs(tmp_path / "git")
+    with_facts(main.node("v2.8.2"), tmp_path, lambda repo: repo.pick(repo.fix).release())
+    if ask == "build":
+        assert main.tag("v2.8.2", published=False).build("v2.8.2") == (True, "")
+        said = run("next-release", "--tag", "v2.8.2", "--facts", tmp_path / "facts", "--repo",
+                   tmp_path / "repo").stdout
+    else:
+        green, said = main.pull()
+        assert green
+    assert "v2.8.2 may be built" in said
+    assert "comes from a branch that starts at v2.8.1, with 1 change of main: `fix: the bug`" in said
+
+
+@pytest.mark.parametrize("ask", ["build", "pull"])
+def test_the_content_of_the_given_up_minor_stops_it(main, tmp_path, ask):
+    os.makedirs(tmp_path / "git")
+    with_facts(main.node("v2.8.2"), tmp_path, lambda repo: repo.start(at="main").release())
+    good, said = main.tag("v2.8.2", published=False).build("v2.8.2") if ask == "build" else main.pull()
+    assert not good and "main has the content of v2.9.0, which was given up" in said
+    way = "start its branch at the tag v2.8.1 again"
+    assert ("Nothing is built. On its branch: %s" % way if ask == "build" else ": %s" % way) in said
+
+
+def test_what_nobody_could_read_stops_it(main):
+    good, said = main.node("v2.8.2").tag("v2.8.2", published=False).build("v2.8.2")
+    assert not good and "could not check" in said and "no branch.json" in said
+
+
+def test_a_cluster_patch_of_the_older_stream_is_not_built(main):
+    good, said = main.cluster("v2.8.2").tag("v2.8.2", published=False).build("v2.8.2")
+    assert not good and "v2.8.2 is a cluster patch, which only main can build" in said
+
+
+def test_a_minor_that_is_not_given_up_still_stops_an_older_patch(tmp_path):
+    main = Main(tmp_path).node("v2.8.2").tag("v2.8.2", published=False)
+    main.minor("v2.9.0").tag("v2.9.0")
+    good, said = main.build("v2.8.2")
+    assert not good and "v2.9.0 is published already and is higher than v2.8.2" in said
+
+
+def test_so_does_a_patch_that_was_given_up(tmp_path):
+    main = Main(tmp_path).node("v2.8.2").tag("v2.8.2", published=False)
+    main.node("v2.8.3").tag("v2.8.3").give_up("v2.8.3")
+    good, said = main.build("v2.8.2")
+    assert not good and "v2.8.3 is published already and is higher than v2.8.2" in said
+
+
+def test_the_replacement_closes_the_older_stream(main):
+    main.minor("v2.10.0").tag("v2.10.0").node("v2.8.2").tag("v2.8.2", published=False)
+    good, said = main.build("v2.8.2")
+    assert not good and "v2.10.0 is published already and is higher than v2.8.2" in said
+
+
+# --- when the facts are fetched -------------------------------------------------------------------------
+@pytest.mark.parametrize("prepares, fetched", [("v2.8.2", True), ("v2.10.0", False), (None, False)])
+def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares, fetched):
+    if prepares:
+        (main.minor if prepares == "v2.10.0" else main.node)(prepares)
+    os.makedirs(tmp_path / "git")
+    repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
+    repo.start().pick(repo.fix).release()
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "refs/tags/v2.8.2")
+    facts, listed = main.write()
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text("#!/bin/bash\ncase \"$*\" in\n  'release list '*) cat %s/releases.json ;;\n"
+                  "  *) echo '{\"assets\": []}' ;;\nesac\n" % facts)
+    gh.chmod(0o755)
+    out = tmp_path / "fetched"
+    proc = subprocess.run(
+        ["bash", os.path.join(UPGRADE, "promote-facts.sh"), str(out), "next"], cwd=tree,
+        env=dict(os.environ, PATH="%s:%s" % (gh.parent, os.environ["PATH"]), K4ALL_REPO=str(listed),
+                 BRANCH_FACTS_REPO=str(tree)), capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert (out / "branch.json").exists() is fetched
+    if fetched:
+        assert json.loads((out / "branch.json").read_text()) == facts_of(repo.path, latest="v2.8.1")

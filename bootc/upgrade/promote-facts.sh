@@ -16,16 +16,19 @@
 # Cilium too. Exit 1 when something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
-# and the assets of each of those prereleases. For "release-planner.py
-# next-release" and "take-over" (k4all#255).
+# and the assets of each of those prereleases; and branch-facts.py of this checkout,
+# when its releases.yaml prepares such a patch. For "release-planner.py next-release"
+# and "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all), and GITHUB_RUN_ID, the run
-# it is in, or nothing.
+# it is in, or nothing. For the tests: K4ALL_REPO, the tree with releases.yaml (default:
+# this one), and BRANCH_FACTS_REPO, the repository of branch-facts.py (default: this one).
 set -uo pipefail
 
 mkdir -p "$1" && OUT="$(cd "$1" && pwd)" || exit 1
+UPGRADE="$(cd "$(dirname "$0")" && pwd)"
 REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -199,6 +202,14 @@ assets() {
     --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
 }
 
+# older_stream ARG...: the releases that have to come from a branch, one in a line of
+# $WORK/older
+older_stream() {
+  python3 "$UPGRADE/release-planner.py" older-stream --facts "$OUT" "$@" \
+    ${K4ALL_REPO:+--repo "$K4ALL_REPO"} > "$WORK/older" ||
+    { echo "promote-facts: cannot tell which release comes from a branch" >&2 && status=1; }
+}
+
 # final KIND: the tags with a final name of the releases that jq's KIND takes
 final() {
   jq -r ".[] | select($1) | .tagName" "$OUT/releases.json" |
@@ -212,6 +223,9 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     for tag in $(final '.isPrerelease and (.isDraft | not)'); do
       keep "$tag/release.json" assets "$tag"
     done
+    older_stream --unpublished
+    [ ! -s "$WORK/older" ] ||
+      keep branch.json python3 "$UPGRADE/branch-facts.py" "$(final .isLatest)" HEAD
     exit "$status"
   fi
   latest=""

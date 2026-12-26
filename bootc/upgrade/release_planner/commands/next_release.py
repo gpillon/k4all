@@ -13,13 +13,16 @@ Without --tag it answers for a pull request: for each release that releases.yaml
 prepares, which is one with no tag that is newer than Latest and not blocked. The
 build of a tag answers for a release that has one.
 
+A patch of the stream before a minor that was given up comes from a branch, and has
+rules of its own (release_planner/older_stream.py).
+
 The facts are of `promote-facts.sh DIR next`. Exit 1 when a release may not be
 built, and when a fact is missing.
 """
 
 import datetime
 
-from release_planner import REPO, candidates, error, promotion, versions, warning
+from release_planner import REPO, candidates, error, older_stream, promotion, versions, warning
 from release_planner.facts import FactError, Facts
 
 HELP = "tell whether a new release may be built while another one waits"
@@ -34,8 +37,8 @@ def add_arguments(parser):
 
 
 def look(args):
-    """([(version, [Problem], what to compare by hand)], {version: Entry}, the
-    releases whose own build answers). FactError."""
+    """([(version, [Problem], what to compare by hand, what it brings)], {version: Entry},
+    the releases whose own build answers). FactError."""
     facts = Facts(args.facts, datetime.date.today(), args.repo)
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
@@ -50,17 +53,21 @@ def look(args):
 
     both = [candidates.only_one(asked)] if len(asked) > 1 else []
 
-    def reasons(version):
+    def answer(version):
+        by_hand = candidates.compare_by_hand(version, listed, before)
         if version in published:
-            return []
+            return version, [], by_hand, []
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
-        return both + candidates.problems(version, latest.tag, tags, alone, before, published)
+        found = both + candidates.problems(version, latest.tag, tags, alone, before, published)
+        if found or versions.release_key(version) < latest.key:     # an exit patch
+            return version, found, by_hand, []
+        wrong, more, brings = older_stream.look(facts, "branch.json", version, latest.tag, listed)
+        return version, wrong, by_hand + more, brings
 
-    return [(version, reasons(version), candidates.compare_by_hand(version, listed, before))
-            for version in asked], listed, [
-                version for version in coming if version in tags and version not in published]
+    return [answer(version) for version in asked], listed, [
+        version for version in coming if version in tags and version not in published]
 
 
 def run(args):
@@ -73,10 +80,10 @@ def run(args):
         error("could not check which release is on its way: %s" % exc)
         return 1
     red = [candidates.advice(version, problem, bool(args.tag))
-           for version, problems, _ in found for problem in problems]
+           for version, problems, *_ in found for problem in problems]
     for reason in dict.fromkeys(red):       # two versions can have one in common
         error(reason)
-    for version, problems, by_hand in found:
+    for version, problems, by_hand, brings in found:
         if problems:
             print("%s has to wait, or to take another release over:\n" % version)
             print("".join("- %s\n" % candidates.advice(version, problem, bool(args.tag))
@@ -86,6 +93,7 @@ def run(args):
         print("%s may be built%s" % (version, "".join(
             ". It %s %s" % ("takes over" if listed[old].field == candidates.TAKEN_OVER
                             else "repairs", old) for old in taken)))
+        print("".join("\n%s\n" % text for text in brings), end="")
         for text in by_hand:
             print("\n%s" % text)
             warning("Compare by hand", text)

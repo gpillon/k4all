@@ -12,7 +12,7 @@ where each comes from, and the versions that it pins.
 
 import re
 
-from release_planner import code, given_up, versions
+from release_planner import candidates, code, versions
 from release_planner.candidates import Problem
 from release_planner.facts import FactError
 
@@ -28,8 +28,7 @@ def above(version, listed):
     listed: {version: candidates.Entry}."""
     key = versions.release_key
     return max((other for other in listed if key(other) > key(version)
-                and listed[other].given_up and listed.get(given_up.minor_of(other))
-                and listed[given_up.minor_of(other)].given_up), key=key, default=None)
+                and candidates.of_given_up_minor(other, listed)), key=key, default=None)
 
 
 def _is_own(path):
@@ -138,8 +137,9 @@ def problems(version, latest, listed, branch):
 
 def compare_by_hand(version, listed, branch):
     """[a sentence]: what git cannot tell. A component that moves can be the reason why the
-    minor was given up, and a commit that is not what its source on main is has a conflict
-    that somebody solved, or something that somebody added."""
+    minor was given up. A commit that is not what its source on main is has a conflict that
+    somebody solved, or something that somebody added. A release that this one takes over
+    came from main, and the branch has only what somebody picked."""
     moved = _moved(branch["pins"])
     found = moved and ["%s moves %s: check by hand that none of this is why %s was given up" % (
         version, ", ".join("%s from %s to %s" % (name, old, new) if old else "the new %s to %s"
@@ -151,7 +151,10 @@ def compare_by_hand(version, listed, branch):
             found.append("%s: its commit %s changes files that its source on main does not change (%s): "
                          "check by hand that this is only the fix"
                          % (version, _commits([row]), _some(map(code, other))))
-    return found
+    taken = [old for old in listed if (listed[old].field, listed[old].next) == (
+        candidates.TAKEN_OVER, version)]
+    return found + ["%s takes %s over: check by hand that its branch has each change of %s" % (
+        version, old, old) for old in sorted(taken, key=versions.release_key)]
 
 
 def brings(version, latest, branch):

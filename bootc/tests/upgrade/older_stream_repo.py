@@ -3,7 +3,7 @@
     v2.8.3  Latest, on main
       |  \\
       |   main: the operator 0.9.0 and Cilium 1.21 (the content of v2.9.0), the release
-      |   v2.9.0, then the fix that v2.8.4 needs (the operator's 0.9.1 too)
+      |   v2.9.0, then the fix that v2.8.4 needs
       v2.8.4: a branch at the tag v2.8.3
 """
 
@@ -18,20 +18,21 @@ RELEASES = "bootc/upgrade/releases.yaml"
 
 
 class Repository:
-    def __init__(self, path):
+    def __init__(self, path, latest="v2.8.3", patch="v2.8.4"):
         self.origin, self.path = path / "origin.git", path / "clone"
+        self.latest, self.patch, self.branch = latest, patch, "release/" + patch
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.path)], check=True)
         self.git("remote", "add", "origin", str(self.origin))
         self.pins = {"cilium": "1.20.6", "k4all-operator": "v0.8.1", "traefik": "43.3.1"}
-        self.commit("feat: everything", {FIX: "bug\n", RELEASES: "v2.8.3\n", "other": "1\n"})
-        self.git("tag", "v2.8.3")
+        self.commit("feat: everything", {FIX: "bug\n", RELEASES: latest + "\n", "other": "1\n"})
+        self.git("tag", latest)
         self.pull("cilium", "feat(cilium)!: Cilium 1.21", {}, cilium="1.21.0")
         self.commit("feat(operator)!: k4all-operator v0.9.0", {}, **{"k4all-operator": "v0.9.0"})
         self.minor = self.commit("release: v2.9.0", {RELEASES: "v2.9.0\n"})
         self.git("tag", "v2.9.0")
         self.fix = self.commit("fix: the bug", {FIX: "repaired\n"})
-        self.push("main", "v2.8.3", "v2.9.0")
+        self.push("main", latest, "v2.9.0")
 
     def git(self, *args, cwd=None):
         return subprocess.run(
@@ -64,9 +65,9 @@ class Repository:
     def push(self, *refs):
         self.git("push", "-q", "-f", "origin", *refs)
 
-    def start(self, at="v2.8.3"):
-        """The branch of v2.8.4."""
-        self.git("checkout", "-q", "-B", "release/v2.8.4", at)
+    def start(self, at=None):
+        """The branch of the patch."""
+        self.git("checkout", "-q", "-B", self.branch, at or self.latest)
         self.pins = {name: spec["version"] for name, spec in yaml.safe_load(
             (self.path / MANIFEST).read_text())["spec"]["components"].items()}
         return self
@@ -76,11 +77,12 @@ class Repository:
         return self
 
     def release(self):
-        """The release commit of v2.8.4, and its tag."""
-        self.commit("release: v2.8.4", {RELEASES: "v2.8.4\n", "docs/release-notes/v2.8.4.md": "x\n",
-                                        "bootc/upgrade/changes/431.yaml": "class: node\n"})
-        self.git("tag", "-f", "v2.8.4")
-        self.push("release/v2.8.4", "v2.8.4")
+        """The release commit of the patch, and its tag."""
+        self.commit("release: " + self.patch, {
+            RELEASES: self.patch + "\n", "docs/release-notes/%s.md" % self.patch: "x\n",
+            "bootc/upgrade/changes/431.yaml": "class: node\n"})
+        self.git("tag", "-f", self.patch)
+        self.push(self.branch, self.patch)
         return self
 
     def as_the_runner_has_it(self, path, ref, depth=1):
