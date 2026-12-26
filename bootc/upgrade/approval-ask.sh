@@ -13,12 +13,12 @@
 # A request that cannot be shown is not made. Exit 0 also when nobody has to be asked;
 # 1 when a fact is missing.
 #
-# Needs what promote-facts.sh needs. Environment: GITHUB_REPOSITORY (default
-# gpillon/k4all), GITHUB_SERVER_URL (default https://github.com). For the tests: K4ALL_REPO, the tree with releases.yaml
+# Needs what promote-facts.sh needs. Environment: GITHUB_REPOSITORY, GITHUB_SERVER_URL
+# (default https://github.com). For the tests: K4ALL_REPO, the tree with releases.yaml
 # (default: this one).
 set -euo pipefail
 
-REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
+REPOSITORY="${GITHUB_REPOSITORY:?}"
 mkdir -p "$1" && OUT="$(cd "$1" && pwd)"
 shift
 UPGRADE="$(dirname "$(readlink -f "$0")")"
