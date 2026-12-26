@@ -18,9 +18,11 @@ place is the next minor number: v2.10.0 after v2.9.0, never v2.9.1, because a
 patch cannot change the Kubernetes minor.
 
 An entry of `givenUp` has the version, the date, the reason in one sentence,
-`wasLatest`, and `replacedBy` once there is a replacement. `build-graph.py`
-copies the list into the published graph. Published tools do not read it, and
-later tools can use it for a better message.
+`wasLatest`, and `replacedBy` once there is a replacement. One more field,
+`kubernetesGoesBack: true`, is only for a replacement with an older Kubernetes
+minor (see "A node that runs the given-up minor"). `build-graph.py` copies the
+list into the published graph. Published tools do not read it, and later tools can
+use it for a better message.
 
 ## When a minor may be given up
 
@@ -113,8 +115,14 @@ Nobody has run it.
 
 Kubernetes itself cannot go back a minor version. If v2.9.0 with 1.37 was never
 Latest and v2.10.0 comes with 1.36 again, a cluster that somebody installed by hand
-from v2.9.0 cannot hop to v2.10.0. It waits for a release with 1.37 or is installed
-again. The text of the given-up release says so.
+from v2.9.0 has to be installed again. To wait for a v2.11.0 with 1.37 does not
+help, because v2.10.0 is a mandatory stop before it. The published tools do not
+know this: they plan the hop to v2.10.0 when a person asks for it. So the text of
+the given-up release says it. The person who makes such a replacement writes
+`kubernetesGoesBack: true` into the entry of the given-up minor. Without it the
+unit tests refuse a later release with an older Kubernetes minor. It goes only with
+`wasLatest: false`: a minor that was Latest gets a replacement with its Kubernetes
+minor or a newer one.
 
 The person who gives the minor up also changes the text of its GitHub release, as
 soon as the pull request is merged: the first lines say that it was given up, why,
@@ -136,6 +144,7 @@ where the table says it:
 | v2.9.0 blocked and still listed, and v2.8.4 | goes to v2.8.4, also by itself | nothing to do |
 | the same, and v2.10.0 | the tools refuse the graph, the readers find no path | the tools refuse the graph, the readers go to v2.10.0 |
 | v2.9.0 given up, then v2.9.1 | the tools refuse the graph, the readers go to v2.9.1 | the same |
+| v2.9.0 given up, then v2.8.4, v2.10.0 with 1.36 and v2.11.0 with 1.37 (the tools only) | v2.8.4, then v2.10.0, then v2.11.0 | goes to v2.10.0, which has the older Kubernetes, then to v2.11.0 |
 
 A node patch that goes back to an older Kubernetes version, with the 23 tools only:
 
@@ -174,6 +183,9 @@ branch.
   that is in both lists or used again, an entry with `wasLatest: true` and no
   `replacedBy`, and a `minFrom`, an `imageRelease` or a `takenOverBy` that names a
   given-up release.
+- The unit tests refuse a release with an older Kubernetes minor than a given-up one had,
+  unless that entry has `kubernetesGoesBack: true`, and they refuse this field
+  together with `wasLatest: true`.
 - The checks that read GitHub, before the build and in the pull request, refuse an
   entry with `wasLatest: false` for a release that has a `promotion.json` or is
   Latest.
