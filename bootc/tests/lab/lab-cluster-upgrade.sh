@@ -8,7 +8,8 @@
 # For a cluster that lab-cluster.sh made (CLUSTER_DIR) and serves a graph to.
 # hop waits until the cluster has settled, asks the operator what would stop a
 # drain, and starts nothing when something would: such a hop never ends. Then it
-# sets targetRelease and waits. Any path of the graph, one hop or several.
+# sets targetRelease and waits. Any path of the graph, one hop or several. Beside it
+# lab-old-image.sh looks at the nodes that still have the old image, and holds nothing up.
 # INSTALLED_RELEASE: the release that every node must run before the hop.
 #
 # OUT/evidence/cluster gets the facts and checks.txt, in the words of
@@ -120,6 +121,11 @@ spell() { # RC TEXT: what state() said
     if [ "$1" = 11 ] && [ -z "$SPELL" ]; then SPELL=$2 SPELL_START=$SECONDS; fi
 }
 
+looked() { # the hop is over, good or bad: one more look, which has the last node's reboot
+    kill "$LOOKER" 2>/dev/null || true
+    "$HERE/lab-old-image.sh" "$FACTS" last || true
+}
+
 hop() {
     local name start rc=0 deadline text last="" blocked=""
     until_done "$START_TIMEOUT" can_start || rc=$?
@@ -132,13 +138,16 @@ hop() {
     readiness before --target "$VERSION" || return 1
     while read -r name; do
         on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$CLUSTER_DIR/$name/boot-before"
-    done <"$CLUSTER_DIR/nodes"
+        echo "$name $(cat "$CLUSTER_DIR/$name/boot-before")"
+    done <"$CLUSTER_DIR/nodes" >"$FACTS/old-image-nodes.txt"
     # For lab-cluster.sh logs: a hop that changes etcd's manifest ends this pod, and its log.
     # With a limit: a node that hangs must not cost the hop.
     timeout 30 "$HERE/lab-cluster.sh" ssh control sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
 
     start=$SECONDS
-    trap 'spell_over WARN ", still so at the end of the hop,"' EXIT
+    "$HERE/lab-old-image.sh" "$FACTS" >"$CLUSTER_DIR/old-image.log" 2>&1 </dev/null &
+    LOOKER=$!
+    trap 'spell_over WARN ", still so at the end of the hop,"; looked' EXIT
     deadline=$((SECONDS + HOP_TIMEOUT))
     say "targetRelease $VERSION"
     patch_upgrade "{\"spec\": {\"targetRelease\": \"$VERSION\"}}" \

@@ -458,6 +458,7 @@ def test_what_no_lab_can_test_is_red_before_it_waits_for_one(tmp_path, args):
     ("install", "no-join", True), ("install", "stuck-pdb", False), ("install", "failed-unit", False),
     ("hop", "no-join", True), ("hop", "stuck-pdb", True), ("hop", "failed-unit", True),
     ("hop", "ceph-unhealthy", True), ("hop", "lost-vmi", True), ("install", "lost-vmi", False),
+    ("hop", "old-image", True), ("sync", "old-image", False),
 ])
 def test_a_fault_that_the_scenario_ignores_is_refused(tmp_path, scenario, fault, fine):
     proc, output, _ = graph_step(tmp_path, scenario=scenario, fault=fault, assets={OWN: "v2.7.7"})
