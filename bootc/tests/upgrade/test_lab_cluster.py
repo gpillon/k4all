@@ -102,6 +102,7 @@ hostname) cat "$C/hostname-$SSH_HOST" 2>/dev/null || echo "kube-$SSH_HOST" ;;
 *"apply -f -"*) cat >"$C/applied" ;;
 *boot_id*) cat "$C/hopped" 2>/dev/null || echo "boot-0-${SSH_HOST##*.}" ;;
 *"get nodes,releasemanifests,pods"*) exec "$C/looks" "$(dirname "$0")/vm-ssh.sh" ;;
+*"get events --field-selector type=Warning"*) [ -e "$C/nobody-looks" ] || echo '{"items": []}'; exit ;;
 *kubectl*) exec "$C/operator" "$@" ;;
 esac
 """,
@@ -126,8 +127,8 @@ before="$CLUSTER_DIR/$(basename "$1")/boot-before"
 
 # What lab-old-image.sh sees: the first time the cluster before the hop, then the first node
 # with the new image and the new release, and at the end all of them. $1: the connection.
-# With LAB_FAULT=old-image a pod on the broken worker starts again and again until then. That
-# fault sends no text, the unit of failed-unit is one.
+# With LAB_FAULT=old-image a pod on the broken worker has an error until then. That fault sends
+# no text, the unit of failed-unit is one. CLOCK gives these looks their time.
 LOOKS = r"""#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 C = os.environ["C"]
@@ -147,14 +148,16 @@ for name in names:
     items.append({"kind": "Node", "metadata": {"name": name, "annotations": {
         "k4all.magesgate.com/release": "v2.7.7" if done else "v2.7.6"}}, "status": {
             "nodeInfo": {"bootID": boot}, "conditions": [{"type": "Ready", "status": "True"}]}})
+    down = number > 1 and empty("fault-" + ip)
     items.append({"kind": "Pod", "metadata": {
         "namespace": "nmstate", "name": "handler-" + name, "uid": name, "creationTimestamp": "2026-12-24T01:00:00Z",
         "ownerReferences": [{"kind": "DaemonSet", "name": "handler", "controller": True}]},
         "spec": {"nodeName": name, "containers": [{"name": "c", "image": "x"}]}, "status": {
-            "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-12-24T01:00:00Z"}],
-            "containerStatuses": [{"name": "c", "restartCount": 3 * (number > 2 and empty("fault-" + ip))}]}})
+            "conditions": [{"type": "Ready", "status": str(not down), "lastTransitionTime": "2026-12-24T01:00:00Z"}],
+            "containerStatuses": [{"name": "c", "restartCount": 0, "state": {"waiting": {
+                "reason": "CreateContainerError", "message": "no such device"}} if down else {"running": {}}}]}})
 print(json.dumps({"items": items}))
-if number > 2:                  # now the hop may end: not while this look still asks
+if number > 3:                  # now the hop may end: not while this look still asks
     open(os.path.join(C, "looked"), "w").close()
 """
 
@@ -238,6 +241,14 @@ if answer:
 CLOCK = r"""
 unset SECONDS; SECONDS=0
 sleep() { local s=${1%.*}; SECONDS=$((SECONDS + (${s:-0} > 0 ? s : 1))); command sleep 0.05; }
+# For who looks at the old image 100 s go by from one look to the next.
+date() {
+    case "$0 $*" in
+    */"lab-old-image.sh -u +%FT%TZ")
+        command date -u -d "+$((100 * $(cat "$C/looks-made" 2>/dev/null | wc -c))) seconds" +%FT%TZ ;;
+    *) command date "$@" ;;
+    esac
+}
 # A VM that hangs in the kernel: no signal ends it, or only the last one, and late.
 kill() {
     case "$C $*" in
@@ -862,7 +873,7 @@ def test_a_hop_that_nobody_looked_at_is_green_and_says_so(lab):
     # the hop itself went well: the gate of a release wants more (lab_gate.py)
     (lab / "nobody-looks").touch()
     (lab / "looks").write_text("#!/bin/sh\nexit 1\n")
-    proc = hop(lab)
+    proc = hop(lab, LAST_FOR="2")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = {c["name"]: (c["result"], c["text"]) for c in result(lab)["checks"]}
     assert rows["old-image"][0] == "WARN" and "nobody looked" in rows["old-image"][1]
@@ -873,7 +884,8 @@ def test_a_component_that_does_not_run_on_the_old_image_makes_the_hop_red(lab):
     (lab / ("fault-" + WORKER1)).touch()
     assert hop(lab).returncode == 1
     [failure] = result(lab)["failures"]
-    assert re.match(r"cluster: FAIL old-image +worker1: nmstate \(handler-w\) was started again 3 times", failure)
+    assert re.match(r"cluster: FAIL old-image +worker1: nmstate \(handler-w\) was not Ready for \d+ s .*"
+                    r"CreateContainerError: no such device", failure)
 
 
 def drain_blocked(lab):

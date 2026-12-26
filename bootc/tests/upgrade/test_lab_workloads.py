@@ -1094,7 +1094,7 @@ def test_a_blocked_drain_is_one_line_of_a_hop_with_ceph_and_a_guest(world):
 @pytest.mark.parametrize("fault,red,want", [
     ("ceph-unhealthy", "ceph", "HEALTH_WARN: OSD_DOWN"),
     ("lost-vmi", "guest", "the guest is lost"),
-    ("old-image", "old-image", "worker2: nmstate (handler-x) was started again 3 times"),
+    ("old-image", "old-image", "worker2: nmstate (handler-x) was not Ready for "),
 ])
 def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, red, want):
     proc = ceph_hop(world, LAB_FAULT=fault)

@@ -566,7 +566,7 @@ there is one hop, as without `both`.
 
 **The new components on the old image.** The bootstrap node hops first, and then syncs the release
 manifest. From then on every other node runs the new components on the old image, until its own
-reboot: in three hops of three nodes 10 to 14 minutes on the first worker and 20 to 25 on the
+reboot: in four hops of three nodes 10 to 14 minutes on the first worker and 20 to 26 on the
 second. Nothing waits for them: the operator may cordon the next node two seconds after the sync,
 and does not ask whether every pod runs. So during the whole hop
 [`lab-old-image.sh`](../bootc/tests/lab/lab-old-image.sh) asks the API server every 15 seconds for
@@ -575,20 +575,34 @@ answer. It only reads, and nothing waits for it: the hop is the one that a user 
 [`lab-old-image-checks.py`](../bootc/tests/lab/lab-old-image-checks.py) judges the looks at each node
 between the sync and its reboot. Every pod counts, but for the lab's own and those of Jobs:
 
-- `old-image` is red, with the component, the pod, the node and the reason, when a pod was not Ready
-  there for more than 10 minutes in all. A node may reboot before that. So a pod with an error (a
-  container that cannot be made, an image that cannot be pulled, a mount that fails) is red after 2.5
-  minutes when the reboot ends it. Red too: containers that started again three times, and a
-  DaemonSet that had a pod on the node and has none for 10 minutes. The slowest good pod so far took
-  164 seconds, nearly all of it the download of its image.
-  When nobody knows, it is a WARN and no PASS: no look at the node for 2 minutes, because the API
-  server gave no answer, the node was not Ready or the one who looks was gone; a node that took more
-  than 10 minutes to come back; or a pod that came so shortly before the reboot that its time was too
-  short. The last one is a PASS when another node with the old image had the same pod Ready.
-  A component that may only be ready once the last node has the new image can go on the list `LATE`,
-  with its reason, which the line then tells. The list is empty: no component needed it so far;
-- `old-image-unseen`, always a WARN, names the other new pods that ran on no node with the old
-  image. Where the only pod of a Deployment runs is chance;
+- `old-image` judges what a DaemonSet or a Deployment has on a node as one, also when its pod is made
+  again and again. It runs when it was Ready for 60 seconds without a break. In real hops a good new
+  pod had 103 seconds at least before the reboot, and healthy programs that lost their lease ran for
+  53 to 62 seconds before they started again.
+  - Red, with the component, the pod, the node and the reason: it was not Ready there for more than
+    10 minutes in all. A DaemonSet that had a pod on the node before is not Ready as long as it has
+    none. A node may reboot before that. So what has an error (a container that cannot be made, an
+    image that cannot be pulled, a mount that fails, a pod that the kubelet refuses) is red after 2.5
+    minutes since it last ran, when it still has the error at the end. The slowest good pod so far
+    took 164 seconds, nearly all of it the download of its image.
+  - A WARN and no PASS, when nobody knows: no look at the node for 2 minutes, because the API server
+    gave no answer, the node was not Ready or the one who looks was gone; a node that took more than
+    10 minutes to come back, or whose time with the old image is in no look; the cluster's warnings
+    could not be read, and only they tell of a mount that fails; something did not come to run in the
+    time that it had; or a DaemonSet that is new, or has a new pod, and came to a worker only with
+    the new image. A user's node has no such component until its reboot.
+  - Told in the line, and no reason for a WARN: something that did not come to run in less than 5
+    minutes, when the same images ran on another node with the old image; and a container that
+    started again three times or more, and ran after that. When the control plane is slow, healthy
+    programs lose their lease and do that.
+  - A component that may only be ready once the last node has the new image can go on the list
+    `LATE`, with its reason, which the line then tells. The list is empty: no component needed it so
+    far;
+- `old-image-unseen`, always a WARN, names the other new pods that ran on no node with the old image,
+  or had too little time there. Where the only pod of a Deployment runs is chance. A DaemonSet is
+  here only when no worker has it at the end either: `traefik` runs on the control plane, so in the
+  lab only on the node that hops first. With more control-plane nodes a user may have it on the old
+  image;
 - `old-image-avc` lists the SELinux denials on the old image since the sync, with the node, the time
   and what was denied. Not those of the old release's allow-list, nor those that the same boot had
   before the sync: they are the old release's own.
@@ -1129,9 +1143,9 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well. The hops so far had two to four |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
 | `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
-| `old-image`: nobody knows whether the new components run on the nodes with the old image | yes | the check did not happen, or not for every node. The line says for which one, and why. |
+| `old-image`: nobody knows whether the new components run on the nodes with the old image | yes | the check did not happen, or not for every node, or a component did not come to run there in the time that it had. The line says which one, and why. A DaemonSet that comes only with the new image is here too: when that is meant, it goes on the list `LATE` |
 | `old-image-avc`: a new denial on the old image, or the denials could not be read | yes | the new components do something that the policy of the older release does not allow. It lasts as long as the hop, and what it breaks may show nowhere else. When it does no harm, add a line `before vX.Y.Z:` for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main, with the candidate's version, and start the test again by hand |
-| `old-image-unseen`: new pods that ran on no node with the old image | no | where the only pod of a Deployment runs is chance, so nearly every hop has the line. In a user's hop it may be another node: look there first when something fails on an old node |
+| `old-image-unseen`: new pods of a Deployment that ran on no node with the old image, or too shortly | no | where the only pod of a Deployment runs is chance, so nearly every hop has the line. In a user's hop it may be another node: look there first when something fails on an old node |
 | `component`: not on this cluster | no, but for Cilium on a cluster with Cilium | the promotion lists it as NOT TESTED |
 | `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
