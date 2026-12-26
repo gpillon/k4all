@@ -771,6 +771,7 @@ before it is open again at once: with v2.9.0 given up, v2.8.4 can go out. The ne
 takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again, and
 there is no v2.9.1. This needs no new node image and no new operator: the published tools and
 operators, from v2.2.4 on, understand the upgrade graph with a given-up minor.
+[ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
 
 Only a person gives a release up. The steps, for a v2.9.0 that was never Latest:
 
