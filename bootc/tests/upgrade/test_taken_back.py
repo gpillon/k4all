@@ -1,0 +1,299 @@
+"""A release that is taken back after a node planned it.
+
+A person takes a release back by making the one before it Latest again: the
+published graph then ends at that older release (docs/upgrades.md, "To take
+a promotion back"). A node that saved a plan for the bad release drops it,
+or plans again, before the hop starts and once more when its image is
+downloaded. From the first change of the cluster on, the hop goes to its
+end. A node that cannot read the published graph goes on with its plan.
+"""
+
+import datetime
+
+import pytest
+
+from conftest import Proc, ku, publish_graph, release, run_cli, write_graph
+
+SATURDAY = datetime.datetime(2026, 11, 21, 2, 45)       # inside the window
+NEXT_SATURDAY = datetime.datetime(2026, 11, 28, 2, 45)
+
+
+def rel(version, kind, min_from, kubernetes="1.36.8", **extra):
+    return release(version, kind, min_from, kubernetes, "1.36", 45, **extra)
+
+
+BEFORE = [
+    rel("v2.7.8", "patch", "v2.7.0"),
+    rel("v2.8.0", "minor", "v2.7.8"),
+    rel("v2.8.2", "patch", "v2.8.0"),
+]
+WITH_BAD = BEFORE + [rel("v2.8.3", "patch", "v2.8.0")]
+WITH_BAD_KUBERNETES = BEFORE + [rel("v2.8.3", "patch", "v2.8.0", "1.36.9")]
+WITH_NEXT = BEFORE + [rel("v2.8.3", "patch", "v2.8.0", blocked=True),
+                      rel("v2.8.4", "patch", "v2.8.0")]
+CANDIDATE_GRAPH = "https://github.com/gpillon/k4all/releases/download/" \
+                  "v2.9.0-rc.1/upgrade-graph.json"
+GONE = "the upgrade graph no longer lists v2.8.3 (a release that was taken back)"
+
+
+@pytest.fixture
+def node(make_host):
+    """A node on v2.8.2 (or ``version``) while v2.8.3 is Latest. The graph
+    in its image ends at its own release."""
+    def make(mode="manual", version="v2.8.2", graph=WITH_BAD, allow="patch",
+             **kw):
+        kw.setdefault("role", "bootstrap")
+        host = make_host(version=version, kubernetes="1.36.8", **kw)
+        write_graph(host, [r for r in BEFORE
+                           if ku.parse_version(r["version"])
+                           <= ku.parse_version(version)])
+        publish_graph(host, graph)
+        host.write(ku.CONFIG_FILE, "mode: %s\nautoAllow: %s\n" % (mode, allow))
+        host.clock = SATURDAY
+        return host
+    return make
+
+
+def take_back(host):
+    publish_graph(host, BEFORE)
+
+
+def state(host):
+    return ku.load_state(host)
+
+
+def last(host):
+    return state(host)["history"][-1]
+
+
+def downloaded(host):
+    return [c[-1].rsplit(":", 1)[-1] for c in host.calls
+            if c[:3] == ["bootc", "switch", "--download-only"]]
+
+
+def dropped(host, why=GONE):
+    """The plan is over, with a message and without a HOLD."""
+    st = state(host)
+    assert (st["phase"], st["hop"], st["pending"], st["hold"]) \
+        == ("DONE", None, [], None)
+    assert (last(host)["to"], last(host)["result"]) == ("v2.8.3", "dropped")
+    assert last(host)["reason"].startswith(why)
+    assert [m for m in host.logs if m.startswith("plan dropped: " + why)]
+    assert host.booted["version"] != "v2.8.3"
+    return True
+
+
+def cluster_untouched(host):
+    """Nothing of a hop that was given up after its download is left."""
+    assert host.staged is None
+    assert not host.unschedulable
+    assert ku.ANNOTATION_IN_PROGRESS not in host.annotations
+    assert ku.LABEL_DRAINING not in host.labels
+    return True
+
+
+def during_the_download(host, change):
+    """``change`` happens while bootc downloads the image."""
+    bootc = host._bootc
+
+    def slow(args):
+        if args[:1] == ["switch"]:
+            change(host)
+        return bootc(args)
+    host._bootc = slow
+
+
+def breaks(host, step):
+    """The command of ``step`` fails until the returned function is called."""
+    real, broken = host._dispatch, [True]
+
+    def dispatch(argv, text):
+        if broken and step(argv):
+            return Proc(returncode=1, stderr="broken")
+        return real(argv, text)
+    host._dispatch = dispatch
+    return broken.clear
+
+
+def is_drain(argv):
+    return argv[0] == "kubectl" and "drain" in argv
+
+
+def is_kubeadm_apply(argv):
+    return argv[1:3] == ["upgrade", "apply"]
+
+
+# --- before the hop starts -------------------------------------------------
+@pytest.mark.parametrize("command", ["auto", "resume"])
+def test_a_worker_that_waited_for_its_drain_does_not_go(node, command):
+    host = node("auto", role="worker")
+    run_cli(host, "auto")
+    assert "is not cordoned" in state(host)["waiting"]
+    take_back(host)
+    host.unschedulable = True
+    host.clock = NEXT_SATURDAY
+    assert run_cli(host, command) == 0
+    assert dropped(host) and not downloaded(host)
+    assert [m for m in host.logs if "is still cordoned" in m], \
+        "whoever drained it hears that there is no hop to wait for"
+
+
+def test_a_hold_whose_cause_is_gone_does_not_go(node):
+    host = node("auto")
+    host.free_gib = lambda path: 1.0
+    run_cli(host, "auto")
+    assert state(host)["hold"]
+    take_back(host)
+    host.free_gib = lambda path: 50.0
+    host.clock = NEXT_SATURDAY
+    run_cli(host, "auto")
+    assert dropped(host) and not downloaded(host)
+
+
+def test_the_rest_of_a_timer_plan_goes_to_the_release_that_is_latest(node):
+    host = node("auto", version="v2.7.8", allow="minor")
+    run_cli(host, "auto")
+    host.clock += datetime.timedelta(days=2)
+    run_cli(host, "resume", "--boot")
+    assert [r["version"] for r in state(host)["pending"]] == ["v2.8.3"]
+    take_back(host)
+    host.clock = NEXT_SATURDAY
+    run_cli(host, "auto")
+    assert host.booted["version"] == "v2.8.2"
+    assert last(host)["result"] == "replanned"
+
+
+def test_the_rest_of_a_run_is_dropped_after_its_reboot(node):
+    host = node(version="v2.7.8")
+    run_cli(host, "run", "--yes")
+    assert host.booted["version"] == "v2.8.0"
+    take_back(host)
+    assert run_cli(host, "resume", "--boot") == 0
+    assert dropped(host, GONE + ": `k4all-upgrade run` makes a new plan")
+    assert run_cli(host, "run", "--yes") == 0, "nothing is in the way of it"
+    assert host.booted["version"] == "v2.8.2"
+
+
+def test_the_agent_takes_no_target_that_was_taken_back(node):
+    host = node("managed")
+    take_back(host)
+    host.annotations[ku.ANNOTATION_TARGET] = "v2.8.3"
+    run_cli(host, "agent")
+    assert not downloaded(host)
+    assert host.annotations[ku.ANNOTATION_REASON] == ku.REASON_TARGET_REJECTED
+
+
+# --- the image is downloaded -----------------------------------------------
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+def test_taken_back_during_the_download(node, mode):
+    host = node(mode)
+    during_the_download(host, take_back)
+    if mode == "auto":
+        assert run_cli(host, "auto") == 0
+    else:
+        assert run_cli(host, "run", "--yes") == 3, "it is not on its target"
+    assert downloaded(host) == ["v2.8.3"]
+    assert dropped(host) and cluster_untouched(host)
+    assert host.reboots == 0
+
+
+def test_the_paused_operator_comes_back(node):
+    host = node(graph=WITH_BAD_KUBERNETES)
+    during_the_download(host, take_back)
+    assert run_cli(host, "run", "--yes") == 3
+    assert host.operator_scale_history == [0, 1]
+    assert dropped(host) and cluster_untouched(host)
+
+
+def test_a_blocked_release_and_its_successor_during_the_download(node):
+    host = node("auto")
+    during_the_download(host, lambda h: publish_graph(h, WITH_NEXT))
+    run_cli(host, "auto")
+    assert downloaded(host) == ["v2.8.3", "v2.8.4"]
+    assert host.booted["version"] == "v2.8.4"
+
+
+def test_a_run_whose_target_is_blocked_during_the_download(node):
+    host = node()
+    during_the_download(host, lambda h: publish_graph(h, WITH_NEXT))
+    assert run_cli(host, "run", "--yes") == 3
+    assert dropped(host, "v2.8.3 is blocked") and cluster_untouched(host)
+
+
+def test_a_hold_in_the_drain_that_goes_on_days_later(node):
+    host = node(nodes=2)
+    repair = breaks(host, is_drain)
+    run_cli(host, "run", "--yes")
+    assert state(host)["hold"]["phase"] == "DRAIN"
+    host.unschedulable = True       # kubectl drain cordons before it fails
+    repair()
+    take_back(host)
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert dropped(host) and cluster_untouched(host)
+
+
+def test_an_image_that_cannot_be_removed_is_said(node):
+    host = node()
+    host.cleanup_fails = True
+    during_the_download(host, take_back)
+    assert run_cli(host, "run", "--yes") == 3
+    assert dropped(host)
+    assert [m for m in host.logs if m.startswith("WARNING: the downloaded "
+                                                 "image of v2.8.3")]
+
+
+# --- hops that go to their end ---------------------------------------------
+def test_a_hop_that_changed_the_cluster_goes_to_its_end(node):
+    host = node(graph=WITH_BAD_KUBERNETES)
+    repair = breaks(host, is_kubeadm_apply)
+    run_cli(host, "run", "--yes")
+    assert state(host)["hold"]["phase"] == "PRE_REBOOT"
+    repair()
+    take_back(host)
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    assert host.booted["version"] == "v2.8.3"
+
+
+def test_a_hop_of_the_operator_goes_to_its_end(node):
+    host = node("managed")
+    during_the_download(host, take_back)
+    host.annotations[ku.ANNOTATION_TARGET] = "v2.8.3"
+    run_cli(host, "agent")
+    assert host.booted["version"] == "v2.8.3"
+
+
+@pytest.mark.parametrize("moment", ["before", "download"])
+def test_a_node_that_cannot_read_the_graph_goes_on(node, moment):
+    host = node("auto", role="worker")
+    if moment == "before":
+        run_cli(host, "auto")
+        host.urls.clear()
+    else:
+        during_the_download(host, lambda h: h.urls.clear())
+    host.unschedulable = True
+    host.clock = NEXT_SATURDAY
+    run_cli(host, "auto")
+    assert host.booted["version"] == "v2.8.3"
+
+
+def test_a_candidate_asked_for_by_its_graph_is_reached(node):
+    """graphUrl names the graph of the candidate, which is never Latest."""
+    host = node()
+    latest = dict(host.urls)
+    publish_graph(host, BEFORE + [rel("v2.9.0-rc.1", "minor", "v2.8.2")])
+    host.urls = dict(latest, **{CANDIDATE_GRAPH: host.urls.popitem()[1]})
+    host.write(ku.CONFIG_FILE, "mode: manual\ngraphUrl: %s\n" % CANDIDATE_GRAPH)
+    assert run_cli(host, "run", "--to", "v2.9.0-rc.1", "--yes") == 0
+    assert host.booted["version"] == "v2.9.0-rc.1"
+
+
+# --- what a person reads ---------------------------------------------------
+def test_status_says_that_the_plan_was_dropped(node, capsys):
+    host = node()
+    during_the_download(host, take_back)
+    run_cli(host, "run", "--yes")
+    capsys.readouterr()
+    assert run_cli(host, "status") == 0
+    assert "Dropped:   " + GONE in capsys.readouterr().out

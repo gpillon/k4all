@@ -511,6 +511,22 @@ def test_run_hops_to_the_image_release_and_then_syncs(cluster):
     assert [h["result"] for h in state(host)["history"]] == ["ok", "synced"]
 
 
+def test_the_sync_after_the_hops_goes_with_the_plan(cluster):
+    """The hops' release is taken back while its image downloads: the plan
+    is dropped, and no sync is left that waits for its hops."""
+    host = cluster(version="v2.7.8", mode="manual")
+    bootc = host._bootc
+
+    def slow(args):
+        if args[:1] == ["switch"]:
+            publish_graph(host, GRAPH[:1], [])
+        return bootc(args)
+    host._bootc = slow
+    assert run_cli(host, "run", "--yes") == 3
+    assert [h["result"] for h in state(host)["history"]] == ["dropped"]
+    assert sync_of(host) is None and host.reboots == 0
+
+
 def test_a_plan_past_the_image_release_does_not_sync_its_cluster_patch(cluster):
     """Hops come first: the newer release's sync carries its pins."""
     host = cluster(mode="manual", graph=GRAPH + [NODE_PATCH])
