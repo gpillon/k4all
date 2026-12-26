@@ -1173,8 +1173,9 @@ result after it. It cannot give the result of another check: the promotion takes
 job has a token that only reads the repository.
 
 **The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
-that changes nothing but cert-manager, MetalLB or Traefik since the Latest release. It is built
-and switched off: today every release needs the lab. To switch it on, change one word of this
+that changes nothing but cert-manager, MetalLB or Traefik, also for a cluster that skips the
+[releases before it](#since-which-release). It is built and switched off: today every release
+needs the lab. To switch it on, change one word of this
 line in `lab_gate.py`, `ALWAYS` of `cluster` to `BY_COMPONENT` (its test and this line go with
 it):
 
@@ -1231,7 +1232,8 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 ### A release that moves Cilium is tested twice
 
 A cluster has one network, so one lab test says nothing about the other. A release needs two green
-ones, first with Calico and then with Cilium, when, since the Latest release,
+ones, first with Calico and then with Cilium, when, for a cluster on one of
+[two older releases](#since-which-release),
 
 - the release manifest changes `cilium` or `cilium-cli`; or
 - it has another k4all-operator, and GitHub's comparison of the two operators says "cilium"
@@ -1242,8 +1244,8 @@ ones, first with Calico and then with Cilium, when, since the Latest release,
 - it has an image, and k4all's own files for it (`bootc/overlay`, `bootc/systemd` and
   `bootc/Containerfile`) changed something about Cilium: its name, or `lxc+`, the interfaces of its
   pods. The scripts there open the firewall for Cilium and restart its agents: v2.7.4 let `lxc+`
-  through, and v2.6.5 changed the list of ports. The image is compared with the one that a cluster
-  on the Latest release runs. The rules are those of the operator. The release manifest is left out,
+  through, and v2.6.5 changed the list of ports. The image is compared with the one that the nodes
+  have on the older release. The rules are those of the operator. The release manifest is left out,
   because its entries are the first point.
 
 Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
@@ -1254,10 +1256,38 @@ about Cilium needs the first test only. If somebody tests it with Cilium all the
 is red, it is not promoted.
 
 The rule is `OF_CILIUM`, `OPERATOR` and `IN_THE_IMAGE` in `lab_gate.py`, next to `NEEDS_LAB`. It asks
-often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5 and
-v2.7.6, Cilium was only in a comment or in a line beside the change, which costs one more run. It
-does not see a change for Cilium that never says its name, such as one in the operator's code for
-all charts, or in the packages of the image.
+often: of the 15 releases until v2.8.1 it finds fourteen. The word in a comment, or in a line beside
+the change, is enough, which costs one more run. It does not see a change for Cilium that never says
+its name, such as one in the operator's code for all charts, or in the packages of the image.
+
+#### Since which release
+
+A cluster can skip releases, and then gets at once what all of them changed. So a release is compared
+with two older ones, and one of them is enough to need the test with Cilium:
+
+- **the oldest release from which a cluster takes it in one step.** For a cluster patch that is its
+  image release: v2.8.2 can follow v2.8.0 directly, so it brings the Cilium of v2.8.1 too, whatever
+  it changes itself. For a node patch it is the oldest release that is not blocked and has one hop
+  to it, as a rule its `minFrom`. For a minor it is the last node patch before it;
+- **the Latest release.** Most clusters have it, and a release can take back what that one changed:
+  the older one never had it.
+
+So when a cluster patch moves Cilium, every later one on the same image needs both tests, and so does
+the next node patch when its `minFrom` is that image. A cluster patch on the new image does not.
+
+`steps_to()` in `lab_gate.py` asks `k4all-upgrade` itself which step a cluster takes, with the upgrade
+graph that the candidate publishes: it has no rule of its own for that. `lab-candidate.yaml`, the
+promotion and the status page all have the answer from there. For a look at one release:
+
+```bash
+bootc/upgrade/release-planner.py lab-since --graph upgrade-graph.json --version v2.8.2 --latest v2.8.1
+```
+
+The size, the workloads and `start` depend only on the class of the release, and the lab starts from
+the first of the two: a sync from the image release, and of the hops one from the oldest release with
+one hop. No lab starts from a cluster patch, which has no ISO. So when Latest is one, a cluster on
+Latest takes a way that no run takes. What moves on it moves in the lab too, except what the release
+takes back.
 
 ## The result of a run
 

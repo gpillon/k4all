@@ -23,7 +23,9 @@ green.
 
 A release that changes something about Cilium needs two tests, one on a cluster with
 Calico and then the same one on a cluster with Cilium (tests_of() below). Every other
-one needs the first.
+one needs the first. What it changes depends on where a cluster comes from: v2.8.2 can
+follow v2.8.0, and then a cluster gets what v2.8.1 changed too. So it is counted from the
+oldest release that takes the candidate in one step, and from Latest (steps_to() below).
 
 Facts, written by promote-facts.sh for each candidate TAG:
 
@@ -36,14 +38,19 @@ Facts, written by promote-facts.sh for each candidate TAG:
                       the jobs of such a run that did not end yet: [{name,
                       labels, runner_name}]
   TAG/release.json    the assets of the release (promotion.py)
-  TAG/k4all-release.yaml, LATEST/k4all-release.yaml
-                      the two release manifests: what the candidate moves
-  TAG/operator.json   when the two have another k4all-operator, GitHub's comparison
+  TAG/upgrade-graph.json
+                      the graph that TAG publishes: which releases take it in one step
+  TAG/k4all-release.yaml, and SINCE/k4all-release.yaml with SINCE/release.json
+                      the release manifests: what the candidate moves. SINCE is each
+                      release of steps_to(), which `lab-since` prints for the script
+  TAG/since/SINCE/operator.json
+                      when the two have another k4all-operator, GitHub's comparison
                       of its two tags: {from, to, status, files: [{filename,
                       previous_filename, patch}]}. A gap is no red reason here: the
                       release is then tested with Cilium too
-  TAG/image.json      the same of k4all's own tags, for a release with an image: from
-                      the release whose image a cluster on Latest runs
+  TAG/since/SINCE/image.json
+                      the same of k4all's own tags, for a release with an image: from
+                      the release whose image a cluster on SINCE runs
 """
 
 import collections
@@ -52,7 +59,7 @@ import hashlib
 import os
 import re
 
-from release_planner import one_line, policy
+from release_planner import one_line, policy, versions
 from release_planner.facts import FactError, read_file
 
 LAB = "lab"
@@ -447,14 +454,44 @@ def _in_the_image(path):
     return path.startswith(IN_THE_IMAGE) and path != policy.MANIFEST and not ASIDE.search(path)
 
 
-def _image_of(facts, version, latest):
-    """The release whose image a cluster on ``latest`` runs, by the graph of the
-    candidate ``version``. FactError."""
+def steps_to(graph, version, latest):
+    """[(release, image)] that ``version`` is compared with, the oldest first: the oldest
+    release from which a cluster takes ``version`` in one step, so with all that the ones
+    between them changed, and ``latest``, which can have what ``version`` takes back.
+    ``image``: the release whose image the nodes have there, or None for a cluster patch,
+    which has none to compare. Which step a cluster takes is k4all-upgrade's own choice in
+    ``graph``, the upgrade graph that ``version`` publishes. ValueError."""
+    tool = versions.tool()
+    key = tool.parse_version(version)
+    releases = [release for release in tool.load_graph(graph) if release.key <= key]
+    patches = [patch for patch in tool.load_cluster_patches(graph, releases) if patch.key <= key]
+    images = {patch.version: patch.image_release for patch in patches}
+
+    def takes(release):
+        if version in images:
+            after = tool.next_cluster_patch(patches, release.version, release.version)
+            return after is not None and after.version == version
+        try:
+            return [hop.version for hop in tool.plan_path(releases, release.version, version)] == [version]
+        except tool.NoPathError:
+            return False
+
+    usable = [release for release in releases if not release.blocked]
+    oldest = next((release.version for release in usable if release.key < key and takes(release)), None)
+    if not oldest and version not in [release.version for release in usable]:
+        raise ValueError("it offers no cluster %s" % version)
+    return [(release, None if version in images else images.get(release, release))
+            for release in sorted({oldest or latest, latest}, key=tool.parse_version)]
+
+
+def _steps(facts, version, latest):
+    name = "%s/%s" % (version, GRAPH)
+    graph = facts.json(name)
     try:
-        return next((row["imageRelease"] for row in facts.json("%s/%s" % (version, GRAPH)).get(
-            "clusterPatches") or [] if row["version"] == latest), latest)
-    except (KeyError, TypeError, AttributeError):
-        raise FactError("%s/%s is not an upgrade graph" % (version, GRAPH)) from None
+        return steps_to(graph, version, latest)
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise FactError("%s does not say from which releases a cluster takes %s: %s"
+                        % (name, version, exc)) from None
 
 
 def _about_cilium(facts, name, part, counts, repository, old, new):
@@ -485,23 +522,32 @@ def _about_cilium(facts, name, part, counts, repository, old, new):
         part, which, ", ".join(found[:NAMED]), more)
 
 
-def tests_of(facts, version, latest, kind):
-    """({cni} that the lab tests the candidate with, why Cilium is one of them, or None).
-    FactError."""
-    before, after = _spec(facts, latest), _spec(facts, version)
+def _moves_cilium(facts, version, since, image):
+    """What the candidate changes about Cilium for a cluster on ``since``: [text].
+    ``image`` as in steps_to(). FactError."""
+    before, after = _spec(facts, since), _spec(facts, version)
     old, new = (str((spec["components"].get(OPERATOR) or {}).get("version")) for spec in (before, after))
     moved = changes(before, after)
     whys = ["moves " + " and ".join(name for name in moved if name in OF_CILIUM)] \
         if set(moved) & set(OF_CILIUM) else []
-    said = [_about_cilium(facts, "%s/operator.json" % version, "operator", _in_the_operator,
+    compared = "%s/since/%s/" % (version, since)
+    said = [_about_cilium(facts, compared + "operator.json", "operator", _in_the_operator,
                           OPERATOR, old, new) if OPERATOR in moved else None,
-            _about_cilium(facts, "%s/image.json" % version, IMAGE, _in_the_image, "k4all",
-                          _image_of(facts, version, latest), version) if kind == "node" else None]
-    whys += [text for text in said if text]
-    if not whys:
-        return [CALICO], None
-    return [CALICO, CILIUM], "%s %s: it needs a second lab test, on a cluster with Cilium" % (
-        version, " and ".join(whys))
+            _about_cilium(facts, compared + "image.json", IMAGE, _in_the_image, "k4all",
+                          image, version) if image else None]
+    return whys + [text for text in said if text]
+
+
+def tests_of(facts, version, latest):
+    """({cni} that the lab tests the candidate with, why Cilium is one of them, or None).
+    FactError."""
+    for since, image in _steps(facts, version, latest):
+        whys = _moves_cilium(facts, version, since, image)
+        if whys:
+            return [CALICO, CILIUM], "%s %s: it needs a second lab test, on a cluster with Cilium%s" % (
+                version, " and ".join(whys), "" if since == latest else
+                ". That is for a cluster on %s, which takes it in one step" % since)
+    return [CALICO], None
 
 
 # One test: what it adds to the Verdict, its state, the run that says so, whether nothing
@@ -546,7 +592,7 @@ def verdict(facts, version, latest, kind, since):
     does not need that test."""
     try:
         needed, why = need(facts, version, latest, kind)
-        tests, second = tests_of(facts, version, latest, kind)
+        tests, second = tests_of(facts, version, latest)
         found = {cni: look(facts, version, kind, cni) for cni in WITH}
     except FactError as exc:
         return Verdict(["could not check: %s" % exc], [], [], [], None)
@@ -591,7 +637,7 @@ def due(facts, version, latest, kind):
     gone = [name for name in FILES[kind] if name not in files]
     if gone:
         return None, "%s has no asset %s" % (version, " and no ".join(gone))
-    tests = tests_of(facts, version, latest, kind)[0]
+    tests = tests_of(facts, version, latest)[0]
     found = {cni: look(facts, version, kind, cni) for cni in WITH}
     for cni, one in found.items():
         if one.word == FAILED:
@@ -641,13 +687,15 @@ def changes(before, after):
 
 
 def need(facts, version, latest, kind):
-    """(whether the candidate needs the lab, why). What a cluster patch changes
-    is counted from the Latest release: what that one has was tested. FactError."""
+    """(whether the candidate needs the lab, why). What a cluster patch changes is
+    counted from the same releases as in tests_of(). FactError."""
     if NEEDS_LAB[kind] == ALWAYS:
         return True, "every release needs the lab"
     if NEEDS_LAB[kind] != BY_COMPONENT or kind != "cluster":
         raise FactError("NEEDS_LAB has no rule for the class %s" % kind)
-    changed = changes(_spec(facts, latest), _spec(facts, version))
+    steps = [since for since, _ in _steps(facts, version, latest)]
+    changed = sorted({name for since in steps
+                      for name in changes(_spec(facts, since), _spec(facts, version))})
     try:
         free = policy.load_without_lab(facts.repo_path(policy.POLICY))
     except policy.PolicyError as exc:
@@ -656,4 +704,4 @@ def need(facts, version, latest, kind):
     if others or not changed:
         return True, "%s changes %s" % (version, ", ".join(others) or "nothing in the manifest")
     return False, "%s changes only %s since %s, and needs no lab" % (
-        version, ", ".join(changed), latest)
+        version, ", ".join(changed), steps[0])

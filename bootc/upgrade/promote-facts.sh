@@ -7,8 +7,10 @@
 # name, its assets, its upgrade graph, its manifest, the check results that the
 # build of its tag left, and the lab runs since its publication with their
 # results; for the Latest release its assets, its manifest and the records of
-# its promotions; and GitHub's comparison of the k4all-operator of the two, when
-# they have not the same one, and of their images, when the prerelease has one. For
+# its promotions; and for each release that the prerelease is compared with
+# ("release-planner.py lab-since": Latest, and an older one) its assets, its manifest,
+# and GitHub's comparison of the k4all-operator of the two, when they have not the
+# same one, and of their images, when the prerelease has one. For
 # the maintainer's yes to a minor (release_planner/approval.py): the commit of the
 # prerelease's tag, the protection of the environment, and the requests that runs of
 # approval.yaml left, with their reviews. A file is there only when its fetch
@@ -20,12 +22,13 @@
 # next-release" and "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
-# git in a checkout of the repository, and jq.
+# git in a checkout of the repository, python3 and jq.
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all), and GITHUB_RUN_ID, the run
 # it is in, or nothing.
 set -uo pipefail
 
 mkdir -p "$1" && OUT="$(cd "$1" && pwd)" || exit 1
+UPGRADE="$(cd "$(dirname "$0")" && pwd)"
 REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -139,11 +142,25 @@ compared() {
       files: [.files[] | {filename, previous_filename, patch}]}'
 }
 
-# image_of TAG GRAPH: the release whose image the nodes have when a cluster is on
-# TAG: for a cluster patch the one that it leaves there. Or nothing.
-image_of() {
-  jq -r --arg tag "$1" 'first(.clusterPatches[]? | select(.version == $tag) | .imageRelease) // $tag' \
-    "$2" 2> /dev/null | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+'
+# since TAG LATEST: what differs between TAG and each release that it is compared with
+since() {
+  local release image from to
+  if ! python3 "$UPGRADE/release-planner.py" lab-since --graph "$OUT/$1/upgrade-graph.json" \
+      --version "$1" --latest "$2" > "$WORK/since"; then
+    echo "promote-facts: nothing to compare $1 with" >&2
+    status=1
+    return
+  fi
+  while read -r release image <&3; do
+    [ -e "$OUT/$release/k4all-release.yaml" ] ||
+      { keep "$release/release.json" assets "$release" &&
+        keep "$release/k4all-release.yaml" manifest "$release"; }
+    from="$(operator_of "$release")"
+    to="$(operator_of "$1")"
+    [ "$from" = "$to" ] || keep "$1/since/$release/operator.json" \
+      compared gpillon/k4all-operator "$from" "$to"
+    [ "$image" = - ] || keep "$1/since/$release/image.json" compared "$REPOSITORY" "$image" "$1"
+  done 3< "$WORK/since"
 }
 
 commit() {
@@ -229,15 +246,8 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
     keep "$tag/commit.json" commit "$tag"
-    from="$(operator_of "$latest")"
-    to="$(operator_of "$tag")"
-    [ "$from" = "$to" ] || keep "$tag/operator.json" compared gpillon/k4all-operator "$from" "$to"
     keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
-      --pattern upgrade-graph.json --output -
-    graph="$OUT/$tag/upgrade-graph.json"
-    # A cluster patch has no image.
-    jq -e --arg tag "$tag" 'any(.clusterPatches[]?; .version == $tag)' "$graph" > /dev/null 2>&1 ||
-      keep "$tag/image.json" compared "$REPOSITORY" "$(image_of "$latest" "$graph")" "$tag"
+      --pattern upgrade-graph.json --output - && since "$tag" "$latest"
     all_or_nothing "$tag/results" "results of $tag" results "$tag"
     all_or_nothing "$tag/lab" "lab runs of $tag" lab "$tag" "$(jq -r --arg tag "$tag" \
       'first(.[] | select(.tagName == $tag and (.isDraft | not))) | .publishedAt' "$OUT/releases.json")"
