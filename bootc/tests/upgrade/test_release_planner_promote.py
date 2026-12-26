@@ -1952,7 +1952,9 @@ exec %s "$@"
         if name == "report":
             download = step_of(name, "Download the verdicts")["with"]
             assert download["merge-multiple"] is True
-            shutil.copytree(self.verdicts, cwd / download["path"])
+            # outside of the checkout, whose scripts the next step runs
+            assert download["path"] == "${{ runner.temp }}/verdicts"
+            shutil.copytree(self.verdicts, cwd / "temp" / "verdicts")
         output, summary = cwd / "output", cwd / "summary"
         output.touch()
         result = "success"
@@ -1961,7 +1963,7 @@ exec %s "$@"
                    for key, text in step.get("env", {}).items()}
             proc, calls = self.github.bash("-e", "-c", step["run"], cwd=cwd, **dict(
                 env, KIND=kind_of(**self.facts), NOW=self.now, GITHUB_OUTPUT=str(output),
-                GITHUB_STEP_SUMMARY=str(summary)))
+                GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=str(cwd / "temp")))
             assert "Traceback" not in proc.stderr, proc.stderr
             self.writes += writes_of(calls)
             if proc.returncode:
