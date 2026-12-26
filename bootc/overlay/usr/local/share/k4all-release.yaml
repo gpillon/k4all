@@ -1456,7 +1456,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.1"   # same tag as k4all-operator
+      version: "v0.8.2"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1779,7 +1779,16 @@ spec:
       # upgrade waits while a node's network is still being changed or taken
       # back (k4all-operator#174). CRD changes are additive only: the rollout
       # of each component in the ReleaseManifest's status.
-      version: "v0.8.1"
+      # v0.8.2 (k4all v2.8.2): Calico takes a node's address from Kubernetes,
+      # not from the newest interface: the operator sets that method in the
+      # Installation once, and calico-node restarts (k4all-operator#209). It
+      # no longer writes its default pod network there (k4all-operator#213).
+      # An admin's own MetalLB pools hold the uninstall of MetalLB
+      # (k4all-operator#177). An upgrade waits while nmstate tries a change
+      # again (k4all-operator#194), and an incomplete report of nmstate
+      # changes nothing (k4all-operator#193). No CRD change. Not repaired: an
+      # apply of Calico deletes a second IP pool (k4all-operator#214).
+      version: "v0.8.2"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
