@@ -533,6 +533,13 @@ if [ -f "$RESTORE_STARTED_FILE" ] && ! node_is_set_up; then
     RESTORE_STARTED=1
 fi
 
+# NetworkManager starts after this unit. It runs already when an earlier try in
+# this boot failed (kubelet pulls the restore in again, every few seconds), or
+# when somebody started this one by hand.
+too_late() {
+    systemctl is-active --quiet NetworkManager
+}
+
 # Before every advice to install the node again: that clears the disk, and the
 # file with it.
 only_copy() {
@@ -588,6 +595,16 @@ if [ -z "$ARCHIVE" ] && [ -n "$RESTORE_STARTED" ]; then
     exit 1
 fi
 
+# Somebody may be putting a good copy in the place of a bad one right now: only
+# the next boot takes this node for a new install.
+if [ -z "$ARCHIVE" ] && too_late && ! node_is_set_up; then
+    err "there is no backup on this node any more"
+    report_first_boot_error "The backup of this node is gone.
+To restore it, put a good copy into $RESTORE_DIR. To set up a new node without it, reboot."
+    trap - EXIT ERR
+    exit 1
+fi
+
 if [ -z "$ARCHIVE" ]; then
     log "No backup archive found — fresh installation, skipping restore."
     mkdir -p /opt/k4all
@@ -597,6 +614,12 @@ if [ -z "$ARCHIVE" ]; then
 fi
 
 log "Found backup archive: $ARCHIVE"
+
+# The restore puts an old etcd in the place of the one that runs.
+if node_is_set_up && too_late; then
+    err "this node runs in a cluster already"
+    exit 1
+fi
 
 WORK_DIR="$(mktemp -d /tmp/k4all-restore.XXXXXX)"
 
@@ -741,20 +764,18 @@ touch "$RESTORE_DONE"
 rm -f "$RESTORE_STARTED_FILE"
 log "Restore completed successfully from: $ARCHIVE"
 
-# NetworkManager starts after this unit. It runs already when an earlier try in
-# this boot failed (kubelet pulls the restore in again), or when somebody started
-# this one by hand. Two things are then missing in this boot. The units that
-# require the restore have failed with the first try, and nothing starts them
-# again. And NetworkManager reads its profiles only when it starts: with no main
-# bridge, kube-vip has no interface and the cluster no API address. The next boot
-# has all of it, and skips the restore.
-if systemctl is-active --quiet NetworkManager; then
+# Too late for this boot. The units that require the restore have failed with the
+# first try, and nothing starts them again. And NetworkManager reads its profiles
+# only when it starts: with no main bridge, kube-vip has no interface and the
+# cluster no API address. The next boot has all of it, and skips the restore.
+if too_late; then
     log "The first boot went on before this restore succeeded: rebooting once"
-    if systemctl reboot; then
-        finish 0 ""
-        trap - EXIT ERR
-        # The units after this one must not start now. The reboot ends the wait.
-        exec sleep 600
-    fi
-    warn "The reboot did not start: reboot this node by hand. Until then its setup and the backup's network are missing"
+    finish 0 ""
+    trap - EXIT ERR
+    # The units after this one must not start now. The reboot ends the wait.
+    ! systemctl reboot || sleep 600
+    err "the reboot did not come"
+    report_first_boot_error "The backup is restored, but the node did not reboot by itself.
+Reboot it: the rest of the setup and the network of the backup come with the next boot."
+    exit 1
 fi

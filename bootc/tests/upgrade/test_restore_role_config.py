@@ -315,27 +315,63 @@ def test_a_restore_after_networkmanager_started_reboots_once(node, role, files):
     # not come again in this boot, and NetworkManager has not the profiles.
     networkmanager(node, runs=True)
     back_up(node, role, files)
-    ok(node.run(RESTORE))
+    node.run(RESTORE)       # on a real node the reboot ends it
     assert [c for c in node.ran() if c.startswith(("systemctl reboot", "sleep"))] \
         == ["systemctl reboot", "sleep 600"], "the units after it wait for the reboot"
-    assert (node.root / "opt/k4all/restore.done").exists() and node.stopped() is None
+    assert (node.root / "opt/k4all/restore.done").exists()
     assert not list((node.root / "tmp").glob("k4all-restore.*"))
     node.calls.unlink()
     ok(node.run(RESTORE))
     assert not node.calls.exists(), "the next boot restores nothing and reboots no more"
 
 
-def test_a_node_without_a_backup_does_not_reboot(node):
-    networkmanager(node, runs=True)
-    ok(node.run(RESTORE))
-    assert "systemctl reboot" not in node.ran()
-
-
-def test_a_reboot_that_does_not_start_is_said(node):
-    networkmanager(node, runs=True, reboots=False)
+def test_a_backup_that_is_taken_away_waits_for_the_next_boot(node):
+    # kubelet starts the restore every few seconds: between the `rm` of a cut
+    # backup and the copy of a good one the node must not become a new install.
     back_up(node, "worker", PROFILE)
-    assert "reboot this node by hand" in ok(node.run(RESTORE))
-    assert not [c for c in node.ran() if c.startswith("sleep")]
+    (path,) = (node.root / "var/opt/k4all/restore").iterdir()
+    good = path.read_bytes()
+    path.write_bytes(good[:len(good) // 2])
+    assert node.run(RESTORE).returncode != 0
+    networkmanager(node, runs=True)
+    path.unlink()
+    assert node.run(RESTORE).returncode == 1
+    assert "put a good copy into /var/opt/k4all/restore" in node.stopped()
+    assert not (node.root / "opt/k4all/restore.done").exists()
+    path.write_bytes(good)
+    assert "systemctl reboot" not in node.ran()
+    node.run(RESTORE)
+    assert "systemctl reboot" in node.ran() and (node.root / "opt/k4all/restore.done").exists()
+
+
+def test_without_the_backup_the_next_boot_is_a_new_install(node):
+    networkmanager(node, runs=True)
+    assert node.run(RESTORE).returncode == 1
+    networkmanager(node, runs=False)
+    ok(node.run(RESTORE))
+    assert (node.root / "opt/k4all/restore.done").exists() and node.stopped() is None
+
+
+@pytest.mark.parametrize("mark", ["k8s-setup-init.done", "auto-join.done"])
+def test_a_running_member_of_a_cluster_is_never_restored(node, mark):
+    (node.root / "opt/k4all").mkdir(exist_ok=True)
+    (node.root / "opt/k4all" / mark).touch()
+    networkmanager(node, runs=True)
+    back_up(node, "bootstrap", PROFILE)
+    before = node.files()
+    assert node.run(RESTORE).returncode == 1
+    assert "this node runs in a cluster already" in node.stopped()
+    assert "To keep the node as it is: touch /opt/k4all/restore.done" in node.stopped()
+    assert node.files() == before and "systemctl reboot" not in node.ran()
+
+
+@pytest.mark.parametrize("reboots", [True, False], ids=["never comes", "does not start"])
+def test_a_reboot_that_does_not_come_is_said(node, reboots):
+    networkmanager(node, runs=True, reboots=reboots)
+    back_up(node, "worker", PROFILE)
+    assert node.run(RESTORE).returncode == 1
+    assert "The backup is restored" in node.stopped() and "\nReboot it" in node.stopped()
+    assert [c for c in node.ran() if c.startswith("sleep")] == (["sleep 600"] if reboots else [])
     assert (node.root / "opt/k4all/restore.done").exists()
 
 
