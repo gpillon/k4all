@@ -11,13 +11,25 @@ with a sentence for that page. Without it the page has the link to the entry onl
 import os
 import re
 
+from release_planner import site
+
 PUBLIC = "public"
 PUBLIC_LIMIT = 200
-# {what a sentence for the page does not have: how that looks}
+# An order, as far as a program can see one: at the start, or after a semicolon or a colon.
+ORDER = (r"(?i:\bplease\b|(?:^|[;:]\s+(?:and |then )?)(?:(?:do not|don't|never|always)\b"
+         r"|(?:look|wait|go)\s+(?:again|at|back|for|out|to|until)\b"
+         r"|(?:add|ask|change|check|close|delete|install|keep|make|merge|move|open|read|remove|run|see|set|"
+         r"start|stop|take|test|try|update|use|write)\s+"
+         r"(?:the|an?|it|its|this|that|these|those|them|all|both|one|sure|again)\b))")
+# {what a sentence for the page does not have: how that looks}. The page speaks to nobody.
 NOT_PLAIN = {
     "more than one sentence": r"[.!?]\s+\S", "the name of a file": r"\.(ya?ml|json|py|sh|md|html)\b",
-    "code": "`", "the name of a field": r"\b[a-z]+[A-Z]|(?<!\S)\.\w",
-    "the number of a ticket": r"#\d", "a link": "://"}
+    # podNetwork, and not eBPF
+    "code": "`", "the name of a field": r"\b(?!macOS\b|openSUSE\b)[a-z]{2,}[A-Z]|(?<!\S)\.\w",
+    "the number of a ticket": r"#\d", "a link": "://", "a question": r"\?", "an @": "@",
+    "an order": ORDER,
+    "a word that speaks to somebody": r"(?i:\b(?:you|your|yours|yourself|we|our|ours|us|me|my|I|somebody|"
+                                      r"nobody|person|people|users?)\b)"}
 
 
 class EntryError(Exception):
@@ -40,7 +52,8 @@ def public_problems(text):
     if text is None:
         return []
     found = [what for what, pattern in NOT_PLAIN.items() if re.search(pattern, text)]
-    return found + ["no full stop at the end"] * (not text.endswith(".")) \
+    return found + ["a private name or address"] * (site.without_secrets(text) != text) \
+        + ["no full stop at the end"] * (not text.endswith(".")) \
         + ["more than %d letters" % PUBLIC_LIMIT] * (len(text) > PUBLIC_LIMIT)
 
 
