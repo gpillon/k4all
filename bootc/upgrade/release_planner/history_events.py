@@ -1,0 +1,423 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What happened, from the facts of history-facts.sh: the events of the history
+(release_planner/history.py has their format). commands/history_events.py says
+what each fact is.
+
+Everything comes from a thing on GitHub that is still there and that has its own
+time: a release, a tag, a run, a ticket, a commit of main. So nothing has to be
+caught in the moment. An event that a run missed is found by the next one, and the
+first files are made the same way. Two things leave no time behind, that a release
+became the current one without a record, and that it is the current one no more:
+these are seen, and seeing them twice is one event too.
+"""
+
+import datetime
+import os
+import re
+
+import yaml
+
+from release_planner import cluster_patches, history, last_runs, site, status, versions
+from release_planner.facts import FactError
+from release_planner.history import make, order, slug
+from release_planner.holds import HOLDS
+from release_planner.policy import POLICY, PinError, load_pinned, load_policy, read_pin
+
+FIRST = status.HISTORY_FROM         # the oldest release of the history
+# The release job made every release before this one the Latest release at once.
+FIRST_CANDIDATE = "v2.8.1"
+ACCEPTANCES = "bootc/upgrade/acceptances.yaml"
+ACKNOWLEDGEMENTS = "bootc/upgrade/acknowledgements.yaml"
+# GitHub needs up to ten minutes until every address gives the new Latest release.
+SETTLED = datetime.timedelta(hours=1)
+# A ticket is opened by the last job of its run.
+TICKET_AFTER = datetime.timedelta(minutes=30)
+RECORD = re.compile(r"promotion(-[0-9TZ-]+)?\.json", re.A)
+PUBLISHERS = {"release", "release-cluster-patch"}    # the jobs of build.yaml that publish
+CONCLUSIONS = {"success": "passed", "failure": "failed"}
+
+
+def _run(number, attempt=1):
+    return "%s/actions/runs/%d" % (site.OURS, int(number)) + (
+        "/attempts/%d" % int(attempt) if int(attempt) > 1 else "")
+
+
+def _decider(who):
+    """by, from what the facts say of an account."""
+    return {"bot": "automation", "person": "maintainer"}.get(who)
+
+
+def _rows(path):
+    """The entries of a file where people record decisions, each a mapping of texts;
+    [] when the file is not there. An old file can have fields, and components, that
+    the checks of today do not know."""
+    key = os.path.splitext(os.path.basename(path))[0]
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        rows = yaml.load(fh, Loader=yaml.BaseLoader)[key]
+    return [row for row in rows or [] if isinstance(row, dict)]
+
+
+def _texts(row, *fields):
+    return tuple(history.cleaned(row.get(field) or "") for field in fields)
+
+
+class Events:
+    """found: {id: event} of all that the facts show, also of what the history has.
+    missing: the facts that could not be read. known: the events of the history, as
+    history.shown gives them."""
+
+    def __init__(self, facts, now, known):
+        self.facts, self.now, self.known = facts, now, known
+        self.found, self.missing = {}, []
+        self.graph, self.images = {}, {}
+        self.releases, self.commits, self.builds, self.tickets = [], {}, {}, None
+        # the later ones need what the ones before them found
+        for name, read in (("releases.yaml", self._graph), ("tags", self._tags),
+                           ("releases", self._releases), ("builds", self._tests),
+                           ("lab", self._lab), ("changes", self._changes),
+                           ("tickets", self._tickets), ("runs", self._runs),
+                           ("declined", self._declined), ("current", self._current)):
+            try:
+                read()
+            except status.BROKEN as exc:
+                self.missing.append((name, exc))
+
+    def new(self):
+        """The events that the history does not have, the oldest first. One that is not
+        in the format is told as missing: the branch would refuse it."""
+        there, events = {event["id"] for event in self.known}, []
+        for identity, event in self.found.items():
+            wrong = identity not in there and history.problems(event)
+            if wrong:
+                self.missing.append((identity, "; ".join(wrong)))
+            elif identity not in there:
+                events.append(event)
+        return sorted(events, key=lambda event: (event["time"], event["id"]))
+
+    def _add(self, kind, identity, time, proof, **more):
+        if not isinstance(time, datetime.datetime):
+            time = status.read_time(time)
+        self.found.setdefault(identity, make(kind, identity, time, proof, self.now, **more))
+
+    def _all(self):
+        """The events of the history and the ones that were just found."""
+        there = {event["id"] for event in self.known}
+        return self.known + [dict(event, known=True) for identity, event in self.found.items()
+                             if identity not in there]
+
+    @staticmethod
+    def _counts(version):
+        """Whether the history is about this version."""
+        return versions.release_key(version) is not None and order(version) >= order(FIRST)
+
+    # --- the releases ---
+    def _graph(self):
+        doc = cluster_patches.load(self.facts.repo_path(cluster_patches.RELEASES))
+        self.graph = {row["version"]: "minor" if row.get("kind") == "minor" else "node"
+                      for row in doc["releases"]}
+        for patch in cluster_patches.read(doc)[0]:
+            self.graph[patch.version] = "cluster"
+            self.images[patch.version] = patch.image_release
+
+    def _tags(self):
+        self.commits = dict(self.facts.json("tags.json"))
+
+    def _releases(self):
+        rows = self.facts.json("releases.json")
+        for row in rows:
+            row["published"] = row["published"] and status.read_time(row["published"])
+        self.releases = [row for row in rows if not row["draft"] and self._counts(row["tag"])]
+        for row in self.releases:
+            tag = row["tag"]
+            try:
+                build = self.facts.json("builds/%s.json" % tag)[0]
+            except (FactError, IndexError):
+                build = {}
+            waits = row["prerelease"] or row["records"] or order(tag) >= order(FIRST_CANDIDATE)
+            self._add("release-published", "releases/%s/published" % tag, row["published"],
+                      "%s/releases/tag/%s" % (site.OURS, tag), release=tag,
+                      by=_decider(build.get("by")), as_="candidate" if waits else "current",
+                      type=self.graph.get(tag), commit=self.commits.get(tag))
+
+    def _current(self):
+        """Which release is the Latest one, when the events say another one."""
+        [latest] = [row for row in self.releases if row["latest"]]
+        events, tag = self._all(), latest["tag"]
+        before = history.current(events)
+        if before == tag:
+            return
+        if before is not None and order(before) > order(tag):
+            since = max(status.read_time(event["time"]) for event in events
+                        if event["known"] and event["release"] == before
+                        and event["kind"] in ("release-current", "release-published"))
+            if self.now - since >= SETTLED:
+                self._add("release-taken-back", "releases/%s/taken-back-%d" % (
+                    before, len(self._taken_back(before)) + 1), self.now,
+                          "%s/releases/tag/%s" % (site.OURS, before), release=before, current=tag)
+            return
+        # with or without a record it is the same event: the one after so many ends
+        ends = self._taken_back(tag)
+        records = sorted((status.read_time(record["created"]), record["name"], record["run"])
+                         for record in latest["records"] if RECORD.fullmatch(record["name"]))
+        records = [record for record in records if not ends or record[0] > max(ends)]
+        time, name, run = records[-1] if records else (self.now, None, None)
+        # the promotion that a schedule started decided by itself, and any other was asked for
+        starts = {str(each["id"]): each["event"] for each in self._runs_of("promotion")} if run else {}
+        by = {"schedule": "automation", "workflow_dispatch": "maintainer"}.get(starts.get(str(run)))
+        self._add("release-current", "releases/%s/current-%d" % (tag, len(ends) + 1), time,
+                  _run(run) if run else "%s/releases/tag/%s" % (site.OURS, tag), release=tag,
+                  by="maintainer" if name == "promotion.json" else by, seen=not records)
+
+    def _taken_back(self, tag):
+        """When this release stopped to be the current one."""
+        return [status.read_time(event["time"]) for event in self._all() if event["known"]
+                and event["release"] == tag and event["kind"] == "release-taken-back"]
+
+    # --- their tests ---
+    def _tests(self):
+        folder = os.path.join(self.facts.directory, "builds")
+        for name in sorted(os.listdir(folder)):
+            tag = name.removesuffix(".json")
+            for run in self.facts.json("builds/" + name) if self._counts(tag) else ():
+                if run["status"] == "completed":
+                    result, tests = CONCLUSIONS.get(run["conclusion"], "no-result"), _tests(run["jobs"])
+                    self._add("release-tested", "releases/%s/tested-%d-%d" % (
+                        tag, int(run["id"]), int(run["attempt"])), run["ended"],
+                              _run(run["id"], run["attempt"]), release=tag, result=result,
+                              tests=tests,
+                              at=None if result == "passed" else _ended_at(run["jobs"], tests))
+
+    def _lab(self):
+        """The runs that tested the files of a release as they are published. One that
+        was broken on purpose says something about the test, and one with another graph
+        about a release that is not there yet."""
+        published = {row["tag"]: row["published"] for row in self.releases}
+        for run in self.facts.json("lab.json"):
+            test, created = run["test"], status.read_time(run["created"])
+            if test is None or test["fault"] or test["graph"] or run["status"] != "completed":
+                continue
+            tag = test["version"]
+            if tag == "latest":
+                tag = None if test["scenario"] == "sync" else self._image_at(created)
+            if tag not in published or created < published[tag]:
+                continue
+            result = CONCLUSIONS.get(run["conclusion"], "no-result")
+            if result == "failed" and run["reached"] is False:
+                result = "no-result"        # no lab took it, so it tested nothing
+            self._add("lab-tested", "releases/%s/lab-%d-%d" % (
+                tag, int(run["id"]), int(run["attempt"])), run["ended"],
+                      _run(run["id"], run["attempt"]), release=tag, result=result,
+                      scenario=test["scenario"], network=test["network"])
+
+    def _image_at(self, time):
+        """The release whose system image the Latest one had then."""
+        tag = history.current([event for event in self._all()
+                               if event["time"] and status.read_time(event["time"]) <= time])
+        return self.images.get(tag) if self.graph.get(tag) == "cluster" else tag
+
+    # --- what main says ---
+    def _changes(self):
+        """The merges that moved a pin, or wrote down a decision."""
+        self.policy = load_policy(self.facts.repo_path(POLICY))
+        self.packages = {entry.name for entry in self.policy if entry.line == "chart"}
+        for at, change in enumerate(self.facts.json("changes.json")):
+            before = dict(self.found)
+            try:
+                self._change(change, *(os.path.join(self.facts.directory, "changes", str(at), when)
+                                       for when in ("before", "after")))
+            except status.BROKEN as exc:    # an old file that cannot be read stops no other
+                self.found = before         # all the events of a merge, or none
+                self.missing.append(("commit %s" % str(change.get("commit"))[:10], exc))
+
+    def _change(self, change, before, after):
+        """What one of them changed. before, after: the trees with the files."""
+        commit, pull = change["commit"], change["pull"] or {}
+        more = {"time": change["time"], "by": _decider(pull.get("by")),
+                "proof": "%s/pull/%d" % (site.OURS, int(pull["number"])) if pull
+                         else "%s/commit/%s" % (site.OURS, commit)}
+        key = commit[:10]
+        old, new = _pins(before, self.policy), _pins(after, self.policy)
+        moved = [{"name": name, "from": old.get(name), "to": new.get(name),
+                  "package": name in self.packages}
+                 for name in sorted({*old, *new}) if old.get(name) != new.get(name)]
+        if moved and old and new:
+            self._add("updates-merged", "updates/merged-" + key, changes=moved,
+                      prepared=_decider(pull.get("author")), **more)
+        self._holds(_rows(os.path.join(before, HOLDS)), _rows(os.path.join(after, HOLDS)), key,
+                    more)
+        for row in _added(before, after, ACCEPTANCES, "component", "version", "release"):
+            name, version, tag, reason = _texts(row, "component", "version", "release", "reason")
+            self._add("change-accepted", "updates/%s/accepted-%s-%s" % (
+                slug(name), slug(version), key), release=tag, name=name, version=version,
+                      package=name in self.packages, reason=reason, **more)
+        for row in _added(before, after, ACKNOWLEDGEMENTS, "advisory"):
+            advisory, reason = _texts(row, "advisory", "reason")
+            self._add("advisory-accepted", "advisories/%s/accepted-%s" % (slug(advisory), key),
+                      advisory=advisory, reason=reason, **more)
+        self._blocks(blocked_in(before), blocked_in(after), key, more)
+
+    def _holds(self, before, after, key, more):
+        entries = [{_texts(row, "component", "version", "expires"): row for row in rows}
+                   for rows in (before, after)]
+        groups = {}
+        for (name, version, until), row in entries[1].items():
+            if (name, version, until) not in entries[0]:
+                groups.setdefault((name, until, _texts(row, "reason")[0]), []).append(version)
+        for (name, until, reason), held in groups.items():
+            self._add("update-held", "updates/%s/held-%s-%s" % (slug(name), slug(held[0]), key),
+                      name=name, version=held[0], package=name in self.packages, also=held[1:],
+                      until=until, reason=reason, **more)
+        still = {entry[:2] for entry in entries[1]}
+        for name, version in sorted({entry[:2] for entry in entries[0]} - still):
+            self._add("hold-ended", "updates/%s/hold-ended-%s-%s" % (slug(name), slug(version), key),
+                      name=name, version=version, package=name in self.packages, **more)
+
+    def _blocks(self, before, after, key, more):
+        for tag in sorted(set(before) | set(after)):
+            if self._counts(tag) and (tag in before) != (tag in after):
+                if tag in after:
+                    self._add("release-blocked", "releases/%s/blocked-%s" % (tag, key), release=tag,
+                              replacedBy=after[tag], **more)
+                else:
+                    self._add("release-unblocked", "releases/%s/unblocked-%s" % (tag, key),
+                              release=tag, **more)
+
+    # --- what was red ---
+    def _tickets(self):
+        self.tickets = []
+        for ticket in self.facts.json("tickets.json"):
+            body = (ticket["body"] or "").replace("\r", "")
+            jobs = [job for job in status.MARKER.findall(body) if history.name(job)]
+            if not jobs:
+                continue
+            number, job = int(ticket["number"]), jobs[0]
+            opened, closed = (each and status.read_time(each)
+                              for each in (ticket["opened"], ticket["closed"]))
+            self.tickets.append((job, opened, closed))
+            about = {}
+            for reason in re.findall(r"^- (.*\S)", body, re.M):
+                kind = status.reason_kind(reason)[0]
+                about[kind] = about.get(kind, 0) + 1
+            proof = "%s/issues/%d" % (site.OURS, number)
+            self._add("problem-opened", "problems/%d/opened" % number, opened, proof, job=job,
+                      about=about)
+            if closed:
+                self._add("problem-closed", "problems/%d/closed-%s" % (
+                    number, closed.strftime("%Y%m%d-%H%M%S")), closed, proof,
+                          by=_decider(ticket["closedBy"]), job=job, since=history.write_time(opened))
+
+    def _runs(self):
+        """The jobs that failed and left no ticket. The tests in the lab are told with
+        their release."""
+        if self.tickets is None:
+            raise FactError("nobody knows which runs left a ticket")
+        for job, _ in status.MACHINES:
+            if job != "lab" and os.path.exists(os.path.join(self.facts.directory,
+                                                            "runs-%s.json" % job)):
+                self._runs_that_failed(job)
+
+    def _runs_of(self, job):
+        return self.facts.json("runs-%s.json" % job)["runs"]
+
+    def _runs_that_failed(self, job):
+        events = status.EVENTS[:1 if job in status.SCHEDULED else None]
+        runs = sorted((status.read_time(run["created"]), int(run["id"]), run)
+                      for run in self._runs_of(job)
+                      if run["event"] in events and run["conclusion"] in status.RESULT)
+        # with more runs than these, nobody knows whether the first one is the first red
+        good = True if self.facts.json("runs-%s.json" % job)["complete"] else None
+        began = None
+        for created, number, run in runs:
+            if job == "cluster" and not last_runs.cluster_track_is_due(run["event"], created.date()):
+                continue
+            ended = status.read_time(run["ended"])
+            if run["conclusion"] == "failure":
+                if good and not self._has_a_ticket(job, created, ended):
+                    began = (number, history.write_time(ended))
+                    self._add("problem-opened", "problems/run-%d/opened" % number, ended,
+                              _run(number), job=job, about={})
+                good = False
+            else:
+                if began:
+                    self._add("problem-closed", "problems/run-%d/closed-%d" % (began[0], number),
+                              ended, _run(number), by="automation", job=job, since=began[1])
+                good, began = True, None
+
+    def _has_a_ticket(self, job, created, ended):
+        return any(job == of and opened <= ended + TICKET_AFTER and (closed is None or closed >= created)
+                   for of, opened, closed in self.tickets)
+
+    def _declined(self):
+        for pull in self.facts.json("declined.json"):
+            if pull["by"] == "person":      # the bot closes the one that has nothing left
+                number = int(pull["number"])
+                self._add("updates-declined", "updates/declined-%d" % number, pull["closed"],
+                          "%s/pull/%d" % (site.OURS, number), by="maintainer",
+                          what=history.cleaned(str(pull["title"]).removeprefix("chore(pins): ")))
+
+
+def _tests(jobs):
+    """[{name, from, result}] of the tests among the jobs of a build. One that was
+    skipped was not needed for this kind of release."""
+    found = []
+    for name, pattern in status.TESTS:
+        for job in jobs:
+            match = re.match(pattern, str(job["name"]))
+            if match:
+                start = match.groupdict().get("from")
+                found.append((name, start if history.release(start) else None,
+                              status._result(job["conclusion"])))
+    for name in status.PUBLISHED:       # each may be many jobs, and the worst one counts
+        results = {status._result(job["conclusion"]) for job in jobs
+                   if str(job["name"]).split(" / ")[0] == name}
+        found += [(name, None, result) for result in ("failed", "not-known", "passed")
+                  if result in results][:1]
+    return [{"name": name, "from": start, "result": result} for name, start, result in found
+            if result in ("passed", "failed", "not-known")]
+
+
+def _ended_at(jobs, tests):
+    """Where a build that did not pass ended, or None: no job says it."""
+    if any(test["result"] == "failed" for test in tests):
+        return "tests"
+    ended = {str(job["name"]) for job in jobs if status._result(job["conclusion"]) == "failed"}
+    if ended and ended <= PUBLISHERS:
+        return "publication"
+    return "build" if ended else None
+
+
+def _pins(root, policy):
+    """{component: version} of a tree, {} when it has no pins."""
+    if not os.path.exists(os.path.join(root, "bootc/Containerfile")):
+        return {}
+    components, pins = load_pinned(lambda path: os.path.join(root, path)), {}
+    for entry in policy:
+        try:
+            pins[entry.name] = history.cleaned(read_pin(components, entry.pins[0])[0], 60)
+        except PinError:
+            continue            # it was not part of k4all then
+    return pins
+
+
+def _added(before, after, path, *key):
+    """The entries of the file ``path`` that only ``after`` has."""
+    there = {_texts(row, *key) for row in _rows(os.path.join(before, path))}
+    return [row for row in _rows(os.path.join(after, path)) if _texts(row, *key) not in there]
+
+
+def blocked_in(root):
+    """{version: the release that came in its place, or None} of the ones that
+    releases.yaml blocks."""
+    path = os.path.join(root, cluster_patches.RELEASES)
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    found = {}
+    for row in (doc.get("releases") or []) + (doc.get("clusterPatches") or []):
+        if row.get("blocked") is True:
+            instead = row.get("takenOverBy") or row.get("fixedBy")
+            found[str(row["version"])] = instead if history.release(instead) else None
+    return found
