@@ -589,6 +589,38 @@ describe('storage sections', () => {
     expect(screen.getByText(/No redundancy: 1 mon and a pool of size 1/)).toBeTruthy();
   });
 
+  it('says that a DVD drive is skipped, also when it is named', () => {
+    const inventories = {
+      nodes: [
+        {
+          node: 'a',
+          disks: [
+            {
+              name: 'sr0',
+              sizeBytes: 1073741312,
+              partitions: [],
+              signatures: [],
+              holders: [],
+              mounts: [],
+            },
+          ],
+        },
+      ],
+      missing: false,
+      denied: false,
+    };
+    const { rerender } = render(<DiskPreview inventories={inventories} />);
+    expect(screen.getByText('DVD drive: skipped')).toBeTruthy();
+    expect(screen.queryByText('becomes an OSD')).toBeNull();
+    rerender(
+      <DiskPreview
+        inventories={inventories}
+        named={[{ name: 'a', devices: [{ name: '/dev/sr0' }] }]}
+      />
+    );
+    expect(screen.getByText('DVD drive: named, but gives no OSD')).toBeTruthy();
+  });
+
   it('cannot tell the disks without the node agent', () => {
     render(<DiskPreview inventories={{ nodes: [], missing: true, denied: false }} />);
     expect(screen.getByText(/Which disks Ceph would take: unknown/)).toBeTruthy();
