@@ -5,9 +5,9 @@ later needs no step from this page. `k4all-upgrade status` says which release a 
 command is on v2.2.3 or older. A k4all 1.x cluster does not upgrade to 2.x: it is installed again, with a backup.
 
 **These steps were not tried as a whole on clusters of those releases.** So first run `sudo k4all-backup.sh` on each
-control plane, and copy the file from `/var/opt/k4all/backups/` to another machine. Go one node at a time, and look
-after each step whether it worked. When something is not as this page says, stop, and open an
-[issue](https://github.com/gpillon/k4all/issues).
+control plane, and copy the file from `/var/opt/k4all/backups/` to another machine. Only v2.0.0-beta1 has no such
+script. Go one node at a time, and look after each step whether it worked. When something is not as this page says,
+stop, and open an [issue](https://github.com/gpillon/k4all/issues).
 
 ## Stop before each step
 
@@ -27,29 +27,44 @@ your nodes run then.
 | From | Command | Before it |
 |---|---|---|
 | v2.0 to v2.2.3 | [the bridge](#the-bridge-from-v20-to-v223) | the steps for "at once" and for the bridge |
-| v2.2.4 or v2.3.0 | `sudo k4all-upgrade run --to v2.4.0` | the steps for v2.3.0 and v2.4.0 |
-| v2.4.0 to v2.6.7 | `sudo k4all-upgrade run --to v2.7.0` | the steps for "each hop", and for Cilium on the OVS bridge |
+| v2.2.4 or v2.3.0 | `sudo k4all-upgrade run --to v2.4.0` | the steps for "each hop", v2.3.0 and v2.4.0 |
+| v2.4.0 to v2.6.7 | `sudo k4all-upgrade run --to v2.7.0` | the steps for "each hop", for Cilium on the OVS bridge, and for the hop into v2.6.0 |
 | v2.7.0 or v2.7.1 | `sudo k4all-upgrade run --to v2.7.8` | the steps for v2.7.2 |
 | v2.7.2 to v2.7.8 | `sudo k4all-upgrade run` | the steps for v2.8.0 |
 
 When a step of yours says **each hop**, go hop by hop: `sudo k4all-upgrade plan` shows the next release, and `run --to`
 with that release goes there and not further.
 
-Over SSH a hop from v2.7.8 or older stops when the session is lost: see [The session was lost during a
-hop](upgrades.md#the-session-was-lost-during-a-hop).
+Over SSH, start each part as a unit, with the same `--to`. A plain `run` from v2.7.8 or older stops when its session is
+lost, and the node can stay NotReady:
+
+```bash
+sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes --to v2.4.0
+journalctl -fu k4all-upgrade-run       # Ctrl-C ends the reading, not the hop
+```
+
+**Without `--to` this command goes to the newest release and asks nothing.** The session is lost already? See [The
+session was lost during a hop](upgrades.md#the-session-was-lost-during-a-hop).
 
 Each hop leaves the images of the release before on the node. When the disk gets full, run `sudo crictl rmi --prune`
 between two hops, while all pods are Running.
 
 ## The steps
 
-Find your cluster in the first two columns. More than one line can be yours.
+Find your cluster in the first two columns. More than one line can be yours. What your cluster has, from a
+control plane:
+
+```bash
+kubectl get clusterconfig k4all-cluster-config -o json | jq '.spec | {cni: .networking.cni.type, ha: .cluster.ha.type,
+  virt: .features.virt.enabled, ovsBridge: .features.ovsBridge.enabled, ovsCni: .features.ovsCni.enabled}'
+```
 
 | You are on | And your cluster | Before | Do this |
 |---|---|---|---|
 | v2.0 to v2.3 | has kube-vip | **at once**, also before the bridge | [kube-vip on HA clusters](#kube-vip-on-ha-clusters) |
 | v2.7.8 or older | had `features.ovsCni` on, and it was turned off | **at once**, before any reboot. After one most pods do not start, although the node says Ready | [Turned off: no new pod starts](networking.md#turned-off-no-new-pod-starts) |
-| v2.7.8 or older | runs, and somebody changed its `networking.cni.type` | **at once**, before any reboot. No new pod starts | [A CNI change that stopped half way](networking.md#a-cni-change-that-stopped-half-way-on-v27x) |
+| v2.7.2 to v2.7.8 | runs, and somebody changed its `networking.cni.type` | **at once**, before any reboot. No new pod starts | [A CNI change that stopped half way](networking.md#a-cni-change-that-stopped-half-way-on-v27x) |
+| v2.7.1 or older | the same | **at once** | Do not reboot and do not upgrade. Open an [issue](https://github.com/gpillon/k4all/issues): the steps for v2.7.x do not work there |
 | v2.6.5 or older | had Virtualization on, and it was turned off | **at once**, and before somebody turns it on again. The usual repair deletes the disks of the VMs | [issue 94](https://github.com/gpillon/k4all/issues/94), "Recovery" |
 | v2.0 to v2.2.3 | any | any other release | [The bridge](#the-bridge-from-v20-to-v223) |
 | v2.2.4 or older | has images without a registry in their name, such as `nginx:latest` | the hop into v2.3.0 | Write the registry into the name. From v2.3.0 a node looks for such an image only on docker.io |
@@ -83,7 +98,7 @@ the other control planes, then the workers.
    ```
 
    It checks the node, and changes nothing when a check fails. Then it downloads the bridge for the next reboot. The
-   pods go on.
+   pods go on. Typed twice, it says `a deployment is already staged` and changes nothing.
 
    The script of v2.8.2 and older stops on a control plane that is drained already, with `nodes not Ready: <node>`. Then
    run `kubectl uncordon <node>`, and start again. Do not use `--force` for it: that lets a node pass that is really not
@@ -153,8 +168,9 @@ sudo grep -c manager /etc/kubernetes/manifests/kube-vip.yaml
 | `1` or more | it is right | it is right |
 | `No such file` | write it, below | on the bootstrap node write it, below. On another control plane it is right: only the bootstrap node has kube-vip there |
 
-**3. Write it again.** `<tag>` is the version of the image in the file that the operator wrote, such as `v1.0.1`. On
-v2.2.4 and v2.3.0 a command writes the whole file, also while the API is away:
+**3. Write it again.** `<tag>` is the version of the image in the file that the operator wrote, such as `v1.0.1`. For a
+node without the file, take the version from the control plane that has the operator's file. On v2.2.4 and v2.3.0 a
+command writes the whole file, also while the API is away:
 
 ```bash
 sudo k4all-upgrade kube-vip-manifest --write --version <tag>
@@ -163,7 +179,7 @@ sudo k4all-upgrade kube-vip-manifest --write --version <tag>
 On v2.2.3 or older write the file by hand, from the example. Fill in `ADDRESS` (`spec.cluster.ha.apiControlEndpoint` in
 `/etc/k4all-config.yaml`), `INTERFACE` (`spec.cluster.ha.interface`; for `auto` the device of the default route,
 `ip route show default`: `ovs-bridge` on a node with the OVS bridge) and `VERSION` (the tag). The kubelet starts
-kube-vip as soon as the file changes.
+kube-vip as soon as the file changes. It takes one or two minutes.
 
 **4. It worked** when this says `ok`:
 
@@ -278,9 +294,9 @@ you changed the `spec` of that profile, save it before the hop. **Without this f
 settings.**
 
 ```bash
-[ -e storageprofile-spec.json ] || \
+[ -s storageprofile-spec.json ] || \
   kubectl get storageprofile topolvm-provisioner -o json | jq '{spec}' > storageprofile-spec.json
-cat storageprofile-spec.json      # your settings are in it
+cat storageprofile-spec.json      # your settings are in it. Empty? Do it again
 ```
 
 After the hop, when the component `topolvm` is Installed and the class says `WaitForFirstConsumer`, put it back. Only
@@ -408,7 +424,33 @@ done
 
 ## kubelet's CRI endpoint: the hop into v2.7.2
 
-kubeadm 1.36 keeps the node's CRI socket in
+**Before the hop into v2.7.2, and before each change of `spec.nodes` on v2.7.0 or v2.7.1**, write this file on each
+node, as root. It changes nothing where the file names the socket already, and needs no restart:
+
+```bash
+f=/var/lib/kubelet/instance-config.yaml
+grep -qs '^containerRuntimeEndpoint: *"\?unix://' "$f" \
+  || printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > "$f"
+```
+
+Nodes that were installed or joined from an ISO of v2.6.0 or later have the file
+([#185](https://github.com/gpillon/k4all/issues/185)). On another node, for example one that was restored from 1.x, the
+kubelet can fail to start after such a change, and on a single node the API server is down.
+
+**When the kubelet of a node fails that way**, after a change of the node settings on v2.7.0 or v2.7.1 or a kubeadm run
+of your own, on that node as root:
+
+```bash
+cp -pn /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
+cp -pn /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/instance-config.yaml.before-cri-fix
+sed -i 's#^containerRuntimeEndpoint: ""$#containerRuntimeEndpoint: unix:///var/run/crio/crio.sock#' /var/lib/kubelet/config.yaml
+printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > /var/lib/kubelet/instance-config.yaml
+systemctl restart kubelet
+```
+
+The API server comes back within a minute. `cat /var/lib/kubelet/instance-config.yaml` then names the socket.
+
+**Why.** kubeadm 1.36 keeps the node's CRI socket in
 `/var/lib/kubelet/instance-config.yaml`, and patches it into
 `/var/lib/kubelet/config.yaml` each time it writes that file: `kubeadm
 upgrade apply`, `kubeadm upgrade node`, and the node-settings rollout's
@@ -420,8 +462,8 @@ files. At its next start kubelet then looks for containerd's socket
 (`validate CRI v1 runtime API for endpoint
 "unix:///run/containerd/containerd.sock"`) and fails in a loop, while CRI-O
 runs: no static pod starts, and on a single node the API server is down.
-Nodes installed or joined from a v2.6.0 or later ISO have the file
-([#185](https://github.com/gpillon/k4all/issues/185)).
+
+**What k4all does by itself:**
 
 - **After the reboot.** From v2.7.2, `k4all-upgrade resume --boot` checks
   the endpoint first, at every boot of every node that has taken a hop
@@ -449,32 +491,6 @@ Nodes installed or joined from a v2.6.0 or later ISO have the file
   It writes the endpoint kubelet runs with, else CRI-O's socket, and logs
   `kubelet CRI endpoint: wrote /var/lib/kubelet/instance-config.yaml with …
   before kubeadm (…)`.
-- **On v2.7.0 and v2.7.1.** Their tool has neither step, and cannot
-  change. A node-settings rollout there runs `kubeadm upgrade node phase
-  kubelet-config` and restarts kubelet, so on a node without the file it
-  leaves kubelet without its runtime until someone repairs it. Before a hop
-  or a change of `spec.nodes`, write the file on each node, as root (it
-  changes nothing where the file names the socket, and needs no restart):
-
-  ```bash
-  f=/var/lib/kubelet/instance-config.yaml
-  grep -qs '^containerRuntimeEndpoint: *"\?unix://' "$f" \
-    || printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > "$f"
-  ```
-
-- **By hand,** on a node that hit it with a node-settings rollout on v2.7.0 or
-  v2.7.1, or after a kubeadm run of your own: as root on the node,
-
-  ```bash
-  cp -pn /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
-  cp -pn /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/instance-config.yaml.before-cri-fix
-  sed -i 's#^containerRuntimeEndpoint: ""$#containerRuntimeEndpoint: unix:///var/run/crio/crio.sock#' /var/lib/kubelet/config.yaml
-  printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > /var/lib/kubelet/instance-config.yaml
-  systemctl restart kubelet
-  ```
-
-  The API server comes back within a minute. `cat
-  /var/lib/kubelet/instance-config.yaml` then names the socket.
 
 ## keepalived: not supported from v2.8.0
 
