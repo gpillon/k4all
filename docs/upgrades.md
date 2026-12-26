@@ -1956,7 +1956,8 @@ What v2.8.0 does with what is left of keepalived:
 - **A backup of a cluster with keepalived is not restored.** When the node
   config in the backup says `ha.type: keepalived`, the installer does not
   offer its restore, and the first boot restores nothing, makes no new
-  cluster and says why at the login prompt. Restore it with the
+  cluster and says why at the login prompt. If the backup on this node is the
+  only copy, first copy it to another place. Then restore it with the
   k4all v2.7.8 ISO, move the API address to kube-vip there and make a new
   backup. A `keepalived.conf` in the backup does not count: a cluster moved to
   kube-vip restores as usual, without that file. To install a new cluster
@@ -1970,12 +1971,30 @@ itself. The reason and what to do are at the console's login prompt, at SSH
 logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
 `journalctl -u fck8s-restore`.
 
+- If the backup on this node is the only copy, first copy it to another place: a
+  new installation clears the disk. The message names the file.
 - The restore runs again at every boot until it succeeds. Fix the cause and
   reboot, or install the node again.
 - Delete the archive and reboot only when the message says "Nothing was
-  restored", as for a refused backup: the node is then a new install. After a
+  restored", as for a refused backup. The node then restores the next backup
+  that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
   certificates, and without the archive it would make a new cluster with them.
+- For a full restore after a stop, the safe way is to fix the cause and then to
+  install the node again with a good copy of the backup. If you only fix the
+  cause, or put a good copy in the place of the file, and reboot, the backup's
+  data comes back, but the firewall and role settings of the installer can stay
+  on the node.
+- From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
+  cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
+  node was set up as a new one, and the only sign was the line "No backup
+  archive found" in the log. That could happen with a good backup too
+  ([#423](https://github.com/gpillon/k4all/issues/423)).
+- The node looks for a backup in `/var/opt/k4all/restore`, where the installer
+  puts the one you chose, and then in `/var/opt/k4all/backups`. The first
+  folder with such a file decides, and in it the last path by name: of one
+  node's backups next to each other the newest. When that file is not good, the
+  node takes no other one by itself, also not from the next folder.
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
