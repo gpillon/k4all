@@ -119,10 +119,11 @@ their entries: see "CRD changes in a minor" in
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Once a week the watch of the release automation checks what the Latest release ships against
-the security advisories, and turns red for a critical one: see
-[security-advisories.md](security-advisories.md). One of the rating "high" in Kubernetes or in the
-kernel does not make it red: the status page shows it, next to the updates that the next system
-release brings.
+the security advisories, and turns red for a critical one, and for one that leads out of a virtual
+machine or a container and has a repair: see [security-advisories.md](security-advisories.md).
+Another one of the rating "high" in Kubernetes or in the kernel does not make it red: the status page
+shows it, next to the updates that the next system release brings. A red watch never holds a release
+that is on its way.
 
 The status page says in plain words what the release automation is doing, and what waits for a
 maintainer. The newest run of

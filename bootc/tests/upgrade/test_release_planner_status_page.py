@@ -24,6 +24,7 @@ from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARI
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
 import test_release_planner_feed_text as feed_tests
+import test_release_planner_guest_escapes as escape_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
 from release_planner import (modules_of, promotion, site, status, status_html, status_texts,
@@ -2471,6 +2472,50 @@ def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
                if match and match["maybe"]]
     assert (found["id"], found["title"], found["link"]) == (
         "CVE-2026-3865", "A 'title'", advisories_tests.ISSUE)
+
+
+@pytest.fixture
+def escapes(tmp_path):
+    """(red reasons, lines) of the weekly check: a kernel with holes that a release can
+    repair, and a QEMU with one that nobody can."""
+    shutil.copytree(advisories_tests.FIXTURES, tmp_path / "watch-facts")
+    world = advisories_tests.World(tmp_path / "watch-facts", tmp_path / "watch-repo")
+    escape_tests.ship_kernel(world, "7.2.10")
+    escape_tests.red_hat_lists(world, escape_tests.VHOST)
+    red, lines = world.check()
+    return [reason for reason in red if "a security border" in reason], lines
+
+
+def test_a_hole_that_crosses_a_security_border_is_a_security_problem_with_its_repair(page, escapes):
+    red, _ = escapes
+    assert {status.reason_kind(reason)[0] for reason in red} == {"security"}
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    page.issues = [an_issue("watch", *red)]
+    page.make()
+    assert page.kinds("red") == ["security"]
+    assert "%d security advisories affect the current release" % len(red) in overview(page)
+
+
+def test_a_hole_that_nobody_can_repair_yet_is_not_on_the_page(page, escapes):
+    # the page is about what comes next, and nothing comes next for it
+    _, lines = escapes
+    [open_one] = [line for line in lines if "there is no repair yet" in line]
+    page.advisories["lines"].append(open_one)
+    page.make()
+    assert page.state["answer"] == "nothing" and "no repair yet" not in page.html
+
+
+@pytest.mark.parametrize("on_its_way", [
+    green_candidate_runs, green_candidate_waits_for_thursday, green_the_lab_tests_the_candidate])
+def test_a_red_weekly_check_does_not_hold_the_release_that_is_on_its_way(page, escapes, on_its_way):
+    on_its_way(page)
+    page.make()
+    before = [item for item in page.state["items"] if item["kind"] in status.CANDIDATE]
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    page.issues = [an_issue("watch", *escapes[0])]
+    page.make()
+    assert "security" in page.kinds("red") and before
+    assert [item for item in page.state["items"] if item["kind"] in status.CANDIDATE] == before
 
 
 def test_a_component_of_the_manifest_is_read(tmp_path):

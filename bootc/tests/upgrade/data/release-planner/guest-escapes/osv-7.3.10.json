@@ -1,0 +1,5 @@
+{"version": "7.3.10",
+ "control": 2442,
+ "holes": [
+  {"id": "CVE-2026-157697", "withdrawn": null, "severity": null, "affected": [{"ranges": [{"events": [{"introduced": "4.8.0"}, {"fixed": "6.18.71"}]}, {"events": [{"introduced": "6.19.0"}, {"fixed": "7.3.11"}]}]}], "summary": "ovl: check ownership before changing system.* xattrs"}
+]}
