@@ -151,6 +151,62 @@ def test_only_a_cluster_asks_for_a_size():
         assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
 
 
+def preflight(tmp_path, size, cpus, mem_gib, disk_gb, **env):
+    """The lines of lab-preflight.sh about the size of a machine that has so much."""
+    # MemTotal is less than what the hypervisor gave: the kernel has its part
+    (tmp_path / "meminfo").write_text("MemTotal: %d kB\n" % (mem_gib * 1048576 - 400000))
+    for tool, text in (("nproc", "echo %d" % cpus), ("df", "echo Avail; echo %d" % disk_gb)):
+        script(tmp_path / tool, text + "\n")
+    env = {**{key: value for key, value in os.environ.items() if key != "NODE_MEM_MB"},
+           "PATH": "%s:%s" % (tmp_path, os.environ["PATH"]),
+           "PREFLIGHT_MEMINFO": str(tmp_path / "meminfo"), **env}
+    proc = subprocess.run([os.path.join(LAB, "lab-preflight.sh"), size], capture_output=True,
+                          text=True, check=False, env=env, timeout=HANG)
+    lines = [line for line in proc.stdout.splitlines()
+             if re.match(r"(ok  |FAIL) (vCPU|RAM|free disk|NODE_MEM_MB)", line)]
+    failed = [line for line in lines if line.startswith("FAIL")]
+    assert proc.returncode == 1 if failed else proc.returncode in (0, 1), proc.stderr
+    return lines, failed
+
+
+@pytest.mark.parametrize("size,cpus,mem_gib,disk_gb", [
+    ("lab-3node", 12, 47, 360), ("lab-2node", 8, 31, 60), ("smoke", 4, 15, 60)])
+def test_a_machine_of_the_documented_size_is_a_runner_and_a_smaller_one_is_not(
+        tmp_path, size, cpus, mem_gib, disk_gb):
+    lines, failed = preflight(tmp_path, size, cpus, mem_gib, disk_gb)
+    assert len(lines) == 3 and not failed, lines
+    for less, what in (((cpus - 1, mem_gib, disk_gb), "vCPU"), ((cpus, mem_gib - 1, disk_gb), "RAM"),
+                       ((cpus, mem_gib, disk_gb - 1), "free disk")):
+        _, failed = preflight(tmp_path, size, *less)
+        assert len(failed) == 1 and what in failed[0], (less, failed)
+
+
+# The VM of bootc/tests/lab/runner/kubevirt, which takes every job
+@pytest.mark.parametrize("size", ["lab-3node", "lab-2node", "smoke"])
+def test_the_vm_of_the_recipe_takes_every_size(tmp_path, size):
+    assert preflight(tmp_path, size, 12, 48, 400)[1] == []
+
+
+def test_two_smaller_nodes_need_a_smaller_machine(tmp_path):
+    small = (8, 16, 72)
+    assert preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB="4608")[1] == []
+    for size, node in (("lab-2node", "8192"), ("lab-2node", ""), ("lab-3node", "4608")):
+        _, failed = preflight(tmp_path, size, *small, NODE_MEM_MB=node)
+        assert any("RAM" in line for line in failed), (size, node, failed)
+    # the reason names the nodes, whose size the lab's owner can change
+    _, [failed] = preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB="8192")
+    assert failed == ("FAIL RAM, GiB: 15, at least 22 needed: "
+                      "2 nodes of 8192 MiB (NODE_MEM_MB) and 6 GiB for the rest")
+    # and bigger nodes need a bigger one than the documented size
+    assert preflight(tmp_path, "lab-2node", 8, 32, 72, NODE_MEM_MB="16384")[1]
+
+
+@pytest.mark.parametrize("node", ["2048", "4095", "8G", "-8192", "0x2000", "08192"])
+def test_nodes_too_small_for_k4all_are_refused(tmp_path, node):
+    _, failed = preflight(tmp_path, "lab-2node", 12, 48, 400, NODE_MEM_MB=node)
+    assert len(failed) == 1 and failed[0].startswith("FAIL NODE_MEM_MB: '%s'" % node), failed
+
+
 @pytest.mark.parametrize("scenario,steps", [("install", 5), ("hop", 9)])
 def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     # a job that runs into its limit uploads nothing

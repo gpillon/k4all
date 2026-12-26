@@ -4,6 +4,7 @@
 # repository, inside the VM. SETTINGS: your copy of settings.env.example.
 #
 # In persistent mode, give a registration token on stdin.
+# NODE_MEM_MB, when it is set: the memory of a node in every job (docs, "Smaller nodes").
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAB="$(dirname "$HERE")"
@@ -67,6 +68,7 @@ LANG=C.UTF-8
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$LIB/job-started.sh
 ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$LIB/job-completed.sh
 CONF
+[ -z "${NODE_MEM_MB:-}" ] || echo "NODE_MEM_MB=$NODE_MEM_MB" >>"$RUNNER_DIR/.env"
 
 cat >/etc/systemd/system/k4all-lab-runner.service <<UNIT
 [Unit]
