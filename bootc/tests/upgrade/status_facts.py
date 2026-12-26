@@ -68,11 +68,11 @@ def a_run(day, conclusion="success", event="schedule", number=1001):
 
 
 def a_lab_run(day, conclusion="success", version="v2.8.1", scenario="sync", fault=None,
-              graph=False, number=1777, reached=True):
+              graph=False, number=1777, reached=True, cni="calico"):
     """A run of the lab whose name says what it tested. reached: whether a lab
     took it; None: not known."""
     run = dict(a_run(day, conclusion, "workflow_dispatch", number), test={
-        "scenario": scenario, "version": version, "fault": fault, "graph": graph})
+        "scenario": scenario, "version": version, "fault": fault, "graph": graph, "cni": cni})
     return run if reached is None else dict(run, reached=reached)
 
 

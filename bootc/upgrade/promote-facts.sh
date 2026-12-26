@@ -10,8 +10,8 @@
 # its promotions; and GitHub's comparison of the k4all-operator of the two, when
 # they have not the same one, and of their images, when the prerelease has one. A
 # file is there only when its fetch succeeded: the
-# planner turns a gap into a red reason, or into a question for a person. Exit 1 when
-# something is missing.
+# planner turns a gap into a red reason, or into a lab test with Cilium too. Exit 1
+# when something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
 # and the assets of each of those prereleases. For "release-planner.py

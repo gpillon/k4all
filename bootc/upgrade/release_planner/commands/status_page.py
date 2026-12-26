@@ -29,7 +29,7 @@ Facts (status-facts.sh fetches them; no fact stops the others):
                      KEY as in MACHINES of release_planner/status.py. A run of the
                      lab has "test" too, what its name says: {scenario, version
                      ("latest": the one of that day), fault (null: none), graph
-                     (whether it had another upgrade graph)}, or null; and
+                     (whether it had another upgrade graph), cni}, or null; and
                      "reached" when it failed: false when no lab took it, so it
                      tested nothing
     builds/TAG.json  the build of a release: {id, started, status, conclusion,
