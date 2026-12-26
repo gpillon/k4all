@@ -827,6 +827,23 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     # who read the graph, and when: a node check counts on it
     assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
     assert alive(lab) == []
+    assert_nobody_looks_any_more(lab)
+
+
+def assert_nobody_looks_any_more(lab):
+    made = (lab / "looks-made").read_text()
+    time.sleep(1.5)
+    assert made and (lab / "looks-made").read_text() == made
+
+
+def test_a_hop_that_does_not_end_well_leaves_nobody_who_looks(lab):
+    (lab / "slow").touch()          # it never ends
+    assert hop(lab, HOP_TIMEOUT="3").returncode == 1
+    assert [c["result"] for c in result(lab)["checks"] if c["name"] == "hop"] == ["FAIL"]
+    # and that its nodes never came to the new image is said, not guessed
+    [row] = [c for c in result(lab)["checks"] if c["name"] == "old-image"]
+    assert row["result"] == "WARN" and "was not seen to leave the old image" in row["text"], row
+    assert_nobody_looks_any_more(lab)
 
 
 def test_a_hop_does_not_take_the_old_manifest_for_the_new_one(lab):
