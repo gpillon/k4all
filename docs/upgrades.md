@@ -1632,6 +1632,13 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   settings of the installer could stay on the node
   ([#431](https://github.com/gpillon/k4all/issues/431)): there, install the node
   again with a good copy of the backup.
+- A node that waits tries the restore again every few seconds, because kubelet
+  starts it. From v2.8.3 it reboots by itself when such a try succeeds, for example
+  after you put a good copy in the place of the file. The rest of the setup and
+  the network of the backup come after that reboot. When you take the file away
+  and put none in its place, the node waits: only a reboot makes it a new install.
+- From v2.8.3 no such try touches a node that is set up already. The one at the
+  boot still does: see the end of this section.
 - From v2.8.3 a node with a part of a backup on it does not become a new node when
   the archive is gone: the first boot stops again and says so. A node that is
   already set up goes on as it is.
