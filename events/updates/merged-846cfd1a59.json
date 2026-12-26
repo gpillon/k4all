@@ -1,0 +1,31 @@
+{
+ "format": 1,
+ "id": "updates/merged-846cfd1a59",
+ "kind": "updates-merged",
+ "time": "2026-12-26T18:01:25Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/445",
+ "recorded": "2026-12-26T18:14:55Z",
+ "later": false,
+ "data": {
+  "changes": [
+   {
+    "name": "k4all-addon",
+    "from": "0.7.1",
+    "to": "0.7.2",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-operator",
+    "from": "v0.8.1",
+    "to": "v0.8.2",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}
