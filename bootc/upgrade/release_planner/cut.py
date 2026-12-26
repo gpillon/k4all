@@ -41,7 +41,7 @@ platforms.json. A fact that is missing is a red reason, never "nothing is in the
 import collections
 import os
 
-from release_planner import bot_owned, classifier, cluster_patches, entry, in_flight
+from release_planner import bot_owned, classifier, cluster_patches, entry, given_up, in_flight
 from release_planner import ladder, promotion, release_notes, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
@@ -67,9 +67,9 @@ Plan = collections.namedtuple(
 
 # --- the facts ----------------------------------------------------------------------
 def _listed(doc):
-    """Every version in releases.yaml, a rehearsal too."""
+    """Every version in releases.yaml, a rehearsal and a given-up release too."""
     return [versions.tool().normalize_version(row["version"])
-            for name in ("releases", "clusterPatches") for row in doc.get(name) or []]
+            for name in ("releases", "clusterPatches", given_up.LIST) for row in doc.get(name) or []]
 
 
 def _list(facts, name):
@@ -184,6 +184,14 @@ def _for_another_class(held, now):
         % (held["reason"], held["pullRequest"]), hangs, held["since"])
 
 
+def _after_a_given_up_minor(doc, version, why, now):
+    """The Hold of the minor ``version`` that was given up: main has its content, and only the
+    next minor ships that (k4all#413). why: of classifier.waits_for_a_minor()."""
+    when = "%sT00:00:00Z" % given_up.read(doc)[version].date
+    return in_flight.Hold("no cluster patch may be cut: %s" % why,
+                          in_flight.too_old(when, now, in_flight.LONG), when)
+
+
 def stands_in_the_way(facts, world, now):
     """(red reasons, the Holds, what ships): the questions that are asked before the
     release pull request, before its merge, and before the tag. FactError."""
@@ -192,6 +200,9 @@ def stands_in_the_way(facts, world, now):
     if red or not (ships["class"] or ships["waitsFor"] or world.mine):
         return red, [], ships
     holds = [_for_another_class(held, now) for held in ships["waitsFor"]] + world.holds
+    if ships["gaveUp"]:
+        holds.append(_after_a_given_up_minor(world.doc, ships["gaveUp"],
+                                             classifier.waits_for_a_minor(ships), now))
     # A person has to look at the one that is there for too long.
     red += [hold.why + since(hold.since) for hold in holds if hold.hangs]
     if world.mine and not ships["class"]:

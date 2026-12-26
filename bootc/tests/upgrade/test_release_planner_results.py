@@ -512,14 +512,14 @@ esac
 """
 
 
-def the_docs():
+def the_docs(stage="failed"):
     with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        (command,) = [block for block in re.findall(r"```bash\n(.*?)```", fh.read(), re.S)
-                      if "release-text failed" in block]
+        (command,) = [block for block in re.findall(r"^ *```bash\n(.*?)```", fh.read(), re.S | re.M)
+                      if "release-text " + stage in block]
     return command
 
 
-def docs_command(tmp_path, body, stage="failed", **release):
+def docs_command(tmp_path, body, stage="failed", command=None, **release):
     """(exit code, text of v2.8.2 after it, calls of gh) of the command in the docs."""
     folder = tmp_path / "docs"
     (folder / "bin").mkdir(parents=True)
@@ -529,7 +529,7 @@ def docs_command(tmp_path, body, stage="failed", **release):
     if body is not None:
         (folder / "v2.8.2.json").write_text(json.dumps({"isPrerelease": True, "body": body, **release}))
     proc = subprocess.run(
-        ["bash", "-c", the_docs().replace("text failed", "text " + stage)], cwd=folder,
+        ["bash", "-c", command or the_docs().replace("text failed", "text " + stage)], cwd=folder,
         env=dict(os.environ, PATH="%s:%s" % (folder / "bin", os.environ["PATH"])),
         capture_output=True, text=True)
     calls = (folder / "calls").read_text().splitlines()
@@ -561,6 +561,78 @@ def test_the_command_of_the_docs_writes_only_into_a_prerelease_with_a_text(tmp_p
 def test_the_command_of_the_docs_names_the_release_once():
     # with two versions, one release would lose its text
     assert re.findall(r"v\d+\.\d+\.\d+", the_docs()) == ["v2.8.2"]
+
+
+# --- a release that was given up ------------------------------------------------------------
+def give_up(tmp_path, body=None, version="v2.9.0", listed="v2.9.0", **fields):
+    """The process of `release-text given-up` with an entry of ``listed``."""
+    folder = tmp_path / "given" / "bootc" / "upgrade"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "releases.yaml").write_text(json.dumps({"releases": [], "givenUp": [dict(
+        {"version": listed, "date": "2027-01-08", "reason": "It loses\n  the routes.",
+         "wasLatest": False}, **fields)]}))
+    if body is None:
+        body = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
+    return run("release-text", "given-up", "--version", version, "--repo", tmp_path / "given", stdin=body + "\n")
+
+
+def said_first(text):
+    """What the warning says, as one line."""
+    return " ".join(text[:text.index("A cluster patch")].replace("> ", "").replace(">", "").split())
+
+
+def test_a_given_up_release_says_so_first(tmp_path):
+    proc = give_up(tmp_path)
+    assert (proc.returncode, proc.stderr) == (0, "")
+    said = said_first(proc.stdout)
+    for words in ("**v2.9.0 was given up. Do not install it.** It loses the routes. No cluster is offered it.",
+                  "A cluster on it stays as it is and gets no fixes.",
+                  "The next minor release takes its place, and a cluster on v2.9.0 can go there when that is "
+                  "the Latest release."):
+        assert words in said
+    assert IN_TEST not in proc.stdout and proc.stdout.endswith(CHANGED)
+    # it takes the place of the warning that the release failed, and of its own first text
+    failed = release_text(tmp_path, "failed", release_text(tmp_path, "candidate", BODY).stdout + CHANGED)
+    assert give_up(tmp_path, failed.stdout).stdout == proc.stdout
+    later = give_up(tmp_path, proc.stdout, replacedBy="v2.10.0")
+    assert "v2.10.0 takes its place, and" in said_first(later.stdout)
+    assert later.stdout.count("CAUTION") == 1
+
+
+def test_the_command_of_the_docs_marks_a_given_up_release(tmp_path):
+    marked = give_up(tmp_path, version="v2.8.2", listed="v2.8.2").stdout
+    candidate = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
+    command = the_docs("given-up")
+    assert re.findall(r"v\d+\.\d+\.\d+", command) == ["v2.9.0"]     # named once
+    command = command.replace("v2.9.0", "v2.8.2").replace(
+        "given-up", "given-up --repo %s" % (tmp_path / "given"))
+    calls = ["gh release view v2.8.2", "gh release edit v2.8.2"]
+    assert docs_command(tmp_path, candidate, command=command) == (0, marked, calls)
+    # Latest, or nobody gave it up
+    assert docs_command(tmp_path, candidate, command=command, isPrerelease=False)[:2] != (0, marked)
+    give_up(tmp_path)
+    assert docs_command(tmp_path, candidate, command=command) == (1, candidate, calls[:1])
+
+
+def test_it_says_when_kubernetes_goes_back(tmp_path):
+    said = said_first(give_up(tmp_path, replacedBy="v2.10.0", kubernetesGoesBack=True).stdout)
+    assert ("v2.10.0 takes its place, with an older Kubernetes version, and Kubernetes does not go back. A "
+            "cluster that was installed from v2.9.0 cannot go there: the upgrade does not start, and the "
+            "cluster has to be installed again.") in said
+    assert "can go there" not in said
+
+
+def test_the_text_of_a_given_up_node_patch_names_no_minor(tmp_path):
+    said = said_first(give_up(tmp_path, version="v2.8.4", listed="v2.8.4").stdout)
+    assert "The next release takes its place" in said and "minor" not in said
+
+
+@pytest.mark.parametrize("args, why", [
+    ({"version": "v2.8.0"}, "`givenUp` of releases.yaml has no v2.8.0"),
+    ({"date": "soon"}, "has no `date`"), ({"body": ""}, "the text of the release is empty")])
+def test_without_an_entry_or_a_text_nothing_is_printed(tmp_path, args, why):
+    proc = give_up(tmp_path, **args)
+    assert (proc.returncode, proc.stdout) == (1, "") and why in proc.stderr and "Traceback" not in proc.stderr
 
 
 @pytest.mark.parametrize("stage", ["candidate", "promoted", "failed"])

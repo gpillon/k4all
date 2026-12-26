@@ -138,11 +138,15 @@ class Cutting(Merging):
         return new
 
     def cut(self, jobs=JOBS, patch=1, **options):
-        """One whole run."""
+        """One whole run. It prints its log, which pytest shows only of a test that is red:
+        a tag that is missing says why by itself."""
         track = Run(self, patch, **options)
-        track.says()
-        for name in jobs:
-            track.job(name)
+        try:
+            track.says()
+            for name in jobs:
+                track.job(name)
+        finally:
+            print("=== a run of the track (tags: %s)\n%s" % (", ".join(self.tags()) or "none", log(track)))
         return track
 
     def show(self, path, at="main"):
@@ -166,7 +170,7 @@ def cutting(tmp_path):
 
 
 def log(track):
-    return "\n".join("== %s: %s\n%s" % (name, job["result"], job["log"])
+    return "\n".join("== %s: %s\n%s" % (name, " ".join([job["result"], *job.get("failed", [])]), job["log"])
                      for name, job in track.jobs.items())
 
 

@@ -142,7 +142,7 @@ def test_a_patch_is_never_asked_for(tmp_path):
     lambda world: world.latest(MINOR),
     lambda world: world.promoted_before(MINOR),
     lambda world: world.node("v2.9.1", checks=NODE),
-    lambda world: world.graph["releases"].pop()])
+    lambda world: world.give_up(MINOR)])
 def test_what_is_no_candidate_is_not_asked_for(world, make):
     make(world)
     assert ask(world, "--again", code=NOBODY)[0]["candidate"] is None
@@ -267,10 +267,11 @@ def test_a_rejection_is_a_decision_and_no_fault(world):
     (reason,) = decision["person"]
     assert "%s was rejected on 2026-12-31 (%s)" % (MINOR, RUNS % OLD) in reason
     assert "stays a prerelease" in reason and report.count(reason) == 1
-    for word in ("no patch is promoted, an urgent one included", "`gh workflow run approval.yaml`",
-                 "give it up, and make the next release the next minor, v2.10.0", "Do not block it"):
+    for word in ("Until it is approved or given up, no patch is promoted, an urgent one included",
+                 "`gh workflow run approval.yaml`", "Or give it up: then an urgent patch of the stream "
+                 "before it can go out, and the next minor, v2.10.0, takes its place", "Do not block it"):
         assert word in reason
-    for part in ("Approving a minor", "One candidate at a time"):
+    for part in ("Approving a minor", "Giving up a minor"):
         says_where_to_look(reason, part)
     assert reason_kind(reason)[0] == "approval"      # the status page knows it
     # the daily run says it in the same words, so nobody gets a second mail
@@ -507,7 +508,7 @@ def test_the_click_is_for_what_was_shown_and_for_nothing_else(world, change, wha
     (lambda world: world.lab.clear(), STAY),
     (lambda world: world.lab_run(MINOR, left=None, after=600, status="queued", conclusion=None), STAY),
     (lambda world: world.promoted_before(MINOR), STAY),
-    (lambda world: world.graph["releases"].pop(), STAY)])
+    (lambda world: world.give_up(MINOR), STAY), (lambda world: world.graph["releases"].pop(), STAY)])
 def test_the_click_makes_nothing_green(world, change, code):
     answered(world)
     change(world)
@@ -615,13 +616,14 @@ def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
     (line,) = [line for line in head.splitlines() if "no patch goes out" in line]
     for word in ("an urgent one included", "while it waits", "after **Reject**",
                  "`gh workflow run approval.yaml`",
-                 "give it up, and make the next release the next minor, v2.10.0", "Do not block it"):
+                 "approved or given up", "Or give it up: then an urgent patch of the stream before it can "
+                 "go out, and the next minor, v2.10.0, takes its place", "Do not block it"):
         assert word in line
-    link = re.search(r'\["One candidate at a time"\]\(%s/blob/main/docs/upgrades\.md#([a-z-]+)\)' % URL, line)
-    assert link[1] == "one-candidate-at-a-time"
-    assert "take its entry out of `releases`" in part_of_the_docs("One candidate at a time")
-    # what is still to be built is for the docs, and the page says what can be done today
-    assert "#413" not in head and "#413" in part_of_the_docs()
+    link = re.search(r'\["Giving up a minor"\]\(%s/blob/main/docs/upgrades\.md#([a-z-]+)\)' % URL, line)
+    assert link[1] == "giving-up-a-minor"
+    assert "[give it up](#giving-up-a-minor)" in part_of_the_docs("One candidate at a time")
+    assert "from `releases` to\n   `givenUp`" in part_of_the_docs("Giving up a minor")
+    assert "](#giving-up-a-minor)" in part_of_the_docs()
 
 
 def part_of_the_docs(title="Approving a minor"):
@@ -1266,7 +1268,7 @@ def test_a_run_that_waits_holds_no_other_run_up():
 @pytest.mark.parametrize("answer", [None, REJECTED])
 @pytest.mark.parametrize("kind", ["schedule", "dispatch"])
 def test_but_the_minor_keeps_every_patch_from_its_promotion(world, patch, answer, kind):
-    # the rule of one candidate: the request, the issue and the docs say it (k4all#413 changes it)
+    # the rule of one candidate: the request, the issue and the docs say it
     asked(world, status="completed" if answer else "waiting", reviews=answer or [])
     if patch == "v2.8.1":
         world.cluster(patch)
@@ -1278,9 +1280,9 @@ def test_but_the_minor_keeps_every_patch_from_its_promotion(world, patch, answer
 
 @pytest.mark.parametrize("answer", [None, REJECTED])
 def test_a_minor_that_was_given_up_makes_room_for_the_next_one(world, answer):
-    # the second way that the texts name: its entry leaves releases.yaml on main
+    # the second way that the texts name
     old = asked(world, status="completed" if answer else "waiting", reviews=answer or [])
-    world.graph["releases"].pop()
+    world.give_up(MINOR)
     world.node("v2.10.0", kind="minor", checks=NODE)
     decision, red, _ = ask(world)
     assert red == [] and decision["request"]["version"] == "v2.10.0" != old["version"]
@@ -1295,9 +1297,9 @@ def test_a_minor_that_was_given_up_makes_room_for_the_next_one(world, answer):
 
 
 @pytest.mark.parametrize("patch", ["v2.8.1", "v2.9.1"])
-def test_but_no_patch_goes_out_in_its_place(world, patch):
-    # "no patch goes out": k4all#413 changes it
-    world.graph["releases"].pop()
+def test_but_no_patch_from_main_goes_out_in_its_place(world, patch):
+    # the one from a branch does: test_release_planner_promote.py, from_a_branch()
+    world.give_up(MINOR)
     if patch == "v2.8.1":
         world.cluster(patch)
     else:

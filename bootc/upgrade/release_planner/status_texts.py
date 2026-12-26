@@ -264,21 +264,31 @@ EN = {
                      "Component updates are paused until the approval."),
             "facts": (("Published", "{since}"),),
             "next": ("{untestedDo}", "{thenDo}")},
+        "candidate-look": {
+            "title": "{version} awaits a manual check",
+            "text": ("Published, not yet the current release.",
+                     "It is an urgent update of the release line before a withdrawn release. A manual "
+                     "check confirms that it has nothing of the cause of the withdrawal.",
+                     "Component updates are paused until the approval."),
+            "facts": (("Published", "{since}"),),
+            "next": "The check of the changes that the issue of the promotion names, then approval."},
         "candidate-big": {
             "title": "{version} awaits approval",
             "text": ("Published, not yet the current release. A minor release always has a manual "
-                     "approval.", "Before it, no component update and no system image becomes the current "
-                     "release."),
+                     "approval.", "Until the approval or the withdrawal of {version}, no component update "
+                     "and no system image becomes the current release."),
             "facts": (("Approval request", "open since {since}"),),
             "next": "Approval or rejection of the request on GitHub."},
         "candidate-rejected": {
             "title": "{version} rejected",
             "text": ("Published, and not approved as the current release.",
                      "{current} remains the current release.",
-                     "Before its approval, no component update and no system image becomes the "
-                     "current release."),
+                     "Until its approval or withdrawal, no component update and no system image becomes "
+                     "the current release."),
             "facts": (("Rejected", "{since}"),),
-            "next": "A new approval request, or a newer minor release in its place."},
+            "next": "A new approval request, or the withdrawal of {version}. After a withdrawal, an "
+                    "urgent update of the current release line is possible, and the next minor release "
+                    "replaces {version}."},
         "candidate-no-review": {
             "title": "{version}: approval not possible",
             "text": "Published, not yet the current release. A minor release always has a manual "
@@ -319,7 +329,7 @@ EN = {
             "title": ("1 merged component update without a release",
                       "{count} merged component updates without a release"),
             "facts": (("Content", "{changes}"), ("Merged since", "{since}")),
-            "next": "A component release with all merged updates."},
+            "next": "{mergedDo}"},
         "end-of-life": {
             "title": "{product} {version}: end of support on {end}",
             "text": "k4all releases are based on it.",
@@ -455,7 +465,11 @@ EN = {
     # an update that is a part of a thing with more of them
     "parts": {"system": ("Pending", (", next system image",)),
               "ready": ("Merged", (", next system image",)),
-              "merged": ("Merged", (", next component release",))},
+              "merged": ("Merged", (", next component release",)),
+              "merged-minor": ("Merged", (", next minor release",))},
+    # main has the content of a minor that was given up, so no patch brings them
+    "mergedDo": {"component": "A component release with all merged updates.",
+                 "minor": "The next minor release, {minor}. It includes all merged updates."},
 
     "never": "Never",
     "noTicket": "The run left no ticket, so the job itself is defective.",
@@ -507,8 +521,8 @@ EN = {
     "behindDo": {"waits": "After the promotion of {older}, a repeat of the stopped build.",
                  "stopped": "The next step of {older} first. If {older} stays unused, {version} "
                             "replaces it and needs a new tag.",
-                 # only the next minor can follow a minor that nobody uses
-                 "minor": "The next step of {older} first. If {older} stays unused, the next "
+                 # only the next minor can follow a minor that was given up
+                 "minor": "The next step of {older} first. If {older} is withdrawn, the next "
                           "release is {minor}, not {version}."},
     "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
     # the updates of the system image, and its advisories that do not make a check red

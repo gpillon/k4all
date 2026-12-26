@@ -7,27 +7,33 @@ yet. Only one may be. So the new release waits, or its own releases.yaml says th
 it takes the other one over, or has its repair (release_planner/candidates.py).
 
 With --tag it answers for the build of that tag, before anything is built. A
-release that is published already, a rehearsal and an exit patch always pass.
+release that is published already, a rehearsal of a patch and an exit patch always pass.
 
 Without --tag it answers for a pull request: for each release that releases.yaml
 prepares, which is one with no tag that is newer than Latest and not blocked. The
 build of a tag answers for a release that has one.
 
-It also has to bring the k4all-operator that its tree pins, by name: `main` may pin a
-new one before the release that brings it to the clusters.
+A patch of the stream before a minor that was given up comes from a branch, and has
+rules of its own (release_planner/older_stream.py). So a minor, and a rehearsal of one,
+waits until the Latest release has these rules.
+
+A release also has to bring the k4all-operator that its tree pins, by name: `main` may
+pin a new one before the release that brings it to the clusters.
 
 The facts are of `promote-facts.sh DIR next`. Exit 1 when a release may not be
 built, and when a fact is missing.
 """
 
 import datetime
+import re
 
-from release_planner import REPO, candidates, cluster_patches, error, promotion, versions
-from release_planner import warning
+from release_planner import (REPO, candidates, cluster_patches, error, older_stream, promotion,
+                             versions, warning)
 from release_planner.facts import FactError, Facts
 from release_planner.policy import MANIFEST, PolicyError, load_components
 
 HELP = "tell whether a new release may be built while another one waits"
+REHEARSAL = re.compile(r"(v\d+\.\d+\.0)-.+")
 
 
 def add_arguments(parser):
@@ -39,8 +45,9 @@ def add_arguments(parser):
 
 
 def look(args):
-    """([(version, [Problem], what to compare by hand)], {version: Entry}, the
-    releases whose own build answers). FactError."""
+    """([(version, [Problem], what to compare by hand, what it brings)], {version: Entry},
+    the releases whose own build answers). version: None for what is wrong when no release
+    is prepared. FactError."""
     facts = Facts(args.facts, datetime.date.today(), args.repo)
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
@@ -59,38 +66,66 @@ def look(args):
     except (PolicyError, KeyError, TypeError) as exc:
         raise FactError("the k4all-operator of the release manifest: %r" % exc) from None
 
-    both = [candidates.only_one(asked)] if len(asked) > 1 else []
+    both = candidates.wrongly_given_up(latest.tag, listed, before)
+    if both and not asked:
+        asked = [None]
+    both += [candidates.only_one(asked)] if len(asked) > 1 else []
 
-    def reasons(version):
+    def answer(version):
+        if version is None:
+            return version, both, [], []
+        by_hand = candidates.compare_by_hand(version, listed, before)
         if version in published:
-            return []
+            return version, [], by_hand, []
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
-        return both + candidates.problems(version, latest.tag, tags, alone, before, published) + \
+        found = both + candidates.problems(version, latest.tag, tags, alone, before, published) + \
             candidates.missing_operator(version, latest.tag, doc, operator)
+        if version in listed and listed[version].minor and versions.release_key(version) > latest.key:
+            found += filter(None, [older_stream.too_early(
+                version, latest.tag, older_stream.read_rules(facts, latest.tag))])
+        if found or versions.release_key(version) < latest.key:     # an exit patch
+            return version, found, by_hand, []
+        wrong, more, brings = older_stream.look(facts, "branch.json", version, latest.tag, listed)
+        return version, wrong, by_hand + more, brings
 
-    return [(version, reasons(version), candidates.compare_by_hand(version, listed, before))
-            for version in asked], listed, [
-                version for version in coming if version in tags and version not in published]
+    return [answer(version) for version in asked], listed, [
+        version for version in coming if version in tags and version not in published]
+
+
+def rehearsal(args):
+    """The exit code for a tag that is no final release."""
+    print("%s is not a final release: it never becomes Latest, and waits for none" % args.tag)
+    minor = REHEARSAL.fullmatch(args.tag)
+    if not minor:
+        return 0
+    facts = Facts(args.facts, datetime.date.today(), args.repo)
+    latest = promotion.the_latest(promotion.read_releases(facts))
+    if versions.release_key(minor[1]) < latest.key:
+        return 0
+    early = older_stream.too_early(minor[1], latest.tag, older_stream.read_rules(facts, latest.tag))
+    if early:
+        error(candidates.advice(args.tag, early, True))
+    return 1 if early else 0
 
 
 def run(args):
-    if args.tag and versions.release_key(args.tag) is None:
-        print("%s is not a final release: it never becomes Latest, and waits for none" % args.tag)
-        return 0
     try:
+        if args.tag and versions.release_key(args.tag) is None:
+            return rehearsal(args)
         found, listed, others = look(args)
     except FactError as exc:
         error("could not check which release is on its way: %s" % exc)
         return 1
     red = [candidates.advice(version, problem, bool(args.tag))
-           for version, problems, _ in found for problem in problems]
+           for version, problems, *_ in found for problem in problems]
     for reason in dict.fromkeys(red):       # two versions can have one in common
         error(reason)
-    for version, problems, by_hand in found:
+    for version, problems, by_hand, brings in found:
         if problems:
-            print("%s has to wait, or to take another release over:\n" % version)
+            print("%s\n" % ("%s has to wait, or to take another release over:" % version if version
+                            else "The list `givenUp` of releases.yaml is wrong:"))
             print("".join("- %s\n" % candidates.advice(version, problem, bool(args.tag))
                           for problem in problems))
             continue
@@ -98,6 +133,7 @@ def run(args):
         print("%s may be built%s" % (version, "".join(
             ". It %s %s" % ("takes over" if listed[old].field == candidates.TAKEN_OVER
                             else "repairs", old) for old in taken)))
+        print("".join("\n%s\n" % text for text in brings), end="")
         for text in by_hand:
             print("\n%s" % text)
             warning("Compare by hand", text)

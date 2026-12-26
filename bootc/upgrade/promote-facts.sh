@@ -13,18 +13,22 @@
 # same one, and of their images, when the prerelease has one. For
 # the maintainer's yes to a minor (release_planner/approval.py): the commit of the
 # prerelease's tag, the protection of the environment, and the requests that runs of
-# approval.yaml left, with their reviews. A file is there only when its fetch
+# approval.yaml left, with their reviews. For a patch of the stream before a minor that was
+# given up: where its commits come from (branch-facts.py). A file is there only when its fetch
 # succeeded: the planner turns a gap into a red reason, or into a lab test with
 # Cilium too. Exit 1 when something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
-# and the assets of each of those prereleases. For "release-planner.py
-# next-release" and "take-over" (k4all#255).
+# and the assets of each of those prereleases; whether the Latest release has the rules
+# for a patch of an older stream; and branch-facts.py of this checkout, when its
+# releases.yaml prepares such a patch. For "release-planner.py next-release" and
+# "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, python3 and jq.
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all), and GITHUB_RUN_ID, the run
-# it is in, or nothing.
+# it is in, or nothing. For the tests: K4ALL_REPO, the tree with releases.yaml (default:
+# this one), and BRANCH_FACTS_REPO, the repository of branch-facts.py (default: this one).
 set -uo pipefail
 
 mkdir -p "$1" && OUT="$(cd "$1" && pwd)" || exit 1
@@ -216,6 +220,36 @@ assets() {
     --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
 }
 
+# branch_of LATEST TAG: where the commits of TAG come from
+branch_of() {
+  git fetch --quiet --no-tags origin "+refs/tags/$2:refs/tags/$2" &&
+    python3 "$UPGRADE/branch-facts.py" "$1" "refs/tags/$2"
+}
+
+# older_stream ARG...: the releases that have to come from a branch, one in a line of
+# $WORK/older
+older_stream() {
+  python3 "$UPGRADE/release-planner.py" older-stream --facts "$OUT" "$@" \
+    ${K4ALL_REPO:+--repo "$K4ALL_REPO"} > "$WORK/older" ||
+    { echo "promote-facts: cannot tell which release comes from a branch" >&2 && status=1; }
+}
+
+# older_stream_after TAG: whether a branch that starts at TAG has the rules for a patch of
+# an older stream: such a patch is built with the code of its branch
+older_stream_after() {
+  local has
+  if gh api "repos/$REPOSITORY/contents/bootc/upgrade/release_planner/older_stream.py?ref=$1" \
+      --jq .sha > /dev/null 2> "$WORK/error"; then
+    has=true
+  elif grep -q 'HTTP 404' "$WORK/error"; then
+    has=false
+  else
+    cat "$WORK/error" >&2
+    return 1
+  fi
+  jq -n --arg tag "$1" --argjson has "$has" '{latest: $tag, olderStream: $has}'
+}
+
 # final KIND: the tags with a final name of the releases that jq's KIND takes
 final() {
   jq -r ".[] | select($1) | .tagName" "$OUT/releases.json" |
@@ -229,6 +263,10 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     for tag in $(final '.isPrerelease and (.isDraft | not)'); do
       keep "$tag/release.json" assets "$tag"
     done
+    keep older-stream.json older_stream_after "$(final .isLatest)"
+    older_stream --unpublished
+    [ ! -s "$WORK/older" ] ||
+      keep branch.json python3 "$UPGRADE/branch-facts.py" "$(final .isLatest)" HEAD
     exit "$status"
   fi
   latest=""
@@ -242,10 +280,14 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
         --dir "$OUT/$tag/records" || status=1
     fi
   done
+  older_stream
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
     keep "$tag/commit.json" commit "$tag"
+    if grep -qxF "$tag" "$WORK/older"; then
+      keep "$tag/branch.json" branch_of "$latest" "$tag"
+    fi
     keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
       --pattern upgrade-graph.json --output - && since "$tag" "$latest"
     all_or_nothing "$tag/results" "results of $tag" results "$tag"

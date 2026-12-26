@@ -14,12 +14,16 @@ releases.yaml says that the one before it never becomes Latest, and why:
 Either field also says that v2.8.2 was never Latest: no cluster got it by itself, only
 somebody by hand. A release that was Latest and was taken back has `blocked: true`
 and none of them. They are for the planner: the published graph has only `blocked`.
+
+A minor that never became Latest cannot be blocked, because no node gets past a blocked
+minor. It is given up: its entry moves to the list `givenUp` (given_up.py).
 """
 
 import collections
 import re
 
-from release_planner import cluster_patches, versions
+from release_planner import cluster_patches, given_up, versions
+from release_planner.given_up import is_minor
 
 TAKEN_OVER, REPAIRED = "takenOverBy", "fixedBy"
 DOCS = "One candidate at a time"        # the part of docs/upgrades.md
@@ -27,13 +31,16 @@ DOCS = "One candidate at a time"        # the part of docs/upgrades.md
 # An entry of releases.yaml. kind: cluster or node. syncs: whether a cluster gets
 # its release manifest. why: why no cluster may take it, or None. next: the release
 # that TAKEN_OVER or REPAIRED names, field: which of the two. wrong: why that cannot
-# be used, or None.
-Entry = collections.namedtuple("Entry", "kind minor syncs why next field wrong")
+# be used, or None. given_up: its GivenUp when it is in that list, and in no graph.
+Entry = collections.namedtuple("Entry", "kind minor syncs why next field wrong given_up",
+                               defaults=(None,))
 
 # Why a release cannot be the next one. what: a sentence without its full stop.
 # edit: what to change, or None. wait: what to wait for in its place, "v2.8.2 is
-# Latest", or None. delete: a tag that has to go, and then neither of the two.
-Problem = collections.namedtuple("Problem", "what edit wait delete", defaults=(None, None, None))
+# Latest", or None. delete: a tag that has to go, and then neither of the two. branch:
+# whether the edit is one on the release's own branch, and not on main.
+Problem = collections.namedtuple("Problem", "what edit wait delete branch",
+                                 defaults=(None, None, None, False))
 
 
 # --- releases.yaml ----------------------------------------------------------------
@@ -54,8 +61,9 @@ def _next(row, version):
 
 
 def entries(doc):
-    """({version: Entry} of the final releases in releases.yaml, why other entries
-    cannot be used). ``doc``: of cluster_patches.load. ValueError."""
+    """({version: Entry} of the final releases in releases.yaml, also of those that were
+    given up; why other entries cannot be used). ``doc``: of cluster_patches.load.
+    ValueError."""
     tool, found = versions.tool(), {}
     for row in doc["releases"]:
         version = tool.normalize_version(row["version"])
@@ -73,6 +81,9 @@ def entries(doc):
     found.update({patch.version: Entry("cluster", False, True, patch.withdrawn(),
                                        *_next(rows[patch.version], patch.version))
                   for patch in patches if versions.release_key(patch.version)})
+    found.update({version: Entry("node", is_minor(version), False, "%s was given up" % version,
+                                 None, None, None, gone)
+                  for version, gone in given_up.read(doc).items()})
     return found, problems
 
 
@@ -89,31 +100,18 @@ def failed(doc):
 
 
 # --- what is on its way --------------------------------------------------------------
-def is_minor(version):
-    return versions.release_key(version)[2] == 0
-
-
 def minor_after(version):
     return "v%d.%d.0" % (versions.release_key(version)[0], versions.release_key(version)[1] + 1)
 
 
-def _left_out(version, listed):
-    """Whether ``version`` is a minor that was given up. Its entry goes away,
-    because no node can pass a blocked minor, so what says it is a newer one."""
-    key = versions.release_key(version)
-    return version not in listed and is_minor(version) and any(
-        versions.release_key(other) > key for other in listed)
-
-
 def on_its_way(latest, known, listed):
     """Those of the versions ``known`` that are on their way to become Latest, the
-    oldest first: a final one, newer than ``latest``, that nobody gave up. Published
-    or not: that is a question of what ``known`` is. listed: {version: Entry}."""
+    oldest first: a final one, newer than ``latest``, that nobody blocked or gave up.
+    Published or not: that is a question of what ``known`` is. listed: {version: Entry}."""
     newer = {version for version in known if versions.release_key(version)
              and versions.release_key(version) > versions.release_key(latest)}
     return sorted((version for version in newer
-                   if not (version in listed and listed[version].why)
-                   and not _left_out(version, listed)), key=versions.release_key)
+                   if not (version in listed and listed[version].why)), key=versions.release_key)
 
 
 # --- what a new release may do ---------------------------------------------------------
@@ -151,21 +149,33 @@ def _without(old, where="releases.yaml"):
 NOTES = "with its file in docs/release-notes"
 
 
+def _give_up(old, is_listed=True, replaced_by=None):
+    """What to do with the entry of the minor ``old``. replaced_by: the release that takes
+    its place, when it was Latest."""
+    what = "move the entry of %s from `releases` to `%s`" if is_listed else "put %s into `%s`"
+    return what % (old, given_up.LIST) + (
+        ", with `wasLatest: true` and `replacedBy: %s`" % replaced_by if replaced_by else "")
+
+
 def _minor(old, version, listed, was_latest, state):
     """The Problem of the minor ``old``, or None. It cannot be blocked: every
-    published tool stops the nodes before a blocked minor. So its entry goes away,
-    and the next minor follows it, also when it was Latest: see compare_by_hand()."""
-    edits = ([_without(old, "`releases`")] if old in listed else []) + (
-        [] if listed[version].minor else ["make this release the next minor, %s"
-                                          % minor_after(old)])
+    published tool stops the nodes before a blocked minor. So it is given up, and the
+    next minor follows it, also when it was Latest: see compare_by_hand()."""
+    gone = old in listed and listed[old].given_up
+    following = version if listed[version].minor else minor_after(old)
+    edits = ([] if gone else [
+        _give_up(old, old in listed, following if old in was_latest else None)]) + (
+        [] if listed[version].minor else ["make this release the next minor, %s" % following])
     if not edits:
         return None
     wait = None
-    if old in was_latest:
+    if gone:
+        what = "%s was given up, and its changes are in %s too" % (old, version)
+    elif old in was_latest:
         what = "%s is a minor that was Latest before, and was taken back" % old
     elif old not in listed:
-        what = "%s is a minor that never became Latest, and its changes are in %s too" % (
-            old, version)
+        what, wait = "%s is a minor that %s, and releases.yaml does not list it" % (
+            old, state), _latest(old)
     elif listed[old].why:
         what = "%s is a blocked minor, and no node can pass one" % old
     else:
@@ -176,6 +186,11 @@ def _minor(old, version, listed, was_latest, state):
 def _blocked(old, version, tagged, listed, was_latest):
     """The Problem of ``old``, which is blocked, or None."""
     entry = listed[old]
+    if entry.given_up:
+        return None             # a patch: a minor is _minor()'s
+    follower = listed.get(entry.next)
+    if follower and follower.given_up:
+        follower = None
     if old in was_latest:
         if not entry.next and not entry.wrong:
             return None
@@ -186,17 +201,16 @@ def _blocked(old, version, tagged, listed, was_latest):
     if not entry.next:
         return Problem("%s is blocked, and its entry does not say which release follows it" % old,
                        _say(old, version, listed))
-    why = entry.field == TAKEN_OVER and entry.next in listed and _cannot_carry(
-        listed[entry.next], entry)
+    why = entry.field == TAKEN_OVER and follower and _cannot_carry(follower, entry)
     if why:
         ways = ["let a node patch take %s over" % old,
                 "take `blocked` and `%s` off it and wait until it is Latest" % TAKEN_OVER]
-        if entry.syncs and not listed[entry.next].syncs:
+        if entry.syncs and not follower.syncs:
             # after a minor that was given up, no patch follows and no older one is promoted
             ways.append("when neither is possible, set %s" % _sync(entry.next))
         return Problem("%s cannot take over %s: %s" % (entry.next, old, why), ", or ".join(ways))
     if entry.next != version:
-        if entry.next in tagged and entry.next in listed and not is_minor(entry.next):
+        if entry.next in tagged and follower and not is_minor(entry.next):
             return None     # that one has the problem, if there is one
         # The line ends at a minor that was given up: what it took over is nobody's.
         how = _say(old, version, listed)
@@ -221,10 +235,18 @@ def _not_blocked(old, version, listed, was_latest, state):
                    _latest(old))
 
 
-def _higher(version, tagged, published):
+def of_given_up_minor(version, listed):
+    """Whether ``version`` is a minor that was given up, or a patch of one that was given up
+    with it. A patch of the stream before may follow it: see older_stream.py."""
+    return all(other in listed and listed[other].given_up
+               for other in (version, given_up.minor_of(version)))
+
+
+def _higher(version, tagged, published, listed):
     """The Problem of the tags that are higher than ``version``, or None."""
     key = versions.release_key
-    tags = sorted((tag for tag in tagged if key(tag) > key(version)), key=key)
+    tags = sorted((tag for tag in tagged if key(tag) > key(version)
+                   and not of_given_up_minor(tag, listed)), key=key)
     if not tags:
         return None
     final = [tag for tag in tags if tag in published]
@@ -259,17 +281,23 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
                         "none has" % latest, "take `blocked`, `%s` and `%s` off %s"
                         % (TAKEN_OVER, REPAIRED, latest))]
     tagged = {tag for tag in tags if key(tag) and key(tag) > key(latest)}
-    higher = _higher(version, tagged, published)
+    higher = _higher(version, tagged, published, listed)
     if higher:
         return [higher]
     found = []
     for old in sorted((old for old in tagged | set(listed)
-                       if key(old) > key(latest) and old != version), key=key):
+                       if key(old) > key(latest) and old != version
+                       and not (key(old) > key(version) and of_given_up_minor(old, listed))), key=key):
         state = "waits for its promotion" if old in published else "is tagged and not published yet"
         if key(old) > key(version):
             # The graph of ``version`` would offer it. One with a tag: _higher().
             found.append(Problem("releases.yaml lists %s, which is newer than %s and is not published"
                                  % (old, version), "%s, %s" % (_without(old), NOTES)))
+        elif old not in tagged and old in listed and listed[old].given_up:
+            found.append(Problem(
+                "%s is in `%s` and has no tag. An entry there stays for good, and so does the tag of its "
+                "release" % (old, given_up.LIST),
+                wait="the tag %s is back on the commit that it was built from" % old))
         elif old not in tagged:
             # Its own tag is no way out any more when ``version`` has one.
             found.append(Problem(
@@ -283,6 +311,27 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
         else:
             found.append(_not_blocked(old, version, listed, was_latest, state))
     return [problem for problem in found if problem]
+
+
+def wrongly_given_up(latest, listed, was_latest):
+    """[Problem]: the given-up releases of which GitHub knows better than the person who gave
+    them up. was_latest: as in problems(). Nodes can have a saved plan that names a release
+    that was Latest, and only the blocked entry stops that."""
+    found = []
+    if listed.get(latest) and listed[latest].given_up:
+        found.append(Problem("%s was given up, and it is the Latest release: clusters take it now"
+                             % latest, "leave it in `releases` until its promotion is taken back "
+                             "(docs/upgrades.md, \"To take a promotion back\")"))
+    for version in sorted(was_latest, key=versions.release_key):
+        gone = version in listed and listed[version].given_up
+        if gone and not gone.was_latest:
+            found.append(Problem(
+                "%s was given up with `wasLatest: false`, and it was Latest before: it has the record "
+                "of a promotion, or GitHub does not show it as a prerelease" % version,
+                "put its entry back into `releases`, with `blocked: true`" + (
+                    ". It moves to `%s` in the pull request of the next minor" % given_up.LIST
+                    if of_given_up_minor(version, listed) else "")))
+    return found
 
 
 def only_one(prepared):
@@ -308,14 +357,14 @@ def _went_out_in(old, version, listed):
 
 def compare_by_hand(version, listed, was_latest):
     """[a sentence for each release that ``version`` follows, and that the check of the
-    pins (ADR-0010) does not see]: a minor that was Latest before and has no entry,
+    pins (ADR-0010) does not see]: a minor that was Latest before and was given up,
     and one whose content went out in a release that failed."""
     key = versions.release_key
     lost = [(old, _went_out_in(old, version, listed)) for old in sorted(listed, key=key)]
     return ["%s was Latest before, so clusters can run it, and no test compares it with %s: check "
             "by hand that no component of %s is older than in %s" % (old, version, version, old)
             for old in sorted(was_latest, key=key)
-            if key(old) < key(version) and old not in listed] + [
+            if key(old) < key(version) and (old not in listed or listed[old].given_up)] + [
                 "%s went out in %s, which failed, and no test compares it with %s: check by hand "
                 "that %s loses no fix of %s" % (old, bad, version, version, old)
                 for old, bad in lost if bad not in (None, old)]
@@ -324,20 +373,22 @@ def compare_by_hand(version, listed, was_latest):
 def after_taking_back(version):
     """What a person does with a release that was Latest and was taken back."""
     if is_minor(version):
-        return ("make the next release the next minor, %s, and take the entry of %s out of "
-                "releases.yaml in the same pull request" % (minor_after(version), version))
+        following = minor_after(version)
+        return ("set `blocked: true` for %s in releases.yaml on main, make the next release the next "
+                "minor, %s, and in its pull request %s"
+                % (version, following, _give_up(version, replaced_by=following)))
     return "set `blocked: true` for %s in releases.yaml on main" % version
 
 
 def advice(version, problem, tagged):
     """The Problem of ``version`` as a text: for the build of its tag, or for the
     pull request that brings it."""
-    what, edit, wait, delete = problem
+    what, edit, wait, delete, branch = problem
     gone = delete and ("f the build of %s does not run any more, delete that tag, which published "
                        "nothing, then re-run" % delete)
     if not tagged:
         ways = [gone and "i%s this check" % gone,
-                edit and "in this pull request %s" % edit,
+                edit and (edit if branch else "in this pull request %s" % edit),
                 wait and "merge this after %s" % wait]
         return "%s: %s" % (what, ", or ".join(filter(None, ways)))
     text = "%s. Nothing is built." % what
@@ -346,8 +397,9 @@ def advice(version, problem, tagged):
     if wait:
         text += " When %s, re-run the failed jobs of this run." % wait
     if edit:
+        where = "On its branch:" if branch else "On main,"
         text += " %s %s. Then delete the tag %s, which published nothing, and tag again." % (
-            "If %s cannot wait: on main," % version if wait else "On main,", edit, version)
+            "If %s cannot wait: on main," % version if wait else where, edit, version)
     return text + " See docs/upgrades.md, \"%s\"" % DOCS
 
 

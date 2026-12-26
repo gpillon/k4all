@@ -612,6 +612,42 @@ def test_a_release_that_was_given_up_keeps_its_number(world):
     assert red == [] and (decision["version"], decision["go"]) == ("v2.8.3", "write")
 
 
+def give_up(world, version, date="2027-01-03"):
+    """``version`` is published, and releases.yaml gives it up."""
+    world.tag(version, published=True)
+    world.files[RELEASES] = world.files[RELEASES].replace("\nclusterPatches:\n", """
+givenUp:
+  - version: %s
+    date: %s
+    reason: It loses routes.
+    wasLatest: false
+
+clusterPatches:
+""" % (version, date), 1).replace("\ngivenUp: []\n", "\n", 1)
+
+
+def test_no_patch_is_cut_while_main_has_the_content_of_a_given_up_minor(world):
+    give_up(world, "v2.9.0")
+    decision, _, red = world.plan()
+    [found] = decision["waits"]
+    assert (decision["action"], decision["go"], red) == ("wait", "", [])
+    assert "no cluster patch may be cut: v2.9.0 was given up, and main has its content" in found["why"]
+    assert found["since"] == "2027-01-03T00:00:00Z"
+    # as every node patch or minor that waits: after four weeks a person has to look
+    assert world.plan(now="2027-01-30T00:00:00Z")[2] == []
+    assert world.plan(now="2027-02-01T00:00:00Z")[2] == [found["why"] + " (since 2027-01-03)"]
+    # with nothing to ship nothing is said
+    world.changes = []
+    assert world.plan()[0]["action"] == "nothing"
+
+
+def test_a_given_up_node_patch_keeps_its_number_and_holds_nothing(world):
+    give_up(world, "v2.8.2")
+    decision, _, red = world.plan()
+    assert red == [] and (decision["version"], decision["go"]) == ("v2.8.3", "write")
+    assert "`givenUp`" in entry.taken("v2.8.2", [], set(), yaml.safe_load(world.files[RELEASES]))[0]
+
+
 def test_an_entry_without_a_tag_keeps_its_number_too(world):
     world.cluster("v2.8.2", blocked=True, takenOverBy="v2.8.3")
     # and nobody ever had it: a person takes it out, and then the number is free

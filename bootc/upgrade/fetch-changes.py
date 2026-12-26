@@ -17,7 +17,11 @@ the first-parent line from TAG to HEAD, oldest first, it writes
 into {"since": TAG, "changes": [...]}. GitHub is asked for the pull request,
 not the commit message: "(#273)" in a message is often an issue. In the first
 seconds after a merge GitHub may not know it yet: a commit of the last minutes
-that has none is asked for again, a few times. Needs the
+that has none is asked for again, a few times.
+
+A patch of the stream before a given-up minor comes from a branch (k4all#413), and main
+goes on without it. After such a TAG the changes start where its branch left main: what
+it picked from main is among them, because main ships it once more. Needs the
 tags and the history, and `gh` with GH_TOKEN; a rate limit is waited out
 (github_api.py). Exit 1, and no file, when a
 part of it cannot be read: a list with a gap would hide a change.
@@ -63,9 +67,25 @@ def is_fresh(repo, commit, now):
     return committer == WEB_FLOW and now - int(when) < FRESH
 
 
-def fetch(repo, tag, pulls_of):
+def is_ancestor(repo, old, new):
+    proc = subprocess.run(("git", "-C", repo, "merge-base", "--is-ancestor", old, new), check=False)
+    if proc.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(proc.returncode, proc.args)
+    return proc.returncode == 0
+
+
+def start_of(repo, tag):
+    """The commit of main after which the changes since ``tag`` start."""
     ref = "refs/tags/%s" % tag
-    git(repo, "merge-base", "--is-ancestor", ref, "HEAD")
+    if is_ancestor(repo, ref, "HEAD"):
+        return ref
+    if is_ancestor(repo, ref, "refs/remotes/origin/main"):
+        raise ValueError("%s is on main, and this checkout is older" % tag)
+    return git(repo, "merge-base", ref, "HEAD").strip()
+
+
+def fetch(repo, tag, pulls_of):
+    ref = start_of(repo, tag)
     changes, waits = [], list(WAITS)
     for commit in git(repo, "rev-list", "--first-parent", "--reverse",
                       ref + "..HEAD").split():

@@ -25,10 +25,11 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
         "released", "since", "sinceReady", "skipped", "until")
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-          "candidate-rejected", "candidate-no-review", "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
+          "candidate-rejected", "candidate-no-review", "candidate-person", "candidate-look", "pull",
+          "pull-failed", "pull-held", "pull-stuck")
 # The release is published, so it has a page with its notes.
 PUBLISHED = ("candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-             "candidate-rejected", "candidate-no-review", "candidate-person",
+             "candidate-rejected", "candidate-no-review", "candidate-person", "candidate-look",
              "candidate-lab-waits", "candidate-lab-again")
 # The colours whose things wait for the project, and so have a filled button.
 OPEN = ("red", "orange")
@@ -155,6 +156,8 @@ class Words:
         if "changes" in data:
             names = ["%s %s" % (name, to) for name, _, to in _changes(data["changes"], self)]
             words.update(changes=listed(texts, names), count=len(names))
+        if item["kind"] == "merged-long":
+            words["mergedDo"] = fill(texts["mergedDo"]["minor" if data["minor"] else "component"], words)
         if "entries" in data:
             words["lists"] = listed(texts, [texts["listOf"][name] for name in sorted(
                 {entry["name"] for entry in data["entries"]})])
@@ -636,7 +639,8 @@ def _updates(state, words):
             found += [(item, each, texts["parts"]["ready" if merged else "system"])
                       for each, merged in system_updates(data)]
         elif "changes" in data:
-            found += [(item, each, texts["parts"]["merged"]) for each in data["changes"]]
+            part = texts["parts"]["merged-minor" if item["data"].get("minor") else "merged"]
+            found += [(item, each, part) for each in data["changes"]]
     return found
 
 

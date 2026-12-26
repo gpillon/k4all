@@ -130,6 +130,9 @@ def everything(world):
     world.change("e" * 40, "2026-12-24T15:00:00Z", 290, before={
         HOLDS: {"holds": [held]}, RELEASES: {"releases": [{"version": "v2.7.0", "blocked": True}]}},
                  after={RELEASES: {"releases": [{"version": "v2.7.0"}]}})
+    world.change("f" * 40, "2026-12-24T16:00:00Z", 291, before={
+        RELEASES: {"releases": [{"version": "v2.7.0"}]}}, after={RELEASES: {"releases": [], "givenUp": [
+            {"version": "v2.7.0", "date": "2026-12-24", "reason": "x", "wasLatest": True}]}})
 
 
 # --- the releases --------------------------------------------------------------------------------
@@ -338,6 +341,45 @@ def test_a_release_that_was_blocked_says_what_came_in_its_place(world):
     event = world.make().one("release-blocked")
     assert event["release"] == "v2.8.0" and event["data"] == {"replacedBy": "v2.8.1"}
     assert event["by"] == "maintainer" and event["proof"] == WEB + "/pull/288"
+
+
+GONE = {"version": "v2.8.0", "date": "2026-12-24", "reason": "It loses\n  the routes.", "wasLatest": True}
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_release_that_was_given_up_says_why(world, blocked):
+    # one that was Latest is blocked first: it is no less withdrawn than before
+    world.change(before={RELEASES: {"releases": [{"version": "v2.8.0", "blocked": blocked}]}}, after={
+        RELEASES: {"releases": [{"version": "v2.9.0"}], "givenUp": [
+            dict(GONE, replacedBy="v2.9.0"), dict(GONE, version="v2.6.1")]}})
+    made = world.make()
+    event = made.one("release-given-up")
+    assert event["release"] == "v2.8.0" and event["id"].startswith("releases/v2.8.0/given-up-")
+    assert event["data"] == {"reason": "It loses the routes.", "replacedBy": "v2.9.0"}
+    assert event["by"] == "maintainer" and event["proof"] == WEB + "/pull/288"
+    assert not made.of("release-unblocked") and not made.of("release-blocked")
+
+
+def test_its_replacement_later_is_no_second_event(world):
+    world.change(before={RELEASES: {"releases": [], "givenUp": [GONE]}}, after={
+        RELEASES: {"releases": [{"version": "v2.9.0"}], "givenUp": [dict(GONE, replacedBy="v2.9.0")]}})
+    assert not world.make().of("release-given-up")
+
+
+def test_the_publication_of_a_given_up_release_is_still_told(world):
+    world.graph["releases"] = [row for row in world.graph["releases"] if row["version"] != "v2.8.0"]
+    world.graph["givenUp"] = [GONE]
+    published = {event["release"]: event for event in world.make().of("release-published")}
+    assert published["v2.8.0"]["data"]["type"] == "minor"
+
+
+def test_a_given_up_release_is_not_missing_among_the_withdrawn_ones():
+    def event(kind, day, **data):
+        return dict(history.make(kind, "releases/v2.8.0/%s-1" % kind, THEN.replace(day=day), WEB + "/pull/1",
+                                 THEN.replace(day=26), release="v2.8.0", by="maintainer", **data), known=True)
+    blocked = event("release-blocked", 24, replacedBy=None)
+    assert history.blocked([blocked]) == {"v2.8.0"}
+    assert history.blocked([blocked, event("release-given-up", 25, reason="x", replacedBy=None)]) == set()
 
 
 # --- the tests ---------------------------------------------------------------------------------------

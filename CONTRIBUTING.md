@@ -64,7 +64,11 @@ For whoever cuts the releases:
 - The pull request that blocks a node patch or a minor puts back the fragments
   that its release commit deleted, because those changes wait again. Not when the
   same pull request adds the node patch or the minor that takes it over: that
-  release ships them.
+  release ships them. The pull request that gives a release up does the same
+  ([docs/upgrades.md](docs/upgrades.md#giving-up-a-minor)).
+- A patch of the stream before a minor that was given up comes from a branch. The
+  pull request that lists it on `main` deletes no fragments, because the content
+  of `main` waits for the next minor.
 - A script uses the exit code of `classify` (0: a cluster patch may be cut), not
   the file of `--verdict`: that looks green when the track only waits.
 
@@ -120,8 +124,13 @@ Add the minor to `releases.yaml` last, when every such move is merged: the
 check takes the newest release in that file as released, so after that no move
 can be accepted for it.
 
+The pull request that gives a minor up puts its entries back, with the next minor
+as their `release`: the reasons are in its release notes. The check is red while one
+is missing.
+
 A patch release cannot be listed on `main` while an entry waits, because `main`
-has the change. If one is really needed, build it from the tag of the patch
+has the change. A patch of the stream before a minor that was given up can: it does
+not come from `main`. If one is really needed, build it from the tag of the patch
 before it, with the fix picked from `main`, as an exit patch is
 ([ADR-0010](docs/adr/0010-releases-come-from-main-in-version-order.md)); the
 release commit of the minor then lists both. To cut it from `main`, revert the
@@ -249,7 +258,7 @@ merges when all of this is true:
 - `main` did not change the release manifest, `bump-policy.yaml` or
   `releases.yaml` after the branch was made;
 - no release is on its way: no version tag is newer than the Latest release,
-  except one that was given up in `releases.yaml`
+  except one that is blocked or was given up in `releases.yaml`
   ([docs/upgrades.md](docs/upgrades.md#one-candidate-at-a-time));
 - nobody stopped it, and the switch is on.
 

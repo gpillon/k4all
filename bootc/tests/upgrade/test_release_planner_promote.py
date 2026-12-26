@@ -17,8 +17,11 @@ import pytest
 import yaml
 
 from conftest import REPO, release
+from older_stream_repo import Repository
 from planner import UPGRADE, run
+from release_planner import promotion as rules
 from release_planner.commands import promoted as promoted_command
+from release_planner.facts import Facts
 from release_planner.release_text import candidate as candidate_text
 from test_lab_workflow import WORKFLOWS, triggers
 
@@ -84,6 +87,7 @@ class World:
         # by {tag}, or by {(an older release, tag)} for the one with that release only
         self.compared, self.changed = {}, {}
         self.commits = {}       # {tag: its commit, when it is not COMMIT}
+        self.branches = {}      # {tag: where its commits come from, of branch-facts.py}
         self.environment = PROTECTED        # None: GitHub does not have it
         self.requests = []      # [(a run of approval.yaml, what it asked for, its reviews)]
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
@@ -127,6 +131,16 @@ class World:
         (entry,) = [entry for entry in self.graph["releases"] + self.graph["clusterPatches"]
                     if entry["version"] == tag]
         entry.update(fields, blocked=blocked)
+
+    def give_up(self, tag, **fields):
+        """On main, after it was published: its entry moves to `givenUp` (k4all#413).
+        Returns the entry that it had."""
+        (entry,) = [entry for entry in self.graph["releases"] if entry["version"] == tag]
+        self.graph["releases"].remove(entry)
+        self.graph.setdefault("givenUp", []).append(dict(
+            {"version": tag, "date": "2027-01-08", "reason": "It loses routes.", "wasLatest": False},
+            **fields))
+        return entry
 
     def latest(self, tag):
         """``tag`` is Latest, and so no prerelease."""
@@ -196,7 +210,8 @@ class World:
         ``since`` run, or None: a cluster patch has no image, and with None in
         ``changed`` nobody could read it. A test can break either list on purpose."""
         changed = self.changed.get((since, tag), self.changed.get(tag, {}))
-        if tag not in [entry["version"] for entry in self.graph["releases"]
+        nodes = [*self.graph["releases"], *(self.graph.get("givenUp") or [])]
+        if tag not in [entry["version"] for entry in nodes
                        if isinstance(entry, dict)] or changed is None:
             return None
         images = {entry["version"]: entry["imageRelease"] for entry in self.graph["clusterPatches"]
@@ -229,6 +244,9 @@ class World:
                 json.dumps({"assets": self.listed(tag)}))
             (self.facts / tag / "commit.json").write_text(
                 json.dumps({"sha": self.commits.get(tag, COMMIT)}))
+            (self.facts / tag / "branch.json").unlink(missing_ok=True)
+            if tag in self.branches:
+                (self.facts / tag / "branch.json").write_text(json.dumps(self.branches[tag]))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
             (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
             shutil.rmtree(self.facts / tag / "since", ignore_errors=True)
@@ -601,19 +619,21 @@ def test_a_release_that_is_neither_a_candidate_nor_latest_needs_a_human(world):
 
 
 @pytest.mark.parametrize("prerelease", [False, True])
-def test_a_minor_that_was_taken_back_is_not_blocked_but_followed(world, prerelease):
-    # a node cannot pass a blocked minor
+def test_a_minor_that_was_taken_back_is_blocked_until_its_replacement(world, prerelease):
+    # nodes can have a saved plan that names it, and none can pass a blocked minor
     world.node("v2.9.0", kind="minor", checks=NODE, prerelease=prerelease)
     if prerelease:
         world.promoted_before("v2.9.0")
     (reason,) = stays(world)["red"]
-    assert "blocked: true" not in reason
-    assert ("make the next release the next minor, v2.10.0, and take the entry of v2.9.0 out of "
-            "releases.yaml") in reason
+    assert ("set `blocked: true` for v2.9.0 in releases.yaml on main, make the next release the next "
+            "minor, v2.10.0, and in its pull request move the entry of v2.9.0 from `releases` to "
+            "`givenUp`, with `wasLatest: true` and `replacedBy: v2.10.0`") in reason
     says_where_to_look(reason, "To take a promotion back")
-    # and when that is done it is no question any more
+    # once it is blocked it is no question any more
     world.promoted_before("v2.9.0")
-    del world.graph["releases"][-1]
+    world.block("v2.9.0")
+    assert world.ask()[0] == NOTHING
+    world.give_up("v2.9.0", wasLatest=True, replacedBy="v2.10.0")
     world.node("v2.10.0", kind="minor", checks=NODE)
     code, _, report = world.ask("v2.10.0", kind="dispatch")
     assert code == PROMOTE, report
@@ -722,9 +742,9 @@ def test_a_takeover_that_was_slower_than_the_promotion_stops(world):
 
 # --- a minor that was given up ------------------------------------------------------
 @pytest.mark.parametrize("name", ["", "v2.10.0", "v2.9.0"])
-def test_a_minor_that_left_the_list_is_no_candidate(world, name):
+def test_a_minor_that_was_given_up_is_no_candidate(world, name):
     world.node("v2.9.0", kind="minor", checks=NODE)
-    minor = world.graph["releases"].pop()
+    minor = world.give_up("v2.9.0")
     world.node("v2.10.0", kind="minor", checks=NODE)
     kind = "dispatch" if name else "schedule"
     code, decision, report = world.ask(name, kind=kind)
@@ -732,13 +752,208 @@ def test_a_minor_that_left_the_list_is_no_candidate(world, name):
         assert code == STAY and "it is never promoted" in report
         assert decision["version"] != "v2.10.0"
     else:
-        assert "v2.9.0 is a minor that releases.yaml does not list: it is not promoted" in report
+        assert "v2.9.0 was given up: it is not promoted" in report
         assert decision["version"] == "v2.10.0"
         assert (code == PROMOTE) is bool(name)      # the schedule promotes no minor
     # blocked in its place, no node could reach v2.10.0
+    world.graph["givenUp"].clear()
     world.graph["releases"].insert(-1, dict(minor, blocked=True))
     (reason,) = stays(world, candidate="v2.10.0", kind="dispatch")["red"]
     assert "v2.9.0 is a blocked minor, and no node can pass one" in reason
+
+
+def test_an_entry_that_is_only_taken_out_gives_nothing_up(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.graph["releases"].pop()
+    for name in "v2.9.0", "":
+        stays(world, "releases.yaml on main has no entry for v2.9.0", candidate=name,
+              kind="dispatch" if name else "schedule")
+    world.node("v2.10.0", kind="minor", checks=NODE)
+    stays(world, "v2.9.0 and v2.10.0 are both candidates", candidate="v2.10.0", kind="dispatch")
+
+
+def test_no_lab_tests_a_release_that_was_given_up(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+
+    def due():
+        world.write()
+        return rules.for_the_lab(Facts(str(world.facts), None, str(world.repo)))
+    assert due()[0] == "v2.9.0"
+    world.give_up("v2.9.0")
+    assert due() == (None, "v2.8.0", None, "no candidate is newer than the Latest release v2.8.0")
+
+
+def from_a_branch(world, **fields):
+    """v2.9.0 is given up, and v2.8.1 is a patch from a branch at v2.8.0."""
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.give_up("v2.9.0")
+    world.node("v2.8.1", checks=NODE)
+    pins = {name: spec["version"] for name, spec in world.components.items()}
+    commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/x"], "sources": [
+        {"commit": "b" * 40, "onMain": True, "paths": ["bootc/x"], "fragments": [], "pull": []}],
+        "reverts": [], "same": True}
+    world.branches["v2.8.1"] = dict({"latest": "v2.8.0", "hasLatest": True, "fromMain": [], "own": [commit],
+                                     "image": None, "unshipped": [], "gaveUp": {
+                                         "v2.9.0": {"before": pins, "own": pins}},
+                                     "pins": {"own": pins, "main": pins, "latest": pins}}, **fields)
+    return pins
+
+
+@pytest.mark.parametrize("prepares", [False, True])
+def test_a_patch_from_a_branch_is_promoted_below_a_given_up_minor(world, prepares):
+    from_a_branch(world)
+    if prepares:    # main is already on the way to the next minor, which has no tag
+        world.graph["releases"].append(release("v2.10.0", "minor", "v2.7.0", "1.36.8", "1.36", 45,
+                                               syncManifest=True))
+    code, decision, report = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.1"), report
+    assert "comes from a branch that starts at v2.8.0, with 1 change of main: `fix: the bug`" in report
+    assert rules.for_the_lab(Facts(str(world.facts), None, str(world.repo)))[0::3] == ("v2.8.1", None)
+
+
+def test_the_content_of_a_given_up_minor_is_never_promoted(world):
+    from_a_branch(world, fromMain=[{"commit": "d" * 40, "subject": "feat!: Cilium 1.21"}])
+    for name in ("", "v2.8.1"):
+        (reason,) = stays(world, candidate=name, kind="dispatch" if name else "schedule")["red"]
+        assert "v2.8.1 has 1 commit of main that v2.8.0 does not have" in reason
+        assert "main has the content of v2.9.0, which was given up: `feat!: Cilium 1.21`" in reason
+        assert "the next patch has the repair, and v2.8.1 gets `fixedBy`" in reason
+        says_where_to_look(reason, "Giving up a minor")
+
+
+def test_nobody_promotes_a_patch_when_git_could_not_be_asked(world):
+    from_a_branch(world)
+    del world.branches["v2.8.1"]
+    assert "could not check: no v2.8.1/branch.json" in stays(world)["red"][0]
+
+
+def test_a_cluster_patch_below_a_given_up_minor_is_not_promoted(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.give_up("v2.9.0")
+    world.cluster("v2.8.1")
+    stays(world, "v2.8.1 is a cluster patch, which only main can build")
+
+
+LOOK = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
+
+
+def moves_cilium(world, in_the_minor=True):
+    """v2.8.1 has a newer Cilium, and v2.9.0 had one too."""
+    pins = from_a_branch(world)
+    moved = dict(pins, cilium="1.0.1")
+    world.branches["v2.8.1"]["pins"].update(own=moved, main=moved)
+    world.branches["v2.8.1"]["gaveUp"] = {"v2.9.0": {
+        "before": pins, "own": dict(pins, cilium="1.1.0") if in_the_minor else dict(pins, multus="v9.9.9")}}
+
+
+@pytest.mark.parametrize("kind", ["schedule", "dry-run"])
+def test_what_git_cannot_tell_waits_for_a_person(world, kind):
+    moves_cilium(world)
+    code, decision, report = world.ask(kind=kind)
+    assert (code, decision["action"], decision["red"]) == (NOTHING, "nothing", [])
+    (why,) = decision["person"]
+    assert "v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium " \
+        "from 1.0.0 to 1.0.1, and v2.9.0 moved it too: check by hand" in why and why.endswith(LOOK)
+    assert decision["look"] == {"command": LOOK} and why in report
+
+
+def test_a_person_who_looked_promotes_it(world):
+    moves_cilium(world)
+    code, decision, report = world.ask(candidate="v2.8.1", kind="dispatch")
+    assert (code, decision["look"]) == (PROMOTE, None) and "and v2.9.0 moved it too" in report
+
+
+def test_a_component_that_the_minor_did_not_move_needs_nobody(world):
+    moves_cilium(world, in_the_minor=False)
+    code, decision, report = world.ask()
+    assert code == PROMOTE and decision["person"] == [] and "It moves cilium from 1.0.0 to 1.0.1" in report
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_person_can_look_on_the_first_day(world, complete):
+    moves_cilium(world)
+    next(entry for entry in world.releases if entry["tagName"] == "v2.8.1")["publishedAt"] = "2026-12-31T01:00:00Z"
+    if not complete:        # a check did not end yet
+        world.results["v2.8.1"].popitem()
+    code, decision, report = world.ask()
+    assert code == NOTHING and len(decision["person"]) == 1 and "less than 24 hours ago" in report
+
+
+def test_what_is_red_or_missing_comes_before_the_look(world):
+    moves_cilium(world)
+    world.results["v2.8.1"].popitem()
+    decision = stays(world)
+    assert decision["look"] is None and decision["person"] == []
+
+
+@pytest.mark.parametrize("how", ["a record", "no prerelease"])
+def test_who_gave_a_release_up_that_was_latest_is_told(world, how):
+    from_a_branch(world)
+    if how == "a record":
+        world.promoted_before("v2.9.0")
+    else:
+        next(entry for entry in world.releases if entry["tagName"] == "v2.9.0")["isPrerelease"] = False
+    (reason,) = stays(world)["red"]
+    assert "v2.9.0 was given up with `wasLatest: false`, and it was Latest before" in reason
+    assert "on main, put its entry back into `releases`, with `blocked: true`. It moves to `givenUp` in " \
+        "the pull request of the next minor" in reason
+    world.graph["givenUp"][0].update(wasLatest=True, replacedBy="v2.10.0")
+    assert not any("wasLatest" in reason for reason in world.ask()[1]["red"])
+
+
+def test_the_latest_release_is_not_given_up(world):
+    world.node("v2.9.0", kind="minor", prerelease=False)
+    world.latest("v2.9.0")
+    world.give_up("v2.9.0")
+    stays(world, "v2.9.0 was given up, and it is the Latest release: clusters take it now")
+
+
+def test_a_given_up_patch_still_stops_an_older_candidate(world):
+    world.cluster("v2.8.1")
+    world.node("v2.8.2", checks=NODE)
+    world.give_up("v2.8.2")
+    stays(world, "v2.8.2 is published, is newer than v2.8.1, and never becomes Latest")
+
+
+def test_a_graph_that_offers_a_given_up_release_is_not_promoted(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.node("v2.10.0", kind="minor", checks=NODE)      # its graph has v2.9.0 as a good one
+    world.give_up("v2.9.0")
+    stays(world, "v2.10.0 was built before v2.9.0 was given up: its graph offers it to the nodes")
+
+
+def test_a_given_up_release_is_no_question_after_its_replacement(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.give_up("v2.9.0")
+    world.node("v2.10.0", kind="minor", checks=NODE, prerelease=False)
+    world.latest("v2.10.0")
+    code, _, report = world.ask()
+    assert code == NOTHING and "v2.9.0" not in report
+
+
+def test_git_is_asked_for_a_patch_of_the_older_stream(world, tmp_path):
+    """The real promote-facts.sh and the real git."""
+    from_a_branch(world)
+    del world.branches["v2.8.1"]
+    (tmp_path / "git").mkdir()
+    repo = Repository(tmp_path / "git", "v2.8.0", "v2.8.1")
+    repo.start().pick(repo.fix).release()
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "main")
+    github, out = GitHub(world), tmp_path / "fetched"
+    proc, _ = github.script("promote-facts.sh", out, cwd=tree, REAL_GIT=shutil.which("git"),
+                            BRANCH_FACTS_REPO=str(tree))
+    assert proc.returncode == 0, proc.stderr
+    found = json.loads((out / "v2.8.1" / "branch.json").read_text())
+    assert [row["subject"] for row in found["own"]] == ["fix: the bug", "release: v2.8.1"]
+    assert not (out / "v2.9.0" / "branch.json").exists()
+    world.facts = out
+    assert world.ask(write=False)[0] == PROMOTE
+
+
+def test_a_list_that_cannot_be_read_promotes_nothing(world):
+    world.cluster("v2.8.1")
+    world.graph["givenUp"] = [{"version": "v2.9.0"}]
+    assert "could not check: releases.yaml: v2.9.0 in `givenUp` has no `date`" in stays(world)["red"][0]
 
 
 # --- stay: the release that the maintainer names ---------------------------------
@@ -1199,10 +1414,10 @@ GO_BACK = ("gh release edit v2.8.0 --latest", "gh release edit v2.8.1 --prerelea
            "`blocked: true` for v2.8.1 in releases.yaml on main")
 
 
-def test_the_way_back_from_a_minor_blocks_nothing():
+def test_the_way_back_from_a_minor_names_the_next_one():
     way = promoted_command.go_back({"latest": "v2.8.3", "version": "v2.9.0"})
-    assert "blocked" not in way and "gh release edit v2.9.0 --prerelease, then make the next " \
-        "release the next minor, v2.10.0, and take the entry of v2.9.0 out" in way
+    assert "gh release edit v2.9.0 --prerelease, then set `blocked: true` for v2.9.0 in releases.yaml " \
+        "on main, make the next release the next minor, v2.10.0, and in its pull request move" in way
 
 
 def says_how_to_go_back(red):
@@ -1315,8 +1530,9 @@ def option(name):
 if name == "date":
     assert args == ["-u", "+%FT%TZ"], args
     print(os.environ["NOW"])
+elif name == "git" and args[0] != "ls-remote":
+    os.execv(os.environ["REAL_GIT"], ["git"] + args)
 elif name == "git":
-    assert args[0] == "ls-remote", args
     sys.stdout.write(answer("tags"))
 elif name == "curl":
     with open(args[args.index("-o") + 1], "w") as fh:
@@ -1405,6 +1621,7 @@ else:
 """
 API = "repos/gpillon/k4all/"
 ENVIRONMENTS = API + "environments/release-approval"
+OLDER_STREAM = API + "contents/bootc/upgrade/release_planner/older_stream.py?ref=%s"
 REQUESTS = API + "actions/artifacts?name=release-request&per_page=100"
 LAB_RUNS = API + "actions/workflows/lab.yaml/runs?created=%%3E%%3D%s&per_page=100"
 
@@ -1455,6 +1672,9 @@ class GitHub:
         for tag in world.assets:
             api[API + "commits/refs/tags/" + tag] = {
                 "sha": world.commits.get(tag, COMMIT), "commit": {"message": "m"}}
+        for entry in world.releases:
+            if entry["isLatest"]:
+                api[OLDER_STREAM % entry["tagName"]] = {"sha": "0"}
         api[ENVIRONMENTS] = "404" if world.environment is None else dict(
             world.environment, id=1, protection_rules=[
                 dict(rule, id=2, **({"reviewers": [
@@ -1541,10 +1761,12 @@ def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
     github, out = GitHub(world), world.path / "fetched"
     proc, calls = github.script("promote-facts.sh", out, "next")
     assert proc.returncode == 0, proc.stderr
-    assert set(tree(out)) == {"releases.json", "tags.json", "v2.8.1/release.json"}
+    assert set(tree(out)) == {"releases.json", "tags.json", "older-stream.json", "v2.8.1/release.json"}
+    assert tree(out)["older-stream.json"] == {"latest": "v2.8.0", "olderStream": True}
     assert not writes_of(calls) and not any(call[2:3] == ["download"] for call in calls)
     for gone, name in (("releases", "releases.json"), ("tags", "tags.json"),
-                       (API + "releases/tags/v2.8.1", "v2.8.1/release.json")):
+                       (API + "releases/tags/v2.8.1", "v2.8.1/release.json"),
+                       (OLDER_STREAM % "v2.8.0", "older-stream.json")):
         github = GitHub(world)
         github.api[gone] = None
         out = world.path / ("without-" + gone.replace("/", "-"))

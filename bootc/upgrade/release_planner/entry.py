@@ -37,7 +37,7 @@ def taken(version, tags, releases, doc=None):
         found.append("the tag %s exists already" % version)
     if version in releases:
         found.append("GitHub has a release %s already" % version)
-    for name in ("releases", "clusterPatches") if doc else ():
+    for name in ("releases", "clusterPatches", "givenUp") if doc else ():
         if version in [normalize(str(row.get("version"))) for row in doc.get(name) or []]:
             found.append("releases.yaml lists %s already, in `%s`" % (version, name))
     return found

@@ -20,14 +20,18 @@ patch or minor has shipped yet stops the cluster track. A change of the host
 alone does not: a cluster patch has no image to ship it with (k4all#230, story
 44). The line between the two is the area `manifest` of change-areas.yaml.
 
+A minor that was given up leaves its content on main (k4all#413). Until the next minor
+is Latest, main ships in no patch, whatever the fragments say.
+
 Facts, written by watch-facts/classify.sh: classify-<track>.json (the output
 of fetch-changes.py) and classify-pre-reboot.json (the output of
 `release-planner.py pre-reboot`, since the last node patch or minor).
 """
 
 import collections
+import os
 
-from release_planner import fragments
+from release_planner import cluster_patches, fragments, given_up
 from release_planner.commands.fragment import described
 from release_planner.facts import FactError
 from release_planner.versions import release_key
@@ -76,6 +80,26 @@ def _changes(doc):
         raise FactError("the changes since the last release are not in the format "
                         "of fetch-changes.py") from None
     return since, list(found.values())
+
+
+def _gave_up(facts, since):
+    """The newest minor after ``since`` that releases.yaml gives up, or None. FactError."""
+    path = facts.repo_path(cluster_patches.RELEASES)
+    if not os.path.exists(path):
+        return None             # as cluster_patches.of_repo()
+    try:
+        gone = given_up.read(cluster_patches.load(path))
+    except ValueError as exc:
+        raise FactError("releases.yaml: %s" % exc) from None
+    return max((version for version in gone if given_up.is_minor(version)
+                and release_key(version) > release_key(since)), key=release_key, default=None)
+
+
+def waits_for_a_minor(result):
+    """Why main ships in no patch, or None."""
+    return result["gaveUp"] and (
+        "%s was given up, and main has its content: that ships with the next minor. An urgent patch "
+        "comes from a branch (docs/upgrades.md, \"Giving up a minor\")" % result["gaveUp"])
 
 
 def _pre_reboot(facts, since):
@@ -188,7 +212,7 @@ def _held_by(change, release_class, source):
 def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
-              "preRebootWhy": [], "included": [], "later": [], "red": []}
+              "preRebootWhy": [], "included": [], "later": [], "gaveUp": None, "red": []}
     if track == "cluster":
         result.update(waitsFor=[], mayCut=False)
     # Older than the Latest release, newer than the last OS image: a cluster
@@ -200,6 +224,7 @@ def classify(track, facts):
             names = {change.name for change in changes}
             before = [change for change in _changes(facts.json("classify-node.json"))[1]
                       if change.name not in names]
+        result["gaveUp"] = _gave_up(facts, since)
     except FactError as exc:
         result["red"].append("could not check what the %s track would ship: %s" % (track, exc))
         return result
@@ -233,10 +258,10 @@ def classify(track, facts):
         result["class"] = "cluster" if classes else None
         result["preReboot"] = False         # it ships no upgrade tool
         result["waitsFor"].sort(key=lambda held: held["pullRequest"])
-        result["mayCut"] = not result["waitsFor"] and not result["red"]
+        result["mayCut"] = not (result["waitsFor"] or result["gaveUp"] or result["red"])
         return result
     # with no change at all, a node patch still brings Fedora's updates
-    result["class"] = "minor" if "minor" in classes else "node"
+    result["class"] = "minor" if "minor" in classes or result["gaveUp"] else "node"
     checked = True
     try:
         result["preRebootWhy"] = _pre_reboot(facts, since) + result["preRebootWhy"]
@@ -264,6 +289,8 @@ def lines(result):
                                        ", ".join("#%d" % number for number in numbers)))
     out += ["%s waits, nothing is cut: %s" % (name, held["reason"])
             for held in result.get("waitsFor", [])]
+    if waits_for_a_minor(result):
+        out.append("%s waits, no patch is cut from main: %s" % (name, waits_for_a_minor(result)))
     if result["class"] == "minor":
         out.append("%s: this is a minor release and no node patch, so a human publishes it"
                    % name)

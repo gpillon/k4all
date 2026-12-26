@@ -41,6 +41,10 @@ binds that file to the graph. The two fields come from:
 A blocked cluster patch may have neither: its release job may never have
 run. The fields an entry of releases.yaml carries beyond version,
 imageRelease, blocked and notes are not published.
+
+The releases that a person gave up (`givenUp`, k4all#413) are copied. What the
+file alone shows to be wrong with that list stops the graph
+(release_planner/given_up.py).
 """
 
 import argparse
@@ -52,6 +56,8 @@ import os
 import re
 import subprocess
 import sys
+
+from release_planner import given_up
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "overlay", "usr", "local", "bin", "k4all-upgrade")
@@ -144,6 +150,17 @@ def pairs(items, flag):
         else:
             out[name] = value
     return out, errors
+
+
+def lost_given_up(path, data):
+    """Why the list `givenUp` has less than the graph of the release before.
+    published_patches() says when that graph cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            before = json.load(fh)
+        return given_up.lost(before if isinstance(before, dict) else {}, data)
+    except (OSError, ValueError):
+        return []
 
 
 def previous_patches(path, tool):
@@ -324,6 +341,9 @@ def main(argv=None):
     patches = tool.load_cluster_patches(data, releases, warn=errors.append,
                                         need_manifest=False)
     errors += tool.validate_cluster_patches(releases, patches)
+    errors += given_up.problems(data)
+    if not errors and args.previous_graph:
+        errors = lost_given_up(args.previous_graph, data)
     if not errors:
         cluster_patches, errors = published_patches(tool, patches, releases, args)
     if errors:
@@ -347,7 +367,9 @@ def main(argv=None):
         out.append(entry)
 
     doc = json.dumps({"schema": 1, "image": args.image, "releases": out,
-                      "clusterPatches": cluster_patches}, indent=2) + "\n"
+                      "clusterPatches": cluster_patches,
+                      given_up.LIST: given_up.as_rows(given_up.read(data))},
+                     indent=2) + "\n"
     if args.output == "-":
         sys.stdout.write(doc)
     else:

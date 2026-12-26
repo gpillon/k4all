@@ -135,6 +135,9 @@ KINDS = {
     # releases.yaml. replacedBy: the release that has its content, or the fix
     "release-blocked": (True, _each(replacedBy=_maybe(release))),
     "release-unblocked": (True, _each()),
+    # out of the list for good (given_up.py). reason: the one of releases.yaml, which is for
+    # everybody. replacedBy: when the same merge brought the release in its place
+    "release-given-up": (True, _each(reason=_text, replacedBy=_maybe(release))),
     # --- its tests ---
     # the run of the build of its tag. at: where one ended that did not pass. from: the
     # release that an upgrade started at
@@ -344,7 +347,8 @@ def blocked(events):
     """The releases that the events call blocked."""
     found = {}
     for event in reversed(newest_first(events)):
-        if event["known"] and event["kind"] in ("release-blocked", "release-unblocked"):
+        if event["known"] and event["kind"] in ("release-blocked", "release-unblocked",
+                                                "release-given-up"):
             found[event["release"]] = event["kind"] == "release-blocked"
     return {version for version, is_blocked in found.items() if is_blocked}
 

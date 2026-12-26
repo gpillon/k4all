@@ -501,6 +501,7 @@ and what a person can do:
 | the label `hold` on the release pull request of the bot, a review that asks for changes, or when somebody made it a draft | 2 weeks |
 | a branch `release/v2.8.3` or `release-v2.8.3` with no pull request, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
+| a [given-up minor](#giving-up-a-minor), until the next minor is Latest, since the `date` of its entry | 4 weeks |
 | a draft release on GitHub: it has no date | never |
 
 A branch without a version in its name, like `release-notes-typo`, does not count. A pull
@@ -831,47 +832,166 @@ What a new release cannot do:
 
 - **have a lower number than one that is published.** While v2.9.0 waits, or after it
   failed, there is no v2.8.3: it would never become Latest. Its changes need a number
-  above v2.9.0. When the higher tag has no release, only one of the two can be built.
+  above v2.9.0, or v2.9.0 is [given up](#giving-up-a-minor) first. When the higher tag
+  has no release, only one of the two can be built.
   If the build of the higher one does not run any more, delete that tag, which
   published nothing, and tag it again later;
 - **take over a release with an image, as a cluster patch.** It has no image to carry
   the changes. Make it a node patch;
 - **have an older Kubernetes or CRI-O than the release before it in the list**, also as
   the repair of one that failed. The tools of the nodes compare the neighbours in the
-  list, blocked or not, and refuse the whole graph. When the new Kubernetes is what
-  failed, the fix waits for a newer one. A way to take such a release out of the list
-  is not built yet ([#413](https://github.com/gpillon/k4all/issues/413));
+  list, blocked or not, and refuse the whole graph. When the new Kubernetes of a node
+  patch is what failed, that patch leaves the list: it moves to `givenUp`, as a minor
+  does ([below](#giving-up-a-minor)). Only when it was never Latest;
 - **take over a release that syncs its manifest, without a sync of its own**, as a
   minor with `syncManifest: false`: a cluster that hops to it would not get the
   changes. Wait, or cut a node patch. When a minor that was given up closes both ways,
   the next minor syncs.
 
-**A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
-reach the release after it. When v2.9.0 failed, or something urgent cannot wait for
-it: take its entry out of `releases`, with its file in `docs/release-notes/`, and make
-the next release the next minor, v2.10.0. What v2.9.0 had taken over names v2.10.0
-then. A minor that was Latest and was taken back is followed in the same way: see "To
-take a promotion back" below.
-
-**What a minor costs while it waits, and after it failed.** Once v2.9.0 is published,
-the v2.8 stream is closed: no v2.8.4 can go out, also not an urgent one, and also not
-after v2.9.0 was given up. The next release is v2.10.0, and:
-
-- no node takes it by itself. By default nodes take patches only (`autoAllow`), and
-  the promotion on Thursday takes no minor. A person has to do both, also for a
-  security fix;
-- the hop into the minor cannot be repaired from its start. The tool of the release
-  that a node runs does the hop, so such a repair belongs in v2.8.4.
-
-So tag a minor only when nothing urgent is open, and promote it or give it up soon. A
-way to give up a published minor and keep the stream before it open does not exist
-yet.
+**A minor that waits closes the stream before it.** Once v2.9.0 is published, no v2.8.4
+can go out, also not an urgent one. So tag a minor only when nothing urgent is open, and
+promote it or [give it up](#giving-up-a-minor) soon. A minor is not blocked: a node
+cannot go past a blocked minor, so nobody could reach the release after it.
 
 If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
 delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
 (["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
 reads `releases.yaml` there.
+
+### Giving up a minor
+
+A minor that failed, or that an urgent fix cannot wait for, can be given up. The stream
+before it is open again at once: with v2.9.0 given up, v2.8.4 can go out. The next minor
+takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again, and
+there is no v2.9.1. This needs no new node image and no new operator: the published tools and
+operators, from v2.2.4 on, understand the upgrade graph with a given-up minor.
+[ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
+
+Only a person gives a release up. The steps, for a v2.9.0 that was never Latest:
+
+1. In a pull request on main, move its entry in `releases.yaml` from `releases` to
+   `givenUp`, and the entries of its patches too:
+
+   ```yaml
+   givenUp:
+     - version: v2.9.0
+       date: 2027-01-08
+       reason: Cilium 1.21 loses the routes of a node that restarts.
+       wasLatest: false
+   ```
+
+   The published graph has this list, so the `reason` is a sentence for everybody. The file
+   in `docs/release-notes/` stays.
+   The pull request also puts back what the build of v2.9.0 took out of `main`: its change
+   fragments, so that the notes of v2.10.0 have these changes, and in `acceptances.yaml` the
+   CRD changes that it had accepted, with `release: v2.10.0`. The check `chart-pins` names the
+   CRD changes that are missing.
+2. When it is merged, say it in the text of the GitHub release of v2.9.0. This command puts a
+   warning after the title, with the `reason`, what a cluster on v2.9.0 does, and what takes its
+   place. Run it again when `replacedBy` names a release:
+
+   ```bash
+   V=v2.9.0
+   gh release view "$V" --repo gpillon/k4all --json body,isPrerelease \
+       --jq 'select(.isPrerelease) | .body' \
+     | python3 bootc/upgrade/release-planner.py release-text given-up --version "$V" > notes.md \
+     && gh release edit "$V" --repo gpillon/k4all --notes-file notes.md
+   ```
+
+3. The next release says what became of the releases that v2.9.0 had taken over: they name
+   v2.8.4 or v2.10.0 now, the one that comes first. The check `next-release` asks for it.
+
+**A patch of the stream before**, such as v2.8.4, brings an urgent fix while v2.10.0 is not
+there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
+
+1. Merge the fix into main. v2.10.0 has it from there.
+2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
+   `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
+   main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
+
+   When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
+   of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
+   each one with `class: minor` back on the branch, with `git revert` (a merge needs `-m 1`), and
+   keep the line `This reverts commit SHA`. The other ones may stay. What main reverted itself
+   before the tag v2.8.3 needs nothing.
+3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
+   `releases`. It is a patch with an image of its own. It may sync its manifest.
+4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
+   reads it there. It is a candidate like every other one, with the same tests and the same
+   promotion.
+
+The check `next-release` of a pull request into the branch, the first job of the build, and the
+promotion ask the same questions. They are red when v2.8.4:
+
+- does not contain the Latest release, or has another commit of main that the Latest release
+  does not have: it would bring the content of v2.9.0 to the nodes;
+- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
+- picks a change of the host with `class: minor` from main. The class is the one that the change
+  fragment has on main at that moment;
+- has a commit that names no source on main, and no such change that it takes back. A commit that
+  changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
+- pins a component newer than main does, because v2.10.0 would take it back;
+- is a cluster patch. Only main builds one.
+
+They cannot know why v2.9.0 was given up. So they name, for a person to look at:
+
+- each component that both v2.8.4 and v2.9.0 move;
+- each change of the host that no image of the stream has yet, when the Latest release is a
+  cluster patch;
+- each commit that is not the same change as its source on main, or that stands between other
+  lines there;
+- each pick of a single commit out of a pull request of `class: minor`, when it changes the host.
+
+With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
+promotion says what to look at. When all of it is right, a person promotes the release:
+
+```bash
+gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
+```
+
+With none of them, v2.8.4 becomes Latest by itself, like every patch.
+
+The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
+main, because it would bring the content of v2.9.0 along.
+
+**When v2.10.0 is bad too**, before it is Latest, it is given up with the same steps, and the
+stream is open once more. The next patch, v2.8.5, starts at the tag of v2.8.4 when that is Latest.
+The pull request that gives v2.10.0 up takes `replacedBy: v2.10.0` out of the entry of v2.9.0, and
+v2.11.0 takes the place of both. Only when v2.9.0 was Latest, v2.10.0 stays in `releases` until the
+pull request of v2.11.0 gives it up.
+
+**The next minor**, v2.10.0, has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0
+gets `replacedBy: v2.10.0` in the same pull request. It may have an older version of a component
+than v2.9.0 had, which can be the repair. Two things are different:
+
+- **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
+- **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
+  `kubernetesGoesBack: true` on the entry of v2.9.0. Only a minor that was never Latest can have
+  that. A control plane never goes back a minor, and the way to every later release goes through
+  v2.10.0, so a cluster that was installed from v2.9.0 has to be installed again. The text of the
+  release says it: the command above writes it. Only a node with `mode: auto` and
+  `autoAllow: minor` starts that hop by itself, everywhere else a person asks for it. The upgrade
+  tool of v2.8.3 and later refuses it in its preflight: the hop is on HOLD with this reason, and
+  the tool has downloaded, drained and changed nothing. In the mode `managed`, on a cluster with
+  several nodes, the k4all-operator has drained the first node by then, and that node stays
+  cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
+  The tool refuses one more hop: a bootstrap node whose image went back after its control plane had
+  got the newer Kubernetes. That cluster does not have to be installed again. The node needs a
+  release with the Kubernetes minor of its control plane, or a newer one.
+
+**A cluster on the given-up v2.9.0**, which somebody installed by hand, stays as it is. Neither
+the node's tool nor the operator does anything, and it gets no fix. When v2.10.0 is Latest, its
+nodes go there like the ones on v2.8. When v2.10.0 takes a component back, the update of that
+cluster stops on HOLD, and the message names the annotation that allows it
+(["Things to know"](#things-to-know)).
+
+**Limits.** A minor can be given up when the Latest release has the rules for a patch of an older
+stream, because such a patch is built with the code of its branch. `next-release` refuses a new
+minor, and its rehearsals, as long as that is not so. A minor that was Latest stays in
+`releases` with `blocked: true` until the pull request of v2.10.0 gives it up with
+`wasLatest: true`: see "To take a promotion back" [below](#promoting-a-candidate). The check
+compares `wasLatest: false` with the releases on GitHub.
 
 ### Promoting a candidate
 
@@ -890,8 +1010,9 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
 **Nobody has to do anything for a release that is green.** Only a minor waits for a
-click: ["Approving a minor"](#approving-a-minor). When the promotion is red it opens its `ready-for-human` issue. The first run
-with nothing to say closes it.
+click: ["Approving a minor"](#approving-a-minor). An urgent patch of an older stream can wait
+for a look: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
+`ready-for-human` issue. The first run with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
@@ -924,6 +1045,8 @@ not:
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that, also when the minor was rejected. It is red when nobody can be asked:
   ["Approving a minor"](#approving-a-minor);
+- it is no patch of the stream before a given-up minor that has something for a person to
+  look at. The run is not red for that: ["Giving up a minor"](#giving-up-a-minor);
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -1005,17 +1128,18 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 4. Set `blocked: true` on it in `releases.yaml`, on main. This does not have to
    wait for the fix, as in "When the lab run is red".
 
-   **Not for a minor**, such as v2.9.0: a node cannot go past a blocked minor. Make the
-   next release the next minor, v2.10.0. The same pull request takes the entry of
-   v2.9.0 out of `releases.yaml`, and its file out of `docs/release-notes/`. Nodes on
-   v2.8.z and on v2.9.0 both go to v2.10.0. No test compares v2.9.0 with it any more,
-   so look yourself: no component of the release manifest, Kubernetes, CRI-O and Fedora
-   may be older in v2.10.0 than in v2.9.0. No v2.9.1 and no v2.8.4 can go out: nodes on
-   v2.8.z would have no way to the first one, and v2.9.0 is higher than the second.
+   **For a minor**, such as v2.9.0, that is only the first half: a node cannot go past a
+   blocked minor. Block it at once all the same, because a node can have a saved plan that
+   goes there, and only the blocked entry stops that. Make the next release the next minor,
+   v2.10.0. Its pull request moves the entry of v2.9.0, and the entries of its patches, to
+   `givenUp`, with `wasLatest: true` and `replacedBy: v2.10.0`: see
+   ["Giving up a minor"](#giving-up-a-minor). Nodes on v2.8.z and on v2.9.0 both go to
+   v2.10.0. Clusters run v2.9.0, so nothing in v2.10.0 may be older than in v2.9.0: no
+   component of the release manifest, no Kubernetes, CRI-O or Fedora. While v2.9.0 is
+   blocked no patch goes out, neither a v2.9.1 nor a v2.8.4.
 
-Until it is blocked, or a newer minor is listed in its place, the promotion is red
-every Thursday. It does not promote the release again: the record says that it was
-promoted before. Do not delete the record.
+Until it is blocked, the promotion is red every Thursday. It does not promote the
+release again: the record says that it was promoted before. Do not delete the record.
 
 ### Approving a minor
 
@@ -1049,14 +1173,12 @@ tag a minor only when nothing urgent is open. There are two ways on:
 
 - **approve the minor.** After a rejection, ask once more, `gh workflow run approval.yaml`, and
   approve it then. An urgent patch can go out after it, as v2.9.1;
-- **give the minor up**, and make the next release the next minor, v2.10.0, with the urgent fix
-  in it. The same pull request takes the entry of v2.9.0 out of `releases.yaml`: ["One candidate
-  at a time"](#one-candidate-at-a-time) has the steps, and what that costs. v2.10.0 waits for
-  its own approval.
+- **give the minor up**: ["Giving up a minor"](#giving-up-a-minor) has the steps. An urgent
+  patch of the stream before it can go out then, as v2.8.4. The next minor, v2.10.0, takes the
+  place of v2.9.0, and waits for its own approval.
 
 Do not block the minor: no node can go past a blocked minor, so nobody could reach the release
-after it. A way to give up a minor that was never Latest, so that a patch can go out, is still
-missing ([#413](https://github.com/gpillon/k4all/issues/413)).
+after it.
 
 **After a rejection** nothing is broken, so the promotion of each Thursday is green and says
 "v2.9.0 was rejected on 2026-12-31, and stays a prerelease". Only GitHub shows the run with
@@ -1432,6 +1554,8 @@ drained the node, and waits for the end of the hop.
    stops in HOLD when a PodDisruptionBudget would keep its drain from ever
    ending, and from v2.7.2 on the k4all-operator's verdict too (see
    [Drains that never end](#drains-that-never-end)).
+   From v2.8.3, a hop to an older Kubernetes minor stops in HOLD: only a
+   [given-up minor](#giving-up-a-minor) can meet one.
 2. **Backup.** The tool runs `k4all-backup.sh` (etcd snapshot, PKI, configs)
    and copies the kubelet config to
    `/var/lib/k4all/upgrade/backup/<from>-<to>/`.

@@ -55,6 +55,7 @@ EN = {
                                ("Current release again: {current}", "{seen}")),
         "release-blocked": ("{release} withdrawn", ("Replaced by {replacedBy}",)),
         "release-unblocked": ("{release} no longer withdrawn", ()),
+        "release-given-up": ("{release} withdrawn for good", ("Reason: {reason}", "Replaced by {replacedBy}")),
         "release-tested": ("{release}: {at} {result}", ("{tests}",)),
         "lab-tested": ("{release}: lab test {result}", ("{scenario}", "{network}")),
         "updates-merged": ("Component updates merged", ("{prepared}", "{changes}")),

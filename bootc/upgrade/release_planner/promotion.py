@@ -21,6 +21,8 @@ prerelease with a final name, LATEST the Latest release:
   LATEST/records/          the records of its promotions, when it has any
   TAG/lab/, and the manifests of TAG and LATEST
                            for the lab test: release_planner/lab_gate.py
+  TAG/branch.json          for a patch of the stream before a minor that was given up:
+                           release_planner/older_stream.py
   approval/, TAG/commit.json
                            for the maintainer's yes to a minor:
                            release_planner/approval.py
@@ -81,7 +83,8 @@ import hashlib
 import os
 import re
 
-from release_planner import approval, candidates, cluster_patches, code, lab_gate, versions
+from release_planner import (approval, candidates, cluster_patches, code, lab_gate, older_stream,
+                             versions)
 from release_planner.facts import FactError
 
 TITLE = "Promotion"
@@ -190,12 +193,13 @@ def _blocks(doc):
 
 
 def read_entries(facts):
-    """({version: candidates.Entry} of releases.yaml, the versions that it blocks,
-    why it cannot use other entries)."""
+    """({version: candidates.Entry} of releases.yaml, the versions that it blocks or gives
+    up, why it cannot use other entries)."""
     try:
         doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
         blocked = {version for version, is_blocked in _blocks(doc).items() if is_blocked}
         entries, problems = candidates.entries(doc)
+        blocked |= {version for version, entry in entries.items() if entry.given_up}
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise FactError("releases.yaml: %s" % exc) from None
     return entries, blocked, problems
@@ -333,9 +337,6 @@ def _refused(name, releases, latest, entries, tags):
                 "(ADR-0010)" % (name, latest.tag))
     if name in entries and entries[name].why:
         return "%s: it is never promoted" % entries[name].why
-    if not candidates.on_its_way(latest.tag, [name], entries):
-        return ("%s is a minor that releases.yaml on main does not list, and it lists a newer "
-                "release: it is never promoted" % name)
     return None
 
 
@@ -346,9 +347,7 @@ def above(latest, releases, entries, tags, blocked_on_main):
                     if entry.key and entry.key > latest.key and not entry.draft),
                    key=lambda entry: entry.key)
     waiting = candidates.on_its_way(latest.tag, [entry.tag for entry in newer], entries)
-    lines = ["%s: it is not promoted" % (
-                 entries[entry.tag].why if entry.tag in entries else
-                 "%s is a minor that releases.yaml does not list" % entry.tag)
+    lines = ["%s: it is not promoted" % entries[entry.tag].why
              for entry in newer if entry.tag not in waiting]
     lines += ["%s is a prerelease older than the Latest release: it is not promoted" % entry.tag
               for entry in releases if entry.key and entry.key < latest.key and entry.prerelease
@@ -365,16 +364,28 @@ def above(latest, releases, entries, tags, blocked_on_main):
     return [entry for entry in newer if entry.tag in waiting], lines
 
 
-def overtaken(candidate, releases):
+def overtaken(candidate, releases, entries):
     """Why a newer release stops the candidate, or None. One that is not blocked is
-    a second candidate, and is not looked for here."""
+    a second candidate, and is not looked for here. A minor that was given up stops none:
+    older_stream.py has the rules for a patch of the stream before."""
     newer = [other for other in releases
-             if other.key and other.key > candidate.key and not other.draft]
+             if other.key and other.key > candidate.key and not other.draft
+             and not candidates.of_given_up_minor(other.tag, entries)]
     if not newer:
         return None
     return ("%s is published, is newer than %s, and never becomes Latest: %s does not either. "
             "Let the next release take it over (docs/upgrades.md, \"One candidate at a time\")"
             % (max(newer, key=lambda other: other.key).tag, candidate.tag, candidate.tag))
+
+
+def _from_a_branch(facts, version, latest, entries):
+    """(red reasons, what to compare by hand, what it brings) of a patch of the stream before
+    a minor that was given up. The build asked the same, and main can have changed."""
+    wrong, by_hand, brings = older_stream.look(facts, "%s/branch.json" % version, version, latest,
+                                               entries)
+    return ["%s: %s. When that is not possible for %s, the next patch has the repair, and %s gets "
+            "`fixedBy` (docs/upgrades.md, \"Giving up a minor\")"
+            % (problem.what, problem.edit, version, version) for problem in wrong], by_hand, brings
 
 
 def _is_newer(tag, candidate):
@@ -390,7 +401,7 @@ def _stopped_tag(candidate, tags, entries):
                       "promotion re-run the failed jobs of that build" % (newer[-1], candidate.tag))
 
 
-def _not_blocked_in(version, graph, blocked, latest):
+def _not_blocked_in(version, graph, blocked, latest, entries):
     """Why the candidate's own graph keeps it from its promotion, or None. The
     graph is as old as the candidate, and can lack a block that is newer. Or it
     blocks the Latest release: that one was promoted while the build ran, which
@@ -404,6 +415,11 @@ def _not_blocked_in(version, graph, blocked, latest):
                   key=versions.release_key)
     if not late:
         return None
+    gone = [other for other in late if other in entries and entries[other].given_up]
+    if gone:
+        return ("%s was built before %s was given up: its graph offers it to the nodes. Let the next "
+                "release take %s over (docs/upgrades.md, \"One candidate at a time\")"
+                % (version, " and ".join(gone), version))
     names = " and ".join(late)
     return ("%s was built before %s %s blocked: its graph does not have the block, and it has the "
             "content of %s. Let the next release take %s over (docs/upgrades.md, \"One candidate at "
@@ -433,6 +449,9 @@ def _decide(facts, name, kind, now, decision):
     decision["latest"] = latest.tag
     tags = read_tags(facts, latest)
     entries, blocked, problems = read_entries(facts)
+    gone = [entry for entry in releases if entry.tag in entries and entries[entry.tag].given_up]
+    red += ["%s: on main, %s" % (problem.what, problem.edit) for problem in
+            candidates.wrongly_given_up(latest.tag, entries, was_latest(facts, gone, latest))]
     if name == latest.tag:
         lines.append("%s is already the Latest release" % name)
         return False
@@ -482,7 +501,7 @@ def _decide(facts, name, kind, now, decision):
                        % (before, candidates.after_taking_back(version), by_hand))
             return False
         lines.append(before + ". It goes on because it was asked for by name")
-    red += filter(None, [overtaken(candidate, releases)])
+    red += filter(None, [overtaken(candidate, releases, entries)])
     lines += filter(None, [not red and _stopped_tag(candidate, tags, entries)])
     if version not in entries:
         red.append("releases.yaml on main has no entry for %s that can be used%s"
@@ -490,8 +509,10 @@ def _decide(facts, name, kind, now, decision):
         return False
     # What the build of the candidate asked. This is main, which can have changed.
     once_latest = was_latest(facts, releases, latest)
-    compare = candidates.compare_by_hand(version, entries, once_latest)
-    lines += compare
+    wrong, by_hand_too, brings = _from_a_branch(facts, version, latest.tag, entries)
+    red += wrong
+    compare = candidates.compare_by_hand(version, entries, once_latest) + by_hand_too
+    lines += compare + brings
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
                 version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
@@ -500,7 +521,8 @@ def _decide(facts, name, kind, now, decision):
                 once_latest,
                 {entry.tag for entry in releases if not entry.draft}) if not problem.wait]
     if GRAPH in assets:
-        lacks = _not_blocked_in(version, read_graph(facts, version, assets), blocked, latest.tag)
+        lacks = _not_blocked_in(version, read_graph(facts, version, assets), blocked, latest.tag,
+                                entries)
         if lacks:
             red.append(lacks)
     decision["assets"] = assets
@@ -536,6 +558,13 @@ def _decide(facts, name, kind, now, decision):
                      "A dispatch with dry_run=false does not wait"
                      % (version, WAIT.total_seconds() / 3600,
                         (published + WAIT).strftime("%Y-%m-%d %H:%M")))
+    if by_hand_too and not asked and not red and (early or not missing):
+        # Nothing is broken, and no check can answer it. A person who asks for it did look.
+        why = ("%s comes from a branch, and a person looks at it before it is Latest: %s. When all of it is "
+               "right: %s" % (version, "; ".join(by_hand_too), by_hand))
+        decision["look"] = {"command": by_hand}
+        decision["person"].append(why)
+        waits.append(why)
     if waits:
         lines += waits + missing
         return False
@@ -575,7 +604,8 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "lab": None, "approval": None, "red": [], "person": [],
+                "assets": {}, "results": [], "lab": None, "approval": None, "look": None,
+                "red": [], "person": [],
                 "lines": []}
     red, ready = decision["red"], False
     try:
@@ -619,7 +649,7 @@ def for_the_lab(facts):
     if entry is None:
         return version, latest.tag, None, "releases.yaml on main has no entry for %s that can be used%s" % (
             version, " (%s)" % "; ".join(problems) if problems else "")
-    why = overtaken(candidate, releases)
+    why = overtaken(candidate, releases, entries)
     if read_assets(facts, version)[1]:
         why = "%s was promoted before: a human decides" % version
     return version, latest.tag, entry.kind, why
