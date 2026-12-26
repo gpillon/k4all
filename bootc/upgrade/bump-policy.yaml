@@ -383,6 +383,7 @@ components:
       - ARG CRIO_MINOR
       - bootc/overlay/etc/yum.repos.d/kubernetes.repo
 
+  # Its sha256 is in the workflows that run it (YQ_SHA256): a new version needs a new one.
   yq:
     source: github:mikefarah/yq
     pins: [ARG YQ_VERSION]

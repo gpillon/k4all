@@ -1,5 +1,5 @@
-"""What every workflow says itself: the rights of its token, the exact code of the actions
-that it runs, and when a new run may cancel an old one.
+"""What every workflow says itself: the rights of its token, the exact code that it runs,
+and when a new run may cancel an old one.
 
 An action runs with the token of its job. A tag like v3 can be moved to other code, a
 commit cannot. To check a new pin, its commit is the one of its tag (the line with ^{}
@@ -7,11 +7,13 @@ when there is one):
     git ls-remote --tags https://github.com/OWNER/REPOSITORY
 """
 
+import os
 import re
 
 import pytest
 import yaml
 
+from conftest import REPO
 from test_lab_workflow import WORKFLOWS, triggers
 
 DOCS = {name: yaml.safe_load(text) for name, text in WORKFLOWS.items()}
@@ -148,6 +150,96 @@ def test_the_version_is_beside_each_of_them():
                                   "docker://alpine@sha256:" + "0" * 64 + "  # v3.22"])
 def test_one_that_cannot_move_is_not(uses):
     assert moving_actions({"new.yaml": "jobs:\n  x:\n    steps:\n      - uses: %s\n" % uses}) == []
+
+
+# --- the programs that are no action ---------------------------------------------------
+def named_image(step):
+    """The image that an action of docker/ starts with --privileged, as the step names it.
+    None: the step runs none. An empty text: the newest one, whatever that is."""
+    given = step.get("with", {})
+    return {"docker/setup-qemu-action": str(given.get("image", "")),
+            "docker/setup-buildx-action": "".join(
+                re.findall(r"^image=(.*)$", str(given.get("driver-opts", "")), re.M)),
+            }.get(step.get("uses", "").partition("@")[0])
+
+
+def moving_programs(texts):
+    """[(workflow, job, what it is)] of each image of named_image() without its version and
+    its digest, and of each download that nothing compares with a sha256. Our own releases
+    are not among them: their tests compare the files themselves."""
+    wrong = []
+    for name, text in texts.items():
+        for job_name, job in yaml.safe_load(text)["jobs"].items():
+            for step in job.get("steps", ()):
+                image = named_image(step)
+                if image is not None and not re.fullmatch(r"\S+:[\w.-]+@sha256:[0-9a-f]{64}", image):
+                    wrong.append((name, job_name, image))
+                script = step.get("run", "").replace("\\\n", " ")
+                for line in re.findall(r".*\b(?:curl|wget)\b.*", script):
+                    [url] = re.findall(r"https://[^\s\"']+", line) or [""]
+                    [file] = re.findall(r" -\w*[oO] *\"?([^\s\"]+)", line) or [""]
+                    checked = file and re.search(
+                        r"  %s\" \| sha256sum --check$" % re.escape(file), script, re.M)
+                    if url and not url.startswith("https://github.com/${GITHUB_REPOSITORY}/") \
+                            and ("/latest/" in url or not checked):
+                        wrong.append((name, job_name, url))
+    return wrong
+
+
+def test_no_program_has_a_name_that_can_move():
+    assert moving_programs(WORKFLOWS) == []
+
+
+AN_IMAGE = "docker.io/tonistiigi/binfmt:qemu-v10.2.3-68"
+A_DIGEST = "@sha256:" + "0" * 64
+
+
+@pytest.mark.parametrize("step, wrong", [
+    ("{uses: docker/setup-qemu-action@v3}", ""),
+    ("{uses: docker/setup-qemu-action@v3, with: {image: '%s'}}" % AN_IMAGE, AN_IMAGE),
+    ("{uses: docker/setup-qemu-action@v3, with: {image: 'binfmt%s'}}" % A_DIGEST, "binfmt" + A_DIGEST),
+    ("{uses: docker/setup-qemu-action@v3, with: {image: '%s'}}" % (AN_IMAGE + A_DIGEST), None),
+    ("{uses: docker/setup-buildx-action@v3}", ""),
+    ("{uses: docker/setup-buildx-action@v3, with: {driver-opts: network=host}}", ""),
+    ("{uses: docker/setup-buildx-action@v3, with: {driver-opts: 'image=%s'}}" % AN_IMAGE, AN_IMAGE),
+    ("{uses: docker/setup-buildx-action@v3, with: {driver-opts: 'image=%s'}}" % (AN_IMAGE + A_DIGEST), None),
+    ("{uses: docker/login-action@v3}", None),
+])
+def test_an_image_that_can_move_is_found(step, wrong):
+    text = "jobs:\n  x:\n    steps: [%s]\n" % step
+    assert moving_programs({"new.yaml": text}) == [("new.yaml", "x", wrong)] * (wrong is not None)
+
+
+OF_ITS_VERSION = "https://github.com/o/r/releases/download/${V}/tool"
+THE_NEWEST = "https://github.com/o/r/releases/latest/download/tool"
+CHECK = 'echo "${SUM}  $RUNNER_TEMP/tool" | sha256sum --check'
+
+
+@pytest.mark.parametrize("lines, wrong", [
+    (['sudo wget -qO /usr/local/bin/tool ' + THE_NEWEST], THE_NEWEST),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" \\', '  "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION, CHECK], None),
+    # another file, a check that ends nothing, and a sum that no name can keep
+    (['curl -fsSL -o "$RUNNER_TEMP/tools" "%s"' % OF_ITS_VERSION, CHECK], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION, CHECK + " || true"], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % THE_NEWEST, CHECK], THE_NEWEST),
+    (["curl -fsSL %s | sudo bash" % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o graph.json "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/graph.json"'], None),
+])
+def test_a_download_that_nobody_checks_is_found(lines, wrong):
+    text = "jobs:\n  x:\n    steps:\n      - run: |\n" + "".join("          %s\n" % line for line in lines)
+    assert moving_programs({"new.yaml": text}) == [("new.yaml", "x", wrong)] * (wrong is not None)
+
+
+def test_yq_is_the_one_of_the_node_image():
+    with open(os.path.join(REPO, "bootc", "Containerfile"), encoding="utf-8") as fh:
+        [version] = re.findall(r"^ARG YQ_VERSION=(\S+)", fh.read(), re.M)
+    workflows = "".join(WORKFLOWS.values())
+    sums = re.findall(r"^ +YQ_SHA256: ([0-9a-f]{64})  # (\S+)$", workflows, re.M)
+    assert len(sums) == workflows.count("/yq_linux_amd64") > 0
+    assert len(set(sums)) == 1 and sums[0][1] == version, \
+        "a new YQ_VERSION needs its own YQ_SHA256 in each workflow: the sha256 of its yq_linux_amd64"
 
 
 # --- what a new run cancels ---------------------------------------------------------

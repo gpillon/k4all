@@ -192,8 +192,11 @@ A file in `.github/workflows/` says four things itself, and
   ```
 
   `git ls-remote --tags https://github.com/docker/login-action` shows the commit of each
-  version (the line with `^{}`, when there is one). No tool looks for new versions: a
-  person moves a pin.
+  version (the line with `^{}`, when there is one). The two images that build our images,
+  binfmt and buildkit, have their version and their digest, and a program that a job
+  downloads has its version and its sha256. No tool looks for new versions of all these: a
+  person moves a pin. Only yq follows `YQ_VERSION` of the node image, which the release
+  watch looks at: a new one needs its sha256 in each workflow that has `YQ_SHA256`.
 - **What a new run cancels.** Only the checks of a pull request: a push cancels those of
   the push before it, and `main` asks for the checks of the last commit alone. The build of
   a tag, the nightly build, and whatever publishes or merges are never cancelled. The build
