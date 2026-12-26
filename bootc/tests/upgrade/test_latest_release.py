@@ -48,7 +48,8 @@ class GitHub:
                         "open(args[args.index('-o') + 1], 'w').write(json.dumps(web[url]))\n",
                 # `git show TAG:FILE`: a manifest that says which tag it is of
                 "git": "import re\n"
-                       "found = re.fullmatch('(v[0-9.]+):bootc/overlay/usr/local/share/k4all-release.yaml', args[-1])\n"
+                       "found = re.fullmatch('(v[0-9.]+|):bootc/overlay/usr/local/share/k4all-release.yaml', args[-1])\n"
+                       # `git show :FILE` is the file of the checkout
                        "if args[-2] != 'show' or not found or 'git' in api: sys.exit(128)\n"
                        "print('spec: {components: {headlamp: {version: \"0.46.0\", of: %s}}}' % found[1])\n",
                 "docker": "print(' '.join(args), file=open(%r, 'a'))\n"
@@ -255,7 +256,9 @@ def test_the_advisories_are_about_the_image_release(hub, tmp_path, tag):
 def test_no_manifest_is_a_fact_that_is_missing(hub, tmp_path, broken):
     facts = tmp_path / "facts"
     facts.mkdir()
-    hub.latest("v2.8.2" if broken == "latest" else "v2.8.0").api["git"] = None
+    hub.latest("v2.8.2" if broken == "latest" else "v2.8.0")
+    if broken == "git":
+        hub.api["git"] = None
     proc = hub.run("bash", os.path.join(UPGRADE, "watch-facts", "advisories.sh"), str(facts))
     assert proc.returncode == 1 and not (facts / "advisories-manifest.json").exists()
     assert "could not fetch the release manifest of the Latest release" in proc.stderr

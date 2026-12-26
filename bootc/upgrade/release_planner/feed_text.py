@@ -28,7 +28,7 @@ Said = collections.namedtuple("Said", "project ranges fixes")
 # the entry's, and the others are None.
 Answer = collections.namedtuple("Answer", "name version release affected fixed")
 
-# A line longer than this is no line of the template.
+# A longer line is no heading, and is not looked at as one.
 LINE = 200
 V = r"v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 NAME = r"(?P<name>[A-Za-z0-9][A-Za-z0-9 ./#+_-]*?)"
@@ -47,8 +47,8 @@ NO_FIX = re.compile(r"%s (?:main|master) - fixed by \S+|To upgrade, refer to the
 HEADING = re.compile(r"#{1,6} *(?P<hashes>.+?)[ #]*|\*\*(?P<bold>[^*]+)\*\*:?|_(?P<low>[^_]+)_")
 # A version anywhere in the text; one with two numbers only with its v, because
 # a CVSS score has two.
-ANY_VERSION = re.compile(r"(?<![\w.])(?:v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})|v(\d{1,6})\.(\d{1,6}))(?!\d)",
-                         re.ASCII)
+ANY_VERSION = re.compile(
+    r"(?<![\w.])(?:v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})|v(\d{1,6})\.(\d{1,6}))(?!\d)")
 
 # Words that do not tell one project of Kubernetes from another.
 COMMON = {"kubernetes", "k8s", "csi", "driver"}
@@ -74,16 +74,17 @@ def names(text, project):
 
 def _lines(text, title):
     """The lines of the section ``title`` without their list marks; None when
-    there is not exactly one."""
+    there is not exactly one. What names a version ends no section."""
     found, inside = [], False
     for line in (line.strip() for line in text.split("\n")):
-        heading = HEADING.fullmatch(line) if len(line) <= LINE else None
+        ends = len(line) <= LINE and not ANY_VERSION.search(line)
+        heading = ends and HEADING.fullmatch(line)
         if heading:
             inside = heading[heading.lastgroup].strip(" :").lower() == title
             if inside:
                 found.append([])
-        elif line.startswith("/"):
-            inside = False          # the commands for the bot at the end
+        elif ends and line.startswith("/"):
+            inside = False          # the commands for a bot, at the end
         elif inside and line:
             found[-1].append(re.sub(r"\*\*|`|^[-*] +", "", line).replace("\\-", "-").strip())
     return found[0] if len(found) == 1 else None
@@ -110,8 +111,7 @@ def _range(line):
 def read(title, text):
     """The Said of an entry, or None when anything in it is not certain."""
     sections = [_lines(text, name) for name in ("affected versions", "fixed versions")]
-    if None in sections or _lines(text, "affected components") is not None \
-            or any(len(line) > LINE for lines in sections for line in lines):
+    if None in sections or _lines(text, "affected components") is not None:
         return None
     ranges = [_range(line) for line in sections[0]]
     fixes = [FIXED.fullmatch(line) for line in sections[1] if not NO_FIX.fullmatch(line)]
@@ -131,7 +131,8 @@ def read(title, text):
 def affects(said, version):
     """(whether it affects ``version``, the version with the fix), or None when
     the affected and the fixed versions do not say the same."""
-    inside = any((first is None or first <= version) and (version < last or (closed and version == last))
+    inside = any((first is None or first <= version)
+                 and (version < last or (closed and version == last))
                  for first, last, closed in said.ranges)
     line = [fix for fix in said.fixes if fix[:2] == version[:2]] or said.fixes
     if inside == (version >= max(line)):
@@ -174,10 +175,7 @@ class Shipped:
         """The versions of an entry in the manifest, the one that people know
         first; None when that is not known. A chart with numbers of its own has
         two, and nobody says which one a text means."""
-        found = {version for _, version in read_pins(self.components, entry)}
-        if len(found) != 1:
-            return None
-        versions = [found.pop()]
+        versions = [version for _, version in read_pins(self.components, entry)]
         if entry.line == "chart":
             versions[:0] = [row["appVersion"] for row in
                             self.facts.json(UPSTREAM)["sources"][entry.source]["versions"]

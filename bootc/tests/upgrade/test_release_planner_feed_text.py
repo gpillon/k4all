@@ -7,6 +7,7 @@ data/release-planner/feed-text/entries.json has real entries of the feed of
 
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -75,6 +76,18 @@ def entry(cve=HEADLAMP, title=None, **changes):
     for old, new in changes.pop("replace", {}).items():
         assert old in item["content_text"], old
         item["content_text"] = item["content_text"].replace(old, new)
+    return item
+
+
+def about_another(name, cve=HEADLAMP, affected=None, fixed=None):
+    """The real entry of a project, about the project ``name``, which is the only
+    one that it names."""
+    old = {HEADLAMP: "headlamp", SMB: "CSI Driver for SMB"}[cve]
+    item = entry(cve, replace={line: new for line, new in ((AFFECTED, affected), (FIXED, fixed))
+                               if new})
+    for key in ("summary", "content_text"):
+        item[key] = re.sub(re.escape(old), name, item[key], flags=re.I)
+        assert old.lower() not in item[key].lower() or old.lower() in name.lower()
     return item
 
 
@@ -183,12 +196,16 @@ def test_the_forms_that_the_feed_has(world, affected, affects, fixed):
     world.headlamp(affects)
     [line] = world.says()
     assert "headlamp %s (v2.7.6) is affected by" % affects in line and "fixed in " + fixed in line
+    world.headlamp(fixed)
+    [line] = world.says()
+    assert "headlamp %s (v2.7.6) is not affected by" % fixed in line
 
 
 @pytest.mark.parametrize("fixed", [
     "- Headlamp v0.39.0", "- Headlamp >= v0.39.0", "Headlamp versions >= v0.39.0",
     "- Headlamp main - fixed by #4300\n- Headlamp v0.39.0 - fixed by #4301",
-    "- Headlamp: 0.39.0\n\nTo upgrade, refer to the documentation: https://headlamp.dev/"])
+    "- Headlamp: 0.39.0\n\nTo upgrade, refer to the documentation: https://headlamp.dev/",
+    "- Headlamp v0.39.0\n\n/area security\n/kind bug\n/label official-cve-feed"])
 def test_the_forms_of_a_fix(world, fixed):
     world.feed(entry(replace={FIXED: fixed}))
     assert "is not affected" in world.says()[0]
@@ -227,8 +244,12 @@ def test_a_fix_for_each_minor_line(world, shipped, says):
     "| Headlamp | <= v0.38.0 |", "```\n- Headlamp <= v0.38.0\n```", "<!-- - Headlamp <= v0.38.0 -->",
     "- Headlamp <= v0.%s.0" % ("9" * 5000), "- Headlamp " + "a " * 5000 + "<= v0.38.0",
     "- Headlamp <= v0.60.0",            # its fix, 0.39.0, would be affected
-    "- Headlamp <= v0.38.0\n\n#### Affected Versions\n\n- kubelet <= v1.36.9",
-    "- Headlamp <= v0.38.0\n\n**Affected Components**\n\nkubelet"])
+    "- Headlamp <= v0.38.0\n\n#### Affected Versions\n\n- Headlamp <= v0.30.0",
+    "- Headlamp <= v0.38.0\n\n**Affected Components**\n\nIts backend",
+    "- Headlamp <= v0.38.0\n- Headscale <= v0.20.0",
+    # these are no headings, and end no section
+    "- Headlamp <= v0.38.0\n**and v0.39.0**", "- Headlamp <= v0.38.0\n## v0.39.0",
+    "- Headlamp <= v0.38.0\n/ v0.39.0", "- Headlamp <= v0.38.0\n#### " + " #" * 50000 + "x"])
 def test_another_form_of_the_affected_versions(world, affected):
     world.feed(entry(replace={AFFECTED: affected}))
     assert a_person_has_to_look(world)
@@ -239,6 +260,7 @@ def test_another_form_of_the_affected_versions(world, affected):
     "- Headlamp: the next release", "- Headlamp <= v0.39.0", "- Headlamp > v0.39.0",
     "- metrics-server v0.39.0", "- Headlamp v0.39.0, only in part", "- Headlamp v0.39.0-rc.1",
     "- Headlamp v0.39.0\n- Headlamp v0.50.0 for the desktop",
+    "- Headlamp v0.39.0\n- the desktop: not yet", "- Headlamp v0.39.0\n- Headscale v0.20.0",
     "- Headlamp v0.50.0"])              # users have not got it
 def test_another_form_of_the_fixed_versions(world, fixed):
     world.feed(entry(replace={FIXED: fixed}))
@@ -248,13 +270,16 @@ def test_another_form_of_the_fixed_versions(world, fixed):
 @pytest.mark.parametrize("change", [
     {"#### Affected Versions": "#### Versions"}, {"#### Fixed Versions": "#### Fix"},
     {"#### Affected Versions": "Affected Versions"},
+    {"#### Affected Versions": "#### Affected Versions of the desktop"},
     # somebody added a word later
-    {"### Detection": "### Update\n\nThe fix in v0.39.0 is not complete, v0.50.0 has it.\n\n### Detection"},
-    {"### Detection": "### Update\n\nSince v0.50 it is back.\n\n### Detection"},
+    {"### Am I": "The fix in v0.39.0 is not complete, v0.50.0 has it.\n\n### Am I"},
+    {"### Am I": "Since v0.50 it is back.\n\n### Am I"},
     # it is about more than this project
-    {"### Detection": "The kube-apiserver has the same problem.\n\n### Detection"},
-    {"### Detection": "metrics-server has the same problem.\n\n### Detection"}])
+    {"### Am I": "The kube-apiserver has the same problem.\n\n### Am I"},
+    {"### Am I": "metrics-server has the same problem.\n\n### Am I"}])
 def test_a_text_that_says_more(world, change):
+    world.feed(entry(replace={"### Am I": "Run kubectl to see it. v0.39.0 has the fix.\n\n### Am I"}))
+    assert "is not affected" in world.says()[0]
     world.feed(entry(replace=change))
     assert a_person_has_to_look(world)
 
@@ -277,10 +302,11 @@ def test_a_title_that_is_no_text(world, item):
 # --- the manifest -----------------------------------------------------------------------
 def test_a_chart_with_other_numbers_than_its_application(world):
     # Headlamp's chart 0.24.0 had Headlamp 0.25.0. Which one a text means, nobody says
-    text = {AFFECTED: "- Headlamp <= v0.24.0", FIXED: "- Headlamp v0.24.1"}
-    world.feed(entry(replace=text))
     world.pin("headlamp", "0.24.0")
-    assert a_person_has_to_look(world)
+    for last, fix in (("0.24.0", "0.24.1"), ("0.23.0", "0.25.0")):
+        world.feed(entry(replace={"Headlamp <= v0.38.0": "Headlamp <= v" + last,
+                                  FIXED: "- Headlamp v" + fix}))
+        assert a_person_has_to_look(world)
     # the same answer for both is certain, and it names the version of Headlamp
     world.feed(entry())
     assert "headlamp 0.25.0 (v2.7.6) is affected by" in world.says()[0]
@@ -290,8 +316,11 @@ def test_a_chart_with_other_numbers_than_its_application(world):
 
 def test_an_affected_application_in_a_chart_with_higher_numbers(world):
     world.app(UPSTREAM_ARGOCD, "10.19.1", "v3.4.1")
-    world.feed(entry(title="Something in argocd", replace={
-        AFFECTED: "- argocd <= v3.4.1", FIXED: "- argocd v3.4.2"}))
+    text = {"affected": "- argocd <= v3.4.0", "fixed": "- argocd v3.4.1"}
+    world.feed(about_another("argocd", **text))
+    assert "argocd 3.4.1 (v2.7.6) is not affected by" in world.says()[0]
+    text = {"affected": "- argocd <= v3.4.1", "fixed": "- argocd v3.4.2"}
+    world.feed(about_another("argocd", **text))
     assert a_person_has_to_look(world)      # 10.19.1 is above it, and 3.4.1 is not
 
 
@@ -318,6 +347,27 @@ def test_a_source_that_did_not_answer(world):
 @pytest.mark.parametrize("version", ["0.46.0-beta.1", "0.46", "latest", None, 0.46])
 def test_a_pin_that_is_no_final_version(world, version):
     world.pin("headlamp", version)
+    world.feed(entry())
+    assert a_person_has_to_look(world)
+
+
+def test_a_component_with_more_than_one_pin(world):
+    def pins(version, image):
+        world.edit("manifest", lambda doc: doc["components"].update(cellar={
+            "version": version, "image": "ghcr.io/kalik1/cellar-headlamp-plugin:" + image}))
+    item = about_another("cellar")
+    item["content_text"] = item["content_text"].replace("0.38.0", "0.3.0").replace("0.39.0", "0.3.1")
+    world.feed(item)
+    pins("v0.4.0", "0.4.0")
+    assert "cellar 0.4.0 (v2.7.6) is not affected by" in world.says()[0]
+    pins("v0.4.0", "0.3.0")
+    assert a_person_has_to_look(world)
+
+
+def test_a_name_that_two_entries_of_the_policy_have(world):
+    path = world.repo / "bootc/upgrade/bump-policy.yaml"
+    path.write_text(path.read_text().replace(
+        "\nnotBumped:", "\n  another:\n    source: github:a/b\n    pins: [Headlamp.version]\n\nnotBumped:"))
     world.feed(entry())
     assert a_person_has_to_look(world)
 
@@ -377,12 +427,17 @@ def test_a_critical_one_is_not_red_as_with_a_record(world):
     "kubelet", "Kubernetes API server", "kube-apiserver", "Kubernetes", "the CSI driver", "etcd",
     "CoreDNS", "pause", "livenessprobe", "external-provisioner", "csi-snapshotter",
     "external-snapshotter", "node-driver-registrar", "k8s.io/client-go", "client-go", "CRI-O",
-    "cri-tools", "Headlamp Backend", "Gateway API CRDs", "CSI Driver for NFS sidecar"])
+    "cri-tools", "Headlamp Backend", "Gateway API CRDs", "CSI Driver for NFS sidecar",
+    "Hubble Relay", "KubeVirt", "argo helm", "kustomize scheduler", "frobnicator", "Gadget"])
 def test_a_name_that_is_near_to_something_of_ours_is_a_doubt(world, name):
     world.edit("shipped", lambda doc: doc["packages"].update({"cri-tools": "1.36.0-1"}))
-    world.feed(entry(title="A problem in " + name, replace={
-        AFFECTED: "- %s <= v0.38.0" % name, FIXED: "- %s v0.39.0" % name}))
-    assert a_person_has_to_look(world)
+    # an image in the manifest, and a component that the policy does not have
+    world.edit("manifest", lambda doc: doc["components"].update(
+        gadget={"values": {"image": "quay.io/k4all/frobnicator:v1"}}))
+    world.feed(about_another("CSI Driver for FTP", SMB))
+    assert "not in the image: CVE-2026-3865 (CSI Driver for FTP" in world.says(SMB)[0]
+    world.feed(about_another(name, SMB))
+    assert a_person_has_to_look(world, SMB)
 
 
 def test_the_real_manifest_has_nothing_for_smb(world):
