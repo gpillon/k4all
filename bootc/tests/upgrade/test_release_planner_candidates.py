@@ -23,7 +23,8 @@ from test_release_path import needs, step, workflow
 from test_vm_test import vm_graph
 
 RELEASES = "bootc/upgrade/releases.yaml"
-NOTES = "    notes: >-\n      What it changes, in\n      two lines.\n"
+MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
+NOTES = "    notes: >-\n      What it changes, with k4all-operator\n      v0.8.1.\n"
 RECORD = "promotion-2026-12-31T073700Z.json"
 
 
@@ -43,6 +44,7 @@ class Main:
         self.tags = re.findall(r"^  - version: (\S+)$", self.text, re.M)
         self.releases = {tag: (False, False) for tag in self.tags}     # {tag: (draft, prerelease)}
         self.latest, self.records = "v2.8.1", []
+        self.operator = "v0.8.1"        # what the release manifest pins
 
     def cluster(self, version, image="v2.8.0", **fields):
         """A cluster patch in releases.yaml, with no tag yet."""
@@ -77,6 +79,9 @@ class Main:
         facts, repo = self.path / "facts", self.path / "repo"
         os.makedirs(repo / "bootc" / "upgrade", exist_ok=True)
         (repo / RELEASES).write_text(self.text)
+        (repo / MANIFEST).parent.mkdir(parents=True, exist_ok=True)
+        (repo / MANIFEST).write_text(yaml.safe_dump({"spec": {"components": {
+            "k4all-operator": {"version": self.operator}}}}))
         os.makedirs(facts, exist_ok=True)
         (facts / "tags.json").write_text(json.dumps(self.tags))
         (facts / "releases.json").write_text(json.dumps([
@@ -490,8 +495,8 @@ def test_and_not_by_a_minor_that_syncs_nothing(main):
     main.text = main.text.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
     said = main.pull()[1]
     assert "it does not sync its manifest" in said and "when neither is possible, set " + way in said
-    main.text = main.text.replace("syncManifest: false\n    notes: >-\n      What it changes, in",
-                                  "syncManifest: true\n    notes: >-\n      What it changes, in")
+    main.text = main.text.replace("syncManifest: false\n    notes: >-\n      What it changes,",
+                                  "syncManifest: true\n    notes: >-\n      What it changes,")
     assert main.pull()[0]
 
 
@@ -1082,3 +1087,49 @@ def test_it_asks_github_only_when_releases_yaml_changes(tmp_path, changed):
     assert proc.returncode == int(changed), proc.stderr
     assert (tree / "calls").exists() is changed
     assert ("asked next-release" in summary.read_text()) is changed
+
+
+# --- the operator that main pins (k4all#257) ---------------------------------------------------
+# A cluster gets a new operator only through a release that syncs the manifest, and its notes
+# say so (test_image_contract.py has the same rule for main).
+@pytest.mark.parametrize("prepare, right", [
+    (lambda main: main.cluster("v2.8.2"), True),
+    (lambda main: main.node("v2.8.2"), True),
+    (lambda main: main.node("v2.8.2", sync="false"), True),     # v2.8.1 brought it
+])
+def test_a_release_with_the_operator_that_the_clusters_have(main, prepare, right):
+    prepare(main)
+    assert main.pull()[0] is right and main.build("v2.8.2")[0] is right
+
+
+@pytest.mark.parametrize("operator", ["v0.8.2", "v0.8.10", "v0.8.0"])
+@pytest.mark.parametrize("prepare, said", [
+    (lambda main: main.cluster("v2.8.2"), "name `k4all-operator %s` in its notes"),
+    (lambda main: main.node("v2.8.2"), "name `k4all-operator %s` in its notes"),
+    (lambda main: main.node("v2.8.2", sync="false"), "set `syncManifest: true`"),
+])
+def test_a_release_that_does_not_name_a_new_operator(main, operator, prepare, said):
+    prepare(main)
+    main.operator = operator
+    for green, text in (main.pull(), main.build("v2.8.2")):
+        assert not green and (said % operator if "%s" in said else said) in text
+        assert "k4all-operator %s" % operator in text
+
+
+def test_a_release_that_names_the_new_operator(main):
+    main.cluster("v2.8.2")
+    main.text = main.text.replace(NOTES, NOTES.replace("v0.8.1", "v0.8.2"))
+    main.operator = "v0.8.2"
+    assert main.pull()[0] and main.build("v2.8.2")[0]
+    # one that somebody withdrew brought it to nobody
+    main.edit("v2.8.2", "fixedBy", "v2.8.3").tag("v2.8.2").node("v2.8.3", sync="false")
+    assert not main.build("v2.8.3")[0]
+
+
+def test_an_operator_that_cannot_be_read(main):
+    main.cluster("v2.8.2").write()
+    for text in ("", "spec: {}", "x: [", None):
+        path = main.path / "repo" / MANIFEST
+        path.write_text(text) if text is not None else path.unlink()
+        green, said = main.build("v2.8.2", write=False)
+        assert not green and "could not check" in said
