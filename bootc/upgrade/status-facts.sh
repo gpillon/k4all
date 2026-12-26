@@ -230,24 +230,30 @@ vm-weekly vm-test-weekly.yaml
 lab lab.yaml
 MACHINES
 
-# The releases that the page shows, one more to compare the oldest with, and
-# what is tagged above the newest.
+# The releases that the page shows, since HISTORY_FROM of release_planner/status.py,
+# the one before them to compare the oldest with, and what is tagged above the
+# newest. Their pins are in git, and their notes in the checkout. A build takes two
+# requests: only the newest 20 are asked for, and one that GitHub does not have any
+# more is not known.
+first=v2.7.0
 final='^v[0-9]+\.[0-9]+\.[0-9]+$'
 if [ -e "${facts}/releases.json" ]; then
   latest="$(jq -r '.[] | select(.isLatest) | .tagName' "${facts}/releases.json")"
   published="$(jq -r '.[] | select(.isDraft or .isPrerelease | not) | .tagName' "${facts}/releases.json" |
     grep -E "${final}" | sort -rV)"
-  below="$(sed -n "/^${latest//./\\.}\$/,\$p" <<< "${published}" | head -6)"
+  shown="$(sed -n "/^${latest//./\\.}\$/,\$p" <<< "${published}" | sed "/^${first//./\\.}\$/q")"
+  older="$(sed "0,/^${first//./\\.}\$/d" <<< "${published}" | head -1)"
   above=""
   if [ -e "${facts}/tags.json" ]; then
     above="$(jq -r '.[]' "${facts}/tags.json" | grep -E "${final}" | sort -rV |
       sed "/^${latest//./\\.}\$/,\$d" | head -3)"
   fi
-  for tag in ${above} $(head -5 <<< "${below}"); do
+  for tag in ${above} $(head -20 <<< "${shown}"); do
     keep "builds/${tag}.json" build "${tag}"
   done
-  keep merged.json merged "$(tail -1 <<< "${below}")"
-  for tag in ${above} ${below}; do
+  # five releases back is older than what waits on main
+  keep merged.json merged "$(head -6 <<< "${shown}"$'\n'"${older}" | sed '/^$/d' | tail -1)"
+  for tag in ${above} ${shown} ${older}; do
     for path in "${pins[@]}"; do
       keep "tags/${tag}/${path}" git show "${tag}:${path}"
     done
