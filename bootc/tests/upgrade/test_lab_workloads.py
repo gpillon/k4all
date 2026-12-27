@@ -1776,8 +1776,9 @@ def test_a_kubevirt_that_does_not_finish_its_update_is_red_by_name(world):
 
 
 def held_console():
-    """A guest that spoke all the time, and the log had 60 s of it at once, during the hop."""
-    times = [-670 if -600 > t > -670 else t for t in range(1500, -10800, -10)]
+    """A guest that spoke all the time, and from NOW on the log has 60 s of each five minutes at
+    once. The scripts look from the begin of the hop, and nobody knows how long after NOW that is."""
+    times = [t - t % 300 if t < 0 and t % 300 < 70 else t for t in range(1500, -10800, -10)]
     return "".join("%s stdout F k4all-lab-guest boot=%s up=%d n=%d bad=0 disk=ok\n" % (at(t), BOOT, 10 * n, n)
                    for n, t in enumerate(times, 1))
 
