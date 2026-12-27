@@ -86,7 +86,7 @@ def wanted(state):
     logs, notes = [], []
     for item in state["items"]:
         data, run = item["data"], RUN.fullmatch(item["link"] or "")
-        if item["kind"] in ("run-failed", "weekly-failed") or (
+        if item["kind"] in ("run-failed", "main-failed", "weekly-failed") or (
                 item["kind"] == "stopped" and data["why"] in STOPPED_BY_A_RUN):
             if run:
                 logs.append({"item": item["id"], "kind": "log", "run": int(run.group(1))})
