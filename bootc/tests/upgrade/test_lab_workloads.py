@@ -324,6 +324,48 @@ def test_a_log_that_is_held_and_does_not_come_is_red(sync):
     assert "says nothing on its console: it does not run, or its log does not come" in text
 
 
+def seen_now(said, sync, phase="Running", since=None):
+    """The guest of a hop or a sync that wrote SAID, as the lab sees it at NOW."""
+    lines = WORKLOADS.spoken(lines_of(*said))
+    return WORKLOADS.judge_guest(vmi(), lines[0], {"items": [vmi(phase=phase)]}, {"items": [vmim(None if sync else "b")]},
+                                 lines, NOW, 3, sync=sync, since=since)
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["hop", "sync"])
+@pytest.mark.parametrize("held", [55, 95, 125])
+def test_a_log_that_is_catching_up_is_asked_again(held, sync):
+    """The guest never stopped. Its log was held, and who reads it when it comes back has only the
+    first of the late lines. The sampler reads it again up to 46 s later, and then all are there."""
+    for ago in (0, 46):
+        in_time, late = runs(held + ago + 100, held + ago, 10), [(ago, up) for up in range(120, 111 + held, 10)]
+        got = [seen_now(in_time + late[:there], sync) for there in range(1, len(late) + 1)]
+        codes = [code for code, _, _ in got]
+        assert codes[0] == LATER and codes == sorted(codes, reverse=True) and codes[-1] == 0, got
+        for code, level, text in got:
+            assert level == (("WARN" if sync else "FAIL") if code else "PASS"), text
+    # the next round of the sampler
+    code, level, text = seen_now(in_time + late + runs(ago - 5, 0, 120 + held), sync)
+    assert (code, level) == (0, "PASS") and "lines came late" in text, text
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["hop", "sync"])
+@pytest.mark.parametrize("since", [False, True], ids=["all", "since"])
+@pytest.mark.parametrize("ago, again", [(0, True), (61, True), (62, False), (300, False)])
+def test_a_guest_that_stood_still_counts_a_minute_after_its_next_line(ago, again, since, sync):
+    """Until then it can be a log that is catching up. The time of the silence is the same.
+    A line has a part of a second, and NOW has none: one of 61 is 60 s old."""
+    said = runs(ago + 356, ago + 56, 10) + runs(ago, 0, 320)
+    code, level, text = seen_now(said, sync, since=at(ago + 100) if since else None)
+    assert (code, level) == (LATER if again else 0 if sync else NEVER, "WARN" if sync else "FAIL"), text
+    assert re.search("stood still.* silent for 56 s", text), text
+    assert sync or " from %s" % WORKLOADS.clock(WORKLOADS.when(at(ago + 56))) in text, text
+
+
+def test_a_guest_that_does_not_run_is_red_also_when_its_log_catches_up():
+    code, level, text = seen_now(runs(200, 56, 10) + [(0, 160)], True, phase="Scheduling")
+    assert (code, level, text) == (LATER, "FAIL", "the guest is Scheduling")
+
+
 @pytest.mark.parametrize("sync", [False, True], ids=["hop", "sync"])
 def test_lines_that_came_late_are_told_with_the_seconds(sync):
     def told(said):
