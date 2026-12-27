@@ -94,7 +94,7 @@ gh run list --workflow promotion.yaml --limit 3    # does one run? See "A promot
 | To stop | Do this | It counts |
 |---|---|---|
 | **Every promotion** | `gh workflow disable promotion.yaml` | at once for new runs. **A run that goes on is not stopped.** A minor can still be approved |
-| **One release** that waits for Thursday | `blocked: true` on its entry in `releases.yaml`, on `main`. Not for a minor | after the merge, so after the required checks. Its content is still on `main`: take it out, or the next release ships it. The cluster track is red until the entry names the next release |
+| **One release** that waits for Thursday | `blocked: true` on its entry in `releases.yaml`, on `main`. Not for a minor | after the merge, so after the required checks. Its content is still on `main`: take it out, or the next release ships it. The cluster track is red until the entry names the next release. Then turn the promotion on again. `gh workflow run promotion.yaml -f version=vX.Y.Z` is only a dry run, and must say "is blocked: it is never promoted" |
 | **A minor** | Do not approve it. Without that it never becomes Latest | always. But as long as it waits it holds every patch: ["Approving a minor"](#approving-a-minor) |
 | **A promotion that runs** | `gh run list --workflow promotion.yaml --limit 3`, for a minor `--workflow approval.yaml`. Then `gh run cancel <the number of the run>`, and look [how far it came](#after-a-promotion-was-cancelled) | only before the change, and that comes about a minute after the start. Later a cancel stops only the look at the result |
 | **One pull request** that the bot would merge | the label `hold`, or make it a draft, or ask for changes in a review | at once. The bot never takes that back. After two weeks the run of the cluster track is red |
@@ -485,9 +485,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
 3. The first job of the build looks for another candidate. Then the build checks the
    pins and the graph, builds the image and the ISOs, and tests them on nodes in
    VMs: a fresh install, and the hops from the release before and from `minFrom`. A
-   red test stops here, with nothing published. If it is no flake, ship the fix as
-   v2.8.3, which blocks v2.8.2 all the same: the graph of v2.8.3 would offer it.
-   A minor is never blocked: see ["When the build of a tag failed"](#when-the-build-of-a-tag-failed).
+   red test stops here, with nothing published:
+   ["When the build of a tag failed"](#when-the-build-of-a-tag-failed) says how to go on.
 4. The job `release` makes a draft with all the files, compares their sha256 with
    the ones of the build, and publishes it as a prerelease, not as Latest. The
    text of the release says that clusters do not take it yet. The summary of the
@@ -1049,7 +1048,11 @@ cannot go past a blocked minor, so nobody could reach the release after it.
 
 ## When the build of a tag failed
 
-Look first whether the build published something:
+**Read first what the red job says.** When the first job, `version`, stopped the build because another release
+waits, nothing is wrong with this one: do what its message says (["One candidate at a
+time"](#one-candidate-at-a-time)).
+
+Then look whether the build published something:
 
 ```bash
 V=vX.Y.Z
@@ -1060,15 +1063,17 @@ gh release view "$V" --repo gpillon/k4all --json isDraft,isPrerelease,url
 | The second command says | What that means | Go on |
 |---|---|---|
 | `release not found`, or `"isDraft":true` | Nothing was published | as below |
-| `"isDraft":false` | The release is published, and a test of its files is red | Never delete it, or its tag. A patch: ["One candidate at a time"](#one-candidate-at-a-time). A minor: [give it up](#giving-up-a-minor) |
+| `"isDraft":false` | The release is published, and a test of its files is red | A flake, or `refused download`: re-run the failed jobs, and the new result replaces the red one. Only when the release itself is at fault: never delete it, or its tag. A patch: ["One candidate at a time"](#one-candidate-at-a-time). A minor: [give it up](#giving-up-a-minor) |
 
 **When nothing was published:**
 
 - **It was a flake.** Re-run the failed jobs of the run.
-- **A patch has a fault.** Ship the fix with the next number. The same pull request blocks this one, with
-  `fixedBy`: see ["One candidate at a time"](#one-candidate-at-a-time).
-- **A minor has a fault.** A minor is never blocked, because no node can go past a blocked one. Delete its
-  tag, merge the repair, and tag the repaired commit with the same number.
+- **A patch or a minor has a fault.** Delete its tag, merge the repair, and tag the repaired commit with the
+  same number. Nobody had the old one.
+- **A patch can also take the next number**, with `fixedBy` on this one: see
+  ["One candidate at a time"](#one-candidate-at-a-time). Not when it is a node patch without an image, so when
+  the job `push-manifest` of its build is not green: the graph of the next release needs that image, also for
+  a blocked release, and the build stops at its end with "no digest for vX.Y.Z". A minor is never blocked.
 - **An urgent patch for v2.8 cannot wait for the repair of v2.9.0.** Delete the tag v2.9.0, and take its
   entry out of `releases.yaml`. Main has the changes of v2.9.0 by then, so v2.8.4 comes from a branch that
   starts at the tag of v2.8.3, as an exit patch does (["An exit patch"](#an-exit-patch)). List it on main
@@ -1076,29 +1081,32 @@ gh release view "$V" --repo gpillon/k4all --json isDraft,isPrerelease,url
   there. v2.8.4 waits for a person, like every release whose tag is not on main's own line. No check says
   what to look at: that needs a given-up minor.
 
-**Delete a draft in each case but the flake**, also when the tag stays. A draft that nobody deletes holds the
-cluster track for good, and no run is red for that.
+**Delete a draft in each case but the flake**, also when the tag stays: then only with the first command
+below. A draft that nobody deletes holds the cluster track for good, and no run is red for that.
 
-**To delete the tag**, first cancel the build if it still runs, and wait until `gh run view` says that it is
-completed. Then look once more that nothing was published:
+**To delete the tag**, first cancel the build if it still runs, and wait until the second command says that it
+is `completed`:
 
 ```bash
-V=vX.Y.Z
 gh run cancel <the number of the run> --repo gpillon/k4all
 gh run view <the number of the run> --repo gpillon/k4all --json status --jq .status
-gh release view "$V" --repo gpillon/k4all --json isDraft,url
 ```
 
-Go on only when that says `release not found`, or `"isDraft":true`. The first command is for the draft, and
-fails when there is none:
+Then this looks by itself whether something was published, and deletes nothing when it was, or when GitHub
+does not answer:
 
 ```bash
 V=vX.Y.Z
-gh release delete "$V" --repo gpillon/k4all
-git push https://github.com/gpillon/k4all ":refs/tags/$V"
+# the draft, and only a draft
+[ "$(gh release view "$V" --repo gpillon/k4all --json isDraft --jq .isDraft)" = true ] \
+  && gh release delete "$V" --repo gpillon/k4all --yes
+# the tag, and only when no release is left
+[ "$(gh release view "$V" --repo gpillon/k4all 2>&1)" = "release not found" ] \
+  && git push https://github.com/gpillon/k4all ":refs/tags/$V"
 ```
 
-It worked when `git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"` prints nothing.
+It worked when `git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"` prints nothing. Delete it in
+your own clone too, `git tag -d "$V"`: with the old one there, the next push sends the old commit.
 
 ## Promoting a candidate
 
