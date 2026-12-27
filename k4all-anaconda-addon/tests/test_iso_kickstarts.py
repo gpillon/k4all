@@ -143,6 +143,5 @@ def test_the_lab_s_kickstart_with_kube_vip_leaves_nothing_to_ask():
                                        "apiControlEndpointSubnetSize": "24"}
     _assert_clusterconfig_contract(config)
     assert _is_complete(ours) and _is_complete(proc.stdout)
-    # each of the two is needed, also the one that kube-vip does not read
-    for word in (" --api-control-endpoint=10.213.77.10", " --api-control-endpoint-subnet=24"):
-        assert proc.stdout.count(word) == 1 and not _is_complete(proc.stdout.replace(word, ""))
+    word = " --api-control-endpoint=10.213.77.10"
+    assert proc.stdout.count(word) == 1 and not _is_complete(proc.stdout.replace(word, ""))

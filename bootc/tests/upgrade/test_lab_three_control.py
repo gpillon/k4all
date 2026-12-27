@@ -56,7 +56,7 @@ def test_the_kickstart_of_the_bootstrap_iso_asks_for_kube_vip_and_for_nothing_el
     new, onerror = proc.stdout.split("\n\n%onerror\n")
     changed = [(old, new) for old, new in zip(ours.rstrip().splitlines(), new.splitlines()) if old != new]
     assert len(changed) == 2 and len(ours.rstrip().splitlines()) == len(new.splitlines())
-    # both: the installer installs nothing with one alone (k4all-anaconda-addon/tests/test_iso_kickstarts.py)
+    # all three: the installers up to v2.8.3 install nothing without the size of the network
     assert changed[0][1] == changed[0][0].replace(
         "--ha=none", "--ha=kubevip --api-control-endpoint=%s --api-control-endpoint-subnet=24" % API)
     assert "/tmp/anaconda.log" in onerror and "} >/dev/ttyS0 2>&1\n%end\n" in onerror

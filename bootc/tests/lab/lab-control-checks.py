@@ -16,10 +16,9 @@ read from what lab-control.sh saved in DIR.
 
 kickstart: the bootstrap ISO's own (/osbuild.ks), with the other words where an admin writes
 them: --ha, --api-control-endpoint and --api-control-endpoint-subnet of the %addon line, and
-cluster.ha.type below it. The installer installs nothing when one of the two about the address is
-missing. Exit 1 when the place is not there exactly once: a cluster without kube-vip must not come
-out of it in silence. And one more section: an installer that gives up writes the end of its log to
-the serial console.
+cluster.ha.type below it. Exit 1 when the place is not there exactly once: a cluster without
+kube-vip must not come out of it in silence. And one more section: an installer that gives up writes
+the end of its log to the serial console.
 
 cluster: the check `controls`, or `controls-first` right after the install. By
 control-nodes.json, control-pods.json, control-config.json, control-manifest.json, and what
@@ -86,6 +85,7 @@ INGRESS_LIMIT, MOVED_LIMIT = 30, 300
 TWO_LIMIT = 60
 HOP_OFF = 600           # a node reboots in 2 to 4 minutes in this lab
 ROW_RE = re.compile(r"^(\S+Z) (\S+) (\w+) (ok|no)$", re.M)
+# The installers up to v2.8.3 install nothing without the size too, and nothing else reads it.
 KS_WORDS = ((r"^(%addon com_k4all_installer .*)--ha=none\b",
              r"\1--ha=kubevip --api-control-endpoint=@API@ --api-control-endpoint-subnet=@BITS@", "--ha=none of the %addon line"),
             (r'^(\s*"ha": *\{ *"type": *)"none"', r'\1"kubevip"', "cluster.ha.type"))
