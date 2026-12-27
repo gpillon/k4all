@@ -58,10 +58,10 @@ EN = {
     "ageHours": "({n} h ago)",
     "ageDays": "({n} days ago)",
     "wrongClock": "(age not available: the clock of this device is behind)",
-    "madeNote": "Updated every 12 hours. A page that is more than a day old is out of date.",
+    "madeNote": "Updated several times a day. A page that is more than a day old is out of date.",
     "oldTitle": "This page is out of date.",
-    "oldText": "{made}. Updates come every 12 hours, so the job that generates the page has "
-               "stopped.",
+    "oldText": "{made}. Updates come several times a day, so the job that generates the page "
+               "has stopped.",
     "oldLink": "Status page runs",
     "oldAnswer": "Status not available: page out of date",
     "source": "Generated from public data on GitHub.",
@@ -439,7 +439,7 @@ EN = {
             "text": "The run was started by hand and names no release. A deliberate failure is "
                     "possible."},
 
-        "candidate-runs": {"title": "{stepNow}"},
+        "candidate-runs": {"title": "{stepNow}", "text": ("{dayNote}",)},
         "pull-runs": {
             "title": "Prepared component updates in validation",
             "text": ("{merges}", "{testing}"),
@@ -496,6 +496,10 @@ EN = {
     "stepNow": {"building": "{version}: build running", "testing": "{version}: tests running",
                 "lab": "{version}: lab test running", "lab-waits": "{version} waits for a lab",
                 "waiting": "{version} becomes the current release on {next}"},
+    # GitHub starts a run of the clock hours after its time
+    "dayNote": "The time of day varies.",
+    "clockNote": "GitHub starts a scheduled run hours after its time, sometimes on the following "
+                 "day, and omits some. The next run is not earlier than the date given.",
     # of a release that waits for the lab
     "noResult": {"waits": "The lab test starts automatically when a lab is available.",
                  "stuck": "The last lab run had no result, and no further one starts "

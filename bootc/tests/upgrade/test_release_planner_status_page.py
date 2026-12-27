@@ -1312,7 +1312,7 @@ def decides(page, *days):
     """The two workflows for the updates that need a decision run each morning."""
     page.crons.update({"ready-updates": ["41 4 * * *", "41 7 * * *"], "update-answers": "23 5 * * *"})
     for key in ("ready-updates", "update-answers"):
-        page.runs[key] = [a_run(day) for day in days or ("2026-12-25",)]
+        page.runs[key] = [a_run(day) for day in days or ("2026-12-25T08:00:00Z",)]
 
 
 def test_the_jobs_for_the_decisions_are_there_and_green(page):
@@ -1324,6 +1324,7 @@ def test_the_jobs_for_the_decisions_are_there_and_green(page):
         assert (machine["result"], machine["colour"], machine["next"]) == ("fine", "green", "2026-12-26")
     # of two times a day the next one counts, in any order
     page.now = "2026-12-26T06:00:00Z"
+    page.runs["update-answers"].insert(0, a_run("2026-12-26T05:30:00Z"))
     for _ in range(2):
         page.make()
         assert page.machine("ready-updates")["next"] == "2026-12-26"
@@ -1349,8 +1350,8 @@ def test_a_red_job_for_the_decisions_is_told_with_its_ticket(page, key, name):
 
 
 @DECISIONS
-@pytest.mark.parametrize("day, late", [("2026-12-24", False), ("2026-12-23", True)])
-def test_a_job_for_the_decisions_is_late_after_two_days(page, key, name, day, late):
+@pytest.mark.parametrize("day, late", [("2026-12-23", False), ("2026-12-22", True)])
+def test_a_job_for_the_decisions_is_late_after_three_days(page, key, name, day, late):
     decides(page)
     page.runs[key] = [a_run(day)]
     page.make()

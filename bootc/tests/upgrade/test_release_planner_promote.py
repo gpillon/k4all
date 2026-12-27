@@ -988,7 +988,7 @@ def test_what_is_red_or_missing_comes_before_the_look(world):
 def test_no_later_thursday_takes_it_either(world):
     from_a_branch(world)
     world.lab.clear()
-    assert "the promotion of the next Thursday takes" not in stays(world, "is waiting for a lab")["red"][0]
+    assert "the first run of the promotion on a Thursday" not in stays(world, "is waiting for a lab")["red"][0]
 
 
 @pytest.mark.parametrize("how", ["a record", "no prerelease"])
@@ -2587,11 +2587,8 @@ def test_real_runs_wait_for_each_other_and_a_dry_run_cancels_none():
 def test_it_starts_on_thursday_and_by_hand_only():
     workflow = yaml.safe_load(WORKFLOW)
     assert triggers(workflow) == {"schedule", "workflow_dispatch"}
-    (schedule,) = workflow[True]["schedule"]
-    minute, hour, *days = schedule["cron"].split()
-    assert days == ["*", "*", "4"]
-    # off the full hour, when GitHub's queue is long
-    assert int(minute) % 15 and 0 <= int(hour) < 24
+    # test_late_schedules.py has its times
+    assert {row["cron"].split(maxsplit=2)[2] for row in workflow[True]["schedule"]} == {"* * 4"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
 
 

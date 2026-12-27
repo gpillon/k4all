@@ -191,11 +191,11 @@ advisories() {
     | select(.) | {run: $run.id, day: $run.created_at[:10], lines}' <<< "${verdict}"
 }
 
-# What the promotion would do with the release that waits, on its next Thursday
-# at 07:37 (k4all#254). Its own programs say it, and they only read.
+# What the promotion would do with the release that waits, at the last time of its next
+# Thursday (k4all#254). Its own programs say it, and they only read.
 promotion() {
   local at
-  at="$(date -u -d 'thursday 07:37' +%s)" || return 1
+  at="$(date -u -d 'thursday 12:37' +%s)" || return 1
   [ "${at}" -gt "$(date +%s)" ] || at=$((at + 7 * 24 * 3600))
   bash bootc/upgrade/promote-facts.sh "${work}/promote" >&2 || true
   # its red reasons are no error of this run: no annotation for them

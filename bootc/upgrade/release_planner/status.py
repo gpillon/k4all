@@ -139,6 +139,9 @@ MERGE_HOURS = 2         # until the bot merges it, while its run lasts
 LAB_WAITS = 24          # for a test in the lab that starts by itself
 LAB_WAITS_LONG = 72
 PROMOTION_AGE = 24      # the promotion takes no release that is younger (promotion.py)
+# GitHub starts a run of the clock hours after its time, and leaves some out. So long
+# after it, a time that is over counts as still to come when no run started since.
+START_HOURS = 24
 
 # What runs by itself: (its key, its workflow). One that is not in the
 # repository is not built yet.
@@ -146,9 +149,10 @@ MACHINES = (("watch", "release-watch.yaml"), ("cluster", "cluster-track.yaml"),
             ("ready-updates", "ready-updates.yaml"), ("update-answers", "update-answers.yaml"),
             ("node", "node-track.yaml"), ("promotion", "promotion.yaml"),
             ("vm-weekly", "vm-test-weekly.yaml"), ("lab", "lab.yaml"))
-# A last run this many days ago is too old. last_runs.py has the watch and the
-# cluster track.
-LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 2, "update-answers": 2}
+# A last run this many days ago is too old: one day more than the time between two, as
+# GitHub leaves a run out now and then, and for the daily ones another day, because the run
+# of today can come in the evening. last_runs.py has the watch and the cluster track.
+LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 3, "update-answers": 3}
 # Starts the test in the lab of a release by itself (k4all#259).
 LAB_STARTER = "lab-candidate.yaml"
 # What starts a run that counts, and how one ends that has a result. A fork's
@@ -305,6 +309,11 @@ def next_run(cron, now, due=lambda day: True):
     return None
 
 
+def _first_time(crons, after, due=lambda day: True):
+    """The first time of any of ``crons`` after ``after``, or None."""
+    return min(filter(None, (next_run(cron, after, due) for cron in crons)), default=None)
+
+
 def reason_kind(reason):
     """(kind, what the text names) of a red reason."""
     for kind, pattern in REASONS:
@@ -391,7 +400,7 @@ class State:
         # by themselves. GitHub lists a workflow that only a branch has, too
         self.lab_starts = self.workflows.get(LAB_STARTER) is True and os.path.exists(
             facts.repo_path(".github/workflows/" + LAB_STARTER))
-        self.next_promotion = None      # when it is
+        self.promotion_times = []       # its crons
         self.machines = [self._machine(key, file) for key, file in MACHINES]
         self.waiting = self._waits_for_a_release()
         self._updates()
@@ -588,6 +597,32 @@ class State:
         on = workflow[True] if True in workflow else workflow["on"]     # YAML 1.1 reads on as true
         return [each["cron"] for each in on["schedule"]] if "schedule" in on else []
 
+    def _last_start(self, key):
+        """When the clock started the last run of a machine, or since when it is on main."""
+        doc = self.facts.json("runs-%s.json" % key)
+        return max([read_time(doc["since"])] + [
+            read_time(run["created_at"]) for run in doc["runs"] if run["event"] == "schedule"])
+
+    def _worked_in(self, key):
+        """The ISO weeks in which a machine did its work, so that its later runs of the
+        same week do nothing. Only the cluster track has such weeks (last_runs.py)."""
+        if key != "cluster":
+            return set()
+        runs, _, _ = self._runs(key)
+        return {run.time.isocalendar()[:2] for run in runs if run.good}
+
+    def _next_start(self, key, crons):
+        """The next time of a machine, or None when it is not known. One that is over
+        counts until its run started: GitHub starts it hours later."""
+        started = self._optional(self._last_start, key)
+        after = self.now if started is None else max(
+            started, self.now - datetime.timedelta(hours=START_HOURS))
+        if key == "promotion":      # what starts after its day promotes nothing
+            after = max(after, self.now.replace(hour=0, minute=0, second=0, microsecond=0))
+        worked = self._optional(self._worked_in, key) or set()
+        return _first_time(crons, after, lambda day: key != "cluster" or (
+            last_runs.cluster_track_is_due("schedule", day) and day.isocalendar()[:2] not in worked))
+
     def _is_late(self, key, last):
         if key in last_runs.LIMITS:
             return self.today >= last_runs.red_from(key, last)
@@ -609,12 +644,10 @@ class State:
         except BROKEN:
             crons = []          # the page says that the next run is not known
         if crons:
-            time = min(filter(None, (next_run(cron, self.now, lambda day: (
-                key != "cluster" or last_runs.cluster_track_is_due("schedule", day)))
-                for cron in crons)), default=None)
-            machine["next"] = _iso(time and time.date())
+            time = self._next_start(key, crons)
+            machine["next"] = _iso(time and max(time, self.now).date())
             if key == "promotion":
-                self.next_promotion = time
+                self.promotion_times = crons
         found = self._read("runs-" + key, self._runs, key)
         if self.workflows.get(file) is False:
             machine.update(result="off", colour="red", next=None)
@@ -1195,11 +1228,10 @@ class State:
                        tests=tests, version=version, step="lab-waits" if step == "lab"
                        and lab != "running" else step, since=self._published(version), stuck=stuck,
                        untested=untested,
-                       next=self._machine_of("promotion")["next"] if by_itself else None)
+                       next=self._promoted_on(version) if by_itself else None)
         elif item == "candidate-early":
-            later = self.next_promotion + datetime.timedelta(days=7)
             self._item(item, name, "%s/releases/tag/%s" % (site.OURS, version), tests=tests,
-                       later=_iso(later.date()), **data)
+                       later=self._promoted_on(version), **data)
         elif item == "candidate-lab":
             # somebody may have tested it, with a run that this page cannot read
             self._item(item, name, LAB_RUNS, tests=tests, steps=self.links.safe(steps), **data)
@@ -1245,12 +1277,19 @@ class State:
         return "candidate-lab-waits" if hours >= LAB_WAITS \
             or (self.lab_said and self.lab_said.untested) else "candidate-runs"
 
+    def _promoted_on(self, version):
+        """The first day of the promotion with a time at which ``version`` is a day old,
+        or None."""
+        following = self._machine_of("promotion")["next"]
+        time = next((each["time"] for each in self.releases if each["tag"] == version), None)
+        old_enough = time and _first_time(self.promotion_times, time + datetime.timedelta(
+            hours=PROMOTION_AGE, microseconds=-1))
+        return max(following, _iso(old_enough.date())) if following and old_enough else following
+
     def _is_early(self, version):
         """Whether the promotion of the next Thursday does not take it because it
         is not a day old then."""
-        time = next((each["time"] for each in self.releases if each["tag"] == version), None)
-        return bool(time and self.next_promotion) \
-            and self.next_promotion < time + datetime.timedelta(hours=PROMOTION_AGE)
+        return self._promoted_on(version) != self._machine_of("promotion")["next"]
 
     def _after_its_tests(self, version, kind, lab, works, given):
         """(step, stopped, kind of item) of a release whose build is green. It is

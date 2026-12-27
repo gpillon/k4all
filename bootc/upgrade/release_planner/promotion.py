@@ -536,7 +536,8 @@ def _decide(facts, name, kind, now, decision):
     red += results + lab.red
     if kind == SCHEDULE and lab.missing and not (lab.state["needsPerson"] or entries[version].minor or branch):
         # Nobody has to do anything for it, but the next Thursday is a week away.
-        later = " (the promotion of the next Thursday takes %s when all is green. Sooner: %s)" % (version, by_hand)
+        later = " (the first run of the promotion on a Thursday that finds all green takes %s. Sooner: %s)" % (
+            version, by_hand)
         lab.missing[:] = [text + later for text in lab.missing]
         lab.state["why"] += later
     missing += lab.missing
