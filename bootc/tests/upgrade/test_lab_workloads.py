@@ -1236,7 +1236,16 @@ def test_a_cordon_after_a_wait_for_rook_says_how_long_it_was():
     assert text.count("after the operator had waited") == 1 and "at %s: v2.8.3" % WORKLOADS.clock(WORKLOADS.when(at(20))) in text, text
 
 
-@pytest.mark.parametrize("says", [None, "", "v2.8.3: waiting for pod n/p on b to be Ready, for 5 minutes at most"])
+@pytest.mark.parametrize("what", ["to replace rook-ceph-osd-1", "to finish its work on Ceph"])
+def test_both_waits_for_rook_are_known(what):
+    wait = rook("Progressing", waits="v2.8.3: waiting for Rook %s: until 10 minutes after the last Ceph daemon it replaced" % what)
+    assert "said at %s: v2.8.3: waiting for Rook %s: until" % (WORKLOADS.clock(WORKLOADS.when(at(10))), what) \
+        in cordons(BUSY, wait, rook("Progressing", "w"))[1]
+
+
+# the last is a finding of the readiness check, of a CephCluster without a phase
+@pytest.mark.parametrize("says", [None, "", "v2.8.3: waiting for pod n/p on b to be Ready, for 5 minutes at most",
+                                  "v2.8.3: waiting for Rook to report its state"])
 def test_an_operator_that_says_nothing_of_a_wait_for_rook_changes_nothing(says):
     assert cordons(*[dict(one, upgrade={"reason": "Progressing", "message": says, "nodes": []}) for one in (BUSY, BUSY, rook("Progressing", "w"), BUSY)]) \
         == cordons(*[{key: one[key] for key in ("cordoned", "clusters")} for one in (BUSY, BUSY, rook("Progressing", "w"), BUSY)])

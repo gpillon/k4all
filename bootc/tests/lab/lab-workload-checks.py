@@ -194,6 +194,8 @@ CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36
 # drains and calls Ceph's tools too: these lines are not about why a daemon has to wait.
 ROOK_RE = re.compile(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\.\d+ ([A-Z]) \| ([\w-]+): (.+)$", re.M)
 NO_REASON = {"disruption", "exec", "cephclient"}
+# How k4all's operator says that the next node waits for Rook (its settle.go).
+WAIT_RE = re.compile(r"waiting for Rook to (replace|finish its work on Ceph)")
 LOG_CPU_RE = re.compile(r"^log-cpu ([0-9a-f]+) (\d+) (.*)$", re.M)
 CPU_STAT = ("nr_periods", "nr_throttled", "throttled_usec")
 
@@ -1113,10 +1115,10 @@ def wait_before(looks, first):
     until that one, or "". Only an operator that has this wait says it."""
     after = max((i for i, (at, said) in enumerate(looks) if said and at < first and said["cordoned"]), default=-1)
     own = [(at, said and ((said.get("upgrade") or {}).get("message") or "")) for at, said in looks[after + 1:] if at < first]
-    waited = spells([(at, None if text is None else "waiting for Rook" in text) for at, text in own], first)
+    waited = spells([(at, None if text is None else bool(WAIT_RE.search(text))) for at, text in own], first)
     if not waited:
         return ""
-    at, text = [one for one in own if one[1] and "waiting for Rook" in one[1]][-1]
+    at, text = [one for one in own if one[1] and WAIT_RE.search(one[1])][-1]
     return ", after the operator had waited for Rook for %d to %d s, and said at %s: %s" % (
         sum(seconds(one, two) for one, two, _, _ in waited), sum(most for _, _, _, most in waited), clock(at), text)
 
