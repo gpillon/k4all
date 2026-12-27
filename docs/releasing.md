@@ -142,7 +142,7 @@ In the last case leave the record where it is, and choose:
 
 - **promote it**, with all checks again: `gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false`;
 - **or keep it away**: `blocked: true` on its entry on `main`. A minor is not blocked but
-  [given up](#giving-up-a-minor). With its record it counts as a release that was
+  [given up](#giving-up-a-minor). A blocked patch that has a record counts as one that was
   [taken back](#taking-a-release-back): a person makes the next release and promotes it.
 
 Not tried on a real release. The three cases are from the order of the steps in `promote-release.sh` and from
