@@ -48,7 +48,7 @@ def add_arguments(parser):
 
 
 def look(args):
-    """([(version, [Problem], what to compare by hand, what it brings)], {version: Entry},
+    """([(version, [Problem], what to compare by hand)], {version: Entry},
     the releases whose own build answers). version: None for what is wrong when no release
     is prepared. FactError."""
     facts = Facts(args.facts, datetime.date.today(), args.repo)
@@ -76,10 +76,10 @@ def look(args):
 
     def answer(version):
         if version is None:
-            return version, both, [], []
+            return version, both, []
         by_hand = candidates.compare_by_hand(version, listed, before)
         if version in published:
-            return version, [], by_hand, []
+            return version, [], by_hand
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
@@ -91,9 +91,9 @@ def look(args):
             found += filter(None, [older_stream.too_early(
                 version, latest.tag, older_stream.read_rules(facts, latest.tag))])
         if found or versions.release_key(version) < latest.key:     # an exit patch
-            return version, found, by_hand, []
-        wrong, more, brings = older_stream.look(facts, "branch.json", version, latest.tag, listed)
-        return version, wrong, by_hand + more, brings
+            return version, found, by_hand
+        wrong, look_at = older_stream.look(facts, "branch.json", version, latest.tag, listed)
+        return version, wrong, by_hand + look_at
 
     return [answer(version) for version in asked], listed, [
         version for version in coming if version in tags and version not in published]
@@ -124,10 +124,10 @@ def run(args):
         error("could not check which release is on its way: %s" % exc)
         return 1
     red = [candidates.advice(version, problem, bool(args.tag))
-           for version, problems, *_ in found for problem in problems]
+           for version, problems, _ in found for problem in problems]
     for reason in dict.fromkeys(red):       # two versions can have one in common
         error(reason)
-    for version, problems, by_hand, brings in found:
+    for version, problems, by_hand in found:
         if problems:
             print("%s\n" % ("%s has to wait, or to take another release over:" % version if version
                             else "The list `givenUp` of releases.yaml is wrong:"))
@@ -138,7 +138,6 @@ def run(args):
         print("%s may be built%s" % (version, "".join(
             ". It %s %s" % ("takes over" if listed[old].field == candidates.TAKEN_OVER
                             else "repairs", old) for old in taken)))
-        print("".join("\n%s\n" % text for text in brings), end="")
         for text in by_hand:
             print("\n%s" % text)
             warning("Compare by hand", text)

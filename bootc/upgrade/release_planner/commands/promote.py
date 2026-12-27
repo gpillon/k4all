@@ -38,12 +38,13 @@ writes one JSON object:
              not-set-up  nobody can be asked. It is red
            why is the reason in red, or null. request is what a click stands for
            (release_planner/approval.py), null while a check is red or missing
-  look     {command}: a patch of the stream before a given-up minor waits until a person
-           looked at what git cannot tell (release_planner/older_stream.py), or null.
-           command: what promotes it then
+  look     {command}: a release that does not come from main, as a patch of the stream before
+           a given-up minor, always waits for a person (release_planner/older_stream.py), or
+           null. command: the yes, which promotes it
   red      why it stays a prerelease
   person   why it waits for a person although nothing is broken: a rejected minor, or a
-           patch with `look`. It opens the issue of the promotion, as a red reason does
+           patch with `look`, and each point to look at. It opens the issue of the promotion,
+           as a red reason does
   lines    what else there is to say
 
 It is promoted when all of this holds: it is the only candidate and no newer final
