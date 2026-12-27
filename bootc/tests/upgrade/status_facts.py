@@ -149,8 +149,8 @@ class Status:
         self.merged = []        # [(day, pins)]: how main changed since Latest, newest first
         self.missing = []       # facts that could not be fetched
         # {number: (class, title)} of the change fragments on main, and {tag: the numbers that
-        # its tree has}. title: None when GitHub did not give it
-        self.changes, self.tag_changes = {}, {}
+        # its tree has}. title: None when GitHub did not give it. lines: {number: more lines of it}
+        self.changes, self.tag_changes, self.lines = {}, {}, {}
         # what history-read.sh fetched: whether the branch is there, its files, the tags
         self.branch, self.events, self.commits = None, {}, {}
 
@@ -171,9 +171,9 @@ class Status:
                 self.upstream(name, version, OLD, APPS.get(name))
         self.merged.insert(0, (day, dict(self.pins)))
 
-    def change(self, number, release_class="node", title="fix(installer): a change", tags=()):
+    def change(self, number, release_class="node", title="fix(installer): a change", tags=(), lines=""):
         """The change of a pull request is on main, and in the trees of these tags."""
-        self.changes[number] = (release_class, title)
+        self.changes[number], self.lines[number] = (release_class, title), lines
         for tag in tags:
             self.tag_changes.setdefault(tag, []).append(number)
 
@@ -276,7 +276,7 @@ class Status:
         write_pins(self.repo, self.pins, self.dockerfile)
         for number, (release_class, _) in self.changes.items():
             write(self.repo / ("bootc/upgrade/changes/%d.yaml" % number),
-                  "class: %s\npreReboot: false\n" % release_class)
+                  "class: %s\npreReboot: false\n%s" % (release_class, self.lines[number]))
         for name, cron in self.crons.items():       # one, or a list of them
             crons = [cron] if isinstance(cron, str) else cron
             on = {"schedule": [{"cron": each} for each in crons]} if cron else {"workflow_dispatch": None}

@@ -10,3 +10,6 @@ pull request>.yaml: see "Change fragments" in CONTRIBUTING.md.
 
 - `class` (`cluster`, `node` or `minor`):
 - `preReboot`, does it change what the upgrade tool does before the reboot (`true` or `false`):
+- `summary`, optional: one sentence for people who run a cluster, for the status page. For example
+  "The installer no longer takes a data partition that is not empty.":
+- `hideUntilRelease`, optional, only for a security repair (`true`):

@@ -4056,6 +4056,58 @@ def test_the_title_of_a_change_is_a_short_text(page, title, shown):
     assert Parsed("<p>%s" % html.escape(shown or EN["notKnown"])).text in preparation(page)
 
 
+def test_the_line_for_people_stands_in_place_of_the_title(page):
+    line = "The installer no longer takes a data partition that is not empty: feat: 192.168.1.4 <b>."
+    page.change(466, title="fix(installer): vg_data", lines='summary: "%s"\n' % line)
+    page.change(467, title=None, lines='summary: "k: %s"\n' % ("word " * 30 + "end"))
+    page.change(468, title="fix(x): the title")
+    page.make()
+    assert [each["title"] for each in page.state["inPreparation"]["node"]["changes"]] == [
+        "The title", "k: " + "word " * 30 + "end", line.replace("192.168.1.4", "[removed]")]
+    assert "that is not empty: feat: [removed] <b>. #466" in preparation(page)
+    assert "b" not in Parsed(re.search(r'<section [^>]*id="preparation".*?</section>',
+                                       page.files["releases.html"], re.S).group()).tags
+
+
+def test_a_line_for_people_needs_no_title(page):
+    page.missing.append("titles")
+    page.change(466, lines="summary: The first.\n")
+    page.make()
+    assert page.state["inPreparation"]["node"] == {
+        "changes": [{"number": 466, "title": "The first."}], "more": 0}
+    page.change(467)            # nobody knows whether its title was asked for
+    page.make()
+    assert numbers(page, "node") is None
+
+
+def test_a_line_for_people_is_there_when_its_title_was_not_asked_for(page):
+    page.change(301, lines="summary: An old one.\n")
+    page.change(302)
+    for number in range(501, 541):
+        page.change(number)
+    page.make()
+    assert numbers(page, "node") == [*range(540, 500, -1), 301]
+    assert page.state["inPreparation"]["node"]["more"] == 1
+
+
+def test_a_hidden_change_is_counted_and_not_named(page):
+    page.change(466, title="fix(x): a hole", lines="summary: The hole.\nhideUntilRelease: true\n")
+    page.make()
+    assert page.state["inPreparation"]["node"] == {"changes": [], "more": 1}
+    text = preparation(page)
+    assert "Next node update Type System image, restart required Changes 1 more change is not listed." in text
+    page.change(467, title="fix(x): another")
+    page.change(468, "minor", lines="hideUntilRelease: true\n")
+    page.change(469, "cluster", tags=("v2.8.0",), lines="hideUntilRelease: true\n")    # it is out
+    page.make()
+    preparing = page.state["inPreparation"]
+    assert (numbers(page, "node"), preparing["node"]["more"]) == ([467], 1)
+    assert preparing["minor"] == {"changes": [], "more": 1} and preparing["cluster"]["more"] == 0
+    assert "Next minor release" in preparation(page)
+    made = json.dumps(page.state) + page.html
+    assert "466" not in made and "hole" not in made.lower()
+
+
 def test_the_title_of_a_change_is_no_html(page):
     page.make()
     tags = set(Parsed(page.html).tags)

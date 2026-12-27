@@ -47,6 +47,7 @@ class Main:
         self.older_stream = True        # Latest has the rules for a patch of an older stream
         self.operator = "v0.8.1"        # what the release manifest pins
         self.shipped = {}       # {pull request: the class in its fragment} since the last image
+        self.for_people = ""    # more lines of each fragment
 
     def cluster(self, version, image="v2.8.0", **fields):
         """A cluster patch in releases.yaml, with no tag yet."""
@@ -99,7 +100,7 @@ class Main:
         (facts / "older-stream.json").write_text(json.dumps(
             {"latest": self.latest, "olderStream": self.older_stream}))
         (facts / "fragments.json").write_text(json.dumps({"latest": self.latest, "fragments": [
-            {"path": "bootc/upgrade/changes/%d.yaml" % number, "text": "class: %s\npreReboot: false\n" % its_class}
+            {"path": "bootc/upgrade/changes/%d.yaml" % number, "text": "class: %s\npreReboot: false\n%s" % (its_class, self.for_people)}
             for number, its_class in self.shipped.items()]}))
         (facts / "releases.json").write_text(json.dumps([
             {"tagName": tag, "isDraft": draft, "isPrerelease": prerelease,
@@ -765,8 +766,19 @@ def test_a_class_that_nobody_can_read_is_not_the_one_of_a_patch(main, text):
     goes_on, said = main.build("v2.8.2", write=False)
     assert not goes_on and "could not check" in said
     # the release itself can have deleted it
-    assert ("450.yaml` must have the keys `class` and `preReboot`, and no other. Put that file back with a class"
+    assert ("450.yaml` must have the keys `class` and `preReboot`. Put that file back with a class"
             in said) is ("class: big" in str(text))
+
+
+@pytest.mark.parametrize("release_class", ["node", "minor"])
+def test_a_line_for_people_changes_no_answer(main, release_class):
+    main.shipped = {450: release_class}
+    main.node("v2.8.2")
+    pull, build = main.pull(), tagged(main, "v2.8.2")
+    main.for_people = "summary: A line for people.\nhideUntilRelease: true\n"
+    assert main.build("v2.8.2") == build and build[0] is (release_class == "node")
+    main.tags.remove("v2.8.2")
+    assert main.pull() == pull
 
 
 def test_after_its_first_release_a_stream_has_patches(main):

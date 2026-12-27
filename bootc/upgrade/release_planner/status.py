@@ -1733,7 +1733,8 @@ class State:
     def _waiting_changes(self, kind, newest):
         """{changes, more} of the pull requests of a class on main. A node release and a minor
         delete the fragments that they ship; a cluster patch keeps them, in its tree too."""
-        waiting = [number for number, given in self._fragments().items() if given == kind]
+        found = self._fragments()
+        waiting = [number for number, given in found.items() if given.release_class == kind]
         if kind == "cluster" and waiting:
             if newest is None:
                 raise FactError("nobody knows the newest release")
@@ -1741,25 +1742,27 @@ class State:
             if not isinstance(shipped, list) or not all(isinstance(each, int) for each in shipped):
                 raise FactError("not the changes of a release")
             waiting = [number for number in waiting if number not in shipped]
-        if not waiting:
-            return {"changes": [], "more": 0}
-        titles = self.facts.json("titles.json")
-        if not isinstance(titles, list):
-            raise FactError("not a list")
-        titles = {int(row["number"]): _change_title(row["title"]) for row in titles}
+        # these are only counted: a security repair is not named before its release
+        named = [number for number in waiting if not found[number].hidden]
+        titles = {number: _line(found[number].summary) for number in named if found[number].summary}
+        if len(titles) < len(named):
+            asked = self.facts.json("titles.json")
+            if not isinstance(asked, list):
+                raise FactError("not a list")
+            titles = {**{int(row["number"]): _change_title(row["title"]) for row in asked}, **titles}
         listed = [{"number": number, "title": titles[number]}
-                  for number in sorted(waiting, reverse=True) if number in titles]
+                  for number in sorted(named, reverse=True) if number in titles]
         return {"changes": listed, "more": len(waiting) - len(listed)}
 
     def _fragments(self):
-        """{number: class} of the change fragments on main."""
+        """{number: Fragment} of the change fragments on main."""
         try:
             names = os.listdir(self.facts.repo_path(fragments.CHANGES))
         except FileNotFoundError:
             return {}           # the last release deleted all, and git keeps no empty folder
         numbers = filter(None, (fragments.number_of("%s/%s" % (fragments.CHANGES, name))
                                 for name in names))
-        return {number: fragments.load(self.facts.repo, number).release_class for number in numbers}
+        return {number: fragments.load(self.facts.repo, number) for number in numbers}
 
     def _since_release(self, newest):
         """[{name, from, to, package}] of the components that main has in another version."""
@@ -1813,12 +1816,17 @@ def _name(text):
     return _short(site.without_secrets(" ".join(str(text).split())), 80)
 
 
+def _line(text):
+    """A text that somebody wrote for the page, on one line and without a private address."""
+    return text and " ".join(site.without_secrets(text).split())
+
+
 def _change_title(text):
     """The title of a pull request for the page, or None. Somebody wrote it: no private
     address stays in it, and it is cut."""
     if text is None:
         return None
-    text = " ".join(site.without_secrets(text).split())
+    text = _line(text)
     text = text[CHANGE_TYPE.match(text).end():] if CHANGE_TYPE.match(text) else text
     if re.match(r"[a-z]+(?![\w.-])", text):     # but not the name of a program: k4all-upgrade
         text = text[0].upper() + text[1:]

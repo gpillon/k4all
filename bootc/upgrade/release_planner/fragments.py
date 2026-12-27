@@ -13,9 +13,14 @@ CHANGES = "bootc/upgrade/changes"
 AREAS_FILE = "bootc/upgrade/change-areas.yaml"
 AREAS = {"manifest": "the release manifest", "host": "the host"}
 CLASSES = ("cluster", "node", "minor")
+# The two that every fragment has, and the two for the status page. No verdict reads those.
+KEYS, FOR_THE_PAGE = ("class", "preReboot"), ("summary", "hideUntilRelease")
+SUMMARY_LIMIT = 160
 
-# release_class: one of CLASSES. pre_reboot: a bool.
-Fragment = collections.namedtuple("Fragment", "release_class pre_reboot")
+# release_class: one of CLASSES. pre_reboot: a bool. summary: one line for people who run a
+# cluster, or None. hidden: whether the page does not name the change before its release.
+Fragment = collections.namedtuple("Fragment", "release_class pre_reboot summary hidden",
+                                  defaults=(None, False))
 
 
 class FragmentError(Exception):
@@ -53,14 +58,33 @@ def parse(text, path):
         doc = yaml.safe_load(text)
     except yaml.YAMLError:
         raise FragmentError("`%s` is not a readable YAML file" % path) from None
-    if not isinstance(doc, dict) or set(doc) != {"class", "preReboot"}:
-        raise FragmentError("`%s` must have the keys `class` and `preReboot`, and no other"
-                            % path)
+    unknown = [key for key in doc if key not in KEYS + FOR_THE_PAGE] if isinstance(doc, dict) else []
+    if unknown:
+        raise FragmentError("`%s` has the key `%s`, and only `class`, `preReboot`, `summary` and "
+                            "`hideUntilRelease` can be there" % (path, _shown(unknown[0])))
+    if not isinstance(doc, dict) or not set(doc).issuperset(KEYS):
+        raise FragmentError("`%s` must have the keys `class` and `preReboot`" % path)
     if doc["class"] not in CLASSES:
         raise FragmentError("`class` in `%s` must be one of %s" % (path, ", ".join(CLASSES)))
     if not isinstance(doc["preReboot"], bool):
         raise FragmentError("`preReboot` in `%s` must be true or false" % path)
-    return Fragment(doc["class"], doc["preReboot"])
+    if "summary" in doc and not _is_a_line(doc["summary"]):
+        raise FragmentError("`summary` in `%s` must be one line of plain text, with %d characters "
+                            "at most" % (path, SUMMARY_LIMIT))
+    if "hideUntilRelease" in doc and doc["hideUntilRelease"] is not True:
+        raise FragmentError("`hideUntilRelease` in `%s` must be true, or not there" % path)
+    return Fragment(doc["class"], doc["preReboot"], doc.get("summary"), "hideUntilRelease" in doc)
+
+
+def _is_a_line(text):
+    # not printable: a new line, and the letters that nobody sees
+    return isinstance(text, str) and bool(text.strip()) and text.isprintable() \
+        and len(text) <= SUMMARY_LIMIT
+
+
+def _shown(key):
+    """A key that somebody wrote, short, and with nothing that ends its quotes or its line."""
+    return "".join(letter for letter in str(key) if letter.isprintable() and letter != "`")[:40]
 
 
 def _rules(repo):
