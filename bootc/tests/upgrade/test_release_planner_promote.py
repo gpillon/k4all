@@ -978,6 +978,11 @@ def test_what_is_red_or_missing_comes_before_the_look(world):
     world.results["v2.8.1"].popitem()
     decision = stays(world)
     assert decision["look"] is None and decision["person"] == []
+    # that a person is needed then is said already, once, and without the command
+    (line,) = [line for line in decision["lines"] if "a person looks at it" in line]
+    assert line.endswith(". The command for that comes when no result is missing") and YES not in line
+    next(iter(world.results["v2.8.1"].values()))["result"] = "failed"       # and not of a release that is red
+    assert not [line for line in stays(world)["lines"] if "a person looks at it" in line]
 
 
 def test_no_later_thursday_takes_it_either(world):

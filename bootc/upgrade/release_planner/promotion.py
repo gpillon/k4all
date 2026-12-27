@@ -566,6 +566,8 @@ def _decide(facts, name, kind, now, decision):
         decision["look"] = {"command": by_hand}
         decision["person"] += [why] + look_at
         waits.append(why)
+    elif branch and not red:
+        lines.append("%s. The command for that comes when no result is missing" % branch)
     if waits:
         lines += waits + missing
         return False
