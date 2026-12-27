@@ -1017,11 +1017,10 @@ It is on no node, so no reboot takes it away. These checks come from there, and 
 |---|---|---|
 | `controls-first` | right after the install, for 8 minutes: the same as `controls`. The run then ends at once | as `controls` |
 | `controls-before` | one of the looks has no answer before the test, 10 minutes long | |
-| `controls` | 10 minutes after the hop or the sync: there are not three Ready control planes and three healthy voting members of etcd, kube-vip does not run on each with the version of the release, the ClusterConfig does not say kube-vip with this address, or no node has the address | the version of kube-vip, and which node has the address |
+| `controls` | 10 minutes after the hop or the sync: there are not three Ready control planes and three healthy voting members of etcd, kube-vip does not run on each with the version of the release, the ClusterConfig does not say kube-vip with this address, or no node has the address. What nobody could be asked for is `not known`, and red too | the version of kube-vip, and which node has the address |
 | `api-address` | the API gave no answer at its address, or was not ready there, for more than 40 s at a time, or it is not back at the end | the longest time of both, and how many times it stopped |
-| `etcd-members` | two members were away at the same time. Or one went away while another one was back and not up to date yet: the next node did not wait for etcd. Or one is not back at the end | how long each member was away, and how long it was slow; WARN when one went away without a hop |
+| `etcd-members` | two members were away at the same time. Or one went away while another one was back and not up to date yet: the next node did not wait for etcd. Or at the end one is not back, or runs and the API server of its node is not ready | how long each member was away, how long it ran without a quorum, and how long it was slow; WARN when one went away without a hop |
 | `ingress-nodes` | the ingress at one node stood still for longer than its limit, a node was off for more than 600 s, the ingress of two nodes stood still at the same time for more than 60 s, or it is not back at the end | the longest time at each node |
-
 | `etcd-pods` | never | from when to when the API called the pod of each member not Ready; WARN when two were not Ready at the same time, or when the API was not asked |
 
 A look that nobody made for more than 30 s is red in the three about the address, etcd and the ingress: nobody
@@ -1038,8 +1037,11 @@ that, and less than the 50 s after which Kubernetes calls a node NotReady that c
 ingress of one node may stand still for 30 s. In a hop, or when Traefik gets a new image, for 300 s, as
 [with Cilium](#a-cluster-with-cilium), and the time in which the node is off does not count.
 
-**A slow etcd is told and is not red.** `etcd-members` says for how long the member of a node ran and its API
-server was not ready. The three members write to disks of the same machine, so this number is about the lab
+**A member that runs is not away.** With the other two away, it has no quorum: it runs, and it answers nobody.
+`etcd-members` says so, and for how long, and not that it is gone or slow.
+
+**A slow etcd is told and is not red.** `etcd-members` says for how long the member of a node ran, with a quorum,
+and its API server was not ready. The three members write to disks of the same machine, so this number is about the lab
 as much as about the release.
 
 To see it red, use one of three faults. No other scenario and no other size takes them, and a run with one is

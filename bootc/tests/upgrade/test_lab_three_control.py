@@ -139,11 +139,37 @@ def test_a_whole_cluster_with_three_control_planes(tmp_path):
     (lambda facts: facts["etcd-members.json"]["members"].append({"name": "kube-old"}), "kube-old"),
     (lambda facts: facts["etcd-health.json"][1].update(health=False), "2 healthy members of etcd, not 3"),
     (lambda facts: facts["etcd-health.json"].pop(), "2 healthy members of etcd"),
-    (lambda facts: facts["control-lease.json"]["spec"].update(holderIdentity=""), "no node has the address")] + [
-    (lambda facts, name=name: facts.update({name: ""}), "") for name in whole_cluster()])
+    (lambda facts: facts["control-lease.json"]["spec"].update(holderIdentity=""), "no node has the address"),
+    (lambda facts: facts["control-lease.json"]["spec"].update(holderIdentity="kube-old"), "its lease says kube-old"),
+    (lambda facts: facts["control-manifest.json"]["spec"]["components"].clear(), "kube-vip on kube-control: v1.3.3, not one that the release names")])
 def test_what_is_not_whole_is_waited_for_and_named(tmp_path, change, why):
     code, (level, text) = judged(tmp_path, change)
     assert (code, level) == (10, "FAIL") and why in text, text
+
+
+UNKNOWN = {"control-nodes.json": "the control planes", "control-config.json": "the ClusterConfig",
+           "control-pods.json": "kube-vip on the nodes", "control-manifest.json": "the version of kube-vip in the release",
+           "etcd-members.json": "the members of etcd", "etcd-health.json": "the health of etcd",
+           "control-lease.json": "who has the address %s" % API}
+
+
+@pytest.mark.parametrize("name", whole_cluster())
+@pytest.mark.parametrize("nothing", ["", None])
+def test_what_nobody_answered_is_not_known_and_red_and_nothing_else_is_said(tmp_path, name, nothing):
+    code, (level, text) = judged(tmp_path, lambda facts: facts.pop(name) if nothing is None else facts.update({name: nothing}))
+    assert (code, level, text) == (10, "FAIL", "not known (no answer): " + UNKNOWN[name])
+
+
+def test_without_the_api_nothing_is_said_of_the_cluster(tmp_path):
+    code, (level, text) = judged(tmp_path, dict.clear)
+    assert (code, level, text) == (10, "FAIL", "not known (no answer): " + ", ".join(UNKNOWN.values()))
+
+
+def test_what_is_known_is_said_beside_what_is_not(tmp_path):
+    def change(facts):
+        facts.pop("control-lease.json")
+        facts["etcd-health.json"][1].update(health=False)
+    assert judged(tmp_path, change)[1][1] == "2 healthy members of etcd, not 3; not known (no answer): who has the address %s" % API
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +276,32 @@ def test_two_members_away_at_the_same_time_are_red(tmp_path):
     assert "never two members" not in found["etcd-members"][1]
 
 
+def test_a_member_that_runs_without_a_quorum_is_not_gone_and_not_slow(tmp_path):
+    # what the fault etcd-away does
+    away = {("control2", "etcd"): [(840, 1000)], ("control2", "whole"): [(840, 1000)], ("control3", "etcd"): [(840, 1000)],
+            ("control3", "whole"): [(841, 1000)], ("control", "whole"): [(300, 306), (849, 1000)]}
+    code, found = seen(tmp_path, away, args=())
+    assert code == 1
+    only(found, "etcd-members", "control2 and control3, for 159 s from %s; the member of control runs, and has no quorum: the API server of "
+         "its node is not ready since %s; the member of control2 is not back; the member of control3 is not back; " % (clock(840), clock(849)),
+         "; control away for at most 0 s, without a quorum for at most 150 s from %s, slow for at most 6 s, control2 away for at most 159 s from %s, "
+         "slow for at most 0 s, control3" % (clock(849), clock(840)))
+    # and the others came back: it says for how long, and that it is over
+    code, found = seen(tmp_path, {key: [(first, min(last, 900)) for first, last in spells] for key, spells in away.items()}, args=())
+    assert code == 1 and "the member of control " not in found["etcd-members"][1]
+    assert "control away for at most 0 s, without a quorum for at most 51 s from %s, slow for at most 6 s, " % clock(849) in found["etcd-members"][1]
+
+
+def test_one_member_away_leaves_a_quorum(tmp_path):
+    code, found = seen(tmp_path, {("control2", "etcd"): [(300, 330)], ("control2", "whole"): [(300, 340)], ("control", "whole"): [(310, 320)]})
+    assert code == 0 and "quorum" not in found["etcd-members"][1]
+    assert "control away for at most 0 s, slow for at most 10 s, " in found["etcd-members"][1]
+    # nor does it lose it at the end, with a second one that runs and is not ready
+    code, found = seen(tmp_path, {("control2", what): [(980, 1000)] for what in ("etcd", "whole")} | {("control", "whole"): [(985, 1000)]})
+    assert code == 10 and "quorum" not in found["etcd-members"][1]
+    only(found, "etcd-members", "the member of control runs, and the API server of its node is not ready since %s; the member of control2 is not back; " % clock(985))
+
+
 def test_two_looks_that_failed_are_no_two_members(tmp_path):
     stops = {("control2", "etcd"): [(300, 302)], ("control3", "etcd"): [(300, 302)]}
     code, found = seen(tmp_path, stops)
@@ -268,11 +320,14 @@ def test_the_next_node_has_to_wait_until_the_last_member_is_up_to_date(tmp_path)
     assert seen(tmp_path, stops)[0] == 0
 
 
-@pytest.mark.parametrize("what", ["etcd", "whole"])
-def test_a_member_that_does_not_come_back_is_red(tmp_path, what):
+@pytest.mark.parametrize("what, words", [
+    ("etcd", "the member of control3 is not back"),
+    ("whole", "the member of control3 runs, and the API server of its node is not ready since " + clock(700))])
+def test_a_member_that_does_not_come_back_is_red(tmp_path, what, words):
     code, found = seen(tmp_path, {("control3", what): [(700, 1000)]})
     assert code == 10
-    only(found, "etcd-members", "the member of control3 is not back")
+    only(found, "etcd-members", words)
+    assert found["etcd-members"][1].count("the member of ") == 1
 
 
 def test_a_member_that_goes_without_a_hop_is_told(tmp_path):
@@ -591,6 +646,8 @@ def test_a_hop_that_holds_for_etcd_is_the_good_one(tmp_path):
      "the hop stopped, and not for etcd: the etcd of control is away since %s, and the API called the node not Ready" % clock(100)),
     ({"control": [(100, 1000)]}, {"upgrade": HELD, "ready_rows": ""}, "nobody knows whether the node was Ready"),
     ({"control": [(100, 1000)]}, {}, "the operator does not say that it is for etcd"),
+    ({"control": [(100, 1000)]}, {"clusterupgrade.json": ""}, "the hop stopped, and nobody could ask the operator why: "),
+    ({"control": [(100, 1000)]}, {"clusterupgrade.json": "", "ready_rows": ""}, "Nobody could ask the operator"),
     # it names the pod in a wait too, and goes on after five minutes
     ({"control": [(100, 1000)]}, {"upgrade": {"status": {"message": "waiting for pod kube-system/etcd-kube-control on kube-control to be Ready"}}},
      "the operator does not say that it is for etcd (EtcdMemberAway)"),

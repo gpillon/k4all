@@ -24,7 +24,8 @@ the end of its log to the serial console.
 
 cluster: the check `controls`, or `controls-first` right after the install. By
 control-nodes.json, control-pods.json, control-config.json, control-manifest.json, and what
-etcd's own tool says: etcd-members.json, etcd-health.json. Exit 10 while it may still come.
+etcd's own tool says: etcd-members.json, etcd-health.json. What has no answer there is "not known",
+and as red as what is wrong. Exit 10 while it may still come.
 
 looks: three checks, from the rows of lab-control-look.py (control-looks.txt), from
 control-began.txt on. That script says what each look is. And a line that is never red.
@@ -35,8 +36,9 @@ control-began.txt on. That script says what each look is. And a line that is nev
   etcd-members   Red: two of the three members away at the same time, for longer than BLIP.
                  Or one goes while another one that came back has not been up to date with a
                  majority since ("whole"): then the next node did not wait for etcd. A WARN
-                 when one goes without a hop: nothing asked it to. A member that runs and is
-                 slow is only told
+                 when one goes without a hop: nothing asked it to. A member that runs is not
+                 away: with the other two away it has no quorum, else it is slow. Both are only
+                 told, and red when its API server is not ready at the end
   ingress-nodes  Traefik at the address of each node. Red: longer than the limit at one node,
                  without the time in which that node was off. Or two nodes at the same time for
                  longer than TWO_LIMIT. In a hop a node may be off for HOP_OFF
@@ -141,14 +143,18 @@ def is_ready(item):
 
 
 def judge_cluster(nodes, pods, config, manifest, members, health, lease, address):
-    """(exit code, level, text)"""
+    """(exit code, level, text). Each of the seven is empty when nobody answered: then it says nothing of the cluster"""
+    unknown = [what for facts, what in (
+        (nodes, "the control planes"), (config, "the ClusterConfig"), (pods, "kube-vip on the nodes"),
+        (manifest, "the version of kube-vip in the release"), (members, "the members of etcd"), (health, "the health of etcd"),
+        (lease, "who has the address %s" % address)) if not facts]
     problems = []
     controls = sorted(node["metadata"]["name"] for node in nodes.get("items") or []
                       if "node-role.kubernetes.io/control-plane" in (node["metadata"].get("labels") or {}) and is_ready(node))
-    if len(controls) != NODES:
+    if nodes and len(controls) != NODES:
         problems.append("%d Ready control planes, not %d" % (len(controls), NODES))
     ha = ((config.get("spec") or {}).get("cluster") or {}).get("ha") or {}
-    if (ha.get("type"), ha.get("apiControlEndpoint")) != ("kubevip", address):
+    if config and (ha.get("type"), ha.get("apiControlEndpoint")) != ("kubevip", address):
         problems.append("the ClusterConfig says %s with the address %s, not kubevip with %s" % (
             ha.get("type") or "no HA", ha.get("apiControlEndpoint") or "none", address))
     want = (((manifest.get("spec") or {}).get("components") or {}).get("kube-vip") or {}).get("version")
@@ -157,19 +163,21 @@ def judge_cluster(nodes, pods, config, manifest, members, health, lease, address
         if pod["metadata"].get("namespace") == "kube-system" and pod["metadata"]["name"].startswith("kube-vip-"):
             tag = "/".join(image.partition("@")[0].rpartition(":")[2] for image in images(pod))
             run[(pod.get("spec") or {}).get("nodeName")] = tag if is_ready(pod) else "%s, not ready" % tag
-    for node in controls:
+    for node in controls if pods and manifest else ():
         if not want or run.get(node) != want:
-            problems.append("kube-vip on %s: %s, not %s" % (node, run.get(node, "none"), want or "known which"))
+            problems.append("kube-vip on %s: %s, not %s" % (node, run.get(node, "none"), want or "one that the release names"))
     voting = [member.get("name") for member in members.get("members") or []
               if member.get("name") and not member.get("isLearner")]
-    if sorted(voting) != controls or len(voting) != NODES:
-        problems.append("the voting members of etcd: %s" % (", ".join(sorted(voting)) or "not known"))
+    if members and (len(voting) != NODES or nodes and sorted(voting) != controls):
+        problems.append("the voting members of etcd: %s" % (", ".join(sorted(voting)) or "none"))
     well = [one for one in health if one.get("health") is True]
-    if len(well) != NODES or len(health) != NODES:
+    if health and (len(well) != NODES or len(health) != NODES):
         problems.append("%d healthy members of etcd, not %d" % (len(well), NODES))
     holder = (lease.get("spec") or {}).get("holderIdentity")
-    if holder not in controls:
+    if lease and (not holder or nodes and holder not in controls):
         problems.append("no node has the address %s: its lease says %s" % (address, holder or "nothing"))
+    if unknown:
+        problems.append("not known (no answer): " + ", ".join(unknown))
     if problems:
         return LATER, "FAIL", "; ".join(problems)
     return 0, "PASS", "three control planes, each a healthy voting member of etcd, kube-vip %s on each. %s is at %s" % (
@@ -228,14 +236,19 @@ def spells(rows, least=0):
     return [(first, first + datetime.timedelta(seconds=long)) for long, first, _ in stops(rows) if long > least]
 
 
+def overlaps(first, second):
+    """[(from, to)] in which both were away, each of them spells()"""
+    both = ((max(a[0], b[0]), min(a[1], b[1])) for a, b in itertools.product(first, second))
+    return [(begin, end) for begin, end in both if end > begin]
+
+
 def together(found):
     """(seconds, from, names) of the longest time in which two of FOUND, {name: spells()},
     were away at the same time"""
     best = (0, None, ())
     for (one, first), (two, second) in itertools.combinations(sorted(found.items()), 2):
-        for a, b in itertools.product(first, second):
-            begin, end = max(a[0], b[0]), min(a[1], b[1])
-            if end > begin and seconds(begin, end) > best[0]:
+        for begin, end in overlaps(first, second):
+            if seconds(begin, end) > best[0]:
                 best = (seconds(begin, end), begin, (one, two))
     return best
 
@@ -289,14 +302,24 @@ def judge_etcd(rows, names, began, now, hop):
                 never.append("the member of %s went away at %s, and that of %s, back since %s, was not up to date yet" % (
                     one, clock(begin), two, clock(back)))
     for name in names:
-        if seen[name] and whole[name] and not (seen[name][-1][1] and whole[name][-1][1]):
+        others = [other for other in names if other != name]
+        if seen[name] and whole[name] and not seen[name][-1][1]:
             later.append("the member of %s is not back" % name)
+        elif seen[name] and whole[name] and not whole[name][-1][1]:
+            alone = all(seen[other] and not seen[other][-1][1] for other in others)
+            later.append("the member of %s runs, and %sthe API server of its node is not ready since %s" % (
+                name, "has no quorum: " if alone else "", clock(stops(whole[name])[-1][1])))
         off = max(((seconds(*spell), spell[0]) for spell in gone[name]), default=(0, None))
-        # While the member ran: what a slow disk does. With a reboot around it it is no slowness.
-        slow = max([seconds(*spell) for spell in spells(whole[name])
-                    if not together({"a": [spell], "b": gone[name]})[0]], default=0)
-        told.append("%s away for at most %d s%s, slow for at most %d s" % (
-            name, off[0], " from %s" % clock(off[1]) if off[1] else "", slow))
+        # While the member ran. With a reboot around it it is neither of the two. Without a quorum
+        # no disk helps, and else it is what a slow disk does.
+        no_quorum = [spell for one, two in itertools.combinations(others, 2) for spell in overlaps(gone[one], gone[two])]
+        ran = [(seconds(*spell), spell[0], bool(overlaps([spell], no_quorum))) for spell in spells(whole[name])
+               if not overlaps([spell], gone[name])]
+        cut = max(((long, first) for long, first, alone in ran if alone), default=(0, None))
+        told.append("%s away for at most %d s%s,%s slow for at most %d s" % (
+            name, off[0], " from %s" % clock(off[1]) if off[1] else "",
+            " without a quorum for at most %d s from %s," % (cut[0], clock(cut[1])) if cut[1] else "",
+            max((long for long, _, alone in ran if not alone), default=0)))
     lost = sorted(name for name in names if gone[name])
     warn = "a member went away and nothing asked it to: %s" % ", ".join(lost) if lost and not hop else ""
     return verdict(list(dict.fromkeys(never)), list(dict.fromkeys(later)),
@@ -322,7 +345,10 @@ def judge_pods(ready, answers, names):
 
 
 def operator_says(upgrade):
-    """The phase and the message of the ClusterUpgrade, what blocks it, and what it says of a node"""
+    """The phase and the message of the ClusterUpgrade, what blocks it, and what it says of a node.
+    Empty when nobody could ask"""
+    if not upgrade:
+        return ""
     status = upgrade.get("status") or {}
     told = ["%s: %s" % (status.get("phase") or "nothing", status.get("message") or "")]
     told += ["%s: %s" % (one.get("reason"), one.get("message") or "") for one in status.get("conditions") or []
@@ -353,7 +379,10 @@ def judge_next(rows, names, ready, upgrade, kubelets):
         return "FAIL", "the hop WENT ON: %s. The etcd of %s went away all the same, %d s later, at %s" % (
             away_since, turns[0][1], seconds(since, until), clock(until))
     if not known or not known[-1]:
-        return "WARN", "the hop stopped, and not for etcd: %s. The operator says: %s" % (away_since, says)
+        return "WARN", "the hop stopped, and not for etcd: %s. %s" % (
+            away_since, "The operator says: " + says if says else "Nobody could ask the operator")
+    if not says:
+        return "WARN", "the hop stopped, and nobody could ask the operator why: %s" % away_since
     if FINDING not in says:
         return "WARN", "the hop stopped, and the operator does not say that it is for etcd (%s): %s. It says: %s" % (
             FINDING, away_since, says)
