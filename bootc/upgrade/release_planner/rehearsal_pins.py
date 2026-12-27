@@ -19,8 +19,9 @@ from release_planner.policy import (MANIFEST, POLICY, PinError, PolicyError, loa
 
 TEST_PINS = "bootc/upgrade/test-pins.yaml"
 FIELDS = ("component", "version", "reason")
-# With a number: a tag without one can move.
-TEST_BUILD = re.compile(r"(v?\d+\.\d+\.\d+)-(?:alpha|beta|rc)\.?\d+")
+# With a number: a tag without one can move. The operator's have the one of the ticket in
+# front, as in v0.8.2-alpha.217.2.
+TEST_BUILD = re.compile(r"(v?\d+\.\d+\.\d+)-(?:alpha|beta|rc)\.?\d+(?:\.\d+)*")
 # Where a rehearsal is: the branch test/vX.Y.Z, and the two events that build it.
 BRANCHES = "refs/heads/test/"
 EVENTS = ("push", "workflow_dispatch")
@@ -55,7 +56,8 @@ def load(repo):
         need(not parse(version), "version %s is final, and a final version needs no entry here"
              % version)
         need(TEST_BUILD.fullmatch(version),
-             "version %s is no test build (vX.Y.Z-alpha.N, -beta.N or -rc.N)" % version)
+             "version %s is no test build (vX.Y.Z-alpha.N, -beta.N or -rc.N; "
+             "N can have more parts, as 217.2)" % version)
         need(name not in known, "component %s is there twice" % name)
         known.add(name)
         return Build(name, version, " ".join(fields["reason"].split()),

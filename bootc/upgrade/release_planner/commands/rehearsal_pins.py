@@ -11,7 +11,7 @@ branch has the file bootc/upgrade/test-pins.yaml, which names it:
 
   component  the name of its entry in bump-policy.yaml
   version    the test build, as every pin of that entry has it in the release manifest:
-             vX.Y.Z-alpha.N, -beta.N or -rc.N
+             vX.Y.Z-alpha.N, -beta.N or -rc.N. N can have more parts, as 217.2
   reason     why the rehearsal needs it
 
 All three are required. The checks of the pins then take this version, and no other one that

@@ -1645,7 +1645,11 @@ over.
 
 A rehearsal can pin a test build of a component, for example k4all-operator `v0.8.3-alpha.1`. The lab
 then shows that it works with the new k4all before the component is released. The version of a test build
-ends with `-alpha.N`, `-beta.N` or `-rc.N`, and its files and images have to be published under it.
+ends with `-alpha.N`, `-beta.N` or `-rc.N`. N can have more parts, as in `v0.8.2-alpha.217.2`.
+
+What it consists of has to be published under that version first. For k4all-operator that is a GitHub
+prerelease with `install.yaml`, and its images: a tag there makes them. For the k4all plugin of the console it is
+one image, see "Release flow" in [DISTRIBUTION.md](../headlamp-plugin/DISTRIBUTION.md#release-flow).
 
 The tests refuse a pin that is not final. A file on the branch of the rehearsal names the one that is meant,
 `bootc/upgrade/test-pins.yaml`:

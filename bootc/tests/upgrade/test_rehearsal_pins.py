@@ -174,6 +174,7 @@ def test_a_file_that_cannot_be_read_is_an_error(tree, text, says):
     ({"version": "latest"}, "version latest is no test build"),
     ({"version": "v0.8.3-alpha"}, "version v0.8.3-alpha is no test build"),     # a tag that can move
     ({"version": "v0.8.3-alpha.1.dirty"}, "is no test build"),
+    ({"version": "v0.8.3-alpha.217."}, "is no test build"),
     ({"version": "v0.8.3-main.1"}, "is no test build"),
     ({"version": "v0.8-alpha.1"}, "is no test build"),
 ])
@@ -244,6 +245,14 @@ def test_a_test_build_counts_as_the_version_that_it_tests(tree):
             final(component, version)
 
 
+@pytest.mark.parametrize("version", ["v0.8.3-alpha.217.2", "v0.8.3-beta.1", "v0.8.3-rc.2"])
+def test_a_test_build_can_have_the_number_of_its_ticket_in_front(tree, version):
+    """As most of the operator's have."""
+    tree.edit("v0.8.3-alpha.1", version).names(dict(OPERATOR, version=version))
+    assert "k4all-operator %s: " % version in tree.asks(*BRANCH).stdout
+    assert rehearsal_pins.final_version(tree.path, "k4all-operator", version) == "v0.8.3"
+
+
 def test_without_the_file_a_test_build_counts_as_nothing(tree):
     with pytest.raises(ValueError, match="does not name it"):
         rehearsal_pins.final_version(tree.path, "k4all-operator", "v0.8.3-alpha.1")
@@ -295,13 +304,16 @@ class Rehearsal(Tree):
                             ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
         self.path = path
         self.write(MANIFEST, rehearsal_pins.released_manifest(repo))
+        operator = load_components(path / MANIFEST)["k4all-operator"]["version"]
         policy = yaml.safe_load((path / POLICY).read_text())
+        # An operator that names all its images has no moreImages. Here it always has them.
+        policy["components"]["k4all-operator"].setdefault("moreImages", {})[operator.removeprefix("v")] = "x"
         for build in rehearsal_pins.load(repo):     # its release brings the text that this one can wait for
             if "moreImages" in policy["components"][build.component]:
                 version = build.moves[0]["to"].removeprefix("v")
                 policy["components"][build.component]["moreImages"][version] = "x"
         self.write(POLICY, yaml.safe_dump(policy, sort_keys=False))
-        self.installer_of(load_components(path / MANIFEST)["k4all-operator"]["version"])
+        self.installer_of(operator)
         (path / FILE).unlink(missing_ok=True)
         doc = yaml.safe_load((path / RELEASES).read_text())
         doc.pop("givenUp", None)
@@ -317,9 +329,11 @@ class Rehearsal(Tree):
         components, moves = load_components(self.path / MANIFEST), []
         [known] = [entry for entry in load_policy(self.path / POLICY) if entry.name == component]
         for pin in known.pins:
-            old = read_pin(components, pin)[0]
+            old, digest = read_pin(components, pin)
             line, patch = re.fullmatch(r"(v?\d+\.\d+\.)(\d+)", old).groups()
             moves.append({"pin": pin, "from": old, "to": "%s%d-alpha.1" % (line, int(patch) + 1)})
+            if digest:
+                moves[-1]["digest"] = {"from": digest, "to": digest}
         self.write(MANIFEST, manifest_edit.apply((self.path / MANIFEST).read_text(), moves))
         version = moves[0]["to"]
         if component == "k4all-operator":
@@ -372,6 +386,30 @@ def test_these_tests_hold_on_the_branch_of_a_rehearsal(rehearsal, tmp_path, comp
     another = Rehearsal(tmp_path / "another", rehearsal.path)
     another.pins(component)
     assert another.red() == REFUSED[component], another.said
+
+
+def plugin_has_a_digest(tree):
+    text, moved = re.subn(r"(ghcr\.io/gpillon/k4all-headlamp-plugin:[\w.-]+)(@sha256:\w+)?",
+                          r"\1@sha256:" + "a" * 64, (tree.path / MANIFEST).read_text())
+    assert moved
+    tree.write(MANIFEST, text)
+
+
+def operator_names_its_images(tree):
+    policy = yaml.safe_load((tree.path / POLICY).read_text())
+    del policy["components"]["k4all-operator"]["moreImages"]
+    tree.write(POLICY, yaml.safe_dump(policy, sort_keys=False))
+
+
+@pytest.mark.parametrize("change", [plugin_has_a_digest, operator_names_its_images])
+def test_these_tests_hold_when_the_real_files_change(rehearsal, tmp_path, change):
+    change(rehearsal)
+    for component, red in REFUSED.items():
+        another = Rehearsal(tmp_path / component, rehearsal.path)
+        named = another.pins(component)
+        assert another.red() == red, another.said
+        another.names(named)
+        assert another.red() == set(), another.said
 
 
 def test_a_test_build_is_refused_when_the_file_names_another_component(rehearsal):
