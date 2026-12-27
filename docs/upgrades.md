@@ -319,7 +319,8 @@ drained the node, and waits for the end of the hop.
    it never rolls the OS back. A component whose uninstall the operator
    refuses (from k4all-operator v0.5.7: KubeVirt with Virtualization off
    while VMs exist, its status message starts with `uninstall refused:`)
-   does not hold the hop: it waits on you. The tool logs a WARNING, and
+   does not hold the hop: it waits on you. Neither does one that is queued
+   behind it (`uninstall queued:`). The tool logs a WARNING, and
    `k4all-upgrade status` shows it with the hop. From v2.7.2, before the
    sync, the bootstrap node of a cluster with more than one node gives a
    Cilium with kube-proxy replacement the API server's endpoint

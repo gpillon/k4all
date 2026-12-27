@@ -1874,6 +1874,31 @@ def test_a_refused_uninstall_is_settled():
     assert ku.components_settled(cr) == (True, [], [])
 
 
+@pytest.mark.parametrize("first,settled", [
+    ("uninstall refused: 1 VirtualMachine (default/vm1) exists", True),
+    ("", False),                      # it is really being removed
+])
+def test_an_uninstall_queued_behind_a_refused_one_is_settled(first, settled):
+    # k4all-metadata has the operator's tag, so another version in every
+    # release with a new operator. While VMs keep KubeVirt it is not applied.
+    state = "Installed" if first else "Uninstalling"
+    queued = "uninstall queued: waiting for %s to be uninstalled first"
+    cr = {"spec": {"components": {
+        "kubevirt": {"version": "v1.10.0"},
+        "k4all-metadata": {"version": "v0.8.3"},
+        "behind-it": {"version": "v2"}}},
+        "status": {"components": {
+            "kubevirt": {"state": state, "installedVersion": "v1.9.1",
+                         "message": first},
+            "k4all-metadata": {"state": "Installed", "installedVersion": "v0.8.2",
+                               "message": queued % "kubevirt"},
+            "behind-it": {"state": "Installed", "installedVersion": "v1",
+                          "message": queued % "k4all-metadata"}}}}
+    got = ku.components_settled(cr)
+    assert got == ((True, [], []) if settled else
+                   (False, [], ["behind-it", "k4all-metadata", "kubevirt"]))
+
+
 def test_drop_flexvolume_handles_both_kubeadm_api_shapes():
     v1beta4 = {"controllerManager": {"extraArgs": [
         {"name": "flex-volume-plugin-dir", "value": "/x"},
