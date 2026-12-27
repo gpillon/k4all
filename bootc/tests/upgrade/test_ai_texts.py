@@ -501,11 +501,12 @@ def test_the_part_of_a_log_that_is_sent():
 @pytest.mark.parametrize("unit", ["a", "a.", "-", "://", ": ", "[", "password", "<", "x@", "::", "aB3/",
                                   "<a", "[](", "<!--", " -u a"])
 def test_no_log_keeps_the_cleaning_busy(unit):
-    log, start = "\n".join([(unit * 2000)[:2000]] * 450), time.monotonic()
+    # the time of this process alone: the other tests can keep the machine busy
+    log, start = "\n".join([(unit * 2000)[:2000]] * 450), time.process_time()
     ai_texts.excerpt(log, LIMITS["log"])
     ai_texts.readable_notes([log[:125_000]], LIMITS["notes"])
     ai_texts.readable_notes([(unit * 125_000)[:125_000]] * 2, LIMITS["notes"])
-    assert time.monotonic() - start < 30
+    assert time.process_time() - start < 30
 
 
 # --- the question ----------------------------------------------------------------------------------
