@@ -518,8 +518,8 @@ node running k4all-operator last of all, when its pod can be listed), per
 node the drain (none,
 drain, or on a single node cordon only) and what follows, nodes on a
 release before v2.7.0 skipped until their hop, and what stops (single
-  node: the workloads, only when it reboots). The review asks for the acknowledgement on drain
-classes.
+node: the workloads, only when it reboots). The review asks for the
+acknowledgement on drain classes.
 
 **Rollout** (when `status.nodes` or `spec.nodes` exists): phase (Idle,
 Rolling, Pausing, Paused, Blocked), the current node and the message, the
