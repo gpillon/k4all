@@ -525,8 +525,9 @@ gh workflow run lab.yaml --ref main -f scenario=hop -f size=lab-3node -f workloa
    guest may not be silent. A silence or a migration of the guest during the sync is a matter of the sync.
 
 The report says how long each of the two took. When the first step is red the hop does not begin, and the outcome
-is `error`: that says nothing about the candidate. The lines of the sync are in `sync/` of the artifact, as a run
-of `sync` has them. A graph of your own (the input `graph`) needs the digest of the image release too.
+is `error`: that says nothing about the candidate. A green hop whose result does not say that the sync was green is
+`error` too. The lines of the sync are in `sync/` of the artifact, as a run of `sync` has them. A graph of your
+own (the input `graph`) needs the digest of the image release too.
 
 `fault` breaks the hop, never the sync. `no-join`, `lost-vmi` and `old-image` would break the cluster of the
 sync too, so they are refused: start the hop from a release for them.
@@ -943,6 +944,7 @@ How long a run with Cilium takes, on three nodes:
 | the same, without golden disks | an hour |
 | the same, without golden disks, broken with `cilium-agent` | nearly two hours: the operator gives up after 48 minutes |
 | hop with Ceph and a guest, without golden disks | 80 minutes, of which the hop half an hour |
+| hop from a cluster patch with Ceph and a guest, from golden disks | an hour: half for the start and the sync, half for the hop |
 
 When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
 
