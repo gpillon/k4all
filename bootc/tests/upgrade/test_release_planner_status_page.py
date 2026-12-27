@@ -909,7 +909,9 @@ def test_the_next_update_run_is_named(page):
 def test_every_component_of_the_policy_is_explained():
     # a new component needs one line in status_texts.py: what it is
     names = {entry.name for entry in load_policy(os.path.join(REPO, POLICY))}
-    assert names - set(EN["components"]) == set()
+    missing = sorted(names - set(EN["components"]))
+    assert not missing, "add a line for %s to `components` in %s" % (
+        ", ".join(missing), "bootc/upgrade/release_planner/status_texts.py")
 
 
 # --- the choices of an orange thing -----------------------------------------------------

@@ -131,7 +131,10 @@ files say what the automation does with it.
    know that gate: an operator that does not know it installs nothing. So the
    gate comes first, in a release of
    [k4all-operator](https://github.com/gpillon/k4all-operator), and with it the
-   field in the ClusterConfig.
+   field in the ClusterConfig. The installer has a list of these fields of its
+   own, `k4all-anaconda-addon/com_k4all_installer/constants.py`, and checks a
+   kickstart with it. Its tests are red when the new ClusterConfig, in
+   `k4all-anaconda-addon/tests/fixtures/`, has a field that the list has not.
 3. **Where its updates come from**: an entry in
    [`bump-policy.yaml`](bootc/upgrade/bump-policy.yaml). The top of that file
    explains each field. A version for which nobody should look for updates goes
