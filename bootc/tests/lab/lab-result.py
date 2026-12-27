@@ -14,7 +14,10 @@ group:
   scenario          install | hop | sync (which adds fields: lab-sync.sh)
   version           the release under test; for a hop, the candidate
   fault             what was broken on purpose, or none
-  size, nodes       lab-3node | lab-2node, and how many nodes that is
+  size, nodes       lab-3node | lab-2node | lab-3control, and how many nodes that is. A
+                    cluster of lab-3control has the checks "controls-first",
+                    "controls-before", "controls", "api-address", "etcd-members" and
+                    "ingress-nodes" too (lab-control-checks.py)
   cni               cilium, only when the cluster was made with it: then the cluster
                     has the checks "cni" and "cni-..." too (lab-cni-checks.py)
   passed            the verdict: true only when every step and check was good. With
@@ -31,7 +34,7 @@ group:
                     done (one key pressed on the VM's keyboard, a new start),
                     one line each; [] when none did
   checks            [{node, name, result, text}]: node is control, worker1,
-                    worker2 or cluster; result is PASS, WARN or FAIL. The hop
+                    worker2, control2, control3 or cluster; result is PASS, WARN or FAIL. The hop
                     has the cluster checks "memory", "drain-blocked",
                     "approval-wait" (one for each time), and "old-image",
                     "old-image-unseen" and "old-image-avc" (the new components on
@@ -86,7 +89,7 @@ import sys
 
 CHECK_RE = re.compile(r"^(PASS|WARN|FAIL) +([\w-]+) +(.*)$")
 # The check that each fault of lab-inputs.sh must turn red, and where: on the cluster
-# or on the last worker. no-join has none: the nodes are never all Ready. The text of
+# or on the last node. no-join has none: the nodes are never all Ready. The text of
 # the red is not looked at: that check can be red for another reason too.
 MUST_BE_RED = {
     "no-join": None,
@@ -98,6 +101,8 @@ MUST_BE_RED = {
     "hold": ("cluster", "sync"),
     "wrong-sha256": ("cluster", "sync"),
     "cilium-agent": ("cluster", "cni"),
+    "etcd-away": ("cluster", "etcd-members"),
+    "address-away": ("cluster", "api-address"),
 }
 
 
@@ -184,7 +189,7 @@ def not_by_the_fault(fault, nodes, times, checks, failures):
     """[] when what FAULT must turn red is red, else a line that says so. Of a check
     that ran twice (ceph) the last one counts: the fault came between."""
     if not MUST_BE_RED[fault]:
-        what = "the join of the last worker"
+        what = "the join of the last node"
         result = "FAIL" if any(re.match(r"not \d+ Ready nodes", line) for line in failures) \
             else "PASS" if "install" in times else None
     else:

@@ -72,7 +72,7 @@
 #   KS_FILE         (default: none — use the ISO's own embedded kickstart)
 #   VNC_DISPLAY     (default: none — set e.g. ":1" to enable a VNC display)
 #   NO_AUTO_REBOOT  (default: false — see above)
-#   NODE_ROLE       (default: bootstrap) worker: the ISO is the worker's. Its node
+#   NODE_ROLE       (default: bootstrap) worker or control: the ISO is that one's. Its node
 #                    has no cluster to check: instead of phases D and E the
 #                    test waits until its first boot is over and it can join one
 #   KEEP_VM_RUNNING (default: false — after all checks, leave the installed VM
@@ -544,15 +544,11 @@ fi
 # Each sets VERIFIED. Never call them in a condition: that turns set -e off.
 VERIFIED=false
 
-# A worker is ready to join once its setup has rebooted it for the last time
-# (setup-k8s-ph3.sh) and CRI-O runs again.
-verify_worker() {
+first_boot() { # WHO IS_OVER: wait until the command IS_OVER is true on the node
     local elapsed=0
-    phase "PHASE D: FIRST BOOT OF A WORKER (timeout ${CLUSTER_TIMEOUT}s)"
+    phase "PHASE D: FIRST BOOT OF $1 (timeout ${CLUSTER_TIMEOUT}s)"
     while [ "$elapsed" -lt "$CLUSTER_TIMEOUT" ]; do
-        if SSH 'sudo test -e /opt/k4all/setup-ph3.done \
-                && [ "$(sudo stat -c %Y /opt/k4all/setup-ph3.done)" -lt "$(awk "/^btime/ { print \$2 }" /proc/stat)" ] \
-                && systemctl is-active --quiet crio' 2>/dev/null; then
+        if SSH "$2" 2>/dev/null; then
             ok "The first boot is over: the node can join a cluster"
             VERIFIED=true
             return 0
@@ -562,6 +558,22 @@ verify_worker() {
     done
     fail "The first boot was not over within ${CLUSTER_TIMEOUT}s"
     SSH "systemctl list-units --no-pager 'fck8s-*'; sudo ls -l /opt/k4all" | sed 's/^/    /' || true
+}
+
+# A worker is ready to join once its setup has rebooted it for the last time
+# (setup-k8s-ph3.sh) and CRI-O runs again.
+verify_worker() {
+    first_boot "A WORKER" 'sudo test -e /opt/k4all/setup-ph3.done \
+        && [ "$(sudo stat -c %Y /opt/k4all/setup-ph3.done)" -lt "$(awk "/^btime/ { print \$2 }" /proc/stat)" ] \
+        && systemctl is-active --quiet crio'
+}
+
+# Another control plane is ready to join when its setup has done its last step: the
+# reboot of a worker at the end of phase 3 is not one of a control plane.
+# shellcheck disable=SC2317 # called as verify_$NODE_ROLE
+verify_control() {
+    first_boot "ANOTHER CONTROL PLANE" 'sudo test -e /opt/k4all/setup-ph3.done \
+        && sudo test -e /opt/k4all/k8s-setup-init.done && systemctl is-active --quiet crio'
 }
 
 # shellcheck disable=SC2317 # called as verify_$NODE_ROLE

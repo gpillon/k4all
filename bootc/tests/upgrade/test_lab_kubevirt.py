@@ -583,7 +583,8 @@ def test_every_lab_job_finds_this_lab_and_one_at_a_time():
     values = only_values()
     with open(os.path.join(REPO, ".github", "workflows", "lab.yaml"), encoding="utf-8") as fh:
         sizes = yaml.safe_load(fh)[True]["workflow_dispatch"]["inputs"]["size"]["options"]
-    assert {"self-hosted", "k4all-lab", *sizes} == set(values["scaleSetLabels"])
+    # three control planes need the machine of lab-3node, and ask for that one
+    assert {"self-hosted", "k4all-lab", *sizes} - {"lab-3control"} == set(values["scaleSetLabels"])
     assert (values["minRunners"], values["maxRunners"]) == (0, 1)
 
 

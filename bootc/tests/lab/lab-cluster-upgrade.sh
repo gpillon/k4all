@@ -145,7 +145,9 @@ hop() {
     done <"$CLUSTER_DIR/nodes" >"$FACTS/old-image-nodes.txt"
     # For lab-cluster.sh logs: a hop that changes etcd's manifest ends this pod, and its log.
     # With a limit: a node that hangs must not cost the hop.
-    timeout 30 "$HERE/lab-cluster.sh" ssh control sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
+    for name in $(grep ^control "$CLUSTER_DIR/nodes"); do
+        timeout 30 "$HERE/lab-cluster.sh" ssh "$name" sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
+    done
 
     start=$SECONDS
     "$HERE/lab-old-image.sh" "$FACTS" >"$CLUSTER_DIR/old-image.log" 2>&1 </dev/null &

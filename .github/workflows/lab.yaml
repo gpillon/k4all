@@ -31,6 +31,9 @@ run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest rele
 #
 # With cni cilium, install, hop and sync have a cluster with Cilium in place of Calico.
 #
+# With size lab-3control they have three control planes and no worker, behind kube-vip
+# (bootc/tests/lab/lab-control.sh). It needs the lab that lab-3node needs.
+#
 # lab-candidate.yaml starts it on main for a release that waits as a candidate, with
 # the inputs that release_planner/lab_gate.py has for its class. Of such a run the
 # report job keeps the result for the promotion.
@@ -63,12 +66,12 @@ on:
         description: Hop, the URL of an upgrade graph that has the candidate (empty = the candidate release's own, or without a release the published one plus the image with the candidate's tag). Sync, of one that lists the cluster patch (empty = the cluster patch's own release)
         default: ""
       size:
-        description: Install, hop and sync, how many nodes. Without a lab of that size the job waits 24 hours and ends as "no lab"
+        description: Install, hop and sync, how many nodes; lab-3control = three control planes behind kube-vip and no worker, else one control plane. Without a lab of that size the job waits 24 hours and ends as "no lab"
         type: choice
-        options: [lab-2node, lab-3node]
+        options: [lab-2node, lab-3node, lab-3control]
         default: lab-2node
       workloads:
-        description: Hop and sync with lab-3node, ceph-vm = Rook/Ceph on virtual disks and a small guest that the hop must migrate live and the sync must leave running
+        description: Hop and sync with lab-3node or lab-3control, ceph-vm = Rook/Ceph on virtual disks and a small guest that the hop must migrate live and the sync must leave running
         type: choice
         options: [none, ceph-vm]
         default: none
@@ -87,9 +90,9 @@ on:
         type: boolean
         default: false
       fault:
-        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down; old-image = the new virt-handler cannot start on the worker that hops last while that has the old image (needs two releases with another KubeVirt). Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last node never joins. Install with lab-3control, etcd-away = etcd goes away on two of the three nodes; address-away = the address of the API goes away and does not come back. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down; old-image = the new virt-handler cannot start on the node that hops last while that has the old image (needs two releases with another KubeVirt). Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, old-image, wrong-sha256, hold, cilium-agent]
+        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, old-image, wrong-sha256, hold, cilium-agent, etcd-away, address-away]
         default: none
 
 permissions:
@@ -158,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$SCENARIO $FAULT" in
-            *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
+            *" none" | "install no-join" | "install etcd-away" | "install address-away" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
               | "hop ceph-unhealthy" | "hop lost-vmi" | "hop old-image" | "sync no-join" \
               | "sync wrong-sha256" | "sync hold" | "sync cilium-agent") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
@@ -227,12 +230,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.graph.outputs.version }}
           HOPS: ${{ steps.graph.outputs.hops }}
+          OTHERS: ${{ inputs.size == 'lab-3control' && 'control' || 'worker' }}
         run: |
           set -euo pipefail
           for installs in $(jq -r --arg version "$VERSION" \
               '.[] | .image // .start | if . == "" then $version else . end' <<<"$HOPS" | sort -u); do
             gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets -- "$installs" > release.json
-            for kind in bootstrap worker; do
+            for kind in bootstrap "$OTHERS"; do
               jq -e --arg iso "k4all-${kind}-${installs}-x86_64.iso.zst" \
                 'any(.assets[]; .name | startswith($iso))' release.json > /dev/null \
                 || { echo "::error::${installs} has no ${kind} ISO for x86_64"; exit 1; }
@@ -254,8 +258,9 @@ jobs:
       fail-fast: false      # each hop says something of its own
       matrix:
         hop: ${{ fromJSON(needs.release.outputs.hops) }}
-    # The size is a label: only a lab that offers it takes the job.
-    runs-on: ${{ fromJSON(inputs.scenario == 'smoke' && '["self-hosted", "k4all-lab"]' || format('["self-hosted", "k4all-lab", "{0}"]', inputs.size)) }}
+    # The size is a label: only a lab that offers it takes the job. Three control planes need
+    # the machine of lab-3node.
+    runs-on: ${{ fromJSON(inputs.scenario == 'smoke' && '["self-hosted", "k4all-lab"]' || format('["self-hosted", "k4all-lab", "{0}"]', inputs.size == 'lab-3control' && 'lab-3node' || inputs.size)) }}
     # Above the limits of lab-install.sh, lab-hop.sh and lab-sync.sh: a job that ends here
     # uploads nothing.
     timeout-minutes: 565
@@ -281,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           [ "$SCENARIO" = smoke ] && NEEDS=smoke || NEEDS=$SIZE
-          { "$LAB/lab-preflight.sh" "$NEEDS" && sudo "$LAB/lab-network.sh" up; } 2>&1 \
+          { "$LAB/lab-preflight.sh" "$NEEDS" && sudo "$LAB/lab-network.sh" up "$NEEDS"; } 2>&1 \
             | "$LAB/lab-redact.py" filter --words "$RUNNER_TEMP/words"
 
       - name: Download the graph

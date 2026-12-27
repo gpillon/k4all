@@ -132,8 +132,8 @@ def runs_on(scenario, size):
     text = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["scenario"]["runs-on"]
     smoke, sized = re.fullmatch(
         r"\$\{\{ fromJSON\(inputs\.scenario == 'smoke' && '([^']+)' "
-        r"\|\| format\('([^']+)', inputs\.size\)\) \}\}", text).groups()
-    return json.loads(smoke if scenario == "smoke" else sized.replace("{0}", size))
+        r"\|\| format\('([^']+)', inputs\.size == 'lab-3control' && 'lab-3node' \|\| inputs\.size\)\) \}\}", text).groups()
+    return json.loads(smoke if scenario == "smoke" else sized.replace("{0}", "lab-3node" if size == "lab-3control" else size))
 
 
 def test_only_a_cluster_asks_for_a_size():
@@ -142,7 +142,8 @@ def test_only_a_cluster_asks_for_a_size():
     assert runs_on("smoke", "lab-3node") == ["self-hosted", "k4all-lab"]
     for size in inputs["size"]["options"]:
         for scenario in ("install", "hop"):
-            assert runs_on(scenario, size) == ["self-hosted", "k4all-lab", size]
+            # three control planes need the machine of three nodes, whose owner offers no other label
+            assert runs_on(scenario, size) == ["self-hosted", "k4all-lab", {"lab-3control": "lab-3node"}.get(size, size)]
         # the preflight knows it too
         proc = subprocess.run([os.path.join(LAB, "lab-preflight.sh"), size],
                               capture_output=True, text=True, check=False)
@@ -393,6 +394,7 @@ def test_every_choice_of_the_workflow_is_known_to_the_scripts():
             args = ["sync", "lab-2node", "none", value] if value == "wrong-sha256" else \
                 ["sync", "lab-3node", "ceph-vm", value] if value == "hold" else \
                 ["sync", "lab-3node", "none", value, "command", "cilium"] if value == "cilium-agent" else \
+                ["install", "lab-3control", "none", value] if value in ("etcd-away", "address-away") else \
                 ["hop", "lab-3node", "none", "none", "command", value] if key == "cni" else \
                 ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
                 ["hop", "lab-3node", value, "none"]
@@ -422,8 +424,9 @@ def test_the_graph_step_knows_the_faults_of_each_scenario():
                                   env=dict(os.environ, SCENARIO=scenario, FAULT=fault))
             # with whatever a fault may need besides
             fits = any(subprocess.run(
-                [os.path.join(LAB, "lab-inputs.sh"), scenario, "lab-3node", workloads, fault, "command", cni],
+                [os.path.join(LAB, "lab-inputs.sh"), scenario, size, workloads, fault, "command", cni],
                 capture_output=True, check=False).returncode == 0
+                       for size in ("lab-3node", "lab-3control")
                        for workloads in ("none", "ceph-vm") for cni in ("calico", "cilium"))
             assert (proc.returncode == 0) is fits, (scenario, fault)
 

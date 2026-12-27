@@ -1,11 +1,12 @@
 #!/bin/bash
-# lab-network.sh up | down      (root)
+# lab-network.sh up [SIZE] | down      (root)
 # lab-network.sh node NAME      print "TAP MAC ADDRESS" of a nested node
 #
 # The private NAT bridge of the nested k4all nodes, inside the lab runner
 # (network.env: the same addresses in every lab). up makes the bridge, a tap
 # device per node for the user OWNER (default: who called sudo), DHCP and DNS
-# (dnsmasq) and the NAT; down removes them.
+# (dnsmasq) and the NAT; down removes them. SIZE is only needed for lab-3control,
+# which has nodes that the other sizes do not have.
 #
 # The nodes reach the internet and this VM, not the lab's network around it:
 # what they forward to a private address is dropped. DNS works, because
@@ -24,7 +25,7 @@ node() {
     local name mac ip
     while IFS='=' read -r name mac ip; do
         [ "$name" = "$1" ] && { echo "lab-$name $mac $ip"; return 0; }
-    done <<<"$LAB_NODES"
+    done <<<"$LAB_NODES"$'\n'"$LAB_CONTROLS"
     echo "no node '$1' in network.env" >&2
     return 1
 }
@@ -68,12 +69,13 @@ down() {
     # shellcheck disable=SC2034 # rest: the other fields of the line
     while IFS='=' read -r name rest; do
         ip link del "lab-$name" 2>/dev/null || true
-    done <<<"$LAB_NODES"
+    done <<<"$LAB_NODES"$'\n'"$LAB_CONTROLS"
     ip link del "$LAB_BRIDGE" 2>/dev/null || true
 }
 
-up() {
-    local owner="${OWNER:-${SUDO_USER:-root}}" name mac ip net side mss hosts=()
+up() { # [SIZE]
+    local owner="${OWNER:-${SUDO_USER:-root}}" name mac ip net side mss hosts=() nodes=$LAB_NODES
+    [ "${1:-}" != lab-3control ] || nodes+=$'\n'$LAB_CONTROLS
     down
     check_overlap
     mkdir -p "$RUN"
@@ -84,7 +86,7 @@ up() {
         ip tuntap add dev "lab-$name" mode tap user "$owner"
         ip link set "lab-$name" master "$LAB_BRIDGE" up
         hosts+=("--dhcp-host=$mac,$ip")
-    done <<<"$LAB_NODES"
+    done <<<"$nodes"
 
     sysctl -qw net.ipv4.ip_forward=1
     iptables -N "$CHAIN"
@@ -114,11 +116,11 @@ up() {
         --dhcp-authoritative --dhcp-ignore-clid --dhcp-ignore-names \
         --dhcp-range="$LAB_DHCP_RANGE,12h" "${hosts[@]}"
     echo "bridge $LAB_BRIDGE $LAB_SUBNET, nodes of $owner:"
-    echo "$LAB_NODES"
+    echo "$nodes"
 }
 
 case "${1:-}" in
-    up) up ;;
+    up) up "${2:-}" ;;
     down) down ;;
     node) node "${2:?NAME}" ;;
     *) sed -n '2,3p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
