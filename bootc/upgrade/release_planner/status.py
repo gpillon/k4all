@@ -249,7 +249,7 @@ AT = {"building": 0, "testing": 1, "lab": 2, "waiting": 3}
 STOPPED = ("build", "tests", "lab", "no-lab", "publish")
 
 # The steps of a release that a person makes.
-DOCS = site.OURS + "/blob/main/docs/upgrades.md"
+DOCS = site.OURS + "/blob/main/docs/releasing.md"
 STEPS_OF = {"cluster": DOCS + "#cutting-a-cluster-patch"}
 STEPS_OF_ANY = DOCS + "#how-releases-are-cut"
 ACKNOWLEDGE = site.OURS + "/blob/main/docs/security-advisories.md#acknowledgements"

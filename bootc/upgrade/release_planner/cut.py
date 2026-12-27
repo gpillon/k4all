@@ -318,7 +318,7 @@ def wrong_merge(entries, merged, files):
 
 
 # --- the texts -----------------------------------------------------------------------------------
-DOCS = "https://github.com/gpillon/k4all/blob/main/docs/upgrades.md" \
+DOCS = "https://github.com/gpillon/k4all/blob/main/docs/releasing.md" \
     "#the-cluster-track-cuts-a-cluster-patch"
 
 

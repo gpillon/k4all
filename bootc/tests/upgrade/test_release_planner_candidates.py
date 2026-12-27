@@ -208,9 +208,9 @@ def test_a_second_candidate_is_not_built(main, waits, new, version, published, s
         "is Latest, re-run the failed jobs of this run. If %(new)s cannot wait: on main, set "
         "`blocked: true` and `takenOverBy: %(new)s` on v2.8.2 (`fixedBy` in its place, if that one "
         "failed its tests). Then delete the tag %(new)s, which published nothing, and tag again. "
-        "See docs/upgrades.md, \"One candidate at a time\"\n" % {"state": state, "new": version})
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        assert "\n### One candidate at a time\n" in fh.read()
+        "See docs/releasing.md, \"One candidate at a time\"\n" % {"state": state, "new": version})
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
+        assert "\n## One candidate at a time\n" in fh.read()
 
 
 def test_a_draft_is_not_published_yet(main):
@@ -688,7 +688,7 @@ def test_a_minor_is_followed_by_the_next_minor_and_is_given_up(main, new, minor)
 @pytest.mark.parametrize("kind", ["patch", "minor"])
 @pytest.mark.parametrize("version, first", [("v2.9.1", "v2.9.0"), ("v2.10.3", "v2.10.0"), ("v3.0.1", "v3.0.0")])
 def test_a_stream_begins_with_the_number_0(main, version, first, kind):
-    """The build of v2.9.0 failed, and its tag and its entry are gone, as docs/upgrades.md says."""
+    """The build of v2.9.0 failed, and its tag and its entry are gone, as docs/releasing.md says."""
     main.node(version, kind)
     main.operator = "v0.8.9"        # its notes do not name it: a question for the right number
     why = ("%s would be the first release of its stream, and a stream begins with a minor: %%s"

@@ -12,8 +12,8 @@ So every release must carry every pin and every operator migration of every
 release a node can come from. k4all gets this from a single line of releases:
 every fix lands on main first, and releases are cut from main in version
 order. Once X.(Y+1).0 ships, the X.Y stream is frozen. It gets no more
-releases, except an exit patch, or while X.(Y+1).0 is given up or blocked and has
-no replacement yet
+releases, except an exit patch, or while X.(Y+1).0 is given up and has no
+replacement yet
 ([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
 
 ## Exit patches
@@ -138,4 +138,4 @@ release manifest pins must be at most the one in S's.
   ([ADR-0009](0009-graph-pins-images-as-index-digest.md)). So streams before
   2.6 cannot get an exit patch until their tags get a safe release job
   ([#79](https://github.com/gpillon/k4all/issues/79)). The steps are in
-  docs/upgrades.md (How releases are cut).
+  docs/releasing.md (How releases are cut).

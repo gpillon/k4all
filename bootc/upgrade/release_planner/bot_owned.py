@@ -275,7 +275,7 @@ def held(release, latest):
     once."""
     if release.hangs:
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
-                "it or give it up in `%s` (docs/upgrades.md, \"One candidate at a time\"), then %s"
+                "it or give it up in `%s` (docs/releasing.md, \"One candidate at a time\"), then %s"
                 % (release.tag, in_flight.NORMAL.days, latest, RELEASES, AGAIN))
     return ("the release %s is on its way, and Latest is still %s. This waits for the next run after "
             "its promotion, up to two weeks. To be faster, %s" % (release.tag, latest, AGAIN))

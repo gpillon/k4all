@@ -26,7 +26,7 @@ from release_planner import cluster_patches, given_up, versions
 from release_planner.given_up import is_minor
 
 TAKEN_OVER, REPAIRED = "takenOverBy", "fixedBy"
-DOCS = "One candidate at a time"        # the part of docs/upgrades.md
+DOCS = "One candidate at a time"        # the part of docs/releasing.md
 
 # An entry of releases.yaml. kind: cluster or node. syncs: whether a cluster gets
 # its release manifest. why: why no cluster may take it, or None. next: the release
@@ -351,7 +351,7 @@ def wrongly_given_up(latest, listed, was_latest):
     if listed.get(latest) and listed[latest].given_up:
         found.append(Problem("%s was given up, and it is the Latest release: clusters take it now"
                              % latest, "leave it in `releases` until its promotion is taken back "
-                             "(docs/upgrades.md, \"To take a promotion back\")"))
+                             "(docs/releasing.md, \"Taking a release back\")"))
     for version in sorted(was_latest, key=versions.release_key):
         gone = version in listed and listed[version].given_up
         if gone and not gone.was_latest:
@@ -430,7 +430,7 @@ def advice(version, problem, tagged):
         where = "On its branch:" if branch else "On main,"
         text += " %s %s. Then delete the tag %s, which published nothing, and tag again." % (
             "If %s cannot wait: on main," % version if wait else where, edit, version)
-    return text + " See docs/upgrades.md, \"%s\"" % DOCS
+    return text + " See docs/releasing.md, \"%s\"" % DOCS
 
 
 # --- the operator that it brings --------------------------------------------------------
