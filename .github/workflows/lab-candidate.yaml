@@ -13,8 +13,9 @@ name: Lab test of the candidate
 #
 # It runs when the build of a tag has ended, green or not, because then a candidate
 # may be there. And it runs every three hours, so a candidate whose lab was off gets
-# its test when a lab is back. It is red only when it could not look or could
-# not start: a red lab test is the red run of lab.yaml, and of the promotion.
+# its test when a lab is back. It is red only when it could not look, could not
+# start or could not wait to the end: a red lab test is the red run of lab.yaml, and of the
+# promotion. After a red wait nothing is lost: the next look by the clock goes on.
 #
 # The jobs:
 #   start   looks, and starts the test that is due

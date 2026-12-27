@@ -102,7 +102,7 @@ gh run list --workflow promotion.yaml --limit 3    # does one run? See "A promot
 | **A bigger update of one component** | the answer "Later" or "No" | it never ships by itself, with or without the answer |
 | **What a switch turns on** | `report-only` for that switch in `bump-policy.yaml` | after the merge. The bot reads the switch again before it writes |
 | **The whole cluster track** | cancel its run, and `gh workflow disable cluster-track.yaml` | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
-| **The lab tests** | `gh workflow disable lab-candidate.yaml`, then cancel the run of `lab.yaml`. In the other order the test starts once more. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
+| **The lab tests** | `gh workflow disable lab-candidate.yaml`. Then cancel its run: it waits for the end of the test, and starts the next one. Then cancel the run of `lab.yaml`. In another order one more test can start. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
 
 `gh workflow enable <the same file>` turns a workflow on again. `gh workflow list --all` shows those that
 are off.

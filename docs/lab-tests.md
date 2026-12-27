@@ -316,8 +316,9 @@ ones, first with Calico and then with Cilium, when, for a cluster on one of
   have on the older release. The rules are those of the operator. The release manifest is left out,
   because its entries are the first point.
 
-Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
-after the first one is green, so three hours later at most: one lab does one job at a time. The
+Nobody has to do anything for it. `lab-candidate.yaml` starts the second run as soon as the first
+one is green: one lab does one job at a time. When the first one took longer than 5 hours and 40
+minutes, or somebody started it by hand, the next look by the clock does it. The
 promotion says why there are two, with the names of the files, five at most, waits for both, and
 names both in "What was tested" of the release. A release that has no change
 about Cilium needs the first test only. If somebody tests it with Cilium all the same and that test

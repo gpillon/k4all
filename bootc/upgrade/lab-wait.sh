@@ -3,9 +3,11 @@
 #
 # Waits until the run RUN of lab.yaml has ended, at most MINUTES. The file OUTPUT gets
 # green=true when GitHub says that the whole run was green: then the release may need its next
-# lab test. After any other end, and when the time is over, nothing follows from here, and the
-# clock of lab-candidate.yaml asks what is due. So a lab that is broken is not asked again at
-# once, and a run that somebody cancelled does not come back at once.
+# lab test. It says so a minute after the end: the planner reads GitHub's lists of runs and of
+# artifacts, and the end or the result may come into them late. After any other end, and when
+# the time is over, nothing follows from here, and the clock of lab-candidate.yaml asks what is
+# due. So a lab that is broken is not asked again at once, and a run that somebody cancelled
+# does not come back at once.
 #
 # It decides nothing about the release, and takes nothing from the run but GitHub's own word
 # on it. An answer of GitHub that does not come is one more look. It always exits 0.
@@ -32,5 +34,6 @@ echo "The lab run $RUN $how"
 if [ "$how" != "ended: success" ]; then
   echo "Only a green run is followed by the next test at once. The clock asks what is due"
 elif [ -n "$OUTPUT" ]; then
+  sleep "${LOOK_WAIT:-60}"
   echo "green=true" >>"$OUTPUT"
 fi

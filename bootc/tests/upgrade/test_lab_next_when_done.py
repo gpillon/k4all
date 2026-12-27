@@ -140,12 +140,17 @@ def test_only_a_run_that_was_seen_has_a_number(world, kind, listed, code):
 
 # --- the wait -----------------------------------------------------------------------------
 def wait(tmp_path, *answers, minutes=1):
-    """lab-wait.sh with what GitHub says at each look, the last one for ever. None: no answer."""
+    """lab-wait.sh with what GitHub says at each look, the last one for ever. None: no answer.
+    Each sleep is one line in the file ``slept``, and takes no time."""
     gh = tmp_path / "gh"
     gh.write_text('#!/bin/bash\necho "$*" >>%s/log\n[ "$*" = "api repos/gpillon/k4all/actions/runs/77" ] || exit 9\n'
                   'n=$(wc -l <%s/log); [ "$n" -le %d ] || n=%d\ncat "%s/$n"\n'
                   % (tmp_path, tmp_path, len(answers), len(answers), tmp_path))
-    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    sleep = tmp_path / "sleep"
+    sleep.write_text('#!/bin/bash\necho "$*" >>%s/slept\n' % tmp_path)
+    for command in (gh, sleep):
+        command.chmod(command.stat().st_mode | stat.S_IXUSR)
+    (tmp_path / "slept").touch()
     for number, answer in enumerate(answers, 1):
         if answer is not None:
             (tmp_path / str(number)).write_text(answer if isinstance(answer, str) else json.dumps(
@@ -153,7 +158,7 @@ def wait(tmp_path, *answers, minutes=1):
     env = {key: text for key, text in os.environ.items() if not key.startswith("GITHUB_")}
     proc = subprocess.run(["bash", WAIT, "77", str(minutes), str(tmp_path / "out")], capture_output=True, text=True,
                           check=False, timeout=60, env=dict(
-                              env, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), LOOK_WAIT="0"))
+                              env, PATH="%s:%s" % (tmp_path, os.environ["PATH"])))
     assert proc.returncode == 0, proc.stderr
     out = tmp_path / "out"
     return (out.read_text() if out.exists() else ""), len((tmp_path / "log").read_text().splitlines()), proc.stdout
@@ -164,12 +169,16 @@ def wait(tmp_path, *answers, minutes=1):
 def test_it_waits_until_github_says_that_the_run_ended(tmp_path, before):
     said, looks, _ = wait(tmp_path, *before, ("completed", "success"))
     assert (said, looks) == ("green=true\n", len(before) + 1)
+    # a minute between two looks, and one more after the green end: the planner reads GitHub's
+    # lists, which may be behind the run
+    assert (tmp_path / "slept").read_text().splitlines() == ["60"] * (len(before) + 1)
 
 
 @pytest.mark.parametrize("how", ["failure", "cancelled", "timed_out", "startup_failure", None])
 def test_only_a_green_run_is_green(tmp_path, how):
     said, looks, text = wait(tmp_path, ("completed", how))
     assert (said, looks) == ("", 1) and "The clock asks" in text
+    assert (tmp_path / "slept").read_text() == ""
 
 
 @pytest.mark.parametrize("last", [("in_progress", None), ("queued", "success"), None])
