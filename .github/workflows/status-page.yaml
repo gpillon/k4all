@@ -294,7 +294,7 @@ jobs:
       id-token: write   # how GitHub Pages knows who deploys
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.again.outputs.page_url }}
     steps:
       - name: Fetch the page
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -315,6 +315,22 @@ jobs:
 
       - name: Publish on GitHub Pages
         id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
+          timeout: 300000     # milliseconds. Two tries have to fit into the time of the job
+
+      # GitHub's list of artifacts can be some seconds behind. Then the one of the step before
+      # is not in it, and the publication fails
+      - name: Wait for the second try
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+
+      - name: Publish on GitHub Pages, second try
+        id: again
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+          timeout: 300000
