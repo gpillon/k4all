@@ -13,13 +13,16 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 
 import pytest
 import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
+import github_api       # planner.py has put it on the path
 from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
@@ -4281,6 +4284,9 @@ import json, os, sys
 path = sys.argv[-1]
 with open(os.environ["GH_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
+if os.environ.get("GH_HANGS") and os.environ["GH_HANGS"] in path:
+    import time
+    time.sleep(600)
 for word, answer in json.loads(os.environ["GH_ANSWERS"]).items():
     if word in path:
         if answer is None:
@@ -4587,6 +4593,49 @@ def test_whose_review_stops_the_pull_request(tmp_path, reviews, asked):
     assert files["pulls.json"][0]["changesAsked"] is asked
 
 
+@pytest.mark.parametrize("word", ["/releases/latest", "/issues?", "watch.yaml/runs"])
+def test_a_call_that_gets_no_answer_costs_only_what_comes_after_it(tmp_path, word):
+    """The step has a time limit. Then GitHub kills all that it started."""
+    whole = fetch(tmp_path, ANSWERS)[1]
+    shutil.rmtree(tmp_path / "facts")
+    env = dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), GH_LOG=str(tmp_path / "log"),
+               GH_ANSWERS=json.dumps(ANSWERS), GH_HANGS=word, GITHUB_REPOSITORY="gpillon/k4all",
+               STATUS_PROMOTION="false", STATUS_UPSTREAM="false")
+    (tmp_path / "log").write_text("")
+    script = subprocess.Popen(["bash", os.path.join(UPGRADE, "status-facts.sh"), str(tmp_path / "facts")],
+                              env=env, start_new_session=True, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(600):
+            if word in (tmp_path / "log").read_text():
+                break
+            time.sleep(0.05)
+        assert script.poll() is None and word in (tmp_path / "log").read_text()
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+    left = {path.name for path in (tmp_path / "facts").rglob("*.json")}
+    assert left < {os.path.basename(name) for name in whole}
+    assert ("releases.json" in left) is (word != "/releases/latest")
+    proc = run("status-page", "--facts", tmp_path / "facts", "--now", NOW, "--output", tmp_path / "page")
+    assert proc.returncode == 0, proc.stderr
+    # and what nobody could see is on it
+    [gap] = [item for item in json.loads((tmp_path / "page" / "status.json").read_text())["items"]
+             if item["kind"] == "not-known"]
+    assert set(gap["data"]["facts"]) >= {"runs-watch", "runs-lab"} and "runs-lab.json" not in left
+
+
+def test_a_step_that_hangs_leaves_time_for_the_page():
+    job = WORKFLOW["jobs"]["page"]
+    names = [step["name"] for step in job["steps"]]
+    before = job["steps"][names.index("Check out the repository") + 1:names.index("Make the page")]
+    # whatever they need, and whatever they leave, the page is made after them
+    assert before and all(step["continue-on-error"] is True and step["timeout-minutes"] for step in before)
+    # a rate limit is waited out for 5 minutes (github_api.py), and the facts take less than 2
+    assert before[0]["timeout-minutes"] * 60 >= github_api.MAX_WAIT + 200
+    # GitHub ends a job at its limit, and no step after that starts
+    assert sum(step.get("timeout-minutes", 0) for step in job["steps"]) + 5 <= job["timeout-minutes"]
+
+
 def test_the_page_is_made_whatever_file_is_missing(tmp_path):
     fetch(tmp_path, ANSWERS, STATUS_PROMOTION="""echo {"action":"nothing","version":null,"red":[]}""")
     facts, out = tmp_path / "facts", tmp_path / "page"
@@ -4601,15 +4650,12 @@ def test_the_page_is_made_whatever_file_is_missing(tmp_path):
         kind = str(path.relative_to(facts)).split("/")[0]
         one_each += [path] if kind not in seen else []
         seen.add(kind)
-    for gone in [*one_each, facts]:
+    for gone in [*one_each, facts]:     # the last one: the script did not even start
         aside = tmp_path / "aside"
         gone.rename(aside)
-        facts.mkdir(exist_ok=True)
         proc = run("status-page", "--facts", facts, "--now", NOW, "--output", out)
         assert proc.returncode == 0, (gone.name, proc.stderr)
         assert EN["facts"]["other"] not in (out / "index.html").read_text(), gone.name
-        if gone == facts:
-            facts.rmdir()
         aside.rename(gone)
 
 

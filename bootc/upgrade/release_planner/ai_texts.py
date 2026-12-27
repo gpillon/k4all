@@ -510,6 +510,26 @@ class Kept:
         return {"format": 1, "texts": dict(sorted(self.texts.items())), "months": self.months}
 
 
+class Lost(Exception):
+    """This month's count of questions was left somewhere, and nobody can read it."""
+
+
+def newest_store(rows):
+    """The newest artifact with a store, of GitHub's list, or None. The list is sorted by a
+    number that is not quite in the order of time, and it has the artifacts of every run:
+    also of one for a fork, whose branch can be named main."""
+    def ours(run):
+        return run and run["head_branch"] == "main" and run["head_repository_id"] == run["repository_id"]
+    return max((row for row in rows if ours(row["workflow_run"])), key=lambda row: row["created_at"],
+               default=None)
+
+
+def is_store(doc):
+    """Has it a count that Kept can go on with?"""
+    return isinstance(doc, dict) and doc.get("format") == 1 and isinstance(doc.get("months"), dict) \
+        and all(map(_is_count, doc["months"].values()))
+
+
 def _is_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 

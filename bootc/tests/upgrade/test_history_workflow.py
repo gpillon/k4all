@@ -101,8 +101,9 @@ def test_it_runs_after_the_same_workflows_as_the_page_and_the_page_after_it():
 
 def test_the_page_reads_the_history():
     steps = yaml.safe_load(WORKFLOWS["status-page.yaml"])["jobs"]["page"]["steps"]
-    [fetch] = [step["run"] for step in steps if step["name"] == "Fetch the facts"]
-    assert "history-read.sh facts/history ||" in fetch
+    # in a step of its own: a call for another fact that gets no answer does not cost it
+    [fetch] = [step["run"] for step in steps if "history-read.sh" in step.get("run", "")]
+    assert fetch.startswith("bash bootc/upgrade/history-read.sh facts/history ||") and "status-facts" not in fetch
 
 
 def test_its_actions_are_pinned():

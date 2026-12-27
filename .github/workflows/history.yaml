@@ -15,8 +15,8 @@ name: History
 #            alone, and not before the branch is there, and history-write.sh can only
 #            add files
 #
-# Never for a pull request, and nothing is read from what started the run, neither its
-# branch nor a title, but whether it was skipped.
+# Never for a pull request. Only one thing is read from what started the run: whether it
+# was skipped. Not its branch, and no title.
 
 on:
   workflow_run:

@@ -73,9 +73,10 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/) | after the runs of the others, and every day 04:23 and 16:23 |
 
 "The others" are the two weekly ones above and those for a release and for the versions, but not `vm-test.yaml` and
-`update-answers.yaml`. A run that failed counts too, and one that was skipped does not. GitHub starts nothing at the end of a lab test that `lab-candidate.yaml`
-started, so the end of `lab-candidate.yaml` itself counts: it waits for the first test of a release. Nothing waits for
-the second one, with Cilium. The page can say that it is running until the next of all these runs ends.
+`update-answers.yaml`. A run that failed counts too, and one that was skipped does not. GitHub starts nothing at the
+end of a lab test that `lab-candidate.yaml` started, so the end of `lab-candidate.yaml` itself counts: it waits for
+the first test of a release. Nothing waits for the second one, with Cilium. The page can say that it is running until
+the next of all these runs ends.
 
 `headlamp-plugin.yaml` tests and builds the Headlamp plugin, and has no part in this.
 
