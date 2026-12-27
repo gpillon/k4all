@@ -902,6 +902,10 @@ class Hub(GitHub):
         self.env.update(GH_TOKEN="default-token", BOT_TOKEN="app-token",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_REPOSITORY="gpillon/k4all")
+        # one day for all runs of a test: the text of a pull request names a month
+        date = self.path / "bin" / "date"
+        date.write_text('#!/bin/sh\n[ "$*" = "-u +%%F" ] || exit 1\necho %s\n' % TODAY)
+        date.chmod(0o755)
 
     def plan(self, minors=1):
         """The facts of the job `plan`, with a new minor of MetalLB, and upstream as the other job

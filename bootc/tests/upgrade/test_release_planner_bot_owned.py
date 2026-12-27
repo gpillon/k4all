@@ -1537,8 +1537,11 @@ def test_a_stop_lasts_until_a_person_takes_it_back(merging):
     assert merging.pull()["merged"] is True
 
 
+STARTED = time.time()       # once for all tests: over midnight a second look would give another day
+
+
 def ago(days):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED - days * 86400))
 
 
 @pytest.mark.parametrize("since, red", [(20, True), (13, False)])
