@@ -14,7 +14,7 @@ import yaml
 
 from conftest import REPO, ku
 from planner import run
-from release_planner import bot_owned, cluster_patches, cut, entry, in_flight
+from release_planner import bot_owned, cluster_patches, cut, entry, in_flight, status
 from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, POLICY, PolicyError, load_auto_cut
 from release_planner.releases_edit import put_cluster_patch
@@ -854,13 +854,64 @@ def test_two_that_were_taken_back_are_both_named(world):
     assert [why.partition(" was ")[0] for why in world.plan()[2]] == ["v2.8.2", "v2.8.3"]
 
 
-def test_one_that_nobody_blocked_yet_waits_as_a_release_on_its_way(world):
-    taken_back(world)
+@pytest.mark.parametrize("record", [True, False])
+def test_one_that_nobody_blocked_yet_waits_for_a_person(world, record):
+    taken_back(world, record=record)
     world.files[RELEASES] = world.files[RELEASES].replace("    blocked: true\n", "")
     world.tags["v2.8.2"] = "2027-01-02T00:00:00Z"
     decision, _, red = world.plan()
     assert (decision["action"], decision["go"], red) == ("wait", "", [])
-    assert "v2.8.2 is on its way" in decision["waits"][0]["why"]
+    [found] = decision["waits"]
+    # it has its record before it is Latest: a good one must not be blocked for that
+    assert found["why"].startswith(
+        "the release v2.8.2 was promoted before, and Latest is v2.8.1: somebody took it back, or its promotion "
+        "stopped halfway, and a person decides. If it was taken back: set `blocked: true` for v2.8.2 in ")
+    # nobody promises that it comes again
+    assert "on its way" not in found["why"] and "after its promotion" not in found["why"]
+    # after 8 days it is red, and the status page knows what that is about
+    decision, _, [why] = world.plan(now="2027-01-12T00:00:00Z")
+    assert decision["go"] == "" and "v2.8.2 was tagged more than 8 days ago and was promoted before" in why
+    assert status.reason_kind(why) == ("release-hangs", {"version": "v2.8.2"})
+
+
+@pytest.mark.parametrize("kind", ["cluster", "node", "minor"])
+def test_nothing_is_cut_while_main_blocks_the_latest_release(world, kind):
+    # somebody blocked it first, and did not take its promotion back: clusters still take it
+    version = "v2.9.0" if kind == "minor" else "v2.8.2"
+    getattr(world, "cluster" if kind == "cluster" else "node")(version, blocked=True)
+    world.tag(version, "2026-12-20T00:00:00Z", published=True)
+    world.latest, world.releases[version] = version, (False, False)
+    decision, _, red = world.plan()
+    assert (decision["action"], decision["go"]) == ("stop", "") and world.made() == {}
+    why = red.pop()
+    # and a blocked minor is the image release of nothing
+    assert red == (["cluster patch v2.9.1: its image release v2.8.0 is in another stream"] if kind == "minor" else [])
+    assert why.startswith("%s is the Latest release, and main blocks it: clusters still take it" % version)
+    assert "takes its promotion back, or takes `blocked` off it (" in why
+    # a person can make the release with the repair
+    assert world.run("entry", "--write").returncode == (1 if kind == "minor" else 0)
+    # the block was a mistake
+    world.files[RELEASES] = world.files[RELEASES].replace("    blocked: true\n", "")
+    decision, _, red = world.plan()
+    assert red == [] and decision["go"] == "write"
+
+
+def test_nothing_is_cut_while_main_gives_up_the_latest_release(world):
+    give_up(world, "v2.8.2")
+    world.latest, world.releases["v2.8.2"] = "v2.8.2", (False, False)
+    decision, _, red = world.plan()
+    assert decision["go"] == ""
+    assert [why for why in red if why.startswith("v2.8.2 is the Latest release, and main gives it up")
+            and "takes it out of `givenUp`" in why]
+
+
+def test_two_steps_of_taking_back_say_one_thing_each(world):
+    # v2.8.3 was taken back to v2.8.2, which is bad too
+    taken_back(world, "v2.8.3")
+    world.cluster("v2.8.2", blocked=True).tag("v2.8.2", "2026-12-20T00:00:00Z", published=True)
+    world.latest, world.releases["v2.8.2"] = "v2.8.2", (False, False)
+    first, second = world.plan()[2]
+    assert first.startswith(BACK % "v2.8.3") and second.startswith("v2.8.2 is the Latest release, and main blocks it")
 
 
 def test_a_minor_that_was_taken_back_has_its_own_reason(world):
@@ -1606,6 +1657,9 @@ def test_a_release_that_is_taken_back_after_the_merge_gets_no_tag(tagging):
     back_to_v280(tagging)
     decision, red, _ = tagging.tagged()
     assert decision["tag"] is False and BACK % "v2.8.1" in " ".join(red)
+    # the entry of the bot is on main, and the person who makes the next release has to know it
+    assert "main has the entry and the notes of v2.8.2, which the bot does not tag now: take both out of main" \
+        in " ".join(red)
 
 
 def test_somebody_made_the_tag(tagging):

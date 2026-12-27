@@ -415,6 +415,8 @@ def orange_a_request_waits(page):
 LOOK = ("v2.8.1 comes from a branch, and a person looks at it before it is Latest: it is a patch of the "
         "stream before v2.9.0, which was given up: gh workflow run promotion.yaml -f version=v2.8.1 -f "
         "dry_run=false")
+AFTER_ONE = ("v2.8.1 follows v2.8.0, which was Latest and was taken back, and a person looks at it before it is "
+             "Latest: no check can tell whether it has the repair")
 LOOK_AT = "v2.8.1, to look at: it moves cilium from 1.20.6 to 1.20.7, and v2.9.0 moved it too"
 
 
@@ -1564,6 +1566,7 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
                      "by hand: " + BY_COMMAND),
     ("look", LOOK),
     ("look", LOOK_AT),
+    ("look", AFTER_ONE),
     ("look", "v2.8.1 may come from a branch, and a person looks at it before it is Latest: nobody could read"),
     ("asked", "v2.8.1 has no result of the check kind-e2e (the operator's end-to-end test)"),
     ("required-check", "the required check kind-e2e is red (failure)"),
@@ -1658,6 +1661,34 @@ def test_an_urgent_patch_that_a_person_looks_at_is_no_fault(page):
     page.promotion.update(action="stay", red=["the check vm-test is not green: failed"], look=None)
     page.make()
     assert "candidate-look" not in page.kinds() and page.kinds("red") != []
+
+
+def the_first_after_one_that_was_withdrawn(page, *before, command=BY_COMMAND):
+    orange_a_person_looks_at_an_urgent_patch(page)
+    page.promotion["look"] = {"command": command, "takenBack": list(before) or ["v2.8.0"]}
+    page.make()
+
+
+def test_the_first_release_after_one_that_was_withdrawn_has_its_command_on_the_page(page):
+    page.issues = [an_issue("promotion", AFTER_ONE)]
+    page.runs["promotion"] = [a_run("2026-12-24", "success")]
+    the_first_after_one_that_was_withdrawn(page)
+    assert page.kinds() == ["candidate-look"] and page.machine("promotion")["colour"] == "green"
+    text = overview(page)
+    assert "v2.8.1 awaits a manual check" in text
+    assert "The first release since the withdrawal of v2.8.0. No automatic test confirms that the cause is gone." in text
+    assert "Manual check that v2.8.1 has the correction. Then approval with the command:" in text
+    assert "<code>%s</code>" % BY_COMMAND in page.html and "release line before" not in text
+    assert not page.state["candidate"]["byItself"]
+    the_first_after_one_that_was_withdrawn(page, "v2.7.9", "v2.8.0")
+    assert "since the withdrawal of v2.7.9 and v2.8.0." in overview(page)
+
+
+@pytest.mark.parametrize("command", [None, "x", BY_COMMAND + "; rm -rf /", BY_COMMAND.replace("v2.8.1", "v2.8.2")])
+def test_no_other_command_is_shown_for_it(page, command):
+    the_first_after_one_that_was_withdrawn(page, command=command)
+    assert "gh workflow" not in page.html and "<code>" not in page.html
+    assert "Then approval in the promotion workflow, with version v2.8.1 and without dry run." in overview(page)
 
 
 def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):

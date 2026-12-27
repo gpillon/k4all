@@ -38,9 +38,11 @@ writes one JSON object:
              not-set-up  nobody can be asked. It is red
            why is the reason in red, or null. request is what a click stands for
            (release_planner/approval.py), null while a check is red or missing
-  look     {command}: a release that does not come from main, as a patch of the stream before
-           a given-up minor, always waits for a person (release_planner/older_stream.py), or
-           null. command: the yes, which promotes it
+  look     {command, takenBack}: this release always waits for a person, or null. command: the
+           yes, which promotes it. Either it does not come from main, as a patch of the stream
+           before a given-up minor (release_planner/older_stream.py). Or it is the first one
+           after releases that were taken back from Latest: takenBack has these, the oldest
+           first, and is there only when that is the whole reason
   red      why it stays a prerelease
   person   why it waits for a person although nothing is broken: a rejected minor, or a
            patch with `look`, and each point to look at. It opens the issue of the promotion,

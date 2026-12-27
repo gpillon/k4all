@@ -63,7 +63,7 @@ KINDS = {
     "candidate-lab": "orange",      # nothing says that a lab tested it: a person starts that
     "candidate-no-lab": "orange",   # that starts by itself, and gave no result for LAB_WAITS_LONG
     "candidate-person": "orange",   # it moves a part that no automatic test runs
-    "candidate-look": "orange",     # a patch from a branch, and git cannot tell all of it
+    "candidate-look": "orange",     # a patch from a branch, or the first after one that was withdrawn
     "candidate-ready": "orange",    # tested, and nothing promotes it by itself yet
     "candidate-big": "orange",      # tested, and a minor always waits for the maintainer
     "candidate-rejected": "orange",     # the maintainer said no to it
@@ -173,7 +173,8 @@ REASONS = (
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
-    ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come) from a branch, and a person looks at it before )"),
+    ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come|follows) [^:]*, and a person "
+             r"looks at it before )"),
     ("approval", r"(?P<version>v[\d.]+)( was rejected on |: it was rejected|: nobody approved it|"
                  r" was approved, and nothing came of it|"
                  r" is green, and nobody can be asked| is not what was approved)"),
@@ -1204,7 +1205,8 @@ class State:
             self._item(item, name, PROMOTION, tests=tests, since=self._published(version),
                        untested=untested, command=said.command, **data)
         elif item == "candidate-look":
-            self._item(item, name, PROMOTION, tests=tests, since=self._published(version), **data)
+            self._item(item, name, PROMOTION, tests=tests, since=self._published(version),
+                       **self._what_to_look_at(version), **data)
         elif item in ("candidate-big", "candidate-rejected", "candidate-no-review"):
             asked = self._optional(self._promotion)
             asked = asked and asked.approval.get("state") in ("waiting", "rejected") \
@@ -1216,6 +1218,17 @@ class State:
         else:
             self._item(item, name, steps, tests=tests, lab=lab, **data)
         return candidate
+
+    def _what_to_look_at(self, version):
+        """The releases before ``version`` that were withdrawn, when that is why a person looks at
+        it, and the command that promotes it."""
+        look = self._optional(self._promotion).look
+        back = look.get("takenBack")
+        if not back:
+            return {"why": "branch"}        # the issue of the promotion has the points and the command
+        command = COMMAND.fullmatch(str(look.get("command")))
+        return {"why": "withdrawn", "withdrawn": [tag for tag in back if versions.release_key(tag)],
+                "command": command.group() if command and command["version"] == version else None}
 
     def _published(self, tag):
         return next((each["date"] for each in self.releases if each["tag"] == tag), None)

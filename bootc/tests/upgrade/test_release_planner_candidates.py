@@ -624,14 +624,39 @@ def test_what_was_latest_before_is_blocked_without_a_name(main, known_by):
         "on v2.8.2" in main.pull()[1]
     entry = "  - version: v2.8.2\n"
     main.text = main.text.replace(entry, entry + "    blocked: true\n")
-    # its entry is still there, so the check of the pins (ADR-0010) compares them
+    # its entry is still there, so the check of the pins (ADR-0010) compares them. Whether the
+    # reason to take it back is gone, no check knows
     green, said = main.pull()
-    assert green and "by hand" not in said
+    look = "v2.8.2 was Latest and was taken back: check by hand that v2.8.3 has the repair"
+    assert green and look in said and "older than in" not in said
     for field in ("takenOverBy", "fixedBy"):
         plain, main.text = main.text, main.text.replace(entry, entry + "    %s: v2.8.3\n" % field)
         green, said = main.pull()
         assert not green and "leave only `blocked: true` on v2.8.2" in said
         main.text = plain
+
+
+def test_the_build_says_what_only_a_person_knows_after_a_release_that_was_taken_back(main):
+    # v2.8.4 can be older than the repair: it was prepared before, and main blocked the two since
+    main.cluster("v2.8.2", blocked=True).tag("v2.8.2").cluster("v2.8.3", blocked=True).tag("v2.8.3")
+    main.records += ["v2.8.2", "v2.8.3"]
+    main.cluster("v2.8.4").tag("v2.8.4", published=False).write()
+    assert main.build("v2.8.4") == (True, "".join(
+        "warning: %s was Latest and was taken back: check by hand that v2.8.4 has the repair\n" % old
+        for old in ("v2.8.2", "v2.8.3")))
+    # nothing is said any more after it
+    main.tag("v2.8.4").latest = "v2.8.4"
+    main.cluster("v2.8.5").tag("v2.8.5", published=False).write()
+    assert main.build("v2.8.5") == (True, "")
+
+
+def test_which_releases_were_taken_back_before_a_release():
+    listed = {version: candidates.Entry("cluster", False, True, "%s is blocked" % version, None, None, None, None)
+              for version in ("v2.8.2", "v2.8.3", "v2.8.10")}
+    assert candidates.taken_back("v2.8.11", listed, {"v2.8.10", "v2.8.2", "v2.8.3"}) == [
+        "v2.8.2", "v2.8.3", "v2.8.10"]
+    assert candidates.taken_back("v2.8.3", listed, {"v2.8.10", "v2.8.2", "v2.8.3"}) == ["v2.8.2"]
+    assert candidates.needs_a_person("v2.8.3", []) is None
 
 
 def test_a_takeover_of_what_is_latest_by_now_is_not_built(main):

@@ -355,16 +355,38 @@ def _went_out_in(old, version, listed):
     return bad if old == version else None
 
 
+def taken_back(version, listed, was_latest):
+    """The releases that ``version`` follows and that were taken back from Latest, the oldest
+    first. ``version`` can have what was wrong with them: it can be older than the repair, and
+    its tests are as green as theirs were. A release that was given up has rules of its own."""
+    key = versions.release_key
+    return [old for old in sorted(was_latest, key=key)
+            if key(old) < key(version) and old in listed and not listed[old].given_up]
+
+
+def needs_a_person(version, back):
+    """Why the schedule does not promote ``version``, or None. back: of taken_back(). When
+    ``version`` is Latest nothing newer was taken back, so this is over after one release."""
+    if not back:
+        return None
+    return ("%s follows %s, which %s Latest and %s taken back, and a person looks at it before it is Latest: "
+            "no check can tell whether it has the repair" % (
+                version, " and ".join(back), *(("were",) if len(back) > 1 else ("was",)) * 2))
+
+
 def compare_by_hand(version, listed, was_latest):
-    """[a sentence for each release that ``version`` follows, and that the check of the
-    pins (ADR-0010) does not see]: a minor that was Latest before and was given up,
-    and one whose content went out in a release that failed."""
+    """[a sentence for each release that ``version`` follows, and of which no check sees
+    enough]: a minor that was Latest before and was given up, which the check of the pins
+    (ADR-0010) does not see, one that was taken back from Latest, and one whose content went
+    out in a release that failed."""
     key = versions.release_key
     lost = [(old, _went_out_in(old, version, listed)) for old in sorted(listed, key=key)]
     return ["%s was Latest before, so clusters can run it, and no test compares it with %s: check "
             "by hand that no component of %s is older than in %s" % (old, version, version, old)
             for old in sorted(was_latest, key=key)
             if key(old) < key(version) and (old not in listed or listed[old].given_up)] + [
+                "%s was Latest and was taken back: check by hand that %s has the repair" % (old, version)
+                for old in taken_back(version, listed, was_latest)] + [
                 "%s went out in %s, which failed, and no test compares it with %s: check by hand "
                 "that %s loses no fix of %s" % (old, bad, version, version, old)
                 for old, bad in lost if bad not in (None, old)]

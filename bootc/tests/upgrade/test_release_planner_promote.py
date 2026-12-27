@@ -561,7 +561,11 @@ def test_a_block_that_the_candidates_graph_does_not_have_stops_it(world, kind, l
     # the next release has it, and blocks both
     world.block("v2.8.2", takenOverBy="v2.8.3")
     world.cluster("v2.8.3")
-    assert world.ask("v2.8.3", kind=kind)[0] == PROMOTE
+    code, decision, _ = world.ask("v2.8.3", kind=kind)
+    # with v2.8.0 as Latest, v2.8.1 was taken back: whether v2.8.3 has the repair, a person says
+    waits = kind == "schedule" and latest == "v2.8.0"
+    assert code == (NOTHING if waits else PROMOTE)
+    assert (decision["look"] or {}).get("takenBack") == (["v2.8.1"] if waits else None)
 
 
 def test_that_goes_for_a_release_with_an_image_and_for_several(world):
@@ -729,7 +733,9 @@ def test_a_release_that_was_latest_has_no_line_that_says_nobody_has_it(world):
     assert "leave only `blocked: true` on v2.8.2" in reason
     (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
     del entry["takenOverBy"]
-    assert world.ask("v2.8.3")[0] == PROMOTE
+    code, decision, _ = world.ask("v2.8.3")
+    assert code == NOTHING and decision["look"]["takenBack"] == ["v2.8.2"]
+    assert world.ask("v2.8.3", kind="dispatch")[0] == PROMOTE
 
 
 def test_a_takeover_that_was_slower_than_the_promotion_stops(world):
@@ -865,6 +871,126 @@ def test_the_clock_promotes_no_patch_of_an_older_stream(world, monkeypatch, kind
     assert re.match(r"v2\.8\.1 (comes|may come) from a branch, and a person looks at it before it is Latest: ", why)
     assert why.endswith(YES) and why in decision["lines"]
     assert rules.decide(facts, "v2.8.1", "dispatch", rules.time_of(THURSDAY))["action"] == "promote"
+
+
+# --- the first release after one that was taken back --------------------------------------------------
+def follows_one_that_was_taken_back(world, *back):
+    """Each of ``back`` was Latest, and main blocks it. v2.8.4 is green and has these blocks."""
+    for version in back or ["v2.8.3"]:
+        world.cluster(version, blocked=True)
+        world.promoted_before(version)
+    world.cluster("v2.8.4")
+
+
+@pytest.mark.parametrize("kind, name", [(kind, name and "v2.8.4") for kind, name in CLOCK])
+def test_the_clock_does_not_promote_the_first_release_after_one_that_was_taken_back(world, kind, name):
+    """v2.8.4 can have been prepared before the block and tagged after it: then it has the block
+    and not the repair, and every test is as green as the ones of v2.8.3 were."""
+    follows_one_that_was_taken_back(world)
+    code, decision, report = world.ask(name, kind=kind)
+    command = YES.replace("v2.8.1", "v2.8.4")
+    assert (code, decision["red"]) == (NOTHING, [])
+    assert decision["look"] == {"command": command, "takenBack": ["v2.8.3"]}
+    (why,) = decision["person"]
+    assert why == (
+        "v2.8.4 follows v2.8.3, which was Latest and was taken back, and a person looks at it before it is "
+        "Latest: no check can tell whether it has the repair. This command is the yes, and then each node of "
+        "its stream gets v2.8.4. It makes no red check green: " + command)
+    assert "- %s\n" % why in report
+    assert "v2.8.3 was Latest and was taken back: check by hand that v2.8.4 has the repair" in report
+    # the status page knows it, and does not take it for a fault
+    assert status.reason_kind(why) == ("look", {"version": "v2.8.4"})
+
+
+def test_the_command_promotes_it_and_makes_no_red_check_green(world):
+    follows_one_that_was_taken_back(world)
+    code, decision, report = world.ask("v2.8.4", kind="dispatch")
+    assert code == PROMOTE and decision["look"] is None, report
+    assert "v2.8.3 was Latest and was taken back: check by hand that v2.8.4 has the repair" in report
+    world.results["v2.8.4"]["vm-sync"]["result"] = "failed"
+    assert stays(world, "vm-sync", candidate="v2.8.4", kind="dispatch")["look"] is None
+    assert stays(world, "vm-sync")["person"] == []
+
+
+@pytest.mark.parametrize("back", [["v2.8.3"], ["v2.8.2", "v2.8.3"]], ids=["one", "two"])
+def test_the_waiting_ends_after_that_one_release(world, back):
+    """Also when two were taken back, one after the other: v2.8.4 has the repair of both."""
+    follows_one_that_was_taken_back(world, *back)
+    decision = world.ask()[1]
+    assert decision["look"]["takenBack"] == back
+    assert " and ".join(back) + (", which were Latest and were taken back"
+                                 if len(back) > 1 else ", which was Latest and was taken back") in decision["person"][0]
+    world.latest("v2.8.4")
+    world.promoted_before("v2.8.4")
+    world.cluster("v2.8.5")
+    code, decision, report = world.ask()
+    assert (code, decision["version"], decision["look"]) == (PROMOTE, "v2.8.5", None), report
+    assert "taken back" not in report
+
+
+def test_a_release_that_was_taken_back_to_the_one_before_it_counts_alone(world):
+    # v2.8.2 is good and Latest again. That it has the record of its own promotion says nothing
+    world.cluster("v2.8.2")
+    world.promoted_before("v2.8.2")
+    world.latest("v2.8.2")
+    follows_one_that_was_taken_back(world, "v2.8.3")
+    assert world.ask()[1]["look"]["takenBack"] == ["v2.8.3"]
+
+
+def test_one_that_failed_in_between_does_not_end_it(world):
+    follows_one_that_was_taken_back(world, "v2.8.2")
+    world.releases = [entry for entry in world.releases if entry["tagName"] != "v2.8.4"]
+    world.tags.remove("v2.8.4")
+    world.graph["clusterPatches"].pop()
+    world.cluster("v2.8.3", blocked=True)
+    world.block("v2.8.3", fixedBy="v2.8.4")
+    world.cluster("v2.8.4")
+    assert world.ask()[1]["look"]["takenBack"] == ["v2.8.2"]
+
+
+def test_a_release_after_one_that_never_was_latest_waits_for_nobody(world):
+    world.cluster("v2.8.1", blocked=True)
+    world.block("v2.8.1", fixedBy="v2.8.2")
+    world.cluster("v2.8.2")
+    code, decision, report = world.ask()
+    assert (code, decision["look"], decision["person"]) == (PROMOTE, None, []), report
+    assert "taken back" not in report
+
+
+def test_a_minor_after_one_that_was_taken_back_has_one_yes(world):
+    # and the request shows what nobody tested
+    world.cluster("v2.8.3", blocked=True)
+    world.promoted_before("v2.8.3")
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    _, decision, report = world.ask()
+    assert decision["look"] is None and decision["approval"]["state"] == "due"
+    look = "v2.8.3 was Latest and was taken back: check by hand that v2.9.0 has the repair"
+    assert look in report and look in json.dumps(decision["approval"]["request"])
+
+
+def test_a_patch_from_a_branch_says_both_reasons(world):
+    from_a_branch(world)
+    world.cluster("v2.8.2", blocked=True)
+    world.promoted_before("v2.8.2")
+    world.block("v2.8.1", takenOverBy="v2.8.3")
+    world.node("v2.8.3", checks=NODE)
+    world.branches["v2.8.3"] = world.branches.pop("v2.8.1")
+    decision = world.ask()[1]
+    assert decision["red"] == [] and list(decision["look"]) == ["command"]
+    assert decision["person"][0].startswith("v2.8.3 comes from a branch, ")
+    assert ". v2.8.3 follows v2.8.2, which was Latest and was taken back, and a person" in decision["person"][0]
+
+
+def test_what_is_missing_comes_before_the_look_at_the_repair(world):
+    follows_one_that_was_taken_back(world)
+    world.results["v2.8.4"].popitem()
+    decision = stays(world)
+    assert decision["look"] is None and decision["person"] == []
+    (line,) = [line for line in decision["lines"] if "a person looks at it" in line]
+    assert line.endswith(". The command for that comes when no result is missing")
+    world.passed("v2.8.4", "vm-sync"), world.passed("v2.8.4", "kind-e2e")
+    world.lab.clear()
+    assert "the promotion of the next Thursday takes" not in stays(world, "is waiting for a lab")["red"][0]
 
 
 def test_what_the_yes_means_is_said(world):

@@ -514,7 +514,10 @@ def _decide(facts, name, kind, now, decision):
     compare = candidates.compare_by_hand(version, entries, once_latest)
     lines += compare + look_at
     # A minor waits for its own yes, and whoever asks for a release by its name said it.
-    branch = None if asked or entries[version].minor else older_stream.needs_a_person(facts, version, entries)
+    by_itself = not asked and not entries[version].minor
+    branch = older_stream.needs_a_person(facts, version, entries) if by_itself else None
+    back = candidates.taken_back(version, entries, once_latest) if by_itself else []
+    look_first = ". ".join(filter(None, [branch, candidates.needs_a_person(version, back)]))
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
                 version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
@@ -533,7 +536,7 @@ def _decide(facts, name, kind, now, decision):
     lab = lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())
     decision["lab"] = lab.state
     red += results + lab.red
-    if kind == SCHEDULE and lab.missing and not (lab.state["needsPerson"] or entries[version].minor or branch):
+    if kind == SCHEDULE and lab.missing and not (lab.state["needsPerson"] or entries[version].minor or look_first):
         # Nobody has to do anything for it, but the next Thursday is a week away.
         later = " (the promotion of the next Thursday takes %s when all is green. Sooner: %s)" % (version, by_hand)
         lab.missing[:] = [text + later for text in lab.missing]
@@ -560,14 +563,15 @@ def _decide(facts, name, kind, now, decision):
                      "A dispatch with dry_run=false does not wait"
                      % (version, WAIT.total_seconds() / 3600,
                         (published + WAIT).strftime("%Y-%m-%d %H:%M")))
-    if branch and not red and (early or not missing):
+    if look_first and not red and (early or not missing):
         why = ("%s. This command is the yes, and then each node of its stream gets %s. It makes no red check "
-               "green: %s" % (branch, version, by_hand))
-        decision["look"] = {"command": by_hand}
+               "green: %s" % (look_first, version, by_hand))
+        # The status page says one of the two. A branch has more to look at.
+        decision["look"] = {"command": by_hand, **({} if branch else {"takenBack": back})}
         decision["person"] += [why] + look_at
         waits.append(why)
-    elif branch and not red:
-        lines.append("%s. The command for that comes when no result is missing" % branch)
+    elif look_first and not red:
+        lines.append("%s. The command for that comes when no result is missing" % look_first)
     if waits:
         lines += waits + missing
         return False
