@@ -1059,8 +1059,8 @@ def rollout_of_ceph(cluster, daemons, manifest):
 
 
 def rook_lines(text, since):
-    """[(time, who, what)] of the lines of Rook's operator in TEXT that say what went wrong or
-    what has to wait, from SINCE on and since it began again the last time: what it said before
+    """[(time, who, what, level)] of the lines of Rook's operator in TEXT that say what went wrong
+    or what has to wait, from SINCE on and since it began again the last time: what it said before
     that is over. Each node keeps the logs of the pods that ran there."""
     found = set()
     for match in ROOK_RE.finditer(text):
@@ -1068,19 +1068,20 @@ def rook_lines(text, since):
         if what.endswith("] reconciling ceph cluster"):
             since = max(since, at)
         elif match.group(4) not in NO_REASON and (match.group(3) in "WE" or " not " in what):
-            found.add((at, match.group(4), what))
+            found.add((at, match.group(4), what, match.group(3)))
     return sorted(one for one in found if one[0] >= since)
 
 
 def said_of(name, spoken):
     """What Rook said last of the daemon NAME (rook-ceph-osd-1): it writes OSD 1, osd.1 or
-    mon "a". Else its last error at all, which can hold up every daemon."""
+    mon "a". Else its last warning or error at all, which can hold up every daemon."""
     kind, _, own = name.replace("rook-ceph-", "", 1).partition("-")
     about = re.compile(r"(%s|\b%s[ .]\"?%s)(?![\w-])" % (re.escape(name), re.escape(kind), re.escape(own or kind)), re.I)
     of_it = [one for one in spoken if about.search(one[2])]
-    if not (of_it or spoken):
+    last = (of_it or [one for one in spoken if one[3] in "WE"])[-1:]
+    if not last:
         return "Rook says nothing of it since it began again"
-    at, who, what = (of_it or spoken)[-1]
+    [(at, who, what, _)] = last
     return "Rook said %sat %s: %s: %s" % ("" if of_it else "nothing of it, and last ", clock(at), who, what[:400])
 
 
@@ -1110,8 +1111,8 @@ def cmd_ceph_rollout(args):
 def wait_before(looks, first):
     """What k4all's operator said of its wait for Rook from the cordon before the one at FIRST
     until that one, or "". Only an operator that has this wait says it."""
-    since = max((at for at, said in looks if said and at < first and said["cordoned"]), default=looks[0][0])
-    own = [(at, said and ((said.get("upgrade") or {}).get("message") or "")) for at, said in looks if since <= at < first]
+    after = max((i for i, (at, said) in enumerate(looks) if said and at < first and said["cordoned"]), default=-1)
+    own = [(at, said and ((said.get("upgrade") or {}).get("message") or "")) for at, said in looks[after + 1:] if at < first]
     waited = spells([(at, None if text is None else "waiting for Rook" in text) for at, text in own], first)
     if not waited:
         return ""

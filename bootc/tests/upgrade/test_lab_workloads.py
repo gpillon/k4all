@@ -1136,9 +1136,9 @@ EARLY = datetime.datetime(2026, 12, 26, 23, 0, tzinfo=datetime.timezone.utc)
     ("rook-ceph-osd-1", EARLY, 'Rook said at 23:51:00: op-osd: [rook-ceph] not updating OSD 1 on node "kube-worker-w60c1". node no longer'),
     ("rook-ceph-osd-0", EARLY, "Rook said at 23:51:01: op-osd: OSD 0 is not ok-to-stop"),
     ("rook-ceph-mon-a", EARLY, 'Rook said at 23:45:33: op-mon: mon "a" not found in quorum'),
-    # no word on it: the last one that may hold up every daemon, and not as if it were of this one
-    ("rook-ceph-osd-11", EARLY, "Rook said nothing of it, and last at 23:51:01: op-osd: OSD 0 is not"),
-    ("rook-ceph-exporter-w", EARLY, "Rook said nothing of it, and last at 23:51:01: op-osd: OSD 0 is not"),
+    # no word on it: the last warning, which may hold up every daemon, and not as if it were of this one
+    ("rook-ceph-osd-11", EARLY, "Rook said nothing of it, and last at 23:51:00: op-osd: [rook-ceph] not updating OSD 1"),
+    ("rook-ceph-exporter-w", EARLY, "Rook said nothing of it, and last at 23:51:00: op-osd: [rook-ceph] not updating OSD 1"),
     # before the hop
     ("rook-ceph-osd-1", EARLY + datetime.timedelta(hours=1), "Rook says nothing of it since it began again"),
 ])
@@ -1153,6 +1153,7 @@ def test_what_rook_said_before_it_began_again_is_no_reason():
     """As in run 52039853038: in a round during a drain Rook left an OSD out, and a later one moved it."""
     later = [("23:59:21", "I | cluster-controller: [rook-ceph/rook-ceph] reconciling ceph cluster")]
     for words, want in (([], "Rook says nothing of it since it began again"),
+                        ([("23:59:30", "I | ceph-spec: not applying network settings")], "Rook says nothing of it since it began again"),
                         ([("23:59:40", 'E | op-mon: failed to check mon "a" health')], "Rook said nothing of it, and last at 23:59:40: op-mon: ")):
         again = "".join("2026-12-26 %s.000001 %s\n" % one for one in later + words)
         assert WORKLOADS.said_of("rook-ceph-osd-1", WORKLOADS.rook_lines(ROOK_SAID + again, EARLY)).startswith(want)
