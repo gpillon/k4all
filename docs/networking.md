@@ -319,6 +319,26 @@ Traefik serves the class `nginx` too, and understands a part of its
 documentation](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/ingress-nginx/)
 lists them. That class is never the default one.
 
+> **Warning: rules that keep clients out are yours to check.** Traefik does not
+> follow all of them, and nothing on the cluster says so:
+>
+> - `denylist-source-range`, `auth-tls-match-cn`, `auth-tls-verify-depth` and the
+>   ModSecurity annotations have no effect. Use `whitelist-source-range`, your
+>   firewall, or a CA that signs only the clients you want.
+> - An Ingress with a snippet, a missing `auth-secret` or a wrong address range is
+>   left out. Another Ingress of the same host can then answer in its place.
+> - `whitelist-source-range`, `auth-type`, `auth-url` and `auth-tls-secret` work.
+>   With the class `traefik` they do not: make a Traefik Middleware for each first.
+>
+> This lists the Ingresses to look at. No line means that there is none:
+>
+> ```bash
+> kubectl get ingress -A -o json | jq -r '.items[]
+>   | select((.spec.ingressClassName // .metadata.annotations["kubernetes.io/ingress.class"]) == "nginx")
+>   | [.metadata.annotations // {} | keys[] | select(test("denylist|match-cn|verify-depth|modsecurity|owasp|snippet|auth-secret|whitelist"))] as $a
+>   | select($a != []) | "\(.metadata.namespace)/\(.metadata.name): \($a | join(", "))"'
+> ```
+
 To move such an Ingress to the class `traefik`, use **Switch to traefik** in the
 addon (see
 [Ingresses still on the nginx class](headlamp-plugin.md#ingresses-still-on-the-nginx-class)),
