@@ -63,7 +63,8 @@ A cluster with more than one control plane needs a virtual IP. Its first node:
 announces the one address.
 
 With `text --non-interactive` an option that is missing stops the install. The
-installer names it on its screen, in its log and on the serial console: the
+installer names it on its screen, in its log and on a serial console that the
+kernel's `console=` names: the
 role, the address of `--ha=kubevip`, an ingress controller, or the addresses of
 two ingress controllers.
 

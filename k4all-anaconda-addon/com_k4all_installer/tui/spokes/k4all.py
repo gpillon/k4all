@@ -4,13 +4,12 @@
 
 """K4All configuration spoke for Anaconda's text user interface."""
 
-import logging
-
 from simpleline.render.prompt import Prompt
 from simpleline.render.screen import InputState
 from simpleline.render.containers import ListColumnContainer
 from simpleline.render.widgets import CheckboxWidget, EntryWidget, TextWidget
 
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.ui.tui.spokes import NormalTUISpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 
@@ -18,17 +17,18 @@ from com_k4all_installer.api_endpoint import (
     API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
 )
 from com_k4all_installer.categories.k4all import K4AllCategory
-from com_k4all_installer.completeness import page_complete
+from com_k4all_installer.completeness import missing_settings, nobody_is_there, report
 from com_k4all_installer.constants import K4ALL, VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES
 from com_k4all_installer.tui import questions
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 __all__ = ["K4AllSpoke"]
 
 _ = lambda x: x
 N_ = lambda x: x
 
+TITLE = N_("K4All Kubernetes")
 _API_HOST_VALUES = ("false", "true", "short")
 _POD_NETWORK = "10.100.0.1/18"
 _SERVICE_NETWORK = "10.96.0.0/16"
@@ -41,7 +41,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.title = N_("K4All Kubernetes")
+        self.title = TITLE
         self._k4all_module = None
         try:
             self._k4all_module = K4ALL.get_proxy()
@@ -169,7 +169,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                 if self._ingress_cilium:
                     self._container.add(
                         EntryWidget(title=_("  Cilium Dedicated IP"),
-                                    value=self._ingress_cilium_ip if self._ingress_cilium_ip else _("(cluster IP)")),
+                                    value=self._ingress_cilium_ip if self._ingress_cilium_ip else _("(required!)")),
                         callback=self._change_ingress_cilium_ip)
 
             if self._ingress_traefik and self._ingress_cilium:
@@ -242,7 +242,11 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     @property
     def completed(self):
-        return page_complete(self._k4all_module)
+        missing = missing_settings(self._k4all_module)
+        if missing and nobody_is_there():
+            # Anaconda stops now. Its last words are the titles of such pages.
+            self.title = f"{TITLE}: {report(missing)}"
+        return not missing
 
     def _get_role(self):
         if self._k4all_module is None:
@@ -361,7 +365,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     def _change_ingress_cilium_ip(self, data):
         self._ingress_cilium_ip = questions.ask(
-            _("Cilium Dedicated IP"), questions.address, _("the cluster's address"))
+            _("Cilium Dedicated IP"), questions.address, _("Cilium's ingress is off"))
 
     def _change_ingress_default(self, data):
         self._ingress_default = "cilium" if self._ingress_default == "traefik" else "traefik"

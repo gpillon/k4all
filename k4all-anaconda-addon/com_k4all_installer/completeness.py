@@ -6,18 +6,20 @@
 
 The graphical and the text page both ask here. In an install with nobody
 there (``text --non-interactive``) Anaconda stops at a page that is not
-complete and names only its title, on its own screen: the reason goes to that
-screen, to the log and to the serial console too (#530).
+complete and names only its title, on its screen and in its log. So the text
+page puts the reason in its title, and it goes to the log and to the serial
+console from here (#530).
 """
 
-import logging
+import os
 import re
 
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.flags import flags
 
 from com_k4all_installer.constants import VALID_ROLES
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 ACTIVE_CONSOLES = "/sys/class/tty/console/active"
 CONSOLE_DIR = "/dev"
@@ -63,36 +65,42 @@ def _missing_ingress(module):
     return []
 
 
-def page_complete(module):
-    """True when nothing is missing. In an install with nobody there, what is
-    missing is said once: Anaconda stops right after this."""
-    missing = missing_settings(module)
-    if missing and not flags.ksprompt:
-        _report(missing)
-    return not missing
+def nobody_is_there():
+    """True when Anaconda asks nothing: it stops at a page not complete."""
+    return not flags.ksprompt
 
 
-def _report(missing):
-    text = ("K4All: the kickstart is not complete, so the install stops here. "
-            "In the line %addon com_k4all_installer: " + "; ".join(missing) + ".")
-    if text in _reported:
-        return
-    _reported.add(text)
-    log.error(text)
-    print(text, flush=True)
-    for name in _serial_consoles():
+def report(missing):
+    """Say once, in the log and on the serial console, why the install stops.
+    Returns the reason."""
+    reason = "; ".join(missing)
+    text = f"K4All: the line %addon com_k4all_installer of the kickstart is not complete: {reason}."
+    if text not in _reported:
+        _reported.add(text)
+        log.error(text)
+        for name in _other_consoles():
+            _write(name, text)
+    return reason
+
+
+def _write(name, text):
+    """One try that never waits: a console may have nobody at the other end."""
+    try:
+        console = os.open(f"{CONSOLE_DIR}/{name}", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
         try:
-            with open(f"{CONSOLE_DIR}/{name}", "w", encoding="utf-8") as console:
-                console.write(f"\r\n{text}\r\n")
-        except OSError:
-            log.warning("K4All: cannot write to the console %s", name, exc_info=True)
+            os.write(console, f"\r\n{text}\r\n".encode())
+        finally:
+            os.close(console)
+    except OSError:
+        log.warning("K4All: cannot write to the console %s", name, exc_info=True)
 
 
-def _serial_consoles():
-    """The kernel's consoles that are not the screen: Anaconda is there."""
+def _other_consoles():
+    """The kernel's consoles where Anaconda is not: it runs on a screen, or on
+    the last console."""
     try:
         with open(ACTIVE_CONSOLES, encoding="utf-8") as active:
             names = active.read().split()
     except OSError:
         return []
-    return [name for name in names if not re.fullmatch(r"tty\d+", name)]
+    return [name for name in names[:-1] if not re.fullmatch(r"tty\d+", name)]

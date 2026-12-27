@@ -4,8 +4,7 @@
 
 """K4All configuration spoke for Anaconda's graphical interface."""
 
-import logging
-
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.ui.gui.spokes import NormalSpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 
@@ -13,10 +12,10 @@ from com_k4all_installer.api_endpoint import (
     API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
 )
 from com_k4all_installer.categories.k4all import K4AllCategory
-from com_k4all_installer.completeness import page_complete
+from com_k4all_installer.completeness import missing_settings, nobody_is_there, report
 from com_k4all_installer.constants import K4ALL
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 __all__ = ["K4AllSpoke"]
 
@@ -373,7 +372,10 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
 
     @property
     def completed(self):
-        return page_complete(self._k4all_module)
+        missing = missing_settings(self._k4all_module)
+        if missing and nobody_is_there():
+            report(missing)
+        return not missing
 
     @property
     def mandatory(self):

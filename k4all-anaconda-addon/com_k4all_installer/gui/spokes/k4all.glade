@@ -569,9 +569,9 @@
                               <object class="GtkEntry" id="ingressCiliumIpEntry">
                                 <property name="visible">True</property>
                                 <property name="can_focus">True</property>
-                                <property name="placeholder_text" translatable="yes">Dedicated IP (empty = cluster IP)</property>
+                                <property name="placeholder_text" translatable="yes">Dedicated IP (required)</property>
                                 <property name="hexpand">True</property>
-                                <property name="tooltip_text" translatable="yes">Leave empty to bind on cluster IP. Set a dedicated IP to be announced via L2.</property>
+                                <property name="tooltip_text" translatable="yes">The address of Cilium's ingress, announced via L2. Without it, Cilium's ingress is off.</property>
                               </object>
                               <packing>
                                 <property name="left_attach">1</property>

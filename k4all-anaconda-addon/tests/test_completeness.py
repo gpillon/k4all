@@ -34,7 +34,7 @@ def _module(options, body=""):
 @pytest.fixture
 def consoles(tmp_path, monkeypatch):
     """A machine with a screen and a serial console, nobody at it."""
-    (tmp_path / "active").write_text("tty0 ttyS0\n")
+    (tmp_path / "active").write_text("ttyS0 tty0\n")
     for name in ("tty0", "ttyS0"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(completeness, "ACTIVE_CONSOLES", str(tmp_path / "active"))
@@ -66,9 +66,9 @@ def page(request):
     "--role=bootstrap --ha=kubevip --api-control-endpoint=192.0.2.10 --api-control-endpoint-subnet=24",
     "--role=bootstrap --cni=cilium --no-ingress-traefik --ingress-cilium-ip=192.0.2.11",
 ])
-def test_a_complete_page_says_nothing(page, consoles, capsys, options):
+def test_a_complete_page_says_nothing(page, consoles, caplog, options):
     assert page(options).completed is True
-    assert capsys.readouterr().out == ""
+    assert caplog.records == []
     assert (consoles / "ttyS0").read_text() == ""
 
 
@@ -80,29 +80,39 @@ def test_a_complete_page_says_nothing(page, consoles, capsys, options):
     ("--role=bootstrap --cni=cilium --ingress-traefik-ip=192.0.2.11 --ingress-cilium-ip=192.0.2.11",
      "--ingress-traefik-ip=<address>"),
 ])
-def test_with_nobody_there_the_missing_option_is_named_once(page, consoles, capsys, options, option):
+def test_with_nobody_there_the_missing_option_is_named_once(page, consoles, caplog, options, option):
     spoke = page(options)
     assert spoke.completed is False
     assert spoke.completed is False
-    said = capsys.readouterr().out
-    assert said.count("K4All: the kickstart is not complete") == 1 and option in said
-    assert (consoles / "ttyS0").read_text().strip() == said.strip()
-    # The screen is Anaconda's: it has the printed line.
+    # "anaconda...": only these loggers write in Anaconda's log.
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert record.name.startswith("anaconda.") and option in record.getMessage()
+    assert (consoles / "ttyS0").read_text().strip() == record.getMessage()
+    # Anaconda is on the last console, and prints the page's title there.
     assert (consoles / "tty0").read_text() == ""
+    if "tui" in type(spoke).__module__:
+        assert spoke.title.startswith("K4All Kubernetes: ") and spoke.title.count(option) == 1
 
 
-def test_a_person_at_the_installer_gets_no_message(page, consoles, monkeypatch, capsys):
+def test_a_person_at_the_installer_gets_no_message(page, consoles, monkeypatch, caplog):
     monkeypatch.setattr(completeness, "flags", SimpleNamespace(automatedInstall=False, ksprompt=True))
-    assert page("--cni=calico").completed is False
-    assert capsys.readouterr().out == ""
+    spoke = page("--cni=calico")
+    assert spoke.completed is False
+    assert caplog.records == [] and "--role" not in str(getattr(spoke, "title", ""))
     assert (consoles / "ttyS0").read_text() == ""
 
 
-def test_a_console_that_cannot_be_written_stops_nothing(page, consoles, capsys):
+def test_the_console_where_anaconda_runs_is_left_alone(page, consoles):
+    (consoles / "active").write_text("tty0 ttyS0\n")
+    assert page("--role=bootstrap --ha=kubevip").completed is False
+    assert (consoles / "ttyS0").read_text() == ""
+
+
+def test_a_console_that_cannot_be_written_stops_nothing(page, consoles, caplog):
     (consoles / "ttyS0").unlink()
     (consoles / "ttyS0").mkdir()
     assert page("--role=bootstrap --ha=kubevip").completed is False
-    assert "--api-control-endpoint" in capsys.readouterr().out
+    assert "--api-control-endpoint" in caplog.text and "cannot write to the console ttyS0" in caplog.text
 
 
 def test_no_page_without_the_service_is_complete():

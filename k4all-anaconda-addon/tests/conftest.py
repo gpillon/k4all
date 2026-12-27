@@ -5,6 +5,7 @@
 # so the addon code can be tested without a full Anaconda environment.
 # =============================================================================
 
+import logging
 import os
 import sys
 import types
@@ -276,6 +277,8 @@ class MockDialog:
 pyanaconda.ui.tui.tuiobject.Dialog = MockDialog
 
 # The flags of Anaconda, as they are with a person at the installer.
+pyanaconda.anaconda_loggers = types.ModuleType("pyanaconda.anaconda_loggers")
+pyanaconda.anaconda_loggers.get_module_logger = lambda name: logging.getLogger("anaconda." + name)
 pyanaconda.flags = types.ModuleType("pyanaconda.flags")
 pyanaconda.flags.flags = types.SimpleNamespace(automatedInstall=False, ksprompt=True)
 
@@ -296,6 +299,7 @@ for mod_name, mod in [
     ("pyanaconda.modules.common.containers", pyanaconda.modules.common.containers),
     ("pyanaconda.modules.common.constants", pyanaconda.modules.common.constants),
     ("pyanaconda.modules.common.constants.namespaces", pyanaconda.modules.common.constants.namespaces),
+    ("pyanaconda.anaconda_loggers", pyanaconda.anaconda_loggers),
     ("pyanaconda.flags", pyanaconda.flags),
     ("pyanaconda.ui", pyanaconda.ui),
     ("pyanaconda.ui.categories", pyanaconda.ui.categories),

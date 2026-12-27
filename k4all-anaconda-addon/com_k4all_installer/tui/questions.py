@@ -12,7 +12,8 @@ import re
 
 from pyanaconda.ui.tui.tuiobject import Dialog
 
-_HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
+_LABEL = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+_HOST = re.compile(rf"{_LABEL}(\.{_LABEL})*")
 _DEVICE = re.compile(r"[^\s/,]{1,15}")
 
 
@@ -26,7 +27,7 @@ def address(value):
 
 def network(value):
     try:
-        if "/" in value:
+        if value.partition("/")[2].isdecimal():
             ipaddress.IPv4Network(value, strict=False)
             return ""
     except ValueError:
@@ -42,13 +43,13 @@ def endpoint(value):
     if re.fullmatch(r"[0-9.]+", host):
         return address(host)
     if len(host) > 253 or not _HOST.fullmatch(host):
-        return f"{host} is not a host name or an IPv4 address"
+        return f"{host} is not a host name in lower case or an IPv4 address"
     return ""
 
 
 def devices(value):
-    for name in value.split(","):
-        if not _DEVICE.fullmatch(name.strip()):
+    for name in value.replace(",", " ").split():
+        if not _DEVICE.fullmatch(name):
             return f"{value} is not a list of network devices, such as eth1,bond0"
     return ""
 
