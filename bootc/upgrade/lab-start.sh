@@ -1,9 +1,9 @@
 #!/bin/bash
-# lab-start.sh KIND
+# lab-start.sh KIND [OUTPUT]
 #
 # Starts lab.yaml on main for the candidate, when "release-planner.py lab-due"
 # says so. KIND: start, or dry-run, which says what would start and starts
-# nothing.
+# nothing. The file OUTPUT gets run=ID of a run that was started: lab-wait.sh waits for it.
 #
 # GitHub shows a new run in its list only after a moment. This waits until it is
 # there: the next start looks at that list and must not start a second one. A run
@@ -16,7 +16,7 @@
 # and 180).
 set -euo pipefail
 
-KIND="$1"
+KIND="$1" OUTPUT="${2:-}"
 REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 WORK="$(mktemp -d)"
@@ -55,11 +55,12 @@ while :; do
   seen="$(gh api "repos/$REPOSITORY/actions/workflows/lab.yaml/runs?branch=main&event=workflow_dispatch&per_page=20" |
     jq -r --slurpfile decision "$WORK/decision.json" '$decision[0] as $this |
       first(.workflow_runs[] | select(.display_title == $this.title and
-        (.id | IN($this.runs[]) | not))) | .html_url')" || seen=""
+        (.id | IN($this.runs[]) | not))) | "\(.id) \(.html_url)"')" || seen=""
   if [ -n "$seen" ]; then break; fi
   if [ "$SECONDS" -ge "$END" ]; then
     echo "lab-start: GitHub does not list the run that was started. Look at the runs of lab.yaml" >&2
     exit 1
   fi
 done
-echo "Started: $seen"
+echo "Started: ${seen#* }"
+[ -z "$OUTPUT" ] || echo "run=${seen%% *}" >>"$OUTPUT"

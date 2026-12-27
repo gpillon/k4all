@@ -163,7 +163,10 @@ copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
 
    When that run is green, a release that
    [changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) gets a second
-   one, the same with `cni` = `cilium`.
+   one, the same with `cni` = `cilium`. The workflow waits for the end of the run that it started, for
+   5 hours and 40 minutes at most, and looks again as soon as that run is green. After any other end,
+   and after a longer run, the next look by the clock does it. The end of a run that somebody started by
+   hand starts nothing.
 
 2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
    it, and the next look starts another one, for as long as the release waits. The two hops of
