@@ -53,6 +53,7 @@ import {
   Answer,
   answerable,
   AnyApproval,
+  appliedFix,
   applyAnswer,
   Binding,
   canRestore,
@@ -677,6 +678,8 @@ export function FindingView(props: FindingViewProps) {
   const answers =
     binding && node ? findingAnswers(props.approvals, answered ?? f, binding, node) : null;
   const select = controls.kind === 'select';
+  // An Accept comes too late for a fix that is applied: it says how to take it back instead.
+  const applied = select || !node ? undefined : appliedFix(f, node, props.context?.records);
   const [confirm, setConfirm] = React.useState(false);
   const accept = !node ? null : failed ? acceptFailedAnswer(failed, node) : acceptAnswer(f, node);
   // The fixes: what changes an object. An answer (acknowledge) is the
@@ -764,7 +767,7 @@ export function FindingView(props: FindingViewProps) {
           {refText(f.object)}
           {(f.count ?? 0) > 1 ? ` and ${(f.count ?? 0) - 1} more` : ''}
         </Typography>
-        {!select && answers?.accepted && <AnswerChip label="accepted" />}
+        {!select && !applied && answers?.accepted && <AnswerChip label="accepted" />}
         {!select && !!answers?.acceptedOther.length && binding && (
           <OtherAnswerChip verb="accepted" fors={answers.acceptedOther} binding={binding} />
         )}
@@ -836,7 +839,17 @@ export function FindingView(props: FindingViewProps) {
         )
       )}
 
+      {applied && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+          k4all has made the change {remediationTitle(applied.remediation)} for this node, and puts
+          it back when the node is done. An Accept does not take it back. To go on without it: pause
+          the {binding && 'settingsHash' in binding ? 'rollout of the node settings' : 'upgrade'}{' '}
+          before the node is cordoned, accept this finding, then resume.
+        </Typography>
+      )}
+
       {!failed &&
+        !applied &&
         controls.kind === 'act' &&
         accept &&
         !answers?.accepted &&

@@ -166,6 +166,13 @@ describe('upgradeView', () => {
     );
     expect(upgradeView(failed).failedReason).toBe('NoPath');
     expect(PLAN_FAILURE.NoPath).toMatch(/Choose another target/);
+    const older = failWith(
+      clusterUpgradeInProgress(),
+      'OlderKubernetes',
+      'v2.8.3 has Kubernetes 1.36.5'
+    );
+    expect(upgradeView(older).failedReason).toBe('OlderKubernetes');
+    expect(PLAN_FAILURE.OlderKubernetes).toMatch(/Choose a newer target/);
     const done = clusterUpgrade();
     done.status!.phase = 'Succeeded';
     done.status!.conditions!.push({

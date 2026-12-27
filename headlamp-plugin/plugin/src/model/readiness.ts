@@ -527,6 +527,25 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
       'A cluster patch reboots no node, but it can restart Ceph daemons: with one copy, I/O stops while the OSD ' +
       'that has it restarts.',
   },
+  EtcdMemberAway: {
+    label: 'etcd member away',
+    advice:
+      'etcd is away on another control plane. With this node down too it would lose its quorum, and the Kubernetes ' +
+      'API would stop. Bring the member back; an Accept counts for this node only.',
+    commands: () => [
+      {
+        command: 'kubectl -n kube-system get pods -l component=etcd -o wide',
+        where: 'with kubectl',
+      },
+    ],
+  },
+  RookUpdateStalls: {
+    label: "Rook's update can stall",
+    advice:
+      'A pool keeps one copy, so Ceph never says that an OSD may stop: a newer Rook or Ceph waits there. The ' +
+      'message names the field of the CephCluster that lets it go on.',
+    commands: f => [kubectlGet(f.object)],
+  },
   NodeNotReady: {
     label: 'Node not Ready',
     advice: 'A node is not Ready: the upgrade waits for it.',
@@ -813,6 +832,9 @@ export interface FindingAnswers {
   acceptedOther: string[];
 }
 
+/** Findings whose answer has to name the node: what was right for one reboot is not for the next. */
+const NODE_ONLY_KINDS = ['CephNotHealthy', 'EtcdMemberAway'];
+
 /** What a finding of node has been answered with already, for the binding and for others. */
 export function findingAnswers(
   approvals: AnyApproval[] | undefined,
@@ -821,7 +843,7 @@ export function findingAnswers(
   node: string
 ): FindingAnswers {
   const options = f.remediations ?? [];
-  const nodeOnly = f.kind === 'CephNotHealthy';
+  const nodeOnly = NODE_ONLY_KINDS.includes(f.kind);
   // An Apply of an answer or a gate applies nothing.
   const changes = options.filter(o => remediationAction(o.remediation) === 'change');
   // Any answer of acknowledge goes on, as an Accept of any option does.
@@ -1011,6 +1033,25 @@ export function failedFix(
     answered,
     others: answered ? findingChoices(answered).fixes.filter(o => !sameFix(o, fix)) : [],
   };
+}
+
+/**
+ * The record of a fix of finding f that k4all is applying, or has applied, on
+ * node. An Accept does not take such a change back: k4all does, when the node
+ * is done, or at a pause before the node is cordoned (k4all-operator#231).
+ */
+export function appliedFix(
+  f: Finding,
+  node: string,
+  records: RemediationRecordStatus[] | undefined
+): RemediationRecordStatus | undefined {
+  const fixes = (f.remediations ?? []).filter(o => remediationAction(o.remediation) === 'change');
+  return (records ?? []).find(
+    r =>
+      (r.phase === 'Applying' || r.phase === 'Applied') &&
+      r.node === node &&
+      fixes.some(o => sameFix(o, r))
+  );
 }
 
 // ------------------------------------------------- Retry of one failed fix

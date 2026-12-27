@@ -439,6 +439,53 @@ describe('live blockers', { timeout: 20000 }, () => {
     expect(screen.queryByRole('button', { name: /Apply fix cnpg-disable-pdb/ })).toBeNull();
   });
 
+  it.each(['Applying', 'Applied'])(
+    'offers no Accept for a finding whose fix is %s: it says how to take the fix back',
+    phase => {
+      const cu = clusterUpgradeBlocked();
+      const answer = {
+        remediation: 'cnpg-disable-pdb',
+        target: cnpgFinding().object,
+        node: 'cp-2',
+      };
+      cu.spec!.approvals = [{ ...answer, release: 'v2.6.0', decision: 'Accept' }];
+      const record = { ...answer, id: 'rm-1', hop: 'v2.6.0', by: 'auto', phase };
+      const show = (records: (typeof record)[]) => {
+        cu.status!.remediations = records;
+        return (
+          <UpgradeProgressPanel
+            cu={cu}
+            view={upgradeView(cu)}
+            nodes={nodes()}
+            flow={flowStub()}
+            canPatch
+            now={NOW}
+            readiness
+          />
+        );
+      };
+      const { rerender } = render(show([record]));
+      const card = () => screen.getByRole('group', { name: /Cluster db\/app-pg/ });
+      expect(
+        within(card()).getByText(/pause the upgrade before the node is cordoned/)
+      ).toBeTruthy();
+      expect(within(card()).queryByText('accepted')).toBeNull();
+      expect(within(card()).queryByRole('button', { name: /^Accept/ })).toBeNull();
+      // The finding beside it has no applied fix.
+      expect(screen.getByRole('button', { name: 'Accept Pod default/debug on cp-2' })).toBeTruthy();
+
+      // Of another node, or put back: the Accept counts.
+      for (const other of [
+        { ...record, node: 'cp-1' },
+        { ...record, phase: 'Restored' },
+      ]) {
+        rerender(show([other]));
+        expect(within(card()).queryByText(/pause the upgrade/)).toBeNull();
+        expect(within(card()).getByText('accepted')).toBeTruthy();
+      }
+    }
+  );
+
   it('a viewer sees the blockers and no button', () => {
     renderBlocked(flowStub(), false);
     expect(screen.getByRole('region', { name: 'What holds cp-2' })).toBeTruthy();

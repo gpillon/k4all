@@ -476,6 +476,27 @@ describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFo
       )
     ).toEqual({ applied: [], accepted: true, appliedOther: {}, acceptedOther: [] });
   });
+
+  it('counts an Accept of an etcd member that is away for the node it names', () => {
+    const target = { kind: 'Pod', namespace: 'kube-system', name: 'etcd-cp-1' };
+    const f: Finding = {
+      kind: 'EtcdMemberAway',
+      severity: 'Blocks',
+      object: target,
+      message: 'etcd is not Ready on cp-1',
+      remediations: [{ remediation: 'acknowledge', target, mode: 'ask', risk: 'None' }],
+    };
+    const accept: RemediationApproval = {
+      remediation: 'acknowledge',
+      target,
+      release: 'v2.6.0',
+      decision: 'Accept',
+    };
+    const release = { release: 'v2.6.0' };
+    expect(findingAnswers([accept], f, release, 'cp-2').accepted).toBe(false);
+    expect(findingAnswers([{ ...accept, node: 'cp-2' }], f, release, 'cp-2').accepted).toBe(true);
+    expect(acceptAnswer(f, 'cp-2')?.node).toBe('cp-2');
+  });
 });
 
 describe('the binding of an approval (k4all-operator UpgradeApprovals, RolloutApprovals)', () => {
