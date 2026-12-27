@@ -89,8 +89,10 @@ and git has only what people wrote: a commit that says "This reverts commit" can
 leave a part, and a change can have no class. So the check says what to look at, and
 the person who cut the patch by hand gives one more yes. All other patches go out by
 the schedule. It takes only a release that surely comes from main: the list of
-given-up releases can lack an entry, so the promotion also asks GitHub whether main
-has the commit of the tag. When it has not, or nobody can tell, a person decides too.
+given-up releases can lack an entry, so the promotion also asks git whether the commit
+of the tag is on main's own line, the first parents of main. A merge of a release branch
+does not put it there. When it is not on that line, or nobody can tell, a person decides
+too.
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and

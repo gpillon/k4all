@@ -405,7 +405,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    `docs/release-notes/v2.8.2.md`. When another candidate waits, the same pull
    request takes it over: see
    ["One candidate at a time"](#one-candidate-at-a-time).
-2. Tag `v2.8.2` on main and push the tag.
+2. Tag the merge of that pull request, `v2.8.2`, and push the tag. On a commit of its branch
+   the release [waits for a person](#promoting-a-candidate), also after the merge.
 3. The first job of the build looks for another candidate. Then the build checks the
    pins and the graph, builds the image and the ISOs, and tests them on nodes in
    VMs: a fresh install, and the hops from the release before and from `minFrom`. A
@@ -484,7 +485,8 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    tag is what ships, all of it. When another candidate waits, the same pull
    request takes it over: see
    ["One candidate at a time"](#one-candidate-at-a-time).
-2. Tag `v2.8.1` on main and push the tag.
+2. Tag the merge of that pull request, `v2.8.1`, and push the tag. On a commit of its branch
+   the release [waits for a person](#promoting-a-candidate), also after the merge.
 3. The build (`.github/workflows/build.yaml`, section 5) looks for another
    candidate first. Then it checks the cut, and each check stops it with a message:
    - the tag is on main;
@@ -968,7 +970,7 @@ delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
 (["How releases are cut"](#how-releases-are-cut)). List it on main too, in a pull request of its
 own and not with a merge of that branch: the promotion reads `releases.yaml` there. v2.8.4 waits
-for a person, like every release whose commit `main` does not have. No check says what to look
+for a person, like every release whose tag is not on main's own line. No check says what to look
 at: that needs a given-up minor.
 
 ## Promoting a candidate
@@ -1024,10 +1026,10 @@ not:
   for that, also when the minor was rejected. It is red when nobody can be asked:
   ["Approving a minor"](#approving-a-minor);
 - it comes from `main`. A patch of the stream before a given-up minor always waits for a person
-  (["Giving up a minor"](#giving-up-a-minor)), and so does every other patch when GitHub does not
-  say that `main` has the commit of its tag. The run is not red for that. A tag on a release
-  branch waits until the branch is merged with a merge commit: a squash or a rebase leaves the
-  commit out of `main`;
+  (["Giving up a minor"](#giving-up-a-minor)), and so does every other patch whose tag is not on
+  main's own line, `git log --first-parent main`, or when git cannot tell. The run is not red for
+  that. So tag the merge of a release pull request, and not a commit of its branch: that one stays
+  off the line, also after the merge;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.

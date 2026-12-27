@@ -13,11 +13,11 @@
 # same one, and of their images, when the prerelease has one. For
 # the maintainer's yes to a minor (release_planner/approval.py): the commit of the
 # prerelease's tag, the protection of the environment, and the requests that runs of
-# approval.yaml left, with their reviews. Whether main has that commit, and for a patch of the
-# stream before a minor that was given up where its commits come from (branch-facts.py): only a
-# person promotes what does not come from main. A file is there only when its fetch
-# succeeded: the planner turns a gap into a red reason, or into a lab test with
-# Cilium too. Exit 1 when something is missing.
+# approval.yaml left, with their reviews. Whether that commit is on main's own line, and
+# for a patch of the stream before a minor that was given up where its commits come from
+# (branch-facts.py): only a person promotes what does not come from main. A file is there
+# only when its fetch succeeded: the planner turns a gap into a red reason, or into a lab
+# test with Cilium too. Exit 1 when something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
 # and the assets of each of those prereleases; whether the Latest release has the rules
@@ -172,11 +172,16 @@ commit() {
   gh api "repos/$REPOSITORY/commits/refs/tags/$1" --jq '{sha}'
 }
 
-# on_main TAG: whether main has the commit of TAG, that is, whether GitHub finds nothing in it
-# that main does not have
+# on_main TAG: whether the commit of TAG is on main's own line. A merge of its branch puts it
+# into the history of main, and not on that line: GitHub's comparison cannot tell the two apart.
 on_main() {
-  gh api "repos/$REPOSITORY/compare/$(jq -r .sha "$OUT/$1/commit.json")...main" \
-    --jq '{onMain: (.status | IN("ahead", "identical"))}'
+  local main=refs/remotes/origin/main deeper=() line found=false
+  [ "$(git rev-parse --is-shallow-repository)" = false ] || deeper=(--unshallow)
+  git fetch --quiet --no-tags "${deeper[@]}" origin "+refs/heads/main:$main" &&
+    [ "$(git rev-parse --is-shallow-repository)" = false ] &&
+    line="$(git rev-list --first-parent "$main")" && [ -n "$line" ] || return 1
+  if grep -qxF "$(jq -r .sha "$OUT/$1/commit.json")" <<< "$line"; then found=true; fi
+  jq -n --argjson found "$found" '{onMain: $found}'
 }
 
 # environment: how the environment is protected in which a job waits for the
