@@ -26,13 +26,16 @@ entry in the published graph (no k4all-upgrade, no ISO) is left out.
 upto: for a graph that has the candidate already: the same without what is
 newer, so that the candidate is the latest release a node can reach. Prints
 {"start", "path", "digest"}: the start release (--from, else the newest one
-before the candidate), its hops, and the candidate's index digest.
+before the candidate), its hops, and the candidate's index digest. --from may be a
+cluster patch, which has no image: then there is "image" too, its image release,
+which the nodes have there and which the path begins at.
 
 hops: for a graph that has the candidate already: the jobs of the lab's hop
-scenario, as a JSON list of {"name", "start"}. One, "hop", from --from (or the
-default of upto). With both, one per start release: the newest one before the
-candidate, and the candidate's minFrom, "hop-from-VERSION"; only "hop" when they
-are the same release.
+scenario, as a JSON list of {"name", "start"}, with "image" as above. One, "hop",
+from --from (or the default of upto). With both, one per start: the newest before
+the candidate, a release or a cluster patch, and the candidate's minFrom,
+"hop-from-VERSION"; only "hop" when they are the same. A cluster patch that is
+blocked, or a prerelease, is on no cluster and is no start of both.
 
 sync: the graph of the sync job (k4all#300): GRAPH is the graph that lists
 the cluster patch PATCH, as the release job built it or as its GitHub
@@ -152,6 +155,29 @@ def start_releases(tool, published, releases_yaml, candidate):
     return sorted(starts, key=tool.parse_version)
 
 
+def patches_before(tool, graph, version, releases):
+    """(the cluster patches older than ``version``, what is wrong with the graph's)"""
+    problems = []
+    patches = tool.load_cluster_patches(graph, releases, warn=problems.append)
+    problems += tool.validate_cluster_patches(releases, patches)
+    return [p for p in patches if p.key < tool.parse_version(version)], problems
+
+
+def image_of(tool, graph, version, start, releases):
+    """The release whose image the nodes of a cluster on ``start`` have: ``start``
+    itself, but for a cluster patch. Raises ValueError."""
+    if start not in [tool.normalize_version(str(e.get("version") or "")) for e in graph.get("clusterPatches") or []
+                     if isinstance(e, dict)]:
+        return start
+    patches, problems = patches_before(tool, graph, version, releases)
+    if problems:
+        raise ValueError("the graph is invalid: %s" % "; ".join(problems))
+    patch = next(p for p in patches if p.version == start)
+    if patch.withdrawn():
+        raise ValueError("the start %s is blocked in the graph" % start)
+    return patch.image_release
+
+
 def graph_upto(tool, graph, candidate, start=""):
     """(the graph up to the candidate, start, path, digest). Raises ValueError."""
     version = tool.normalize_version(candidate)
@@ -159,6 +185,9 @@ def graph_upto(tool, graph, candidate, start=""):
     entries = [dict(e, version=tool.normalize_version(e["version"]))
                for e in graph.get("releases", []) if tool.parse_version(e["version"]) <= key]
     graph = dict(graph, releases=entries)
+    if graph.get("clusterPatches"):
+        graph["clusterPatches"] = [e for e in graph["clusterPatches"] if not (
+            isinstance(e, dict) and tool.is_version(e.get("version")) and tool.parse_version(e["version"]) > key)]
     releases = {r.version: r for r in tool.load_graph(graph)}
     if version not in releases:
         raise ValueError("%s is not in the graph" % version)
@@ -179,20 +208,34 @@ def graph_upto(tool, graph, candidate, start=""):
         if not before:
             raise ValueError("nothing before %s in the graph" % version)
         start = max(before, key=lambda r: r.key).version
+    image = image_of(tool, graph, version, start, list(releases.values()))
     try:
-        path = tool.plan_path(list(releases.values()), start, version)
+        path = tool.plan_path(list(releases.values()), image, version)
     except tool.NoPathError as exc:
-        raise ValueError("no path from %s to %s: %s" % (start, version, exc)) from exc
+        raise ValueError("no path from %s to %s: %s" % (image, version, exc)) from exc
     return graph, start, [r.version for r in path], entry["indexDigest"]
+
+
+def with_image(tool, graph, candidate, start):
+    """{"start"}, and "image" when that is a cluster patch."""
+    image = image_of(tool, graph, tool.normalize_version(candidate), start, tool.load_graph(graph))
+    return dict({"start": start}, **({} if image == start else {"image": image}))
 
 
 def lab_hops(tool, graph, candidate, start=""):
     """The hop jobs of the lab. Raises ValueError when one cannot reach it."""
     if start != "both":
-        return [{"name": "hop", "start": graph_upto(tool, graph, candidate, start)[1]}]
+        graph, start = graph_upto(tool, graph, candidate, start)[:2]
+        return [dict({"name": "hop"}, **with_image(tool, graph, candidate, start))]
     version = tool.normalize_version(candidate)
-    newest = graph_upto(tool, graph, candidate)[1]
-    [entry] = [r for r in tool.load_graph(graph) if r.version == version]
+    graph, newest = graph_upto(tool, graph, candidate)[:2]
+    releases = tool.load_graph(graph)
+    # What most clusters run when the candidate comes.
+    patches = [p for p in patches_before(tool, graph, version, releases)[0]
+               if not p.withdrawn() and not p.prerelease]
+    if patches and patches[-1].key > tool.parse_version(newest):
+        newest = graph_upto(tool, graph, candidate, patches[-1].version)[1]
+    [entry] = [r for r in releases if r.version == version]
     # minFrom may be no entry of the graph: the workflow then finds no ISO of it
     # and says so. A hop that was asked for must not vanish.
     first = graph_upto(tool, graph, candidate, entry.min_from)[1]
@@ -200,7 +243,7 @@ def lab_hops(tool, graph, candidate, start=""):
         print("minFrom is the newest release before %s: one hop, from %s" % (version, newest),
               file=sys.stderr)
         return [{"name": "hop", "start": newest}]
-    return [{"name": "hop-from-" + v, "start": v} for v in (newest, first)]
+    return [dict({"name": "hop-from-" + v}, **with_image(tool, graph, version, v)) for v in (newest, first)]
 
 
 def sync_graph(tool, graph, patch, image_release, manifest_bytes,
@@ -316,7 +359,7 @@ def main(argv=None):
             return 1
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(graph, indent=2) + "\n")
-        print(json.dumps({"start": start, "path": path, "digest": digest}))
+        print(json.dumps(dict(with_image(tool, graph, args.candidate, start), path=path, digest=digest)))
         return 0
     published = load_json(args.published)
     releases_yaml = load_yaml(args.releases)

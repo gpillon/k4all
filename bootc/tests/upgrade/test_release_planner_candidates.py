@@ -1025,12 +1025,11 @@ def test_the_hops_start_before_the_one_that_was_taken_over(main, tmp_path, old):
     for entry in own["releases"]:
         entry["indexDigest"] = "sha256:" + "ab" * 32
 
-    def starts(graph):
-        return {hop["start"] for hop in vm_graph.lab_hops(ku, graph, "v2.8.3", "both")}
-    # in a VM before the publishing and after it (vm-test.yaml), and in the lab
-    for found in (set(vm_graph.start_releases(ku, latest, listed, "v2.8.3")),
-                  set(vm_graph.start_releases(ku, own, own, "v2.8.3")), starts(own)):
-        assert found == {"v2.8.0"}
+    # in a VM before the publishing and after it (vm-test.yaml)
+    for found in (vm_graph.start_releases(ku, latest, listed, "v2.8.3"), vm_graph.start_releases(ku, own, own, "v2.8.3")):
+        assert found == ["v2.8.0"]
+    # and in the lab, which also has the cluster patch that is Latest
+    assert {hop["start"] for hop in vm_graph.lab_hops(ku, own, "v2.8.3", "both")} == {"v2.8.0", "v2.8.1"}
     (hop,) = ku.plan_path(ku.load_graph(own), "v2.8.0", "v2.8.3")
     assert hop.version == "v2.8.3" and hop.sync_manifest
     # it is the takeover that says so: a node release that waits would be a start

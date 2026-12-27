@@ -1,5 +1,6 @@
 #!/bin/bash
-# lab-cluster-sync.sh serve GRAPH              serve GRAPH to the nodes from now on
+# lab-cluster-sync.sh serve GRAPH              serve GRAPH to the nodes from now on, in
+#                                              place of the one that they read, if any
 # lab-cluster-sync.sh sync PATCH IMAGE OUT     sync the lab's cluster, whose nodes
 #                                              run IMAGE, to the cluster patch PATCH
 # lab-cluster-sync.sh check PATCH IMAGE OUT    what the sync left, on every node
@@ -38,7 +39,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-usage() { sed -n '2,6p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,7p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 # shellcheck source=network.env
 . "$HERE/network.env"
 GRAPH_PORT="${GRAPH_PORT:-8099}"
@@ -107,10 +108,10 @@ save_last() { # as save, three tries: one lost answer is no failure of the clust
 
 serve() { # GRAPH
     [ -e "$CLUSTER_DIR/graph/pid" ] || { "$HERE/lab-cluster.sh" serve "$1"; return; }
-    # The hop's server: every node reads it already.
+    # The server that is there: every node reads it already.
     cp "$1" "$CLUSTER_DIR/graph/www/.new"
     mv "$CLUSTER_DIR/graph/www/.new" "$CLUSTER_DIR/graph/www/upgrade-graph.json"
-    say "the lab's graph has the cluster patch from now on"
+    say "the lab serves another graph from now on"
 }
 
 settled() {

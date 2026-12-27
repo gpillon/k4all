@@ -947,7 +947,7 @@ def test_no_step_starts_after_the_scenario_s_time(world):
 RAW = "https://raw.githubusercontent.com/x/y/test/upgrade-graph.json"
 
 
-def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=None, via="command"):
+def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=None, via="command", scenario="sync"):
     [step] = [s for s in yaml.safe_load(workflow.WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
               if s.get("id") == "graph"]
     for path in ("bootc", ".github"):
@@ -958,8 +958,8 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
                     % (RAW, MANIFEST_URL))
     proc = subprocess.run(
         ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=HANG,
-        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO="sync",
-                 VERSION=version, VERSION_ASKED=version if asked is None else asked, START=start,
+        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO=scenario,
+                 SIZE="lab-3node", WORKLOADS="ceph-vm", CNI="calico", VERSION=version, VERSION_ASKED=version if asked is None else asked, START=start,
                  GRAPH_URL=RAW, FAULT=fault, LAB_VIA=via, RELEASES="https://none.invalid", IMAGE="i",
                  RUNNER_TEMP=str(tmp_path / "temp"), GITHUB_OUTPUT=str(tmp_path / "output")))
     output = tmp_path / "output"

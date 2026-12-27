@@ -4,7 +4,7 @@
 
     lab-result.py OUT CLUSTER_DIR --scenario S --version V --size SIZE
                   --exit-code RC --seconds N [--fault F] [--start V --graph FILE]
-                  [--workloads W] [--cni CNI] [--given FILE]
+                  [--image V [--sync-red]] [--workloads W] [--cni CNI] [--given FILE]
 
 A job on another machine reads it from the run's artifact lab-SCENARIO, or
 lab-hop-from-START for each hop of a run with several (`release-planner.py lab`
@@ -52,7 +52,12 @@ group:
                     null without them
 
   a hop only:
-  start             the release the nodes were installed from
+  start             the release or the cluster patch that the cluster hopped from
+  image, sync       only when that is a cluster patch: the release whose image the
+                    nodes had then, which they were installed from, and the
+                    result.json of the sync that came first, with its own checks and
+                    times. When that is not passed there was no hop, and the
+                    failures are its own: nothing here is about the version
   digest            the image under test, the candidate's index digest
   path              the hops, ending with the candidate
   hop_seconds       from targetRelease until the ClusterUpgrade has Succeeded;
@@ -64,8 +69,9 @@ group:
                     were, or without workloads
   least_memory_mb   the least free memory of the machine that ran the nodes,
                     looked at every 10 s; null when it was not recorded
-  migrations        [{by, seconds}] of the guest, those that succeeded: by is
-                    drain, update (KubeVirt's own) or unknown
+  migrations        [{by, seconds}] of the guest, those that succeeded, without
+                    those of a sync before the hop: by is drain, update (KubeVirt's
+                    own) or unknown
 """
 
 import argparse
@@ -124,12 +130,16 @@ def node_hops(out):
     return rows
 
 
+def time(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
 def seconds_between(first, last):
-    return int((datetime.datetime.fromisoformat(last.replace("Z", "+00:00"))
-                - datetime.datetime.fromisoformat(first.replace("Z", "+00:00"))).total_seconds())
+    return int((time(last) - time(first)).total_seconds())
 
 
-def migrations(out):
+def migrations(out, since):
+    """SINCE: when the guest was ready for the hop, or None."""
     rows = []
     for item in load(out, "evidence", "cluster", "vmims.json").get("items") or []:
         status, marks = item.get("status") or {}, item["metadata"].get("annotations") or {}
@@ -138,6 +148,8 @@ def migrations(out):
             continue
         try:
             seconds = seconds_between(state["startTimestamp"], state["endTimestamp"])
+            if since and time(state["endTimestamp"]) <= time(since):
+                continue
         except (KeyError, AttributeError, ValueError):
             seconds = None
         rows.append({"by": "drain" if marks.get("kubevirt.io/evacuationMigration") else
@@ -154,6 +166,16 @@ def least_memory(out):
         except (KeyError, TypeError, ValueError):
             pass
     return min((mb for mb in found if mb), default=None)
+
+
+def sync_before(out, patch, red):
+    """The result.json of the sync that brought the cluster to PATCH. RED: it did not."""
+    found = load(out, "sync", "result.json")
+    if not isinstance(found.get("passed"), bool):
+        found, red = {"version": patch}, True
+    if red:
+        found = dict(found, passed=False, failures=found.get("failures") or ["it left no reason, see the job's log"])
+    return found
 
 
 def not_by_the_fault(fault, nodes, times, checks, failures):
@@ -184,6 +206,8 @@ def main(argv=None):
     parser.add_argument("--seconds", type=int, required=True)
     parser.add_argument("--fault", default="none")
     parser.add_argument("--start")
+    parser.add_argument("--image")
+    parser.add_argument("--sync-red", action="store_true")
     parser.add_argument("--graph")
     parser.add_argument("--path", default="")
     parser.add_argument("--workloads", default="none")
@@ -203,7 +227,12 @@ def main(argv=None):
             if match.group(1) == "FAIL":
                 failures.append("%s: %s" % (node, line))
     broken = args.fault != "none"
-    if broken:
+    sync = None
+    if args.start and args.image not in (None, args.start):
+        sync = sync_before(args.out, args.start, args.sync_red)
+    if sync and not sync["passed"]:
+        failures = ["the sync to %s, before the hop: %s" % (args.start, text) for text in sync["failures"]]
+    elif broken:
         failures += not_by_the_fault(args.fault, nodes, times, checks, failures)
     passed = args.exit_code == 0 and not broken
     if not passed and not failures:
@@ -229,11 +258,14 @@ def main(argv=None):
     if args.start:
         releases = load(args.graph).get("releases") or []
         result.update(
-            workloads=args.workloads, migrations=migrations(args.out),
+            workloads=args.workloads,
+            migrations=migrations(args.out, next(iter(lines(args.state, "watched-since")), None)),
             least_memory_mb=least_memory(args.out),
             start=args.start, path=args.path.split(), node_hops=node_hops(args.out),
             digest=next((r.get("indexDigest") for r in releases
                          if r.get("version") == args.version), None))
+    if sync:
+        result.update(image=args.image, sync=sync)
     with open(os.path.join(args.out, "result.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
     return int(broken)

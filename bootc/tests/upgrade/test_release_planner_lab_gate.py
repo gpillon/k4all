@@ -19,7 +19,7 @@ from test_lab_workflow import WORKFLOWS, script, triggers
 from test_release_planner_promote import (
     API, GRAPH, LAB_INPUTS, LAB_RUNS, LAB_TITLES, NOTHING, PROMOTE, STAY, THURSDAY, GitHub, World, digest_of,
     promotion, sha, stays, value, verbs, writes_of)
-from test_vm_test import published_graph, release_list, vm_graph
+from test_vm_test import patched_graph, published_graph, release_list, vm_graph
 
 from release_planner import lab_gate, promotion as rules, versions    # planner.py has put it on the path
 from release_planner.facts import FactError, Facts
@@ -179,6 +179,20 @@ def test_a_release_with_an_image_is_tested_by_a_hop(world):
     assert code == PROMOTE and "hop from v2.8.0 and from v2.7.0" in report
 
 
+@pytest.mark.parametrize("starts", [["v2.8.0"], ["v2.8.1", "v2.8.0"]])
+def test_after_a_cluster_patch_the_hops_that_the_lab_made_count(world, starts):
+    # The planner names no release to hop from: the lab reads them in the graph with this
+    # sha256. So a release that had other hops when it was tested is not tested again.
+    world.cluster("v2.8.1", checks=OTHERS["cluster"])
+    world.latest("v2.8.1")
+    world.node("v2.8.2", min_from="v2.8.0", checks=OTHERS["node"])
+    assert lab_due(world)[1]["inputs"] == dict(HOP, version="v2.8.2")
+    world.lab_run("v2.8.2", result={"starts": starts})
+    code, decision, report = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.2") and "hop from " + " and from ".join(starts) in report
+    assert due(world)[0] is False
+
+
 @pytest.mark.parametrize("break_it", [
     lambda lab: (lab / "runs.json").unlink(),
     lambda lab: (lab / "runs.json").write_text("{}"),
@@ -263,13 +277,28 @@ def test_the_state_of_the_lab_stands_beside_what_else_is_red(waiting):
 
 
 @pytest.mark.parametrize("jobs", [None, "{", "{}", "[1]", '[{"labels": ["k4all-lab"]}]',
-                                  '[{"labels": null, "runner_name": "x"}]'])
+                                  '[{"labels": null, "runner_name": "x"}]',
+                                  '[{"labels": ["k4all-lab"], "runner_name": "x"}]'])
 def test_a_run_whose_jobs_cannot_be_read_is_not_said_to_run(waiting, jobs):
     waiting.lab_run("v2.8.1", **dict(QUEUED, machine=LAB_ONE))
     assert waiting.ask()[1]["lab"]["state"] == "running"
     path = waiting.facts / "v2.8.1" / "lab" / "501-jobs.json"
     path.unlink() if jobs is None else path.write_text(jobs)
     assert waiting.ask(write=False)[1]["lab"]["state"] == "waiting"
+
+
+@pytest.mark.parametrize("second, state", [
+    ({"status": "queued", "runner_name": None}, "waiting"),     # the lab went away after the first one
+    ({"status": "in_progress", "runner_name": LAB_ONE}, "running")])
+def test_between_two_hops_nobody_says_that_a_lab_works(world, second, state):
+    world.node("v2.8.1", checks=OTHERS["node"])
+    world.lab_run("v2.8.1", **QUEUED)
+    lab = {"labels": ["self-hosted", "k4all-lab", "lab-3node"]}
+    world.jobs[501][1:] = [dict(lab, name="hop-from-v2.8.0", runner_name=LAB_ONE, status="completed"),
+                           dict(lab, name="hop-from-v2.7.0", **second)]
+    # one of the two is no answer yet, and no other run starts beside this one
+    assert stays(world, "a lab run did not end yet")["lab"]["state"] == state
+    assert due(world)[0] is False
 
 
 @pytest.mark.parametrize("machine, state", [(None, "waiting"), (LAB_ONE, "running")])
@@ -551,6 +580,19 @@ def test_the_lab_and_the_gate_have_the_same_start_whatever_is_blocked():
                 assert since in [hop["start"] for hop in hops], (blocked, version, min_from)
                 seen["blocked" if since in blocked else "not blocked"] += 1
     assert seen == {"not blocked": 45, "blocked": 5, "refused": 14}
+
+
+@pytest.mark.parametrize("rows, patches, latest, since", [
+    ([], ["v2.8.1", "v2.8.2"], "v2.8.2", ["v2.8.0", "v2.8.2"]), ([], ["v2.8.1"], "v2.8.1", ["v2.8.0", "v2.8.1"]),
+    # another node patch in between, and what is newer than the candidate
+    ([("v2.8.1", "patch", "v2.8.0")], ["v2.8.2"], "v2.8.2", ["v2.8.0", "v2.8.2"]),
+    ([], ["v2.8.2", "v2.8.9"], "v2.8.2", ["v2.8.0", "v2.8.2"])])
+def test_the_lab_hops_from_both_that_the_gate_compares_with(rows, patches, latest, since):
+    rows = [("v2.8.0", "minor", "v2.7.8"), *rows, ("v2.8.3", "patch", "v2.8.0")]
+    images = [max(row[0] for row in rows if row[0] < patch) for patch in patches]
+    graph = patched_graph(*rows, patches=list(zip(patches, images)))
+    assert [release for release, _ in lab_gate.steps_to(graph, "v2.8.3", latest)] == since
+    assert sorted(hop["start"] for hop in vm_graph.lab_hops(versions.tool(), graph, "v2.8.3", "both")) == since
 
 
 def test_what_a_release_took_over_is_moved_by_it(world):
@@ -1816,6 +1858,38 @@ STARTED = {"node": "cluster", "name": "start", "result": "PASS", "text": "x"}
 def test_a_test_fails_only_from_where_the_candidate_has_a_part_in_it(tmp_path, checks, word):
     report = sync_report(tmp_path, real_sync(passed=False, failures=["x"], checks=checks))
     assert (report.code, report.outcome, report.left["result"]) == (1, "outcome=failed", word)
+
+
+def after_a_sync(passed=True, **fields):
+    """The real hop as one from v2.7.7, a cluster patch: its sync comes first."""
+    first = {"scenario": "sync", "version": "v2.7.7", "start": "v2.7.2", "image": "v2.7.2", "hops": [], "seconds": 700,
+             "sync_seconds": 355 if passed else None, "via": "operator", "nodes": 3, "passed": passed, "failures": [],
+             "checks": []}
+    return real_hop(start="v2.7.7", image="v2.7.2", sync=first, **fields)
+
+
+def test_a_hop_from_a_cluster_patch_is_one_of_the_two(tmp_path):
+    results = {("hop-from-v2.7.7", "v2.7.7"): after_a_sync(), ("hop-from-v2.7.2", "v2.7.2"): real_hop()}
+    report = Report(tmp_path, dict(HOP, version="v2.7.8"), results)
+    assert (report.code, report.left["result"], report.left["starts"]) == (0, "passed", ["v2.7.7", "v2.7.2"])
+    assert "Before the hop: v2.7.7 synced on image release v2.7.2 in 6 minutes" in report.said
+
+
+def test_a_red_sync_before_the_hop_says_nothing_about_the_candidate(tmp_path):
+    red = after_a_sync(passed=False, failures=["the sync to v2.7.7, before the hop: cluster: FAIL sync  x"], checks=[],
+                       hop_seconds=None)
+    red["passed"] = False
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    results = {("a", "v2.7.7"): red, ("b", "v2.7.2"): real_hop()}
+    report = Report(tmp_path / "one", dict(HOP, version="v2.7.8"), results)
+    # so one more run starts by itself, and the candidate has no red test
+    assert (report.code, report.outcome, report.left["result"]) == (1, "outcome=error", "no-start"), report.said
+    assert "The hop never began: the sync to v2.7.7" in report.said and "nothing about v2.7.8" in report.said
+    # the other hop was red, and that one is about the candidate
+    results["b", "v2.7.2"] = real_hop(passed=False, checks=[STARTED])
+    report = Report(tmp_path / "two", dict(HOP, version="v2.7.8"), results)
+    assert (report.code, report.outcome, report.left["result"]) == (1, "outcome=failed", "failed"), report.said
 
 
 def test_one_hop_that_failed_is_enough(tmp_path):

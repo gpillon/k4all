@@ -15,7 +15,8 @@ failed, error, no-lab and passed that one of them has:
            queue. It says nothing about the release: run it again
   error    neither: the job never queued, or the lab left no answer (it was
            switched off, the job ran into its timeout, the redaction refused),
-           or its answer is of another test than the one asked for
+           or its answer is of another test than the one asked for, or a hop from a
+           cluster patch never began, because the sync to that one was red
 
 With --run and --check-result it also writes the check result of the lab, which
 `promote` reads, when the run has the name of the lab test of a candidate
@@ -154,6 +155,14 @@ WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgra
         "timer": "by the node's own timer"}
 
 
+def first_sync(sync):
+    """The sync that a hop from a cluster patch begins with."""
+    if "sync_seconds" not in sync:
+        return ["Before the hop: the sync to %s, which left no result" % sync.get("version")]
+    return ["Before the hop: %s. That step took %d minutes in all" % (sync_time(sync), minutes(sync, "seconds"))] + [
+        "In that sync, %s" % line for line in workloads(sync) + with_cilium(sync) if line.split()[1] == "WARN"]
+
+
 def sync_time(result):
     if result["sync_seconds"] is None:
         return "The sync to %s did not end" % result.get("version")
@@ -214,7 +223,9 @@ def decide(jobs, name, result, asked):
             lines.append("%s: %s" % (
                 "WARN, the golden disks should have worked and did not"
                 if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
-        if "hop_seconds" in result:
+        if result.get("sync"):
+            lines += first_sync(result["sync"])
+        if "hop_seconds" in result and (result.get("sync") or {}).get("passed", True):
             lines.append(hop_time(result))
             lines += ["NOT TESTED: %s" % text for text in lab_gate.not_compared(result)]
             lines += drains_blocked(result)
@@ -242,6 +253,10 @@ def decide(jobs, name, result, asked):
             return "failed", ["The fault %s broke nothing" % asked["fault"]], lines
         return "passed", [], ["The test passed"] + lines
     if result and not result["passed"] and conclusion == "failure":
+        if result.get("sync") and not result["sync"]["passed"]:
+            return "error", ["The hop never began: the sync to %s, which comes before it, was red. This says "
+                             "nothing about %s" % (result.get("start"), result.get("version"))] \
+                + (result.get("failures") or []), lines
         return "failed", ["The test failed"] + (result.get("failures") or []), lines
     steps = [step["name"] for step in job.get("steps") or []
              if step.get("conclusion") not in ("success", "skipped")]

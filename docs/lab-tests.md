@@ -14,7 +14,7 @@ are too small for that, so it runs on a machine that somebody lends
 | on every pull request | linters and unit tests; the operator's end-to-end test in kind, when the pull request changes the release manifest or that test | the same |
 | after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` when that is another one |
 | after that, with the published files | kind again, and the sync in a VM again | kind again, and the VM tests again |
-| the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, and one from its `minFrom` when that is another one |
+| the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, which can be [a cluster patch](#a-hop-from-a-cluster-patch), and one from its `minFrom` when that is another one |
 | the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule |
 
 The promotion makes no release Latest before all that applies to it is green. Nobody has to start any
@@ -28,8 +28,7 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 **What no program tests:**
 
 - arm64. Its images are built, and never started;
-- the hop of a cluster that has a cluster patch. Every test hops from a release with an image, although most
-  clusters have the cluster patch while that is Latest;
+- the hop of a cluster on an older cluster patch than the newest one before the release;
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
 - the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;
@@ -159,16 +158,17 @@ copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
    | The candidate | The run |
    |---|---|
    | a cluster patch | `sync`, `lab-3node`, `ceph-vm`, `via` = `operator`, from its image release |
-   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release before it, and from its `minFrom` when that is another one |
+   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release or cluster patch before it, and from its `minFrom` when that is another one |
 
    When that run is green, a release that
    [changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) gets a second
    one, the same with `cni` = `cilium`.
 
 2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
-   it, and the next look starts another one, for as long as the release waits.
-3. The job `report` of that run, on a hosted runner, compares what the lab says with what was
-   asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
+   it, and the next look starts another one, for as long as the release waits. The two hops of
+   a run are two jobs, and each has its own 24 hours.
+3. The job `report` of that run, on a hosted runner, waits for all its hops. It compares what
+   the lab says with what was asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
    published files that the lab used, and the inputs of the run. The second run leaves its own.
 4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
    the day of its publication. A lab that is off is no fault of the release. For a program, such
@@ -194,6 +194,10 @@ the same test waits or runs, a green one does not count: somebody started it bec
 The name does not say the size, so a run on two nodes holds the promotion too. Cancel it when
 nobody needs it.
 
+For a hop the lab reads in the release's own graph where it starts. The result names the releases, and has
+the sha256 of that graph. So a green run counts with the hops that it made, also when another rule would
+make other ones today.
+
 **What is no result.** A run that is green without a check that a release needs is red: a
 sync that compared no component, a sync without the check of the operator before it, a hop in
 which no drain moved the guest, an update of Ceph or KubeVirt that did not finish
@@ -209,7 +213,7 @@ compared.
 | The last run | Then |
 |---|---|
 | no lab took it in 24 hours | again, without a limit |
-| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up | once more, and then only by hand |
+| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up, or its cluster patch | once more, and then only by hand |
 | the test failed: the candidate had a part in what is red | never by itself. Read the run. Ship the fix as the next release or, when it was the lab's fault, start it by hand |
 
 Each of the two tests has its own row here: the one with Cilium starts again without the other.
@@ -343,11 +347,11 @@ promotion and the status page all have the answer from there. For a look at one 
 bootc/upgrade/release-planner.py lab-since --graph upgrade-graph.json --version v2.8.2 --latest v2.8.1
 ```
 
-The size, the workloads and `start` depend only on the class of the release, and the lab starts from
-the first of the two: a sync from the image release, and of the hops one from the oldest release with
-one hop, blocked or not. No lab starts from a cluster patch, which has no ISO. So when Latest is one,
-a cluster on Latest takes a way that no run takes. What moves on it moves in the lab too, except what
-the release takes back.
+The size, the workloads and `start` depend only on the class of the release. A sync starts from the
+first of the two, the image release. So when Latest is a cluster patch and the next one is one too, a cluster
+on Latest takes a way that no run takes. What moves on it moves in the lab too, except what the release
+takes back. The hops start from both: one from the oldest release with one hop, blocked or not, and one from
+the newest release or cluster patch, which is Latest.
 
 ## The install scenario
 
@@ -404,11 +408,12 @@ candidate; v2.7.2 or later, the first with a readiness report):
 gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f start=v2.7.6
 ```
 
-With `start=both` one dispatch tests two hops: from the newest release before the
-candidate, and from the candidate's `minFrom` in the graph. Each is a job of its
-own, with the artifact `lab-hop-from-VERSION`; with one lab the second waits for
-the first, and runs also when the first is red. When both are the same release,
-there is one hop, as without `both`.
+With `start=both` one dispatch tests two hops: from the newest release or cluster
+patch before the candidate, and from the candidate's `minFrom` in the graph. A
+prerelease of a cluster patch and a blocked one are on no cluster, so they do not
+count. Each hop is a job of its own, with the artifact `lab-hop-from-VERSION`;
+with one lab the second waits for the first, and runs also when the first is
+red. When both are the same release, there is one hop, as without `both`.
 
 1. a GitHub runner finds the upgrade graph, cuts off what is newer than the
    candidate, and checks that the start release reaches it;
@@ -499,6 +504,30 @@ the tag, and a graph with the image's digest:
 
 **With `workloads=ceph-vm`** (`lab-3node` only) the cluster also has what is hardest to upgrade:
 Rook/Ceph and a guest.
+
+### A hop from a cluster patch
+
+Most clusters have the newest cluster patch when a node patch comes. It has no ISO, so with `start` = a cluster
+patch the job has two steps, on the same cluster:
+
+```bash
+gh workflow run lab.yaml --ref main -f scenario=hop -f size=lab-3node -f workloads=ceph-vm \
+  -f version=v2.8.3 -f start=v2.8.2
+```
+
+1. The lab starts the image release of the cluster patch, from its golden disks when it has them, and syncs the
+   cluster patch: [the sync scenario](#the-sync-scenario) with `via` = `operator` and all its checks. With Ceph
+   and a guest it waits for both after the sync. The cluster stays on.
+2. The hop goes on from what the sync left. Its state "before" is taken there: the versions, the images and the
+   budgets that the hop is compared with, the SELinux denials that are not new, and the time from which the
+   guest may not be silent. A silence or a migration of the guest during the sync is a matter of the sync.
+
+The report says how long each of the two took. When the first step is red the hop does not begin, and the outcome
+is `error`: that says nothing about the candidate. The lines of the sync are in `sync/` of the artifact, as a run
+of `sync` has them.
+
+`fault` breaks the hop, never the sync. `no-join`, `lost-vmi` and `old-image` would break the cluster of the
+sync too, so they are refused: start the hop from a release for them.
 
 ### Ceph in a hop
 

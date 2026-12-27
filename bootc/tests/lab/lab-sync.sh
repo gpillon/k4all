@@ -49,6 +49,10 @@
 #
 # Every step has its limit, and none goes past SCENARIO_TIMEOUT, which leaves
 # time for the logs: a job that GitHub stops uploads nothing.
+#
+# LAB_STAYS_ON=true, for a hop that starts from the cluster patch (lab-hop.sh): when all
+# was good the cluster is left on, in CLUSTER_DIR (WORK_DIR), and nobody looks at it any
+# more. After a red run it is off, as ever.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
@@ -159,4 +163,8 @@ ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START" --via
 TOOK=$(awk '$1 == "sync" { print $2 }' "$CLUSTER_DIR/times" 2>/dev/null || true)
 [ -z "$TOOK" ] || ARGS+=(--seconds "$TOOK")
 "$HERE/lab-sync-checks.py" result "$OUT" "${ARGS[@]}"
+if [ "$RC" = 0 ] && [ "${LAB_STAYS_ON:-}" = true ]; then
+    trap - EXIT
+    [ -z "${SAMPLER:-}" ] || kill "$SAMPLER" 2>/dev/null || true
+fi
 exit "$RC"

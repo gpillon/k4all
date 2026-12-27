@@ -261,9 +261,14 @@ def test_the_wait_for_ceph_before_the_node_checks_has_time_and_takes_none_of_the
     assert int(limit) > int(inside["ROLLOUT"]) + int(inside["CEPH"])
     # it ends when the steps before it had to, so the sum of a hop's limits has no more
     [before] = re.findall(r"SCENARIO_TIMEOUT=\$\(\((.*)\)\)", text["hop"])
-    start = text["hop"].index("\nif limited")
+    start = text["hop"].index("\ninstalled() {")
     steps = re.findall(r'limited "\$(\w+)"', text["hop"][start:text["hop"].index(" settle ")])
     assert sorted(before.split(" + ")) == sorted(steps)
+    # and the sync before a hop from a cluster patch has what an install has in its place
+    [first] = re.findall(r"^FIRST_STEP=\$\(\((.*)\)\)$", text["hop"], re.M)
+    install = text["hop"][start:text["hop"].index("\n}\n", start)]
+    assert first.split(" + ") == re.findall(r'limited "\$(\w+)"', install)
+    assert "SCENARIO_TIMEOUT=$FIRST_STEP LAB_STAYS_ON=true" in text["hop"]
 
 
 def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=(),
@@ -395,7 +400,7 @@ def test_every_input_of_a_hop_reaches_the_scripts():
     [run] = [step for step in jobs["scenario"]["steps"] if step["name"] == "Install and check"]
     assert {name: run["env"][name] for name in run["env"] if name != "GH_TOKEN"} == {
         "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh", "via", "cni")}
-    [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
+    [fit] = [step for step in jobs["release"]["steps"] if step["name"] == "The inputs fit together"]
     assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
                           for name in ("scenario", "size", "workloads", "fault", "via", "cni")}
     assert re.findall(r'"\$(\w+)"', fit["run"]) == [*fit["env"]]

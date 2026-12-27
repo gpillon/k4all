@@ -1,7 +1,9 @@
 #!/bin/bash
 # lab-workloads.sh setup OUT    turn Rook/Ceph and KubeVirt (in emulation) on in
 #                               the lab's cluster, and wait until both are healthy
-# lab-workloads.sh guest OUT    start the guest that the hop must migrate
+# lab-workloads.sh guest OUT    start the guest that the hop must migrate. Again in the same
+#                               cluster, for the hop after a sync: the same guest goes on,
+#                               and what is judged later counts from now on
 # lab-workloads.sh settle OUT   after a hop, before the node checks: wait until Rook has
 #                               moved every daemon and Ceph is healthy after that. It
 #                               tells what it saw, a WARN at most. The verdict on Ceph is
@@ -41,7 +43,7 @@ set -euo pipefail
 SYNC=""
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 2 ] || { sed -n '2,21p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 2 ] || { sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
 SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
@@ -102,12 +104,13 @@ rollout_state() {
         && save releasemanifest get releasemanifest k4all || true
     checks ceph-rollout "$FACTS"
 }
+watched_since() { cat "$CLUSTER_DIR/watched-since"; }
 guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
-guest_state() { guest_facts; checks guest "$FACTS" --nodes "$NODES" ${SYNC:+--sync}; }
+guest_state() { guest_facts; checks guest "$FACTS" --nodes "$NODES" --since "$(watched_since)" ${SYNC:+--sync}; }
 
 # What held the guest's console, when it came late. It is for a person: no verdict, and
 # red for nothing, also when it cannot be said.
-guest_log() { checks guest-log "$FACTS" | tee -a "$FACTS/checks.txt" || true; }
+guest_log() { checks guest-log "$FACTS" --since "$(watched_since)" | tee -a "$FACTS/checks.txt" || true; }
 
 # rook_logs WHEN: the names, sizes and times of the log files that Ceph's tools leave on
 # each node, in rook-logs-WHEN.txt. Never what is in them, which can be a key. No check
@@ -212,7 +215,7 @@ ceph_after_hop() {
 
 check() {
     local rc=0
-    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
+    WATCHED=$(watched_since)
     memory_of_nodes
     ceph_after_hop || rc=1
     # A release may move KubeVirt itself, which then migrates every guest once more.
@@ -253,9 +256,9 @@ check_sync() {
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
     guest_log
-    checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
+    checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(watched_since)" \
         | tee -a "$FACTS/checks.txt" || rc=1
-    crashes "$(cat "$CLUSTER_DIR/watched-since")" || rc=1
+    crashes "$(watched_since)" || rc=1
     rook_logs after || true
     return "$rc"
 }
@@ -285,5 +288,5 @@ case "$1" in
     settle) rm -f "$CLUSTER_DIR/ceph-late"; settled later hop || true ;;
     check-hop) check_hop ;;
     check-sync) check_sync ;;
-    *) sed -n '2,21p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    *) sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

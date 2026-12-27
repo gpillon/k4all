@@ -1269,7 +1269,7 @@ def test_the_steps_with_cilium_take_no_time_that_a_hop_has_not():
     with open(os.path.join(LAB, "lab-hop.sh"), encoding="utf-8") as fh:
         text = fh.read()
     sums = dict(re.findall(r"^(BEFORE_HOP|AFTER_HOP)=\$\(\((.*)\)\)$", text, re.M))
-    begin = text.index("\nif limited")
+    begin = text.index("\ninstalled() {")
     for step, name in (("cni before", "BEFORE_HOP"), ("cni after", "AFTER_HOP")):
         # each ends when the steps before it had to
         given = set(re.findall(r'limited "\$(\w+)"', text[begin:text.index(step + " ", begin)]))
@@ -1288,7 +1288,7 @@ def test_the_limits_of_the_steps_leave_time_for_what_they_wait_for(script):
     limits = {step: int(names.get(limit, limit)) for limit, step in re.findall(
         r'(?:within|limited) "?\$?(\w+)"? cni (first|before|after)', text)}
     # the first look takes its time from the install
-    assert re.search(r'^if (?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
+    assert re.search(r'^ *(?:if )?(?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
                      r' +&& SCENARIO_TIMEOUT=\$UP_TIMEOUT with_cilium within \d+ cni first "\$OUT"', text, re.M)
     assert limits["first"] > inside["FIRST_TIMEOUT"] + 60
     assert limits["before"] > inside["ANSWER_TIMEOUT"] + 60

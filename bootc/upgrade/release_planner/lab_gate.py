@@ -90,7 +90,8 @@ NAMED = 5                       # files in the reason
 
 # What the lab runs for a candidate of each class: inputs of lab.yaml. A cluster
 # patch starts from its image release (the default of `start`). A release with an
-# image hops from the newest release before it and from its minFrom.
+# image hops from the newest release or cluster patch before it and from its minFrom:
+# lab.yaml reads both in the graph of the release, whose sha256 is in the result.
 TESTS = {
     "cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "via": "operator"},
     "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both"},
@@ -306,6 +307,9 @@ def check_result(run, inputs, outcome, results, files):
         red = [result for result in results if result and not result["passed"]]
         if red and not any(_began(result) for result in red):
             outcome = NO_START
+    elif outcome == ERROR and any(result and result.get("sync") and not result["sync"]["passed"]
+                                  for result in results):
+        outcome = NO_START      # red in the sync to the cluster patch that the hop starts from
     return {"check": LAB, "version": version, "result": outcome,
             "assets": {name: "sha256:" + files[name] for name in FILES[kind] if files.get(name)},
             "run": run["html_url"], "attempt": run["run_attempt"],
@@ -372,11 +376,11 @@ def _left(facts, version, run):
 
 
 def _at_work(facts, version, run):
-    """Whether a lab has taken the run. One that waits in the queue has no machine
-    for its lab job. False also when that is not known: nothing depends on it but
-    the word for people."""
+    """Whether a lab works on the run. One that waits in the queue has no machine
+    for its lab job, and neither has the second hop while the first one has ended. False
+    also when that is not known: nothing depends on it but the word for people."""
     try:
-        return any("k4all-lab" in job["labels"] and bool(job["runner_name"])
+        return any("k4all-lab" in job["labels"] and bool(job["runner_name"]) and job["status"] != "completed"
                    for job in facts.json("%s/lab/%s-jobs.json" % (version, run["id"])))
     except (FactError, KeyError, TypeError):
         return False

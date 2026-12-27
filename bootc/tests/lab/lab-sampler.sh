@@ -14,7 +14,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-FACTS="${1:?}/evidence/cluster" ANSWERS="$CLUSTER_DIR/answers"
+# Its own place: the last looks of one that was stopped may still come in.
+FACTS="${1:?}/evidence/cluster" ANSWERS="$CLUSTER_DIR/answers.$$"
 mkdir -p "$FACTS"
 
 look() { # NAME
