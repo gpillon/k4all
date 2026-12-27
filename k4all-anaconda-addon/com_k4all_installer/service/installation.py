@@ -7,6 +7,7 @@
 import json
 import logging
 import os
+import shutil
 import subprocess
 from os.path import normpath, join as joinpath, dirname
 from os import makedirs
@@ -66,6 +67,9 @@ def _dump_yaml(data, stream):
 
     _write(data)
 
+
+# The devices that LVM looks at.
+LVM_DEVICES = "/etc/lvm/devices/system.devices"
 
 # Partition types that vg_data may take: Linux data and Linux LVM (GPT, MBR).
 # setup-lvm.sh has the same list for the first boot.
@@ -213,6 +217,22 @@ class K4AllInstallationTask(Task):
             return
 
         log.info("vg_data created successfully on %s", partition)
+        self._copy_lvm_devices()
+
+    def _copy_lvm_devices(self):
+        """Give the installed system LVM's list of devices once more.
+
+        Anaconda copied it before vg_data was there, and LVM sees only the
+        devices of its list: the first boot would not find vg_data, and would
+        not take its partition either.
+        """
+        target = joinpath(self._sysroot, LVM_DEVICES.lstrip("/"))
+        try:
+            if os.path.exists(LVM_DEVICES):
+                makedirs(dirname(target), exist_ok=True)
+                shutil.copyfile(LVM_DEVICES, target)
+        except OSError as e:
+            log.warning("The installed system may not see vg_data: %s", e)
 
     def _find_root_disk(self):
         """Find the disk containing the root filesystem."""
