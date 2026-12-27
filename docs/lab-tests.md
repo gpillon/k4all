@@ -32,8 +32,10 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 - the sync of a cluster patch on a cluster that is on an older one: every sync starts from the image release;
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
-- the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;
-- more than one control-plane node, and kube-vip;
+- the attended ISO, with the questions of the installer;
+- more than one control-plane node, kube-vip, and the ISO for more control planes. No release waits for a test of
+  them. Start one [with three control planes](#three-control-planes) by hand when a release moves Kubernetes, etcd or
+  kube-vip, or changes how a node reboots;
 - Velero and Cellar;
 - a Service of type LoadBalancer;
 - real hardware: GPUs, RAID controllers, network cards, old CPUs;
@@ -56,7 +58,8 @@ for it.
 | [`hop`](#the-hop-scenario) | the upgrade of a cluster to a node patch or a minor | `version`, `start`, `size`, `workloads`, `cni` |
 | [`sync`](#the-sync-scenario) | a cluster patch | `version`, `start`, `size`, `workloads`, `via`, `cni` |
 
-`size` is `lab-3node` or `lab-2node`. `workloads` = `ceph-vm` adds Rook/Ceph and a KubeVirt guest, and
+`size` is `lab-3node`, `lab-2node` or `lab-3control`: one control plane with two workers or one, or
+[three control planes](#three-control-planes). `workloads` = `ceph-vm` adds Rook/Ceph and a KubeVirt guest, and
 needs three nodes. Without the two a run has two nodes and no workloads, and does not count for a release.
 `cni` = `cilium` makes [a cluster with Cilium](#a-cluster-with-cilium). `fault`
 breaks something on purpose, to see the test red. `fresh=true` installs the start release also when the
@@ -184,7 +187,7 @@ The rules and the table are in one place,
 
 **Which run counts.** A dispatch on main, with the inputs of the table and no other ones:
 
-- GitHub makes the name of the run from the scenario, the version, Cilium, a graph and a fault:
+- GitHub makes the name of the run from the scenario, the version, three control planes, Cilium, a graph and a fault:
   `Lab: sync of v2.8.1`, or `Lab: sync of v2.8.1, broken on purpose: hold`. Only the first one
   can count, and `Lab: sync of v2.8.1, with Cilium` for the second test.
 - The name does not say the size, the workloads, `start` and `via`. The job `report` knows them
@@ -235,8 +238,8 @@ Nothing here depends on it.
 
 It cannot speak for another version, another scenario, or a run with a fault: the name of the
 run is GitHub's. It cannot make a red run green: the job `report` ends the run and writes the
-result after it. It cannot give the result of another check: the promotion takes only `lab` and
-`lab-cilium` from a lab run, and these two from nowhere else. It cannot start another run, publish or push: its
+result after it. It cannot give the result of another check: the promotion takes only `lab`,
+`lab-cilium` and `lab-three-control` from a lab run, and these from nowhere else. It cannot start another run, publish or push: its
 job has a token that only reads the repository.
 
 **The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
@@ -253,6 +256,17 @@ NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
 Which components they are is `lab: false` in
 [`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). A component without the field needs the
 lab, and so does every other change of the manifest. A release with an image always needs it.
+
+**One more test for a release with an image.** The rule can ask for a hop
+[on three control planes](#three-control-planes) too, as the last test of a release. It is built and
+switched off: nothing starts that test, no release waits for it, and a red one holds nothing, while the
+promotion says that it failed. A green one that somebody started by hand, with the inputs of
+[the example](#three-control-planes) and on main, is in "What was tested" of the release. To switch it on, change
+this line in `lab_gate.py` to `("node",)`:
+
+```python
+CONTROLS_FOR = ()
+```
 
 ### What a WARN means for a release
 
@@ -280,6 +294,7 @@ starts by itself.
 | `cni-agents`: an agent was replaced, and nobody saw it go, or nobody saw until when the new pod waited | in a sync | nobody measured how long a new pod waits on that node. It can be the fault of the lab, so the run is not red, and one more starts by itself. In a hop the control plane, from where the lab looks, reboots too, and `cni` says that the new agents run |
 | `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then. Else a release that restarts no agent is a good one |
 | `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
+| `etcd-members`, on three control planes: a member of etcd went away in a sync | yes, when a release waits for that test | nothing asked it to. The other two go on, and the next fault stops the cluster |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
 | `ceph-cordon`: a node was cordoned while Rook was at work, or nobody knows it | no | it only says why Ceph or the guest may have stood still. `ceph-hop` and `guest` measure that, and `ceph-rollout` says whether Rook got done |
 | `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
@@ -363,7 +378,7 @@ the newest release or cluster patch, which is Latest.
 ## The install scenario
 
 `install` with a size installs one control plane and two workers (`lab-3node`)
-or one (`lab-2node`) from the ISOs of a release, the Latest or the one in
+or one (`lab-2node`), or [three control planes](#three-control-planes) (`lab-3control`), from the ISOs of a release, the Latest or the one in
 `version`, and nobody touches them:
 
 1. it downloads the bootstrap and the worker ISO, as they are published;
@@ -399,8 +414,8 @@ bootc/tests/lab/lab-cluster.sh down
 The artifact `lab-install` has a directory per node, green or red: `nodes/NAME`
 with the consoles and the log of the install, and `evidence/NAME` with the
 journal and what the checks read. `evidence/control/etcd.log` is etcd's own log, its
-last 20 MB, the newest file first, in a hop also from before the reboot. A node that
-does not answer has its consoles only, and the control plane an empty `etcd.log`. The
+last 20 MB, the newest file first, in a hop also from before the reboot. Each control plane has one. A node that
+does not answer has its consoles only, and a control plane an empty `etcd.log`. The
 scenario stops itself after 4 hours at most, or 5 with [Cilium](#a-cluster-with-cilium), because a
 job that GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
 
@@ -509,7 +524,7 @@ the tag, and a graph with the image's digest:
   asset `upgrade-graph.json` of a prerelease. Never put a token in the URL: the
   public log prints it.
 
-**With `workloads=ceph-vm`** (`lab-3node` only) the cluster also has what is hardest to upgrade:
+**With `workloads=ceph-vm`** (three nodes only) the cluster also has what is hardest to upgrade:
 Rook/Ceph and a guest.
 
 ### A hop from a cluster patch
@@ -773,7 +788,7 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 ([`node-checks.py`](../bootc/tests/vm/node-checks.py)). And the checks that a hop ends with too: `readiness-after`, `pods`, `systemd`,
 `nodes`, `pdb` and so on.
 
-With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and the guest
+With `workloads` = `ceph-vm` (and three nodes) the cluster gets Rook/Ceph and the guest
 of the hop scenario before the sync, on the image release: after the hop, if there is
 one. Golden disks have Ceph and KubeVirt already, so there a hop goes with them: it starts
 when both are healthy. As in the hop scenario, its node checks wait until Rook and Ceph are
@@ -958,3 +973,76 @@ worker gets a setting for its agent that Cilium refuses (a `CiliumNodeConfig`). 
 goes on, and the next one cannot start. So a sync that moves Cilium leaves that node without an
 agent, and `cni` must be red. With a cluster patch that does not restart the agents nothing breaks,
 and the run says so: "the fault cilium-agent broke nothing".
+
+## Three control planes
+
+`install`, `hop` and `sync` with `size` = `lab-3control` have a cluster of three control planes and no
+worker. The API has an address of its own, 10.213.77.10, which
+[kube-vip](networking.md#kube-vip-what-k4all-writes) gives to one of the three. This is the hop that a
+release with an image is tested with:
+
+```bash
+gh workflow run lab.yaml --ref main -f scenario=hop -f size=lab-3control -f workloads=ceph-vm \
+  -f version=v2.8.3
+```
+
+It starts from the newest release with an image before the one in `version`. A sync has the same inputs as
+with `lab-3node`. `cni` = `cilium` works too. The run's name has ", on three control planes".
+
+The lab installs it as an admin does: the first node with the kickstart of the bootstrap ISO, in which
+`--ha=none` says `--ha=kubevip --api-control-endpoint=10.213.77.10` and `"ha": {"type": "none"}` says
+`kubevip`. The other two have the ISO for control planes, as it is published, and join one after the
+other with `generate_join.sh control` and `join_cluster.sh`. If the kickstart of a release does not have
+these two words exactly once, the run is red and installs nothing.
+
+k4all lets pods run on its control planes, so Ceph, KubeVirt and the guest are on them. It needs
+[the machine of `lab-3node`](lab-runner.md#minimum-size). There are no golden disks of it: they would serve
+one run of each release, and the install and the joins are part of what this layout tests.
+
+From before the test until the cluster is whole after it, a program on the machine of the lab asks once a
+second ([`lab-control-look.py`](../bootc/tests/lab/lab-control-look.py)):
+
+- the API at its address: does it answer (`/version`), and is it ready (`/readyz`);
+- each node at its own address: is it on (a ping), does etcd listen (port 2379), is its own API server ready,
+  which reads etcd through that member, and does the ingress answer.
+
+It is on no node, so no reboot takes it away. These checks come from there, and from the cluster
+([`lab-control-checks.py`](../bootc/tests/lab/lab-control-checks.py)):
+
+| Check | Red | It tells |
+|---|---|---|
+| `controls-first` | right after the install, for 8 minutes: the same as `controls`. The run then ends at once | as `controls` |
+| `controls-before` | one of the looks has no answer before the test, 10 minutes long | |
+| `controls` | 10 minutes after the hop or the sync: there are not three Ready control planes and three healthy voting members of etcd, kube-vip does not run on each with the version of the release, the ClusterConfig does not say kube-vip with this address, or no node has the address | the version of kube-vip, and which node has the address |
+| `api-address` | the API gave no answer at its address, or was not ready there, for more than 40 s at a time, or it is not back at the end | the longest time of both, and how many times it stopped |
+| `etcd-members` | two members were away at the same time. Or one went away while another one was back and not up to date yet: the next node did not wait for etcd. Or one is not back at the end | how long each member was away, and how long it was slow; WARN when one went away without a hop |
+| `ingress-nodes` | the ingress at one node stood still for longer than its limit, a node was off for more than 600 s, the ingress of two nodes stood still at the same time for more than 60 s, or it is not back at the end | the longest time at each node |
+
+A look that nobody made for more than 30 s is red in all three: nobody knows what was in that time.
+
+**Where the limits come from.** kube-vip's lease lasts 15 s and the others try every 2 s to get it, so
+another node has the address after 18 s at most, and etcd may need a new leader too. 40 s is twice
+that, and less than the 50 s after which Kubernetes calls a node NotReady that cannot reach the API. The
+ingress of one node may stand still for 30 s. In a hop, or when Traefik gets a new image, for 300 s, as
+[with Cilium](#a-cluster-with-cilium), and the time in which the node is off does not count.
+
+**A slow etcd is told and is not red.** `etcd-members` says for how long the member of a node ran and its API
+server was not ready. The three members write to disks of the same machine, so this number is about the lab
+as much as about the release.
+
+To see it red, use `scenario` = `install` and one of two faults. They come after the checks of the nodes, last for
+two minutes, and are taken back for the logs. No other scenario and no other size takes them, and a run with one is
+never green:
+
+- `etcd-away`: etcd goes away on two of the three nodes. `etcd-members` must be red. The API stops with it, so
+  `api-address` is red too;
+- `address-away`: kube-vip goes away on all three nodes, and nobody gives the address to another one.
+  `api-address` must be red.
+
+How long a run takes:
+
+| Run | About |
+|---|---|
+| install, also with a fault | 45 minutes |
+| sync with Ceph and a guest | an hour and a half |
+| hop with Ceph and a guest | two hours |

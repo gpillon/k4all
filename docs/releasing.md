@@ -1181,7 +1181,9 @@ promotes the candidate when all of this holds, and otherwise it says why not:
   other place: ["The lab test of a candidate"](lab-tests.md#the-lab-test-of-a-candidate).
   A release that changes something about Cilium, its version or its values in the release
   manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,
-  [the same test on a cluster with Cilium](lab-tests.md#a-release-that-moves-cilium-is-tested-twice);
+  [the same test on a cluster with Cilium](lab-tests.md#a-release-that-moves-cilium-is-tested-twice).
+  A green `lab-three-control`, a test [on three control planes](lab-tests.md#three-control-planes), is told and
+  not needed;
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
