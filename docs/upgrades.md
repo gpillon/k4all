@@ -24,6 +24,9 @@ journalctl -fu k4all-upgrade-run       # the hop up to the reboot; Ctrl-C ends o
 journalctl -u k4all-upgrade-resume     # after the reboot: "upgrade finished: ..."
 ```
 
+On a release before v2.8.0 add `--to`, as in
+[old-releases.md](old-releases.md#stop-before-each-step).
+
 The terminal shows only `Running as unit: k4all-upgrade-run.service`: an error
 is in the first log. After the reboot that unit "could not be found", which is
 normal, but its log is still there. The same command typed twice says `was
@@ -887,6 +890,9 @@ sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade
 journalctl -fu k4all-upgrade-run    # Ctrl-C ends the reading, not the hop
 ```
 
+On a release before v2.8.0 add `--to`, as in
+[old-releases.md](old-releases.md#stop-before-each-step).
+
 After the reboot the hop never depends on a session: `k4all-upgrade-resume`
 goes on at boot.
 
@@ -1135,8 +1141,8 @@ primary with a ready replica on another node.
 A single-node cluster is not drained, and is not checked.
 
 **The k4all-operator's verdict (from v2.7.2).** From k4all-operator v0.7.0
-the operator checks each node for more than budgets: VMs that cannot move,
-Ceph not healthy (which holds every node), budgets with too little room for
+the operator checks each node for more than budgets: VMs that must move live
+and cannot, Ceph not healthy (which holds every node), budgets with too little room for
 the node's pods. It writes its verdict on each Node, in the annotation
 `k4all.magesgate.com/drain-readiness`, at each of its checks: at most 30
 minutes apart while a release is available or an upgrade runs. From v2.7.2
