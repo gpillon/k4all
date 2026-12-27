@@ -47,7 +47,8 @@ With --fragments it writes the changes that COMMIT ships and no image up to LATE
     fragments        [{path, text}] of each change fragment that a commit after the image
                      release adds, changes or deletes. The text is the last one that the
                      history of COMMIT has: a release deletes those of what it ships, and
-                     its content stays on main when it never comes out
+                     its content stays on main when it never comes out. One that the image
+                     release has in its tree with the same text is not there: it shipped that
 
 It asks git and nothing else, and fetches from `origin` what a shallow checkout does not
 have. Exit 1, and no output, when a part cannot be read: a list with a gap would hide
@@ -280,9 +281,11 @@ def shipped(repo, latest, commit):
     # does not show what a pull request adds and deletes again.
     paths = names(git(repo, "log", "--format=", "--full-history", "-c", "--name-only", "--no-renames", "-z",
                       "refs/tags/%s^{commit}..%s" % (image, commit), "--", fragments.CHANGES))
+    texts = {path: last_text(repo, path, commit) for path in sorted(set(paths)) if FRAGMENT.fullmatch(path)}
+    # A text that is not found stays: nobody knows its class.
     return {"latest": latest, "fragments": [
-        {"path": path, "text": last_text(repo, path, commit)}
-        for path in sorted(set(paths)) if FRAGMENT.fullmatch(path)]}
+        {"path": path, "text": text} for path, text in texts.items()
+        if text is None or text != text_at(repo, path, "refs/tags/" + image)]}
 
 
 def main():

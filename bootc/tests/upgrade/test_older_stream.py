@@ -1024,6 +1024,31 @@ def test_after_a_cluster_patch_it_is_all_that_no_image_has(tmp_path):
     assert shipped(repo.path, "main") == {440: "minor", 441: "node"}
 
 
+def the_image_has(repo, *fragments_of_it):
+    """The Latest release, with an image of its own, did not delete these fragments."""
+    repo.git("checkout", "-q", "main")
+    repo.commit("release: v2.9.0", {name: text for each in fragments_of_it for name, text in each.items()})
+    repo.git("tag", "-f", "v2.9.0")
+    repo.push("main", "v2.9.0")
+
+
+def test_what_the_last_image_has_is_not_shipped_again(repo):
+    the_image_has(repo, fragment(460, "minor"), fragment(461, "node"))
+    assert shipped(repo.path, latest="v2.9.0") == {}
+    # the next release deletes them, as CONTRIBUTING.md asks
+    without(repo, 460, 461)
+    assert shipped(repo.path, latest="v2.9.0") == {}
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_but_a_class_that_somebody_corrects_after_it_counts(repo, deleted):
+    the_image_has(repo, fragment(460, "node"), fragment(461, "minor"))
+    repo.commit("chore: the right classes", dict(fragment(460, "minor"), **fragment(461, "node")))
+    if deleted:
+        without(repo, 460, 461)
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor", 461: "node"}
+
+
 @pytest.mark.parametrize("before", [None, "node"])
 def test_a_class_that_a_merge_writes_by_hand_counts(repo, before):
     repo.git("checkout", "-q", "-b", "side", "main")
@@ -1036,6 +1061,15 @@ def test_a_class_that_a_merge_writes_by_hand_counts(repo, before):
     assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
     without(repo, 460)
     assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+def test_a_revert_on_the_branch_needs_its_fragment_back(tmp_path):
+    """The tag of a cluster patch has a change of the host that no image has."""
+    repo = Repository(tmp_path, image="v2.8.2")
+    repo.start().revert(repo.big)
+    assert shipped(repo.path) == {440: "minor", 441: "node"}
+    repo.commit("chore: #440 is taken back", fragment(440, "node"))
+    assert shipped(repo.path) == {440: "node", 441: "node"}
 
 
 def test_a_history_with_an_end_says_nothing(repo, tmp_path):
