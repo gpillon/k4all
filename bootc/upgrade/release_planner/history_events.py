@@ -256,7 +256,8 @@ class Events:
             self._add("lab-tested", "releases/%s/lab-%d-%d" % (
                 tag, int(run["id"]), int(run["attempt"])), run["ended"],
                       _run(run["id"], run["attempt"]), release=tag, result=result,
-                      scenario=test["scenario"], network=test["network"])
+                      scenario=test["scenario"] + ("-three-control" if test.get("controls") else ""),
+                      network=test["network"])
 
     # --- what main says ---
     def _changes(self):
