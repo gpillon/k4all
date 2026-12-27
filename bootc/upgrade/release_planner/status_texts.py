@@ -187,6 +187,12 @@ EN = {
             "title": "Files of the current release differ from the tested files",
             "text": "They were changed after the tests, and installations use the changed files.",
             "next": "Withdrawal of the release, or documentation of an intended change."},
+        "other-graph": {
+            "title": "Clusters do not receive the upgrade data of the current release",
+            "text": "The published upgrade data are out of date, changed or missing. Upgrades can be "
+                    "missing or incorrect.",
+            "next": "A new check at the next promotion run. Withdrawal of the release if the "
+                    "difference stays."},
         "published-files": {
             "title": "Published file missing or incorrect",
             "text": "Clusters that need the file cannot upgrade.",

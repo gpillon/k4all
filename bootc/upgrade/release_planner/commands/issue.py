@@ -14,7 +14,8 @@ JSON object, which bootc/upgrade/track-issue.sh applies:
 
 Red opens the track's issue, or updates the open one, with a comment only
 when the reasons changed. So does a reason for a person in a green verdict, and
-the title says which of the two it is. Green without one closes it. A verdict file that is missing or
+the title says which of the two it is. Green without one closes it, or leaves it as it is
+when a verdict says that something could not be seen (`unseen`). A verdict file that is missing or
 cannot be read is a red reason: a job that died never looks green. The issue
 is found by a marker line in its body, never by its title. Exit 1, and no
 decision, when the issue list cannot be read.
@@ -41,19 +42,20 @@ def marker(track):
 
 
 def reasons_in(paths, track):
-    """(the red reasons, the ones for a person)"""
-    red, person = [], []
+    """(the red reasons, the ones for a person, what nobody could see)"""
+    red, person, unseen = [], [], []
     for path in paths:
         try:
-            more = verdict.read(path, track)
+            more = *verdict.read(path, track), verdict.unseen(path, track)
         except ValueError as exc:
-            more = ["could not check: no verdict in %s (%s)" % (os.path.basename(path), exc)], []
+            more = ["could not check: no verdict in %s (%s)" % (os.path.basename(path), exc)], [], []
         red += more[0]
         person += more[1]
-    return red, person
+        unseen += more[2]
+    return red, person, unseen
 
 
-def decide(track, red, person, issues, run_url):
+def decide(track, red, person, unseen, issues, run_url):
     """The decision (see the module) on ``issues``, the open ones."""
     reasons = red + person
     mine = sorted((issue for issue in issues
@@ -62,7 +64,7 @@ def decide(track, red, person, issues, run_url):
     reasons = list(dict.fromkeys(reasons))      # two jobs can find the same one
     decision = {"action": "none", "numbers": [], "title": "", "body": "", "comment": ""}
     if not reasons:
-        if mine:
+        if mine and not unseen:
             decision.update(action="close", numbers=[issue["number"] for issue in mine],
                             comment="Green again: %s" % run_url)
         return decision

@@ -17,7 +17,8 @@ from planner import UPGRADE, run
 from release_planner import last_runs, site, status_texts
 from status_facts import Status, a_lab_run, a_run
 from test_lab_workflow import WORKFLOWS
-from test_release_planner_promote import NOTHING, PROMOTE, STAY, Actions, World, before
+from test_release_planner_promote import (
+    GRAPH, NOTHING, PROMOTE, STAY, Actions, World, before)
 
 DAY = "2026-12-31"      # a Thursday
 
@@ -169,6 +170,68 @@ def test_a_promotion_that_broke_is_not_tried_again_by_the_clock(green):
     assert day.did.count("release edit") == 1 and day.latest == "v2.8.0" and len(day.issues) == 1
     # what a person has to do is another text now, and that is told once
     assert len(day.comments) == 1
+
+
+def red_in_its_last_look(world, graph):
+    """v2.8.1 became Latest, and nodes download ``graph``."""
+    day = Thursday(world)
+    first = day.run(TIMES[0], graph=graph)
+    assert first.results["promote"] == "failure" and day.latest == "v2.8.1"
+    assert day.did == ["release upload", "release edit", "issue create"]
+    world.downloaded = graph
+    day.did.clear()
+    return day
+
+
+@pytest.mark.parametrize("graph", ["old", "another graph"])
+def test_the_issue_stays_while_nodes_download_a_graph_that_is_not_the_one_of_latest(green, graph):
+    day = red_in_its_last_look(green, green.graphs["v2.8.0"] if graph == "old" else graph)
+    for time in TIMES[1:]:
+        assert day.run(time).results == {"plan": "failure", "promote": "skipped", "report": "success"}
+    # one comment, as this run cannot say what the last look said
+    assert day.did == ["issue edit", "issue comment"] + ["issue edit"] * (len(TIMES) - 2)
+    assert "nodes do not download the upgrade graph of the Latest release v2.8.1" in day.comments[0]
+    assert day.latest == "v2.8.1" and len(green.records["v2.8.1"]) == 1
+    # and it closes when they get the right one
+    green.downloaded = None
+    assert day.run("2027-01-07T01:00:00Z").results["plan"] == "success"
+    assert day.issues == [] and "Green again" in day.comments[-1]
+
+
+def test_a_run_that_cannot_see_the_graph_leaves_the_issue_as_it_is(green):
+    day = red_in_its_last_look(green, "another graph")
+    left = [dict(issue) for issue in day.issues]
+    green.downloaded = ""
+    for time in TIMES[1:]:
+        later = day.run(time)
+        assert later.results == {"plan": "success", "promote": "skipped", "report": "success"}
+        assert "nobody could see which upgrade graph nodes download" in later.summary
+    assert day.did == [] and day.comments == [] and day.issues == left
+    green.downloaded = None
+    day.run("2027-01-07T01:00:00Z")
+    assert day.did == ["issue comment", "issue close"]
+
+
+def test_a_run_that_cannot_see_the_graph_opens_no_issue(green):
+    day = Thursday(green)
+    day.run(TIMES[0])
+    day.did.clear()
+    green.downloaded = ""
+    for time in TIMES[1:]:
+        assert day.run(time).results["plan"] == "success"
+    assert day.did == [] and day.issues == []
+
+
+def test_a_graph_that_somebody_took_from_the_latest_release_is_one_issue(green):
+    day = Thursday(green)
+    day.run(TIMES[0])
+    day.did.clear()
+    del green.assets["v2.8.1"][GRAPH]
+    green.downloaded = ""
+    for time in TIMES[1:]:
+        assert day.run(time).results["plan"] == "failure"
+    assert day.did == ["issue create"] + ["issue edit"] * (len(TIMES) - 2) and day.comments == []
+    assert "the Latest release v2.8.1 has no upgrade-graph.json" in day.issues[0]["body"]
 
 
 def test_what_turns_green_during_the_day_is_promoted_on_that_day(green):

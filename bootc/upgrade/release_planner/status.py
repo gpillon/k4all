@@ -50,6 +50,7 @@ KINDS = {
     "off": "red",
     "published-files": "red",
     "changed-files": "red",         # users read files that nobody tested
+    "other-graph": "red",           # nodes download another upgrade graph than Latest has, or none
     "end-of-life-over": "red",
     "pull-failed": "red",           # the bot's pull request fails a check
     "own-work": "red",              # somebody works in the bot's pull request
@@ -175,6 +176,9 @@ REASONS = (
     ("refused", r".* is left to a human, it does not pass the chart pin check: "),
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
+    ("other-graph", r"nodes do not download the upgrade graph of the Latest release |"
+                    r"the Latest release \S+ has no upgrade-graph\.json: |"
+                    r"the upgrade graph that nodes download |nodes still get the upgrade graph of "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come) from a branch, and a person looks at it before )"),
@@ -184,6 +188,8 @@ REASONS = (
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
 )
+# What the promotion looks at in the Latest release whenever it promotes nothing.
+USERS_READ = ("changed-files", "other-graph")
 # What the promotion says of the test in the lab of the release that waits
 # (decision["lab"], k4all#259): it knows which run of the lab counts.
 LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green": "passed",
@@ -274,7 +280,7 @@ BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexErr
 # a run of the lab tested, or None.
 Run = collections.namedtuple("Run", "time good number test")
 # What the promotion decided. version: None for no release. red: why not, lab:
-# decision["lab"], or None. changed: whether somebody changed the files of Latest.
+# decision["lab"], or None. changed: the kinds of USERS_READ that are red.
 # approval: decision["approval"], or {}. look: decision["look"], or None.
 Decision = collections.namedtuple("Decision", "action version red lab changed approval look")
 # What it says of the test in the lab. result: a value of LAB_STATES, or stuck: it
@@ -1372,31 +1378,35 @@ class State:
                     said in ("waits", "running") and not others and bool(AGAIN.match(why)))
 
     def _promotion(self):
-        """The Decision of promotion.json; red is without the reason for
+        """The Decision of promotion.json; red is without the reasons for
         ``changed``."""
         doc = self.facts.json("promotion.json")
         if doc["action"] not in ("promote", "stay", "nothing") or not isinstance(doc["red"], list):
             raise FactError("no decision")
-        red = [reason for reason in doc["red"] if reason_kind(reason)[0] != "changed-files"]
+        red = [reason for reason in doc["red"] if reason_kind(reason)[0] not in USERS_READ]
+        changed = {reason_kind(reason)[0] for reason in doc["red"]}.intersection(USERS_READ)
         return Decision(doc["action"], doc["version"], red, doc.get("lab"),
-                        len(red) < len(doc["red"]), doc.get("approval") or {}, doc.get("look"))
+                        changed, doc.get("approval") or {}, doc.get("look"))
 
     def _users_files(self):
-        """Whether the files that users read are the ones that were tested: the
-        promotion compares them whenever it promotes nothing (k4all#254)."""
-        self.files_known = False
+        """Whether the files that users read are the ones that were tested, and their graph is
+        the one of the Latest release: the promotion compares them whenever it promotes
+        nothing (k4all#254). read_known: the kinds of USERS_READ that it could look at."""
+        self.read_known = ()
         if self._machine_of("promotion")["result"] in ("not-built", "off"):
             return
         found = self._optional(self._promotion)
-        self.files_known = found is not None
+        if found is not None:
+            blind = self.facts.json("promotion.json").get("unseen")
+            self.read_known = USERS_READ[:1] if blind else USERS_READ
         # one of these says so
         told = self._of("stopped", "candidate-not-known", "candidate-lab", "candidate-ready",
                         "candidate-person", "candidate-look", "candidate-big", "candidate-rejected",
                         "candidate-no-review")
         if not told and (found is None or _not_of_the_lab(found.red)):
             self.missing.append("promotion")
-        if found and found.changed:
-            self._item("changed-files", "changed-files", STEPS_OF_PROMOTION)
+        for kind in sorted(found.changed) if found else ():
+            self._item(kind, kind, STEPS_OF_PROMOTION)
 
     def _given_candidate(self):
         """candidate.json, checked."""
@@ -1540,11 +1550,11 @@ class State:
     def _still(self, kind, found, names, link, key):
         """The items that a reason of an issue is about; [] when it is done, and
         None when nothing here can tell."""
-        if kind == "changed-files":
+        if kind in USERS_READ:
             items = self._of(kind)
             for item in items:
                 item["link"] = link
-            return items if items or self.files_known else None
+            return items if items or kind in self.read_known else None
         if key == "promotion":
             if self.decision == "promote":
                 return []

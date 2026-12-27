@@ -73,8 +73,8 @@ on:
   schedule:
     # Mondays, UTC; the planner skips odd ISO weeks. GitHub starts a run at its time at the
     # earliest, as a rule hours later, and it leaves some out: without a second time that
-    # would cost two weeks. A later run does nothing when one of the same week ended well,
-    # and tries again after a red one.
+    # would cost two weeks. A later run does nothing when one of the same week ended well.
+    # After a red one it works again, and writes the open pull request new.
     - cron: "17 6 * * 1"
     - cron: "17 12 * * 1"
     - cron: "17 18 * * 1"
@@ -121,7 +121,8 @@ jobs:
 
       - name: Is this one of its Mondays, and is its work not done yet
         id: due
-        # Without the last runs it works: that is harmless twice.
+        # Without the last runs it works. Twice makes no second pull request and no second
+        # tag: it writes the open pull request new, so its checks start again.
         run: |
           set -euo pipefail
           TODAY="$(date -u +%F)"

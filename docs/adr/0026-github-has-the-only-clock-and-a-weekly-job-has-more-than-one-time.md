@@ -11,9 +11,13 @@ So:
 
 - **What would cost a week or more has more than one time on its day**: the promotion, the
   cluster track and the watch.
-- **A later run does nothing when the work is done.** It sees that in the facts, which each
-  run fetches itself: the release is Latest, the release has the record of a promotion, a run
-  of the same week ended well. No run counts on being the first or the only one.
+- **A later run of the promotion or the cluster track does nothing when the work is done.** It
+  sees that in the facts, which each run fetches itself: the release is Latest, the release has
+  the record of a promotion, a run of the same week ended well. No run counts on being the
+  first or the only one. The watch looks again: that costs some minutes.
+- **A run that promotes nothing looks at the upgrade graph that nodes download**, before it
+  closes an issue. Only hours lie between two runs, so nobody may have read what the one
+  before found. A run that cannot see the graph leaves the issue as it is.
 - **The first time of the promotion is right after midnight UTC on Thursday.** A run that
   starts on Friday promotes nothing, because then too little time is left to take a release
   back. When GitHub is late by most of a day, only an early time is still on Thursday. More
@@ -38,4 +42,7 @@ So:
 - A red candidate is looked at several times on a Thursday. Its issue stays one, and gets a
   comment only for new reasons.
 - A person who cancels a run of the promotion or of the cluster track turns the workflow off
-  first: another run of the same day would do the work.
+  first: another run of the same day would do the work. Then they cancel the run that waits
+  before the one that runs, because it starts as soon as that one ends.
+- A run of the cluster track after a red one writes the bot's open pull request new, on the same
+  day: its checks start again, and an auto-merge that a person turned on is off.

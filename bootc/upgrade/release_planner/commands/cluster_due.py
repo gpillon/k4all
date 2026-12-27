@@ -9,7 +9,9 @@ GitHub starts a run hours after its time and leaves some out, so the workflow ha
 than one time. With --facts a scheduled run does nothing when one of the same week
 ended well before it. Facts: last-runs-cluster.json, written by
 watch-facts/last-runs.sh. When it is missing or cannot be read, the run works: to work
-twice changes nothing, and to work not at all costs two weeks.
+twice makes no second pull request and no second tag, and to work not at all costs two
+weeks. It writes the open pull request new: its checks start again, and an auto-merge that a
+person turned on since is off (bot_pull_request.py).
 """
 
 import datetime
