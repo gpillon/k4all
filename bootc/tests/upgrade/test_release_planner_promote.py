@@ -327,9 +327,9 @@ def world(tmp_path):
 
 def says_where_to_look(reason, title):
     """A red reason names a part of the docs, and the part is there."""
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         assert title in fh.read()
-    assert 'docs/upgrades.md, "%s"' % title in reason
+    assert 'docs/releasing.md, "%s"' % title in reason
 
 
 def stays(world, *whys, candidate="", **kwargs):
@@ -557,7 +557,7 @@ def test_a_block_that_the_candidates_graph_does_not_have_stops_it(world, kind, l
     (reason,) = stays(world, candidate="v2.8.2", kind=kind)["red"]
     assert reason == ("v2.8.2 was built before v2.8.1 was blocked: its graph does not have the "
                       "block, and it has the content of v2.8.1. Let the next release take v2.8.2 "
-                      "over (docs/upgrades.md, \"One candidate at a time\")")
+                      "over (docs/releasing.md, \"One candidate at a time\")")
     # the next release has it, and blocks both
     world.block("v2.8.2", takenOverBy="v2.8.3")
     world.cluster("v2.8.3")
@@ -618,7 +618,7 @@ def test_a_release_that_is_neither_a_candidate_nor_latest_needs_a_human(world):
     steps = ["leave the record `promotion.json` on it", "gh release edit v2.8.1 --prerelease", "`blocked: true`",
              "make it Latest by hand"]
     assert sorted(steps, key=reason.index) == steps
-    says_where_to_look(reason, "To take a promotion back")
+    says_where_to_look(reason, "Taking a release back")
     stays(world, "neither", candidate="v2.8.1")
     world.cluster("v2.8.2")
     stays(world, "v2.8.1", candidate="v2.8.2")
@@ -634,7 +634,7 @@ def test_a_minor_that_was_taken_back_is_blocked_until_its_replacement(world, pre
     assert ("set `blocked: true` for v2.9.0 in releases.yaml on main, make the next release the next "
             "minor, v2.10.0, and in its pull request move the entry of v2.9.0 from `releases` to "
             "`givenUp`, with `wasLatest: true` and `replacedBy: v2.10.0`") in reason
-    says_where_to_look(reason, "To take a promotion back")
+    says_where_to_look(reason, "Taking a release back")
     # once it is blocked it is no question any more
     world.promoted_before("v2.9.0")
     world.block("v2.9.0")
@@ -1374,7 +1374,7 @@ def test_a_promotion_that_went_wrong_stays_red_when_nothing_waits(world):
     for candidate, kind in (("", "schedule"), ("v2.8.0", "dispatch"), ("", "dry-run")):
         (reason,) = stays(world, "v2.8.0", candidate=candidate, kind=kind)["red"]
         assert GRAPH in reason and RECORD in reason
-        assert "docs/upgrades.md" in reason
+        assert "docs/releasing.md" in reason
 
 
 def two_candidates(world):

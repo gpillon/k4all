@@ -3,7 +3,7 @@ name: Update answers
 run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != false && 'Update answers, dry run' || 'Update answers' }}
 
 # The answers "Later" and "No" to an update that needs the maintainer (k4all#396;
-# docs/upgrades.md, "Updates that need the maintainer"). Each is an issue of one of the two
+# docs/releasing.md, "Updates that need the maintainer"). Each is an issue of one of the two
 # forms in .github/ISSUE_TEMPLATE, which the links in the bot's pull requests fill in. This
 # writes it into bootc/upgrade/holds.yaml: the release bot opens one pull request for all
 # open answers, waits for main's required checks, makes the file again from the issues,

@@ -148,7 +148,7 @@ CLUSTER_PATCH = "cluster-patch"
 # The artifact of build.yaml's build-iso job that the VM tests install.
 ISO_ARTIFACT = "isos-bootstrap-amd64"
 # The branch a release is rehearsed on: a dispatch of build.yaml there, with
-# the version of the release (docs/upgrades.md).
+# the version of the release (docs/releasing.md).
 REHEARSAL_BRANCH = "test/%s"
 # How long build.yaml keeps its ISO artifacts (retention-days of build-iso).
 ISO_ARTIFACT_DAYS = 3
@@ -586,11 +586,11 @@ gh workflow run lab.yaml --repo %(repository)s --ref main %(lab)s
 A release that changes something about Cilium needs a second one, with
 `-f cni=cilium` added. It starts by itself when the first one is green.
 
-**If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
+**If one of the two is red, stop: never do step 4.** docs/releasing.md says what to
 do then.
 
 **Then nothing: promotion.yaml makes it Latest on Thursday, at 07:37 UTC,** when
-both are green. A minor waits for a click: docs/upgrades.md, "Approving a minor".
+both are green. A minor waits for a click: docs/releasing.md, "Approving a minor".
 This says what it would do, and changes nothing. With `-f dry_run=false` it promotes the release now, with the same
 checks: for a minor, or for a release that cannot wait.
 
@@ -659,7 +659,7 @@ If both are green, do this, in this order, in a checkout of main:
    curl -fsSL https://github.com/%(repository)s/releases/latest/download/upgrade-graph.json | sha256sum
    ```
 
-To take it back: docs/upgrades.md, "To take a promotion back".
+To take it back: docs/releasing.md, "Taking a release back".
 """
 
 

@@ -3,7 +3,7 @@
 # with no decision. A decision is a merged pull request that moves the pin, or
 # one that adds a hold here. The release bot adds one for each answer "Later" or
 # "No" of the maintainer, at the end, with the number of its issue
-# (docs/upgrades.md, "Updates that need the maintainer"). Change it as you like, and
+# (docs/releasing.md, "Updates that need the maintainer"). Change it as you like, and
 # keep that number: by it the bot knows that the answer is written:
 #
 #   holds:

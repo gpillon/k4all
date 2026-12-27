@@ -5,8 +5,9 @@ machines. It is a [bootc](https://bootc-dev.github.io/bootc/) image based on
 Fedora, installed through Anaconda with a small K4All addon. After the
 reboot, systemd units and the
 [k4all-operator](https://github.com/gpillon/k4all-operator) bring up the
-cluster. There is also a small [Wiki](https://github.com/gpillon/k4all/wiki)
-with some common useful stuff.
+cluster. All pages of the documentation are in
+[docs/README.md](docs/README.md). There is also a small
+[Wiki](https://github.com/gpillon/k4all/wiki) with some common useful stuff.
 
 **Warning: the unattended ISOs are fully automatic and erase the installation
 disk (the first fixed disk of at least 10 GiB). Back up your data first.**
@@ -189,11 +190,9 @@ installer addon. The multi-node tests of a release
 
 ## Development
 
-What the release automation is doing, and whether it needs a person, is on one
-page: the newest run of
-[Status page](https://github.com/gpillon/k4all/actions/workflows/status-page.yaml)
-has it as a file, and once GitHub Pages is on it is at
-<https://gpillon.github.io/k4all/>.
+What the release automation is doing, and whether it needs a person, is on the
+[status page](https://gpillon.github.io/k4all/). How to propose a change, run the
+tests or add a component: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Next features:
 

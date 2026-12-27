@@ -94,7 +94,7 @@
 autoMerge: report-only
 
 # autoCut: whether the cluster track cuts a cluster patch by itself
-# (docs/upgrades.md, "The cluster track cuts a cluster patch"; ADR-0020):
+# (docs/releasing.md, "The cluster track cuts a cluster patch"; ADR-0020):
 #   report-only    never: each run says which release it would cut, with its
 #                  entry in releases.yaml and its notes, and changes nothing
 #   cluster-patch  when nothing is in the way, the release bot opens the release
@@ -105,7 +105,7 @@ autoMerge: report-only
 autoCut: report-only
 
 # readyUpdates: whether the release bot opens a pull request for each update that needs
-# the maintainer (docs/upgrades.md, "Updates that need the maintainer"):
+# the maintainer (docs/releasing.md, "Updates that need the maintainer"):
 #   report-only    never: each run says which ones it would open, with their text
 #   pull-requests  it opens them, a few at a time, and keeps them up to date. It never
 #                  merges one, whatever autoMerge says
@@ -114,7 +114,7 @@ autoCut: report-only
 #   merge          it writes the answers of who can write to this repository in one pull
 #                  request, and merges that when main's required checks are green
 # Turn on updateAnswers first: without it the links in the pull requests do nothing. What
-# has to be seen before each: docs/upgrades.md, "Before a switch is turned on". What counts
+# has to be seen before each: docs/releasing.md, "Before a switch is turned on". What counts
 # is the value on main at the moment of the change.
 readyUpdates: report-only
 updateAnswers: report-only
