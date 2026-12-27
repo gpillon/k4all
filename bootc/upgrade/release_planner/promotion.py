@@ -529,6 +529,7 @@ def _decide(facts, name, kind, now, decision):
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
+    entries[version] = entries[version]._replace(minor=candidates.is_minor_after(version, latest.tag, entries))
     results, missing, green = read_results(facts, version, entries[version], assets)
     lab = lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())
     decision["lab"] = lab.state

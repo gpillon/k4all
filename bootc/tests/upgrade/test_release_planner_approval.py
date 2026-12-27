@@ -124,6 +124,25 @@ def test_nobody_is_asked_in_the_first_24_hours(world):
     ask(world, now="2026-12-30T10:00:00Z")
 
 
+@pytest.mark.parametrize("version", ["v2.9.1", "v3.0.2"])
+def test_a_release_of_a_newer_stream_is_a_minor_whatever_its_entry_says(tmp_path, version):
+    """v2.9.0 never came out, and somebody cut the next number with `kind: patch`."""
+    world = World(tmp_path)
+    world.node(version, checks=NODE)
+    for kind, name in (("schedule", ""), ("schedule", version), ("dry-run", "")):
+        code, decision, _ = world.ask(name, kind=kind)
+        assert (code, decision["red"], decision["approval"]["state"]) == (NOTHING, [], "due")
+    assert ask(world)[0]["request"]["version"] == version
+    # the job after a click asks for the click
+    answered(world, reviews=())
+    assert "nobody approved it in this run" in world.ask(version, kind="approved")[1]["red"][0]
+    world.requests.clear()
+    answered(world)
+    assert world.ask(version, kind="approved")[0] == PROMOTE
+    # and a person who names it has decided
+    assert world.ask(version, kind="dispatch")[0] == PROMOTE
+
+
 def test_a_patch_is_never_asked_for(tmp_path):
     for number, make in enumerate((World.cluster, World.node)):
         world = World(tmp_path / str(number))
