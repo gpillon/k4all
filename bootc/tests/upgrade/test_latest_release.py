@@ -46,6 +46,7 @@ class GitHub:
                 "curl": "[url] = [a for a in args if a.startswith('https://')]\n"
                         "if url not in web: sys.exit(22)\n"
                         "open(args[args.index('-o') + 1], 'w').write(json.dumps(web[url]))\n",
+                "skopeo": "sys.exit(1)\n",
                 # `git show TAG:FILE`: a manifest that says which tag it is of
                 "git": "import re\n"
                        "found = re.fullmatch('(v[0-9.]+|):bootc/overlay/usr/local/share/k4all-release.yaml', args[-1])\n"

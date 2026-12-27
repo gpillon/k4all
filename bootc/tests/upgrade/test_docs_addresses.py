@@ -337,6 +337,13 @@ def test_the_links_between_our_own_pages():
     assert not problems, OURS_TO_CHANGE + "\n".join(problems)
 
 
+def test_the_index_has_every_page():
+    index = tree(["docs/README.md"])["docs/README.md"]
+    there = {target.partition("#")[0] for target in links(index)}
+    pages = {page[len("docs/"):] for page in tree(["docs/*.md"]) if page.count("/") == 1}
+    assert pages - there == {"README.md"}, "docs/README.md has a line for each page of docs/"
+
+
 # --- and the tests see it when something is wrong ------------------------------------------------
 def test_the_tags_are_read():
     """Each way in which a release names a heading, one time, from a release that has it."""

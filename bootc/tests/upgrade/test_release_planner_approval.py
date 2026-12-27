@@ -124,6 +124,25 @@ def test_nobody_is_asked_in_the_first_24_hours(world):
     ask(world, now="2026-12-30T10:00:00Z")
 
 
+@pytest.mark.parametrize("version", ["v2.9.1", "v3.0.2"])
+def test_a_release_of_a_newer_stream_is_a_minor_whatever_its_entry_says(tmp_path, version):
+    """v2.9.0 never came out, and somebody cut the next number with `kind: patch`."""
+    world = World(tmp_path)
+    world.node(version, checks=NODE)
+    for kind, name in (("schedule", ""), ("schedule", version), ("dry-run", "")):
+        code, decision, _ = world.ask(name, kind=kind)
+        assert (code, decision["red"], decision["approval"]["state"]) == (NOTHING, [], "due")
+    assert ask(world)[0]["request"]["version"] == version
+    # the job after a click asks for the click
+    answered(world, reviews=())
+    assert "nobody approved it in this run" in world.ask(version, kind="approved")[1]["red"][0]
+    world.requests.clear()
+    answered(world)
+    assert world.ask(version, kind="approved")[0] == PROMOTE
+    # and a person who names it has decided
+    assert world.ask(version, kind="dispatch")[0] == PROMOTE
+
+
 def test_a_patch_is_never_asked_for(tmp_path):
     for number, make in enumerate((World.cluster, World.node)):
         world = World(tmp_path / str(number))
@@ -619,7 +638,7 @@ def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
                  "approved or given up", "Or give it up: then an urgent patch of the stream before it can "
                  "go out, and the next minor, v2.10.0, takes its place", "Do not block it"):
         assert word in line
-    link = re.search(r'\["Giving up a minor"\]\(%s/blob/main/docs/upgrades\.md#([a-z-]+)\)' % URL, line)
+    link = re.search(r'\["Giving up a minor"\]\(%s/blob/main/docs/releasing\.md#([a-z-]+)\)' % URL, line)
     assert link[1] == "giving-up-a-minor"
     assert "[give it up](#giving-up-a-minor)" in part_of_the_docs("One candidate at a time")
     assert "from `releases` to\n   `givenUp`" in part_of_the_docs("Giving up a minor")
@@ -627,8 +646,8 @@ def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
 
 
 def part_of_the_docs(title="Approving a minor"):
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        return fh.read().partition("\n### %s\n" % title)[2].partition("\n### ")[0]
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
+        return fh.read().partition("\n## %s\n" % title)[2].partition("\n## ")[0]
 
 
 @pytest.mark.parametrize("notes", ["```\nnot closed", "<!-- not closed", "</details>\n\n# Approved"])

@@ -34,7 +34,7 @@ names the release that has the ISOs (`release-path.py body`).
 
 The cluster track writes the whole file, the entry in `releases.yaml` and the row
 in `upgrades.md` for a cluster patch that it cuts by itself
-([upgrades.md](../upgrades.md#the-cluster-track-cuts-a-cluster-patch)).
+([releasing.md](../releasing.md#the-cluster-track-cuts-a-cluster-patch)).
 `release-planner.py entry` writes the same three files for a person. Once a person
 changed one of them, that person makes the release, and tags it.
 

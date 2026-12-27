@@ -24,6 +24,7 @@ from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARI
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
 import test_release_planner_feed_text as feed_tests
+import test_release_planner_guest_escapes as escape_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
 from release_planner import (modules_of, promotion, site, status, status_html, status_texts,
@@ -909,7 +910,9 @@ def test_the_next_update_run_is_named(page):
 def test_every_component_of_the_policy_is_explained():
     # a new component needs one line in status_texts.py: what it is
     names = {entry.name for entry in load_policy(os.path.join(REPO, POLICY))}
-    assert names - set(EN["components"]) == set()
+    missing = sorted(names - set(EN["components"]))
+    assert not missing, "add a line for %s to `components` in %s" % (
+        ", ".join(missing), "bootc/upgrade/release_planner/status_texts.py")
 
 
 # --- the choices of an orange thing -----------------------------------------------------
@@ -1618,6 +1621,14 @@ def test_a_request_that_waits_is_where_the_page_leads_to(page):
     assert "Approval or rejection of the request on GitHub." in text
 
 
+def test_a_release_of_a_newer_stream_waits_for_its_approval_whatever_its_entry_says(page):
+    a_minor(page, "due")
+    page.tags[-1] = page.candidate["version"] = page.promotion["version"] = "v2.9.1"
+    page.graph["releases"][-1] = {"version": "v2.9.1", "kind": "patch"}
+    page.make()
+    assert page.kinds() == ["candidate-big"]
+
+
 def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
     a_minor(page, "due")
     page.make()
@@ -1630,7 +1641,7 @@ def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
     (orange_the_maintainer_said_no, REJECTED, "success", "green", "candidate-rejected",
      "v2.9.0 rejected", "/actions/workflows/approval.yaml"),
     (orange_nobody_can_say_yes, NO_REVIEWER, "failure", "orange", "candidate-no-review",
-     "v2.9.0: approval not possible", "/blob/main/docs/upgrades.md#approving-a-minor")])
+     "v2.9.0: approval not possible", "/blob/main/docs/releasing.md#approving-a-minor")])
 def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, reason, run, colour, kind,
                                                                title, link):
     change(page)
@@ -2148,7 +2159,7 @@ def test_without_its_fact_the_candidate_is_read_from_its_build(page):
     page.builds["v2.8.1"] = page.a_build()
     page.releases.append(page.a_release("v2.8.1", "2026-12-25", prerelease=True))
     item = page.make().item("candidate-lab")
-    assert item["data"]["steps"].endswith("/docs/upgrades.md#cutting-a-cluster-patch")
+    assert item["data"]["steps"].endswith("/docs/releasing.md#cutting-a-cluster-patch")
     # nothing says whether the lab is needed, or was asked
     assert {"name": "lab", "from": None, "result": "not-known"} in item["tests"]
 
@@ -2474,6 +2485,50 @@ def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
                if match and match["maybe"]]
     assert (found["id"], found["title"], found["link"]) == (
         "CVE-2026-3865", "A 'title'", advisories_tests.ISSUE)
+
+
+@pytest.fixture
+def escapes(tmp_path):
+    """(red reasons, lines) of the weekly check: a kernel with holes that a release can
+    repair, and a QEMU with one that nobody can."""
+    shutil.copytree(advisories_tests.FIXTURES, tmp_path / "watch-facts")
+    world = advisories_tests.World(tmp_path / "watch-facts", tmp_path / "watch-repo")
+    escape_tests.ship_kernel(world, "7.2.10")
+    escape_tests.red_hat_lists(world, escape_tests.VHOST)
+    red, lines = world.check()
+    return [reason for reason in red if "a security border" in reason], lines
+
+
+def test_a_hole_that_crosses_a_security_border_is_a_security_problem_with_its_repair(page, escapes):
+    red, _ = escapes
+    assert {status.reason_kind(reason)[0] for reason in red} == {"security"}
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    page.issues = [an_issue("watch", *red)]
+    page.make()
+    assert page.kinds("red") == ["security"]
+    assert "%d security advisories affect the current release" % len(red) in overview(page)
+
+
+def test_a_hole_that_nobody_can_repair_yet_is_not_on_the_page(page, escapes):
+    # the page is about what comes next, and nothing comes next for it
+    _, lines = escapes
+    [open_one] = [line for line in lines if "there is no repair yet" in line]
+    page.advisories["lines"].append(open_one)
+    page.make()
+    assert page.state["answer"] == "nothing" and "no repair yet" not in page.html
+
+
+@pytest.mark.parametrize("on_its_way", [
+    green_candidate_runs, green_candidate_waits_for_thursday, green_the_lab_tests_the_candidate])
+def test_a_red_weekly_check_does_not_hold_the_release_that_is_on_its_way(page, escapes, on_its_way):
+    on_its_way(page)
+    page.make()
+    before = [item for item in page.state["items"] if item["kind"] in status.CANDIDATE]
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    page.issues = [an_issue("watch", *escapes[0])]
+    page.make()
+    assert "security" in page.kinds("red") and before
+    assert [item for item in page.state["items"] if item["kind"] in status.CANDIDATE] == before
 
 
 def test_a_component_of_the_manifest_is_read(tmp_path):

@@ -48,14 +48,14 @@
 # A minor that never was Latest is not blocked: no node can go past a blocked
 # minor. It moves to `givenUp`, below. One that was Latest is blocked until
 # the pull request of the next minor moves it there.
-# docs/upgrades.md, "One candidate at a time". `release-planner.py take-over`
+# docs/releasing.md, "One candidate at a time". `release-planner.py take-over`
 # writes the two fields, and `next-release` checks them.
 #
 # Given-up releases (ADR-0019, k4all#413): releases that a person took out of
 # `releases` for good, because no node can go past a blocked minor. A minor
 # leaves with all patches of its stream, and the next minor number takes its
 # place. A node patch can leave too, when it was never Latest. The rules are
-# in bootc/upgrade/release_planner/given_up.py; docs/upgrades.md, "Giving up a
+# in bootc/upgrade/release_planner/given_up.py; docs/releasing.md, "Giving up a
 # minor", has the steps. build-graph.py copies the list, and no tool of a node
 # reads it. An entry is never removed, and its number is never used again.
 #
@@ -91,7 +91,7 @@ givenUp: []
 #   takenOverBy, fixedBy   as in `releases`, above
 #   automatic     true: the release automation wrote this entry and its notes. The
 #                 version then shares a row in docs/upgrades.md. Only the release bot
-#                 sets it (docs/upgrades.md, "The cluster track cuts a cluster patch").
+#                 sets it (docs/releasing.md, "The cluster track cuts a cluster patch").
 #                 Not in the published graph.
 #   notes         what it changes
 # build-graph.py adds `manifest`, the URL of its k4all-release.yaml, and

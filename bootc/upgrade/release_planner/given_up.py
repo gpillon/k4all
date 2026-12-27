@@ -24,7 +24,7 @@ import datetime
 from release_planner import versions
 
 LIST = "givenUp"
-DOCS = "Giving up a minor"      # the part of docs/upgrades.md
+DOCS = "Giving up a minor"      # the part of docs/releasing.md
 FIELDS = ("version", "date", "reason", "wasLatest", "replacedBy", "kubernetesGoesBack")
 OPERATOR = "k4all-operator"
 
@@ -221,7 +221,7 @@ def goes_back(entry, version, old, new):
             "an older minor, and the tool of a node refuses that hop: a cluster that somebody "
             "installed from %s cannot go to %s, and has to be installed again. When a person accepts "
             "that: write `kubernetesGoesBack: true` on %s in `%s`, and put it into the text of its "
-            "GitHub release (docs/upgrades.md, \"%s\")" % (
+            "GitHub release (docs/releasing.md, \"%s\")" % (
                 version, new[1], entry.version, old[1], entry.version, version, entry.version, LIST,
                 DOCS))
     return found

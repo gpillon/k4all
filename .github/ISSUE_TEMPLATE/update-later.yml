@@ -1,4 +1,4 @@
-# The answer "Later" to an update of the release bot (docs/upgrades.md, "Updates that need
+# The answer "Later" to an update of the release bot (docs/releasing.md, "Updates that need
 # the maintainer"). The bot's links fill this in. bootc/upgrade/release_planner/answers.py
 # reads the labels: change them there too.
 name: "Later: ask me again about an update"

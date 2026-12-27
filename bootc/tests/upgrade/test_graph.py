@@ -637,7 +637,7 @@ def release_manifests(releases, patches=(), show=rp.git_show):
     be tagged before the graph lists it (missing_tag), with one exception.
 
     A cluster patch can be rehearsed before its image release is tagged
-    (docs/upgrades.md, "Rehearsing a release"). The newest entry is then a
+    (docs/releasing.md, "Rehearsing a release"). The newest entry is then a
     prerelease cluster patch, which never lives on main, and the manifest of
     its image release may come from the branch of that release's rehearsal
     build, test/<release>: the build of the rehearsal reads it from there too
@@ -904,7 +904,7 @@ def untagged_image_release(monkeypatch, patch, branch=True):
 
 def test_a_rehearsed_cluster_patch_has_its_image_release_from_the_test_branch(
         monkeypatch):
-    # docs/upgrades.md, "Rehearsing a release": test/v2.8.1 lists v2.8.1-rc.1
+    # docs/releasing.md, "Rehearsing a release": test/v2.8.1 lists v2.8.1-rc.1
     # on a v2.8.0 that has no tag yet (k4all#367)
     with open(RELEASE_MANIFEST, encoding="utf-8") as fh:
         tree = yaml.safe_load(fh)["spec"]["components"]

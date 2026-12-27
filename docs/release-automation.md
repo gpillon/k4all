@@ -2,7 +2,7 @@
 
 Which workflow does what, what it may do, and what it needs on GitHub. For who administers the
 repository, and for who changes a workflow. How to work with releases is in
-[upgrades.md](upgrades.md#how-releases-are-cut).
+[releasing.md](releasing.md).
 
 ## The parts
 
