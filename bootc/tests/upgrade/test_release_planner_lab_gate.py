@@ -1718,6 +1718,11 @@ def test_a_console_that_came_late_stops_no_release(result):
     assert lab_gate.missing_checks(dict(result(), checks=result()["checks"] + [line])) == []
 
 
+def test_a_node_that_was_cordoned_while_rook_was_at_work_stops_no_release():
+    line = {"node": "cluster", "name": "ceph-cordon", "result": "WARN", "text": "cordoned while Rook was at work"}
+    assert lab_gate.missing_checks(dict(real_hop(), checks=real_hop()["checks"] + [line])) == []
+
+
 @pytest.mark.parametrize("result", [real_sync, real_hop])
 def test_a_label_that_the_policy_does_not_know_stops_a_release(result):
     # the check is there only when it found one

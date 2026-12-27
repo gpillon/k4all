@@ -180,7 +180,7 @@ def test_each_hop_of_a_run_has_its_own_blocked_drains_next_to_the_workloads(tmp_
     (tmp_path / "jobs.json").write_text(json.dumps({"jobs": [job(name=name) for name in names]}))
     for name, start in names.items():
         checks = [{"node": "cluster", "name": check, "result": "PASS", "text": "%s of %s" % (check, start)}
-                  for check in ("drain-blocked", "ceph-hop", "memory")]
+                  for check in ("drain-blocked", "ceph-hop", "ceph-cordon", "memory")]
         (tmp_path / name).write_text(json.dumps(dict(
             PASSED, scenario="hop", size="lab-3node", workloads="ceph-vm", start=start, hop_seconds=60,
             checks=checks)))
@@ -191,7 +191,8 @@ def test_each_hop_of_a_run_has_its_own_blocked_drains_next_to_the_workloads(tmp_
     sections = proc.stdout.split("## Lab test ")[1:]
     assert [section.split(":")[0] for section in sections] == list(names)
     for section, start in zip(sections, names.values()):
-        for line in ("Drain blocked: drain-blocked", "ceph-hop: PASS ceph-hop", "memory: PASS memory"):
+        for line in ("Drain blocked: drain-blocked", "ceph-hop: PASS ceph-hop", "ceph-cordon: PASS ceph-cordon",
+                     "memory: PASS memory"):
             assert section.count(line) == 1 and "- %s of %s\n" % (line, start) in section
 
 

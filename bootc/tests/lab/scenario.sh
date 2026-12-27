@@ -31,7 +31,7 @@ with_cilium() { # COMMAND...: only on a cluster with Cilium
 }
 
 # Rook moves Ceph's daemons one by one, also after a hop, and a node check sees a pod that is
-# not ready. So this wait comes before them. It is no reason of a red run, also when it is cut.
+# not ready. So this wait comes before them. A wait that is cut is no reason of a red run.
 settle() { # OUT
     local why
     within 2700 workloads settle "$1" && return

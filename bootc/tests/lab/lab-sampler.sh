@@ -3,8 +3,9 @@
 # ask for afterwards, in OUT/evidence/cluster:
 #
 # samples.jsonl  the free memory and disk of this machine, which runs the nodes, and
-#                Ceph's health, mons, OSDs and placement groups, and what each mon
-#                says of itself
+#                Ceph's health, mons, OSDs and placement groups, what each mon
+#                says of itself, what Rook does, which nodes are cordoned, and what
+#                the ClusterUpgrade waits for
 # console.log    all that the guest wrote on its console, with the nodes' times
 #
 # Ceph and the guest only once lab-workloads.sh has made CLUSTER_DIR/sample-workloads.
