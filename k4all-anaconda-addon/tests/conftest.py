@@ -255,6 +255,10 @@ class MockFirstbootSpokeMixIn:
 
 pyanaconda.ui.common.FirstbootSpokeMixIn = MockFirstbootSpokeMixIn
 
+# The flags of Anaconda, as they are with a person at the installer.
+pyanaconda.flags = types.ModuleType("pyanaconda.flags")
+pyanaconda.flags.flags = types.SimpleNamespace(automatedInstall=False, ksprompt=True)
+
 # Register all modules
 for mod_name, mod in [
     ("pyanaconda", pyanaconda),
@@ -272,6 +276,7 @@ for mod_name, mod in [
     ("pyanaconda.modules.common.containers", pyanaconda.modules.common.containers),
     ("pyanaconda.modules.common.constants", pyanaconda.modules.common.constants),
     ("pyanaconda.modules.common.constants.namespaces", pyanaconda.modules.common.constants.namespaces),
+    ("pyanaconda.flags", pyanaconda.flags),
     ("pyanaconda.ui", pyanaconda.ui),
     ("pyanaconda.ui.categories", pyanaconda.ui.categories),
     ("pyanaconda.ui.gui", pyanaconda.ui.gui),

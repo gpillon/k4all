@@ -18,6 +18,7 @@ from com_k4all_installer.api_endpoint import (
     API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
 )
 from com_k4all_installer.categories.k4all import K4AllCategory
+from com_k4all_installer.completeness import page_complete
 from com_k4all_installer.constants import K4ALL, VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES
 
 log = logging.getLogger(__name__)
@@ -55,7 +56,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         self._api_hostname = "false"
         self._custom_endpoint = ""
         self._api_control_ep = ""
-        self._api_control_subnet = ""
         self._pod_network = "10.100.0.1/18"
         self._service_network = "10.96.0.0/16"
         self._cilium_devices = ""
@@ -87,7 +87,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._api_hostname = self._k4all_module.ApiEndPointUseHostName
             self._custom_endpoint = self._k4all_module.CustomApiEndPoint
             self._api_control_ep = self._k4all_module.ApiControlEndpoint
-            self._api_control_subnet = self._k4all_module.ApiControlEndpointSubnetSize
             self._pod_network = self._k4all_module.PodNetwork
             self._service_network = self._k4all_module.ServiceNetwork
             self._cilium_devices = self._k4all_module.CiliumAdditionalDevices
@@ -125,10 +124,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                 EntryWidget(title=_("Control Plane VIP"),
                             value=self._api_control_ep if self._api_control_ep else _("(required!)")),
                 callback=self._change_api_control_ep)
-            self._container.add(
-                EntryWidget(title=_("VIP Subnet Size"),
-                            value=self._api_control_subnet if self._api_control_subnet else _("(required!)")),
-                callback=self._change_api_control_subnet)
 
         if self._role == "bootstrap":
             self._container.add(
@@ -222,7 +217,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._k4all_module.SetApiEndPointUseHostName(self._api_hostname)
             self._k4all_module.SetCustomApiEndPoint(self._custom_endpoint)
             self._k4all_module.SetApiControlEndpoint(self._api_control_ep)
-            self._k4all_module.SetApiControlEndpointSubnetSize(self._api_control_subnet)
             self._k4all_module.SetPodNetwork(self._pod_network)
             self._k4all_module.SetServiceNetwork(self._service_network)
             self._k4all_module.SetCiliumAdditionalDevices(self._cilium_devices)
@@ -245,30 +239,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     @property
     def completed(self):
-        role = self._get_role()
-        if role not in ("bootstrap", "control", "worker"):
-            return False
-        if self._k4all_module:
-            try:
-                ha = self._k4all_module.HaType
-                if ha != "none":
-                    if not self._k4all_module.ApiControlEndpoint or not self._k4all_module.ApiControlEndpointSubnetSize:
-                        return False
-                if role == "bootstrap":
-                    traefik_on = self._k4all_module.IngressTraefikEnabled
-                    cilium_on = self._k4all_module.IngressCiliumEnabled
-                    if not traefik_on and not cilium_on:
-                        return False
-                    if traefik_on and cilium_on:
-                        n_ip = self._k4all_module.IngressTraefikDedicatedIP
-                        c_ip = self._k4all_module.IngressCiliumDedicatedIP
-                        if not n_ip and not c_ip:
-                            return False
-                        if n_ip and c_ip and n_ip == c_ip:
-                            return False
-            except Exception:
-                pass
-        return True
+        return page_complete(self._k4all_module)
 
     def _get_role(self):
         if self._k4all_module is None:
@@ -289,9 +260,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             status = f"Role: {role}, CNI: {cni}"
             if ha != "none":
                 vip = self._k4all_module.ApiControlEndpoint
-                subnet = self._k4all_module.ApiControlEndpointSubnetSize
-                if vip and subnet:
-                    status += f", HA: {ha} (VIP: {vip}/{subnet})"
+                if vip:
+                    status += f", HA: {ha} (VIP: {vip})"
                 else:
                     status += f", HA: {ha} — VIP required!"
             if uses_node_name(role, self._k4all_module.ApiEndPointUseHostName, ha,
@@ -352,9 +322,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     def _change_api_control_ep(self, data):
         self._api_control_ep = ""
-
-    def _change_api_control_subnet(self, data):
-        self._api_control_subnet = ""
 
     def _change_pod_network(self, data):
         self._pod_network = "10.100.0.1/18"

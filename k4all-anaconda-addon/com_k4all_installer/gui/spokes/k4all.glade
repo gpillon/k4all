@@ -317,33 +317,6 @@
                               </packing>
                             </child>
 
-                            <!-- VIP Subnet Size (row 1) -->
-                            <child>
-                              <object class="GtkLabel">
-                                <property name="visible">True</property>
-                                <property name="can_focus">False</property>
-                                <property name="label" translatable="yes">VIP Subnet Size:</property>
-                                <property name="halign">end</property>
-                                <property name="tooltip_text" translatable="yes">Subnet prefix length for the VIP address (e.g. 24 for /24 = 255.255.255.0).</property>
-                              </object>
-                              <packing>
-                                <property name="left_attach">0</property>
-                                <property name="top_attach">1</property>
-                              </packing>
-                            </child>
-                            <child>
-                              <object class="GtkEntry" id="apiControlEndpointSubnetEntry">
-                                <property name="visible">True</property>
-                                <property name="can_focus">True</property>
-                                <property name="placeholder_text" translatable="yes">e.g. 24</property>
-                                <property name="hexpand">True</property>
-                              </object>
-                              <packing>
-                                <property name="left_attach">1</property>
-                                <property name="top_attach">1</property>
-                              </packing>
-                            </child>
-
                           </object>
                         </child>
                       </object>
