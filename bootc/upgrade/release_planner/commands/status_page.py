@@ -41,6 +41,10 @@ Facts (status-facts.sh fetches them; no fact stops the others):
     builds/TAG.json  the build of a release: {id, started, status, conclusion,
                      bot, jobs: [{name, status, conclusion}]}
     tags/TAG/...     the files with the pins of a release, at their own paths
+    tags/TAG/fragments.json  the numbers of the change fragments in the tree of a
+                     release: a cluster change that the newest one does not have waits
+    titles.json      [{number, title}] of the pull requests with a change fragment on
+                     main, the newest 40; title: null when it could not be read
     merged.json      the times at which these files changed on main, the newest
                      first, from a release that is older than all that users can
                      have; and merged/N/...: the files after the change number N.
@@ -82,8 +86,12 @@ pages afterwards.
 
 The state has the items with their colours (release_planner/status.py has the
 rules), the release that users have, the one on its way, the machines, and all
-releases since v2.7.0, each with what its notes say. "unread" is for the next page. "format" grows when a program that
-reads it would break.
+releases since v2.7.0, each with what its notes say. "inPreparation" has what is on main
+and comes after the newest release (k4all#536): {cluster, node, minor}, each {changes:
+[{number, title}] or null, more: how many are not listed}, and cluster also {merged,
+updates: versions of components, or null; unread: the components whose versions are not
+known; nextRun: of the job that prepares it}. null: not known. "unread" is for the next
+page. "format" grows when a program that reads it would break.
 """
 
 import json
