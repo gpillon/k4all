@@ -106,7 +106,8 @@ And a release often ships only what people merged, when there is no pin to move.
   A person makes that one, and so says that `main` has the repair. `fixedBy` cannot say it:
   it also says that no cluster has the release, and then a component may go back. And the
   notes of the bot compare with the Latest release, so they say nothing to a cluster that runs
-  the one that was taken back.
+  the one that was taken back. A Latest release that `main` blocks holds the track too: nobody
+  took it back, and the next number would have the same content.
 
 This builds on [ADR-0012](0012-patches-are-cluster-or-node-patches.md), which says what a
 patch is and what tests it, and on
