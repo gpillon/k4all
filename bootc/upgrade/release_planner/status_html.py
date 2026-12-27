@@ -26,7 +26,7 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
           "candidate-rejected", "candidate-no-review", "candidate-person", "candidate-look", "pull",
-          "pull-failed", "pull-held", "pull-stuck")
+          "pull-failed", "pull-held", "pull-stuck", "main-failed")
 # The release is published, so it has a page with its notes.
 PUBLISHED = ("candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
              "candidate-rejected", "candidate-no-review", "candidate-person", "candidate-look",
@@ -245,6 +245,8 @@ def _sentences(item):
         return "lab-release-image"
     if item["kind"] == "no-result" and item["machine"] == "lab":
         return "no-result-lab"
+    if item["kind"] == "late" and item["machine"] == "build":
+        return "late-build"
     return item["kind"]
 
 

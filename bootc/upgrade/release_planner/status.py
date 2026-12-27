@@ -46,6 +46,7 @@ KINDS = {
     "lab-release": "red",           # the release that users have fails a test in the lab
     "weekly-failed": "red",         # the same, in the weekly test
     "run-failed": "red",            # a red run that left no question
+    "main-failed": "red",           # the newest build of main that has a result
     "late": "red",                  # did not run when it should
     "off": "red",
     "published-files": "red",
@@ -149,17 +150,20 @@ START_HOURS = 24
 MACHINES = (("watch", "release-watch.yaml"), ("cluster", "cluster-track.yaml"),
             ("ready-updates", "ready-updates.yaml"), ("update-answers", "update-answers.yaml"),
             ("node", "node-track.yaml"), ("promotion", "promotion.yaml"),
-            ("vm-weekly", "vm-test-weekly.yaml"), ("lab", "lab.yaml"))
+            ("vm-weekly", "vm-test-weekly.yaml"), ("lab", "lab.yaml"), ("build", "build.yaml"))
 # A last run this many days ago is too old: one day more than the time between two, as
 # GitHub leaves a run out now and then, and for the daily ones another day, because the run
 # of today can come in the evening. last_runs.py has the watch and the cluster track.
-LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 3, "update-answers": 3}
+LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 3, "update-answers": 3,
+             "build": 3}
 # Starts the test in the lab of a release by itself (k4all#259).
 LAB_STARTER = "lab-candidate.yaml"
 # What starts a run that counts, and how one ends that has a result. A fork's
 # branch can be named main, and can add a trigger to its copy of a workflow.
 EVENTS = ("schedule", "workflow_dispatch")
 SCHEDULED = ("promotion",)      # by hand it is about one release, most often a dry run
+# A push to main starts these too, and cancels the run of the push before it.
+PUSHED = ("build",)
 RESULT = ("success", "failure")
 
 # What a red reason of a track's issue is about, by the words that the planner
@@ -574,10 +578,11 @@ class State:
         not False, for a run that ended without a result; one that nobody needed
         is left out. running: the ones that did not end."""
         doc = self.facts.json("runs-%s.json" % key)
-        since, runs, running = read_time(doc["since"]).date(), [], []
+        since, runs, running, cancelled = read_time(doc["since"]).date(), [], [], []
         for run in doc["runs"]:
             time, done = read_time(run["created_at"]), run["conclusion"]
-            if run["event"] not in EVENTS[:1 if key in SCHEDULED else None] or (
+            events = EVENTS[:1 if key in SCHEDULED else None] + (("push",) if key in PUSHED else ())
+            if run["event"] not in events or (
                     key == "cluster"
                     and not last_runs.cluster_track_is_due(run["event"], time.date())):
                 continue
@@ -591,10 +596,22 @@ class State:
                 if run["status"] == "in_progress" \
                         and self.now - time < datetime.timedelta(hours=LAB_HOURS):
                     self.lab_now += [found] if key == "lab" else []
+            elif done == "cancelled" and key in PUSHED:
+                cancelled.append(found)
             elif done != "skipped":
                 runs.append(found)
+        runs = runs or cancelled    # they say something only when there is nothing else
         order = {"key": lambda run: (run.time, run.number), "reverse": True}
         return sorted(runs, **order), since, bool(running)
+
+    def _failed_jobs(self, build):
+        """The jobs that failed in a build of main, as tests."""
+        [jobs] = [run["jobs"] for run in self.facts.json("runs-build.json")["runs"]
+                  if int(run["id"]) == build.number]
+        names = [_name(job.removeprefix("test / ")) for job in jobs]
+        if any(BEFORE_IT.match(name) for name in names):    # the last job only has the word for all
+            names = [name for name in names if name != UNIT_TESTS]
+        return [{"name": name, "from": None, "result": "failed"} for name in names]
 
     def _schedule(self, file):
         """The crons of a workflow; none when only a person starts it."""
@@ -678,14 +695,16 @@ class State:
             machine.update(result="on-purpose", colour="green")
         else:
             machine.update(result="failed", colour="red")
-            data, kind = {"last": date}, "run-failed"
+            data, kind, tests = {"last": date}, "run-failed", None
+            if key == "build":
+                kind, tests = "main-failed", self._optional(self._failed_jobs, last)
             if key == "vm-weekly":
                 latest, kind = self._latest(), "weekly-failed"
                 data.update(before=not latest or last.time < latest["time"],
                             version=latest and latest["tag"])
             if key != "lab":        # _lab() has the ones of the lab
                 # without the list of issues nobody knows whether it asked something
-                self._item(kind, "failed:" + key, _run_page(last), key, **data,
+                self._item(kind, "failed:" + key, _run_page(last), key, tests, **data,
                            asked=None if self.issues is None else False)
         if runs and runs[0].good is None:
             machine["unfinished"] = _iso(runs[0].time.date())

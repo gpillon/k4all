@@ -37,7 +37,7 @@ unless the text says something else.
 | every day, from 04:41 | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
 | Sunday, from 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
 | Sunday, from 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
-| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All" |
+| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All", and the status page when it is red |
 | after most of the runs above, and twice a day | The history and the status page are written | the status page |
 
 **"From" is the earliest time.** GitHub starts a job of the clock hours later as a rule, now and then only on the
@@ -79,6 +79,7 @@ More about the parts:
 | It waits | You answer | Until then |
 |---|---|---|
 | A red run of the automation | in its open issue with the label `ready-for-human`. There is one issue at most for each part, and its next good run closes it | see the issue |
+| A red build of `main`, on the status page | start the failed jobs again once. What is red again needs a fix | the build of a release runs the same tests, and can be red too |
 | A candidate with a red test | with the next release: ["One candidate at a time"](#one-candidate-at-a-time) | nothing else is promoted |
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
 | A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |

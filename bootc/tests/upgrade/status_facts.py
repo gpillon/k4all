@@ -56,7 +56,7 @@ PINS = {"cilium": "1.20.5", "topolvm": "17.3.1", "traefik": "42.4.3", "cert-mana
         "k4all-operator": "v0.8.0", "kubernetes": "1.36.8"}
 APPS = {"topolvm": "0.42.1", "traefik": "v3.7.1"}
 CRONS = {"release-watch": "43 5 * * 0", "cluster-track": "17 6 * * 1",
-         "vm-test-weekly": "17 3 * * 0", "lab": None}
+         "vm-test-weekly": "17 3 * * 0", "lab": None, "build": "0 3 * * *"}
 CHECKS = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 VM_JOBS = ("test / lint-and-test", "vm-test / fresh", "vm-test / hop from v2.7.8", "release")
 
@@ -77,6 +77,12 @@ def a_lab_run(day, conclusion="success", version="v2.8.1", scenario="sync", faul
     run = dict(a_run(day, conclusion, "workflow_dispatch", number), test={
         "scenario": scenario, "version": version, "fault": fault, "graph": graph, "cni": cni})
     return run if reached is None else dict(run, reached=reached)
+
+
+def a_red_build(day="2026-12-25T10:00:00Z", *jobs, number=1555, event="push"):
+    """A build of main that failed, with the jobs that did."""
+    return dict(a_run(day, "failure", event, number),
+                jobs=list(jobs or ("test / tests 1", "test / lint-and-test")))
 
 
 def an_issue(track, *reasons, number=289, bot=True):
@@ -114,7 +120,7 @@ class Status:
         for name, version in PINS.items():
             self.upstream(name, version, OLD, APPS.get(name))
         self.runs = {"watch": [a_run("2026-12-20")], "cluster": [a_run("2026-12-21")],
-                     "vm-weekly": [a_run("2026-12-20")],
+                     "vm-weekly": [a_run("2026-12-20")], "build": [a_run("2026-12-25", event="push")],
                      "lab": [a_run("2026-12-22", event="workflow_dispatch")]}
         self.since = {}
         self.off = []

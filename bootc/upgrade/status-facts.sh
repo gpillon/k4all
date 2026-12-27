@@ -116,6 +116,24 @@ reached() {
   jq . <<< "${runs}"
 }
 
+# failed_jobs RUNS: the names of the jobs that failed in the newest build of main with a result,
+# when that one is red. null: not known. The events are the ones that a fork cannot have. main has
+# builds, so a list without any is no answer.
+failed_jobs() {
+  local runs id jobs
+  runs="$(cat)"
+  id="$(jq -r '[.runs[] | select((.event | IN("push", "schedule", "workflow_dispatch"))
+                 and (.conclusion | IN("success", "failure")))]
+               | max_by(.created_at, .id) | select(.conclusion == "failure") | .id' <<< "${runs}")" || return 1
+  if [ -n "${id}" ]; then
+    jobs="$(get "actions/runs/${id}/jobs?per_page=100" | jq -e '[.jobs[]
+      | select(.conclusion | IN("failure", "timed_out")) | .name]')" || jobs=null
+    runs="$(jq --argjson id "${id}" --argjson jobs "${jobs}" \
+      '.runs |= map(if .id == $id then .jobs = $jobs else . end)' <<< "${runs}")" || return 1
+  fi
+  jq -e 'select(.runs != [])' <<< "${runs}"
+}
+
 # The runs of a list that are no dry run: the name of a dry run says it.
 real='select((.display_title // "") | endswith(", dry run") | not)'
 
@@ -124,15 +142,17 @@ real='select((.display_title // "") | endswith(", dry run") | not)'
 # none of its work. As many as GitHub gives at once: every new issue is a run of
 # "Update answers", and the one of the morning must not fall out of the list.
 runs() {
-  local since test=''
+  local since test='' real="${real}" more=cat
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
   [ -n "${since}" ] || return 1
-  if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
+  case "$1" in
+    lab.yaml) test="+ {test: (.display_title | ${lab_test})}" more=reached ;;
+    build.yaml) real=. more=failed_jobs ;;    # it has no dry run, and its title is a commit's
+  esac
   get "actions/workflows/$1/runs?branch=main&per_page=100" | jq -e --arg since "${since}" \
     "{since: \$since,
       runs: [.workflow_runs[] | ${real}
-             | {id, created_at, event, status, conclusion} ${test}]}" |
-    if [ "$1" = lab.yaml ]; then reached; else cat; fi
+             | {id, created_at, event, status, conclusion} ${test}]}" | "${more}"
 }
 
 # build TAG: the newest build that the push of the tag started
@@ -245,6 +265,7 @@ node node-track.yaml
 promotion promotion.yaml
 vm-weekly vm-test-weekly.yaml
 lab lab.yaml
+build build.yaml
 MACHINES
 
 # The releases that the page shows, since HISTORY_FROM of release_planner/status.py,

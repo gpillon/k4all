@@ -24,7 +24,7 @@ from conftest import REPO
 from planner import UPGRADE, run
 import github_api       # planner.py has put it on the path
 from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
-                          a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
+                          a_lab_run, a_run, a_red_build, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
 import test_release_planner_feed_text as feed_tests
 import test_release_planner_guest_escapes as escape_tests
@@ -223,6 +223,7 @@ def yellow_misses_the_next_thursday(page):
     page.runs["cluster"].insert(0, a_run("2026-12-30", event="workflow_dispatch"))
     page.runs["watch"].insert(0, a_run("2026-12-27"))
     page.runs["vm-weekly"].insert(0, a_run("2026-12-27"))
+    page.runs["build"].insert(0, a_run("2026-12-30"))
     page.runs["lab"].insert(0, a_lab_run("2026-12-30T12:00:00Z"))
     page.thursday_will("nothing")
 
@@ -509,6 +510,10 @@ def red_run_failed(page):
     page.runs["cluster"] = [a_run("2026-12-21", "failure")]
 
 
+def red_main_failed(page):
+    page.runs["build"] = [a_red_build()]
+
+
 def red_weekly_test_failed(page):
     page.runs["vm-weekly"] = [a_run("2026-12-20", "failure")]
 
@@ -573,7 +578,7 @@ COLOUR_RULES = [
     ("red", "stopped", red_the_lab_failed), ("red", "stopped", red_the_promotion_refuses),
     ("red", "stopped", red_build_does_not_end), ("red", "pull-failed", red_pull_failed),
     ("red", "late", red_late), ("red", "off", red_off), ("red", "run-failed", red_run_failed),
-    ("red", "weekly-failed", red_weekly_test_failed),
+    ("red", "weekly-failed", red_weekly_test_failed), ("red", "main-failed", red_main_failed),
     ("red", "end-of-life-over", red_end_of_life_is_over),
     ("red", "lab-release", red_the_users_release_failed_in_the_lab),
     ("red", "not-known-long", red_facts_missing_for_long),
@@ -599,7 +604,7 @@ def test_every_kind_has_a_colour_a_rule_and_its_sentences():
         "decisions", "asked", "together"}
     # these have other sentences in a special case
     assert set(status.KINDS) == tested == set(EN["kinds"]) - {
-        "weekly-before", "lab-release-image", "no-result-lab"}
+        "weekly-before", "lab-release-image", "no-result-lab", "late-build"}
     assert set(status.KINDS.values()) == set(status.COLOURS)
 
 
@@ -655,7 +660,7 @@ def test_the_condition_is_the_one_of_the_upcoming_release_when_nothing_is_open(p
 
 
 FACTS = ["releases", "tags", "issues", "pulls", "upstream", "workflows", "runs-watch",
-         "runs-cluster", "runs-vm-weekly", "runs-lab"]
+         "runs-cluster", "runs-vm-weekly", "runs-lab", "runs-build"]
 
 
 @pytest.mark.parametrize("fact", FACTS)
@@ -697,7 +702,7 @@ def test_each_fact_that_the_script_can_leave_out_has_a_name():
     kept = set(re.findall(r'\bkeep "?([a-z-]+)\.json"? ', script))
     machines = script.partition("<< 'MACHINES'\n")[2].partition("\nMACHINES\n")[0]
     kept |= {"runs-" + line.split()[0] for line in machines.splitlines()} | {"upstream"}
-    assert len(kept) == 19 and "previous" in kept and "runs-update-answers" in kept
+    assert len(kept) == 20 and "previous" in kept and "runs-update-answers" in kept
     # and what the page itself calls missing
     with open(os.path.join(UPGRADE, "release_planner", "status.py"), encoding="utf-8") as fh:
         code = fh.read()
@@ -1428,6 +1433,127 @@ def test_a_job_that_broke_left_no_question_only_when_that_is_known(page):
     page.missing.append("issues")
     page.make()
     assert page.kinds("red") == ["run-failed"] and EN["noTicket"] not in text_of(page)
+
+
+# --- the build of main ---
+def test_a_red_build_of_main_is_told_with_its_job_and_its_run(page):
+    red_main_failed(page)
+    page.make()
+    item, machine = page.item("main-failed"), page.machine("build")
+    assert item["link"] == WEB + "/actions/runs/1555"
+    assert item["tests"] == [{"name": "tests 1", "from": None, "result": "failed"}]
+    assert (machine["result"], machine["colour"], machine["last"]) == ("failed", "red", "2026-12-25")
+    text = overview(page)
+    assert "Problem: Build of the main branch failed" in text
+    assert "Build date 25 December" in text and "Failed : Unit tests, part 1" in text
+    # what tests the parts together says nothing more, and no name of GitHub's is shown
+    assert "test / " not in text and "lint-and-test" not in text
+    # the page speaks to nobody, and says no more than what is so
+    said = " ".join([*EN["machines"]["build"], text_of(page)])
+    assert not re.search(r"\b(you|your|we|our|maintainer)\b", said, re.I)
+
+
+def test_a_newer_green_build_of_main_takes_it_away(page):
+    page.runs["build"] = [a_run("2026-12-25T12:00:00Z", event="push"), a_red_build()]
+    page.make()
+    assert page.kinds("red") == [] and page.machine("build")["result"] == "fine"
+    # and an older one does not, in any order of the list
+    page.runs["build"] = [a_run("2026-12-25T08:00:00Z", event="push"), a_red_build()]
+    for _ in range(2):
+        page.make()
+        assert page.kinds("red") == ["main-failed"]
+        page.runs["build"].reverse()
+
+
+@pytest.mark.parametrize("before, kinds", [("success", []), ("failure", ["main-failed"])])
+@pytest.mark.parametrize("newer", [None, "cancelled", "skipped"])
+def test_a_build_of_main_that_runs_or_was_cancelled_changes_nothing(page, before, kinds, newer):
+    # each push cancels the build of the one before, so that is no notice either
+    build = a_run("2026-12-25T08:00:00Z", event="push") if before == "success" else a_red_build()
+    page.runs["build"] = [a_run("2026-12-25T12:00:00Z", newer, "push"), build]
+    page.make()
+    assert page.kinds("red") == kinds and page.kinds("yellow") == []
+    assert page.machine("build")["running"] is (newer is None)
+    assert page.machine("build")["unfinished"] is None
+
+
+@pytest.mark.parametrize("event, kinds", [
+    ("push", ["main-failed"]), ("schedule", ["main-failed"]), ("workflow_dispatch", ["main-failed"]),
+    # a fork's branch can be named main, and its copy of the workflow can have another trigger
+    ("pull_request", []), ("pull_request_target", [])])
+def test_only_a_build_of_our_main_counts(page, event, kinds):
+    page.runs["build"].insert(0, a_red_build("2026-12-25T12:00:00Z", event=event))
+    page.make()
+    assert page.kinds("red") == kinds
+
+
+def test_a_push_starts_no_other_job_of_the_page(page):
+    page.runs["watch"].insert(0, a_run("2026-12-25", "failure", "push"))
+    page.make()
+    assert page.kinds("red") == []
+
+
+def test_a_build_of_main_that_ran_out_of_time_has_no_result(page):
+    page.runs["build"].insert(0, a_run("2026-12-25T12:00:00Z", "timed_out", "push"))
+    page.make()
+    assert page.kinds("yellow") == ["no-result"] and page.kinds("red") == []
+
+
+@pytest.mark.parametrize("day, late", [("2026-12-23", False), ("2026-12-22", True)])
+@pytest.mark.parametrize("build", [a_run, a_red_build])
+def test_the_build_of_main_is_late_after_three_days(page, build, day, late):
+    page.runs["build"] = [build(day)]
+    page.make()
+    assert (page.machine("build")["result"] == "late") is late
+    assert page.kinds("red") == (["late"] if late else ["main-failed"] if build is a_red_build else [])
+    if late:
+        text = overview(page)
+        assert "Problem: Build of the main branch overdue" in text and "Last result 22 December" in text
+        assert "No build has passed or failed for several days." in text
+
+
+@pytest.mark.parametrize("jobs, said", [
+    (["build-image (arm64)", "test / lint-and-test"], "Failed : System image for arm64, Unit tests"),
+    (["test / lint-and-test"], "Failed : Unit tests"), (["new (<b>)"], "Failed : new (<b>)"),
+    (["a" * 99], "Failed : %s…" % ("a" * 79)),
+    (["test / lint", "test / tests 3", "test / lint-and-test"],
+     "Failed : Linters, and the unit tests of the installer, Unit tests, part 3")])
+def test_each_job_that_failed_is_named(page, jobs, said):
+    page.runs["build"] = [a_red_build("2026-12-25", *jobs)]
+    page.make()
+    assert "Validation %s " % said in overview(page)
+    assert "<b>)" not in page.html
+
+
+@pytest.mark.parametrize("jobs", [None, [], 5, [None], {}])
+def test_a_red_build_of_main_is_told_also_when_nobody_knows_the_job(page, jobs):
+    page.runs["build"] = [dict(a_red_build(), jobs=jobs)]
+    page.make()
+    assert page.kinds("red") == ["main-failed"] and (
+        "Build date 25 December Validation Not available" in overview(page))
+
+
+def test_every_job_of_a_build_of_main_has_a_name():
+    with open(os.path.join(REPO, ".github/workflows/build.yaml"), encoding="utf-8") as fh:
+        build = yaml.safe_load(fh)["jobs"]
+    names = ["version", "release-pins", "push-manifest"] + [
+        "build-image (%s)" % arch for arch in build["build-image"]["strategy"]["matrix"]["arch"]]
+    assert set(names) <= set(EN["tests"])
+    of_main = {name.split(" ")[0] for name in names}
+    assert not any("name" in build[job] for job in of_main)
+    # the parts of "test" are in test_each_check_that_github_has_gets_a_name. The others are for a
+    # tag, or for a build with the installation images, which a person starts
+    assert set(build) - of_main - {"test"} == {
+        "build-iso", "vm-test", "vm-summary", "release", "cluster-patch", "vm-sync", "release-cluster-patch", "published",
+        "published-kind-e2e", "published-vm-sync", "published-vm-test", "check-results"}
+
+
+def test_the_page_is_made_after_each_build(page):
+    with open(os.path.join(REPO, ".github/workflows/status-page.yaml"), encoding="utf-8") as fh:
+        names = yaml.safe_load(fh)[True]["workflow_run"]["workflows"]
+    with open(os.path.join(REPO, ".github/workflows/build.yaml"), encoding="utf-8") as fh:
+        build = yaml.safe_load(fh)
+    assert build["name"] in names and "main" in build[True]["push"]["branches"]
 
 
 def test_a_run_of_now_is_told(page):
@@ -4458,6 +4584,68 @@ def test_a_dry_run_of_the_cluster_track_is_no_run_of_it(tmp_path):
             for number, title in ((21, "Cluster track, dry run"), (22, "Cluster track"))]
     _, files, _ = fetch(tmp_path, dict({"cluster-track.yaml/runs": {"workflow_runs": rows}}, **ANSWERS))
     assert [run["id"] for run in files["runs-cluster.json"]["runs"]] == [22]
+
+
+def builds_of_main(tmp_path, *rows, jobs=None):
+    """(what the fact has of these builds, the runs whose jobs were asked for)."""
+    answers = {"build.yaml/runs?branch=main": {"workflow_runs": [
+        dict(row, display_title="docs: how a build fails, dry run") for row in rows]}}
+    answers.update({"/actions/runs/%d/jobs" % number: found and {"jobs": found}
+                    for number, found in (jobs or {}).items()})
+    _, files, calls = fetch(tmp_path, dict(answers, **ANSWERS))
+    return files["runs-build.json"]["runs"], [
+        number for number in range(60, 70) if any("/runs/%d/jobs" % number in call[-1] for call in calls)]
+
+
+FAILED_JOBS = [{"name": "version", "conclusion": "success", "runner_name": "x"},
+               {"name": "test / tests 1", "conclusion": "failure", "runner_name": "x", "steps": [{"name": "s"}]},
+               {"name": "build-image (arm64)", "conclusion": "timed_out"},
+               {"name": "build-image (amd64)", "conclusion": "cancelled"},
+               {"name": "release", "conclusion": "skipped"}]
+
+
+def test_the_jobs_of_the_last_red_build_of_main_are_a_fact(tmp_path):
+    rows = [a_row(66, "2026-12-25T12:00:00Z", None, "push"), a_row(65, "2026-12-25T11:00:00Z", "cancelled", "push"),
+            a_row(64, "2026-12-25T10:30:00Z", "failure", "pull_request"),
+            a_row(62, "2026-12-25T09:00:00Z", "failure", "push"),   # GitHub's list is not quite in order
+            a_row(63, "2026-12-25T10:00:00Z", "failure", "push"), a_row(61, "2026-12-25T08:00:00Z", event="push")]
+    found, asked = builds_of_main(tmp_path, *rows, jobs={63: FAILED_JOBS})
+    # the title of a commit is no word about the run
+    assert [run["id"] for run in found] == [66, 65, 64, 62, 63, 61] and asked == [63]
+    assert [run["jobs"] for run in found if "jobs" in run] == [
+        ["test / tests 1", "build-image (arm64)"]]
+    # not known, and the run is red all the same
+    found, _ = builds_of_main(tmp_path, *rows, jobs={63: None})
+    assert [run["jobs"] for run in found if "jobs" in run] == [None]
+
+
+def test_nobody_asks_for_the_jobs_of_a_green_main(tmp_path):
+    found, asked = builds_of_main(tmp_path, a_row(62, "2026-12-25T09:00:00Z", event="push"),
+                                  a_row(61, "2026-12-25T08:00:00Z", "failure", "push"))
+    assert asked == [] and not any("jobs" in run for run in found)
+
+
+@pytest.mark.parametrize("rows, colour, result, kinds, said", [
+    # main has builds, so an answer without one is no answer
+    ([], "yellow", "not-known", ["not-known"], "builds of the main branch"),
+    ([a_row(number, "2026-12-25", "cancelled", "push") for number in range(1, 101)],
+     "red", "late", ["late", "no-result"], "Build of the main branch of 25 December without a result"),
+    ([a_row(1, "2026-12-05", event="push")], "red", "late", ["late"], "Last result 5 December")])
+def test_a_main_without_a_new_build_is_never_green_without_a_word(tmp_path, page, rows, colour, result, kinds, said):
+    proc, files, _ = fetch(tmp_path, dict({"build.yaml/runs?branch=main": {"workflow_runs": rows}}, **ANSWERS))
+    fact = files.get("runs-build.json")
+    assert (fact is None) is ("no runs-build.json" in proc.stderr) is (not rows)
+    if fact:
+        page.runs["build"], page.since["build"] = fact["runs"], fact["since"]
+    else:
+        page.missing.append("runs-build")
+    page.make()
+    machine = page.machine("build")
+    assert (machine["result"], machine["colour"]) == (result, colour)
+    assert [item["kind"] for item in page.state["items"] if item["colour"] in ("red", "yellow")] == kinds
+    # and nowhere that there never was one
+    text = overview(page) + text_of(page)
+    assert said in text and EN["never"] not in text
 
 
 def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):

@@ -169,11 +169,23 @@ EN = {
             "text": "{noTicket}",
             "facts": (("Last run", "{last}"),),
             "next": "A repeat of the run. After a second failure, a repair of the job."},
+        "main-failed": {
+            "title": "{machine} failed",
+            "text": "The build of a release runs the same tests and can fail too.",
+            "facts": (("Build date", "{last}"),),
+            "next": "One repeat of the failed jobs. After a second failure, a fix."},
         "late": {
             "title": "{machine} overdue",
             "text": "Changes since the last run may be missing on this page.",
             "facts": (("Last run", "{last}"), ("Last run", "{never}")),
             "next": ("A manual start of the workflow.", "{form}")},
+        # the same for the build of main, where only a run with a result counts
+        "late-build": {
+            "title": "{machine} overdue",
+            "text": "No build has passed or failed for several days. Errors in the main branch can stay "
+                    "unnoticed.",
+            "facts": (("Last result", "{last}"),),
+            "next": "A manual start of the workflow."},
         "off": {
             "title": "{machine} disabled",
             "text": "GitHub disables a scheduled workflow after a long time without activity. It "
@@ -624,6 +636,7 @@ EN = {
         "promotion": ("Release promotion", "Validated release becomes current, Thursdays"),
         "vm-weekly": ("Weekly test", "Installation and upgrade of the current release"),
         "lab": ("Lab test", "Upgrades on a multi-node cluster"),
+        "build": ("Build of the main branch", "Tests and system image, daily and after each change"),
     },
     # (a word of STATES, what follows it), as above
     "results": {"fine": ("Passed", None), "asked": ("Ticket open", None),
@@ -681,6 +694,10 @@ EN = {
         "tests 3": "Unit tests, part 3", "tests 4": "Unit tests, part 4",
         "lint": "Linters, and the unit tests of the installer",
         "test": "Unit tests of the web console", "helm-template": "Chart of the web console",
+        "version": "Version number", "release-pins": "Availability of the referenced files",
+        "build-image (amd64)": "System image for amd64",
+        "build-image (arm64)": "System image for arm64",
+        "push-manifest": "Publication of the system image",
     },
     # (its sign, a word of STATES), the worst first
     "testResults": {"failed": ("red", "Failed"), "not-known": ("unknown", "Not available"),
@@ -702,6 +719,7 @@ EN = {
         "advisories": "security advisories of the system image",
         "runs-ready-updates": "runs of the decision preparation",
         "runs-update-answers": "runs of the decision processing",
+        "runs-build": "builds of the main branch",
         "other": "other data",      # one that has no name here
     },
 
