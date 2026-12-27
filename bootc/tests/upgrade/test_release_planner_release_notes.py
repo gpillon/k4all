@@ -12,7 +12,7 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import HANG, REPO
 from planner import DATA, UPGRADE, run
 from test_graph import missing_tag
 
@@ -831,9 +831,18 @@ case "$*" in
   *--raw*docker://quay.io/x/untold:v1) echo '{"manifests": [{"digest": "sha256:1"}]}';;
   *--raw*docker://quay.io/x/single:v1) echo '{"config": {}}';;
   *--config*docker://quay.io/x/single:v1) echo '{"os": "linux", "architecture": "amd64"}';;
-  *--raw*docker://quay.io/x/slow:v1) sleep 2; echo "timed out" >&2; exit 1;;
+  *--raw*docker://quay.io/x/hangs:*)    # skopeo gives up when its --command-timeout is over
+     read -r now < "$CLOCK"; echo "$((now + ${2%s}))" > "$CLOCK"; echo "timed out" >&2; exit 1;;
   *) echo "manifest unknown" >&2; exit 1;;
 esac
+"""
+# image-facts.sh reads the time in bash's SECONDS. They count the seconds of the machine's clock, so
+# "one second" is over after any time up to that. Here only a registry that hangs takes time, and that
+# goes through a file.
+CLOCK = r"""
+unset SECONDS
+set -o functrace        # its functions read the time too
+trap 'read -r SECONDS < "$CLOCK"' DEBUG
 """
 
 
@@ -843,16 +852,19 @@ def image_facts(tmp_path):
     tool.parent.mkdir()
     tool.write_text(SKOPEO)
     tool.chmod(0o755)
+    (tmp_path / "clock.sh").write_text(CLOCK)
 
     def call(images, **env):
         """(the process, the calls of skopeo)"""
         log = tmp_path / "log"
         log.write_text("")
+        (tmp_path / "clock").write_text("0\n")
         proc = subprocess.run(
             ["bash", os.path.join(UPGRADE, "image-facts.sh")], input="\n".join(images),
             env=dict(os.environ, PATH="%s:%s" % (tool.parent, os.environ["PATH"]),
-                     LOG=str(log), **env),
-            capture_output=True, text=True, check=False, timeout=60)
+                     LOG=str(log), CLOCK=str(tmp_path / "clock"), BASH_ENV=str(tmp_path / "clock.sh"),
+                     **env),
+            capture_output=True, text=True, check=False, timeout=HANG)
         return proc, log.read_text().splitlines()
     return call
 
@@ -875,11 +887,11 @@ def test_image_facts_looks_up_the_architectures(image_facts):
 def test_image_facts_does_not_wait_for_a_registry_for_ever(image_facts):
     _, asked = image_facts(["quay.io/x/index:v1"])
     assert asked[0].startswith("--command-timeout 60s inspect ")
-    images = ["quay.io/x/slow:v1", "quay.io/x/index:v1", "quay.io/x/single:v1"]
-    proc, asked = image_facts(images, IMAGE_FACTS_SECONDS="1")
-    # the time of the whole list is over after the first: the others are not asked
+    images = ["quay.io/x/hangs:v1", "quay.io/x/hangs:v2", "quay.io/x/index:v1", "quay.io/x/single:v1"]
+    proc, asked = image_facts(images, IMAGE_FACTS_SECONDS="90")
+    # the second one gets what the first has left of the time of the whole list, and the others are not asked
+    assert [line.partition(" inspect ")[0] for line in asked] == ["--command-timeout 60s", "--command-timeout 30s"]
     assert proc.returncode == 1 and json.loads(proc.stdout) == dict.fromkeys(images)
-    assert len(asked) == 1 and asked[0].startswith("--command-timeout 1s ")
     assert "quay.io/x/single:v1: no time left" in proc.stderr
 
 
