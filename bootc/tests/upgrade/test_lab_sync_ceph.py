@@ -235,6 +235,16 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
     assert cluster.alive(world) == [] and "guest-log" not in checks
 
 
+def test_the_time_of_rook_counts_from_the_end_of_the_sync(world):  # noqa: F811
+    script = ceph_world(world) / "tests" / "lab" / "lab-cluster-sync.sh"
+    text, stamp = script.read_text(), 'date +%s >"$CLUSTER_DIR/ended"'
+    assert text.count(stamp) == 1
+    script.write_text(text.replace(stamp, 'echo $(($(date +%s) - 500)) >"$CLUSTER_DIR/ended"'))
+    assert ceph_sync(world).returncode == 0
+    for name in ("ceph-rollout", "ceph-settled"):
+        assert 500 <= int(re.search(r"at most (\d+) s after", said(world)[name]["text"]).group(1)) < 560
+
+
 def test_a_sync_says_what_held_the_log_and_is_red_for_nothing_of_it(world):  # noqa: F811
     assert ceph_sync(write(ceph_world(world), {"console": hop.held_console()})).returncode == 0
     checks = said(world)

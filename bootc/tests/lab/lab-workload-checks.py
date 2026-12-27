@@ -1110,17 +1110,25 @@ def cmd_ceph_rollout(args):
     return NEVER if args.late else LATER
 
 
+def lasted(looks, until):
+    """(seconds at least, seconds at most) of the spells of LOOKS in all. The least ends with
+    a look that saw it: one without an answer proves nothing."""
+    found = spells(looks, until)
+    return (sum(seconds(first, max(at for at, bad in looks if bad and first <= at <= last)) for first, last, _, _ in found),
+            sum(most for _, _, _, most in found))
+
+
 def wait_before(looks, first):
     """What k4all's operator said of its wait for Rook from the cordon before the one at FIRST
     until that one, or "". Only an operator that has this wait says it."""
     after = max((i for i, (at, said) in enumerate(looks) if said and at < first and said["cordoned"]), default=-1)
     own = [(at, said and ((said.get("upgrade") or {}).get("message") or "")) for at, said in looks[after + 1:] if at < first]
-    waited = spells([(at, None if text is None else bool(WAIT_RE.search(text))) for at, text in own], first)
+    waited = [one for one in own if one[1] and WAIT_RE.search(one[1])]
     if not waited:
         return ""
-    at, text = [one for one in own if one[1] and WAIT_RE.search(one[1])][-1]
+    least, most = lasted([(at, None if text is None else bool(WAIT_RE.search(text))) for at, text in own], first)
     return ", after the operator had waited for Rook for %d to %d s, and said at %s: %s" % (
-        sum(seconds(one, two) for one, two, _, _ in waited), sum(most for _, _, _, most in waited), clock(at), text)
+        least, most, clock(waited[-1][0]), waited[-1][1])
 
 
 def judge_cordons(samples, since, until):
@@ -1144,10 +1152,9 @@ def judge_cordons(samples, since, until):
             busy = [text for _, texts in both for text in texts or []]
             if not busy:
                 continue
-            lasted = spells([(at, None if said is None else bool(texts)) for (at, said), (_, texts) in zip(own, both)], until)
-            told = "%s from %s, for %d to %d s (%s)" % (
-                node, clock(first), sum(seconds(one, two) for one, two, _, _ in lasted),
-                sum(most for _, _, _, most in lasted), ", then ".join(dict.fromkeys(busy)))
+            told = "%s from %s, for %d to %d s (%s)" % ((node, clock(first)) + lasted(
+                [(at, None if said is None else bool(texts)) for (at, said), (_, texts) in zip(own, both)], until)
+                + (", then ".join(dict.fromkeys(busy)),))
             if not dict(both)[first]:
                 later.append(told)
                 continue

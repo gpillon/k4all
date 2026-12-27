@@ -1256,6 +1256,14 @@ def test_a_look_without_an_answer_ends_no_cordon_and_is_told():
     assert level == "WARN" and text.count(" w from ") == 1 and "for 30 to 50 s" in text and "2 of 6 looks had no answer" in text, text
 
 
+def test_a_look_without_an_answer_is_no_time_that_somebody_saw():
+    """One look with the wait, and one with the cordon while Rook was at work; the others say nothing."""
+    level, text = cordons(BUSY, rook("Progressing", waits=WAITS), None, None, None, rook("Progressing", "w"), None, None, rook())
+    assert level == "WARN" and "had waited for Rook for 0 to 50 s" in text, text
+    level, text = cordons(BUSY, rook("Progressing", "w"), None, None, rook())
+    assert level == "WARN" and re.search(r"w from \S+, for 0 to 40 s \(", text), text
+
+
 def test_an_api_server_that_never_answered_is_not_a_good_hop():
     level, text = cordons(None, None, None)
     assert level == "WARN" and text.startswith("nobody knows whether"), text
@@ -1935,20 +1943,22 @@ def test_the_control_plane_says_what_rook_does_and_who_is_cordoned(node, tmp_pat
     ([{"kind": "ClusterUpgrade", "status": {"conditions": [{"type": "Progressing", "reason": "Idle", "message": ""}]}}],
      {"nodes": [], "reason": "Idle", "message": ""})])
 def test_a_field_that_is_not_there_costs_no_other(node, tmp_path, status, want, upgrade, says):
-    (tmp_path / "api").write_text(json.dumps({"items": [dict(API["items"][2], status=status)] + upgrade}))
+    (tmp_path / "api").write_text(json.dumps({"items": [API["items"][0], dict(API["items"][2], status=status)] + upgrade}))
     row, _, _ = node()
     assert row["rook"] == {"cordoned": [], "upgrade": says, "clusters": [
         {"name": "rook-ceph/rook-ceph", "phase": want, "message": None, "versions": None}]}
 
 
-@pytest.mark.parametrize("wrong", ["api-hangs", "no-answer", "half", "a worker"])
+@pytest.mark.parametrize("wrong", ["api-hangs", "no-answer", "half", "a worker", "no Node", "no CephCluster"])
 def test_an_api_server_without_an_answer_costs_nothing_else(node, tmp_path, wrong):
     if wrong == "a worker":
         (tmp_path / "admin.conf").unlink()
     elif wrong == "api-hangs":
         (tmp_path / wrong).touch()
     else:
-        (tmp_path / "api").write_text("" if wrong == "no-answer" else json.dumps(API)[:200])
+        # kubectl prints what it has when only one of its questions fails
+        some = {"items": [item for item in API["items"] if "no " + item["kind"] != wrong]}
+        (tmp_path / "api").write_text({"no-answer": "", "half": json.dumps(API)[:200]}.get(wrong, json.dumps(some)))
     row, asked, took = node()
     assert "rook" in row and row["rook"] is None and ("kubectl" in asked) is (wrong != "a worker")
     assert row["ceph"]["mons"] == 2 and row["mons"]["c"]["state"] == "peon" and "log_cpu" in row
