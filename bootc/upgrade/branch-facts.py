@@ -124,7 +124,9 @@ def title(repo, commit):
 
 def last_text(repo, path, ref, *others):
     """The file ``path`` at ``ref``, or as its history had it last, or at the first of ``others``."""
-    last = git(repo, "log", "-1", "--full-history", "--format=%H", "--diff-filter=AM", ref, "--", path).strip()
+    # -c: a merge can write it too, when somebody resolves a conflict.
+    last = git(repo, "log", "-1", "--full-history", "-c", "--no-patch", "--format=%H", "--diff-filter=AM", ref,
+               "--", path).strip()
     return text_at(repo, path, ref, last, *others)
 
 

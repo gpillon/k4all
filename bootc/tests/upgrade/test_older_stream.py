@@ -1024,6 +1024,20 @@ def test_after_a_cluster_patch_it_is_all_that_no_image_has(tmp_path):
     assert shipped(repo.path, "main") == {440: "minor", 441: "node"}
 
 
+@pytest.mark.parametrize("before", [None, "node"])
+def test_a_class_that_a_merge_writes_by_hand_counts(repo, before):
+    repo.git("checkout", "-q", "-b", "side", "main")
+    repo.commit("feat(host): a part", {HOST + "-part": "x\n"})
+    repo.git("checkout", "-q", "main")
+    if before:
+        repo.commit("feat(host): the other part", fragment(460, before))
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    repo.commit("Merge branch 'side'", fragment(460, "minor"))
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+    without(repo, 460)
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
 def test_a_history_with_an_end_says_nothing(repo, tmp_path):
     a_minor_that_failed(repo)
     whole = repo.origin.with_name("whole.git")
