@@ -17,8 +17,8 @@ So publishing a release and giving it to clusters are two steps:
   are the ones that were tested.
 
 **A patch is promoted by itself**, on Thursday, when all is green and it is at least 24
-hours old. The first default maintenance window anywhere opens about 29 hours later, on
-Friday at 12:30 UTC. That is the time in which a person can still take a release back
+hours old. The first default maintenance window anywhere opens on Friday at 12:30 UTC, at
+least twelve hours later. That is the time in which a person can still take a release back
 before a node takes it.
 
 **A patch that does not come from main waits for a person,** such as one of the stream

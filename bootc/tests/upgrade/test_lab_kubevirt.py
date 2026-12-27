@@ -1074,7 +1074,7 @@ def test_the_refresh_comes_after_the_promotion_and_makes_what_the_lab_test_start
     from release_planner import lab_gate
     assert UPGRADE
     with open(os.path.join(REPO, ".github", "workflows", "promotion.yaml"), encoding="utf-8") as fh:
-        [promotion] = yaml.safe_load(fh)[True]["schedule"]
+        promotion = yaml.safe_load(fh)[True]["schedule"][0]     # and what a later one promotes, on the next day
     cron = only("golden-refresh.yaml", "CronJob")["spec"]
     (minute, hour, *days), (at, promoted, *_) = cron["schedule"].split(), promotion["cron"].split()
     assert cron["timeZone"] == "Etc/UTC" and days == ["*", "*", "*"]

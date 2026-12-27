@@ -35,12 +35,19 @@ name: Promotion
 
 on:
   schedule:
-    # Thursdays, 07:37 UTC. The default maintenance window opens on Saturday at
-    # 02:30 local time: first of all in UTC+14, on Friday at 12:30 UTC, about 29
-    # hours later. A morning in Europe leaves the maintainer a working day to
-    # take a bad promotion back before that. Not on the full hour, when GitHub
-    # starts scheduled runs late.
-    - cron: "37 7 * * 4"
+    # Thursdays, UTC. GitHub starts a run at its time at the earliest, as a rule hours
+    # later, now and then on the next day, and it leaves some out. A run that starts on
+    # Friday promotes nothing. So there are four times, and the first one is right after
+    # midnight. The first run that finds all green promotes the candidate, and a later one
+    # has nothing to do. It never takes what a person took back: that has a record. And it
+    # looks which upgrade graph nodes download: only the one of Latest closes the issue.
+    # The default maintenance window opens on Saturday at 02:30 local time: first of all
+    # in UTC+14, on Friday at 12:30 UTC. That leaves the maintainer half a day at least,
+    # and mostly more than one, to take a bad promotion back.
+    - cron: "37 0 * * 4"
+    - cron: "37 4 * * 4"
+    - cron: "37 8 * * 4"
+    - cron: "37 12 * * 4"
   workflow_dispatch:
     inputs:
       version:

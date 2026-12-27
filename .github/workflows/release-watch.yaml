@@ -12,7 +12,10 @@ name: Watch
 
 on:
   schedule:
-    - cron: "43 5 * * 0"   # Sundays, 05:43 UTC
+    # Sundays, UTC. GitHub starts a run at its time at the earliest, as a rule hours later,
+    # and it leaves some out. A second run on one day only looks again.
+    - cron: "43 5 * * 0"
+    - cron: "43 17 * * 0"
   workflow_dispatch:
 
 permissions:
