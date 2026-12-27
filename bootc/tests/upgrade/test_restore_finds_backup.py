@@ -179,12 +179,13 @@ def test_the_message_saves_the_only_copy_before_a_new_installation(node, case, a
     assert said.index(ONLY_COPY) < said.index(advice)
 
 
-@pytest.mark.parametrize("start,end,advice", [
-    ("### A restore that fails", "\n### ", ("install the node again", "Delete the archive")),
-    ("- **A backup of a cluster with keepalived is not restored.**", "\n### ", ("v2.7.8 ISO",)),
+@pytest.mark.parametrize("page,start,end,advice", [
+    ("upgrades.md", "### A restore that fails", "\n### ", ("install the node again", "Delete the archive")),
+    ("old-releases.md", "- **A backup of a cluster with keepalived is not restored.**", "\n## ",
+     ("v2.7.8 ISO",)),
 ])
-def test_the_docs_save_the_only_copy_before_a_new_installation(start, end, advice):
-    text = read(REPO, "docs", "upgrades.md").split(start, 1)[1].split(end, 1)[0]
+def test_the_docs_save_the_only_copy_before_a_new_installation(page, start, end, advice):
+    text = read(REPO, "docs", page).split(start, 1)[1].split(end, 1)[0]
     text = " ".join(text.split())
     said = text.index(ONLY_COPY.rstrip("."))
     assert all(said < text.index(words) for words in advice)

@@ -4,7 +4,7 @@ From k4all v2.7.2 (k4all-operator v0.7.0) k4all can use NFS servers you
 already run, a Linux server or a NAS, as shared storage. It installs
 csi-driver-nfs and makes one StorageClass per server entry. The volumes
 are shared filesystems (ReadWriteMany): several pods on several nodes use
-the same files, and VMs on them move live.
+the same files, and VMs on them can move live.
 
 k4all does not run an NFS server. The server side is yours, and this page
 says what it needs. The **probe** checks a server through its StorageClass
