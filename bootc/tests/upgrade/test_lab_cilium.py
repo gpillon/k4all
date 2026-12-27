@@ -1301,7 +1301,7 @@ def test_the_steps_with_cilium_take_no_time_that_a_hop_has_not():
     begin = text.index("\ninstalled() {")
     for step, name in (("cni before", "BEFORE_HOP"), ("cni after", "AFTER_HOP")):
         # each ends when the steps before it had to
-        given = set(re.findall(r'limited "\$(\w+)"', text[begin:text.index(step + " ", begin)]))
+        given = set(re.findall(r'limited "\$(\w+_TIMEOUT)"', text[begin:text.index(step + " ", begin)]))
         whole = sums[name].replace("BEFORE_HOP", sums["BEFORE_HOP"])
         assert given == set(whole.split(" + "))
         assert re.search(r"SCENARIO_TIMEOUT=\$%s with_cilium within \d+ %s" % (name, step), text)
