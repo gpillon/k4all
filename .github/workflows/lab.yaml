@@ -143,6 +143,7 @@ jobs:
       - name: The upgrade graph of the test   # better red here than in a lab
         id: graph
         env:
+          GH_TOKEN: ${{ github.token }}   # release-checks.py: is the release out?
           SCENARIO: ${{ inputs.scenario }}
           VERSION: ${{ inputs.version || steps.latest.outputs.install }}
           VERSION_ASKED: ${{ inputs.version }}

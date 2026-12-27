@@ -498,8 +498,9 @@ the same checks, in `hop/`. The looks are in `evidence/cluster/old-image.jsonl`,
 warnings at the end in `old-image-events.json`.
 
 **A candidate that is not a release yet** needs its image and a graph with the
-image's digest. The image has its version as the tag. While the registry has no such
-tag, the lab takes the image of its rehearsal, `rehearsal-vX.Y.Z`:
+image's digest. The image has its version as the tag, or is the one of its rehearsal,
+`rehearsal-vX.Y.Z`. When the registry has both,
+[releasing.md](releasing.md#when-the-registry-has-both-images) says which one the lab takes:
 
 - `graph` empty: the published graph, plus the candidate's entry in
   `releases.yaml` of the branch you start the workflow from, plus the digest

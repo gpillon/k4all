@@ -22,8 +22,12 @@ published    Prints true when the GitHub release of VERSION is published
              carry what the registry and the code say today.
 image        Prints the digest of IMAGE:VERSION, the multi-arch index that nodes
              of the release VERSION get. With --rehearsal VERSION may be no
-             release yet: while the registry has no such tag, the digest of
-             IMAGE:rehearsal-VERSION, which its rehearsal pushed.
+             release yet, with an image of its rehearsal,
+             IMAGE:rehearsal-VERSION. When the registry has both and they
+             differ, it asks GitHub (git, and gh with GH_TOKEN): the release
+             is out: its own image. No tag VERSION: the rehearsal's, because
+             the other one is left from a build whose tag was deleted. A tag
+             and no release: nobody knows which is meant, so it fails.
 graph        Fails when an entry of the upgrade graph has `digest`, or has
              an indexDigest that is not the digest of the release's
              multi-arch index in the registry (docker buildx imagetools,
@@ -224,25 +228,63 @@ def registry_index(image, version):
 REHEARSAL = "rehearsal-"
 
 
+def ask_github(*command):
+    """What ``command`` prints; LookupError when it fails."""
+    proc = subprocess.run(command, cwd=HERE, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise LookupError("GitHub does not answer: %s: %s" % (
+            " ".join(command[:3]), proc.stderr.strip() or "exit code %d" % proc.returncode))
+    return proc.stdout
+
+
+def tag_and_release(version):
+    """(is ``version`` a tag, is its release out), as GitHub has it now. LookupError."""
+    if version not in read_tags(ask_github(
+            "git", "ls-remote", "--tags", "origin", "refs/tags/" + version)):
+        return False, False
+    releases = json.loads(ask_github(
+        "gh", "release", "list", "--repo", os.environ.get("GITHUB_REPOSITORY", "gpillon/k4all"),
+        "--limit", "1000", "--json", "tagName,isDraft"))
+    return True, is_published(version, releases)
+
+
 def rehearsal_index(image, version):
-    """registry_index(), and for a version without an image, so one that is no
-    release yet, the one of its rehearsal."""
-    try:
-        return registry_index(image, version)
-    except LookupError as exc:
-        # Any other failure says nothing about whether the release has one.
-        if "not found" not in str(exc):
-            raise
-        missing = exc
-    try:
-        found = registry_index(image, REHEARSAL + version)
-    except LookupError as exc:
-        if "not found" not in str(exc):
-            raise
-        raise LookupError("%s; %s" % (missing, exc)) from exc
-    print("%s:%s is not there: %s has the image of its rehearsal"
-          % (image, version, REHEARSAL + version), file=sys.stderr)
-    return found
+    """registry_index() of a version that may be no release yet: its own image,
+    or the one of its rehearsal. LookupError also when nobody can say which."""
+    found, missing = {}, []
+    for name in (version, REHEARSAL + version):
+        try:
+            found[name] = registry_index(image, name)
+        except LookupError as exc:
+            # Any other failure says nothing about whether there is one.
+            if "not found" not in str(exc):
+                raise
+            missing.append(str(exc))
+    if not found:
+        raise LookupError("; ".join(missing))
+    own, rehearsed = found.get(version), found.get(REHEARSAL + version)
+    if rehearsed is None:
+        return own
+    if own is None:
+        print("%s:%s is not there: %s has the image of its rehearsal"
+              % (image, version, REHEARSAL + version), file=sys.stderr)
+        return rehearsed
+    if own.get("digest") == rehearsed.get("digest"):
+        return own
+    tagged, out = tag_and_release(version)
+    if out:
+        return own
+    if tagged:
+        # "not found": download.sh does not ask again
+        raise LookupError(
+            "it is %s, and %s is %s. The tag %s is there and a published release was not found, so "
+            "its build still runs, or it failed: nobody can say which image is meant. Start this "
+            "again when the release is out, or when the tag is deleted (docs/releasing.md, \"When "
+            "the build of a tag failed\")" % (own.get("digest"), REHEARSAL + version,
+                                             rehearsed.get("digest"), version))
+    print("%s:%s is %s, left from a build whose tag was deleted: %s has the image of the rehearsal"
+          % (image, version, own.get("digest"), REHEARSAL + version), file=sys.stderr)
+    return rehearsed
 
 
 def is_index(manifest):

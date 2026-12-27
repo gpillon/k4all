@@ -943,6 +943,7 @@ jobs:
           # Kept with the assets: the release job publishes only while the
           # graph before is still this one.
           GRAPH_BEFORE: out/graph-before.json
+          GH_TOKEN: ${{ github.token }}   # release-checks.py: is the image release out?
           REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
         run: |
           set -euo pipefail
@@ -966,6 +967,7 @@ jobs:
         # sha256 of its manifest: the published asset of an older cluster
         # patch, the file just stamped for this one.
         env:
+          GH_TOKEN: ${{ github.token }}
           REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
         run: |
           ARGS=()
@@ -1110,6 +1112,7 @@ jobs:
         # new graph.
         if: steps.published.outputs.published == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
           REHEARSAL: ${{ needs.cluster-patch.outputs.rehearsal }}
         run: |
           set -euo pipefail

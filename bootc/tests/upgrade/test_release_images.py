@@ -50,6 +50,7 @@ elif name == "python3":
     if argv[:2] == ["-m", "pip"]: sys.exit(0)
     os.execv(%(python)r, [%(python)r, *argv])
 elif name == "git" and argv[0] == "ls-remote":
+    if read("git-fails"): stop("fatal: unable to access 'https://github.com/': Connection timed out")
     print("".join("0\trefs/tags/%%s\n" %% tag for tag in read("tags")), end="")
 elif name == "sleep": pass
 elif name == "gh":
@@ -141,7 +142,13 @@ class World:
         self.write("registry", doc)
         self.latest["releases"] = [row for row in self.latest["releases"] if row["version"] != version]
         self.write("latest", self.latest)
-        self.published(*(row["version"] for row in LISTED if row["version"] != version))
+        others = [row["version"] for row in LISTED if row["version"] != version]
+        self.published(*others)
+        self.write("tags", others)
+
+    def delete_tag(self, version):
+        """After its build failed."""
+        self.write("tags", [name for name in json.loads((self.path / "tags").read_text()) if name != version])
 
     def run(self, event, ref, **inputs):
         self.count += 1
@@ -293,11 +300,12 @@ def world(tmp_path):
     return World(tmp_path)
 
 
-def rehearsal(world):
-    return world.run("workflow_dispatch", "refs/heads/test/" + NEW, version=NEW)
+def rehearsal(world, version=NEW):
+    return world.run("workflow_dispatch", "refs/heads/test/" + version, version=version)
 
 
 def tag(world, version=NEW):
+    world.write("tags", [*json.loads((world.path / "tags").read_text()), version])
     return world.run("push", "refs/tags/" + version)
 
 
@@ -459,39 +467,122 @@ def test_the_iso_of_a_branch_has_the_image_of_the_branch(world):
         "image": IMAGE + ":main-amd64", "digest": sha("amd64 of run 1")})
 
 
-def test_the_vm_tests_know_the_image_of_a_rehearsal(world):
-    # They read the releases.yaml of the branch, here the one of this checkout.
-    world.without(LAST)
-    run = world.run("workflow_dispatch", "refs/heads/test/" + LAST, version=LAST)
-    digest = run.push()
+# --- which image the VM tests and the lab take ----------------------------------------
+def vm_plan(world, run, digest="", version=LAST):
+    """The plan of the VM test of ``version``: (the process, the image that it tests). It reads the
+    releases.yaml of the branch, here the one of this checkout."""
     plan = step(workflow("vm-test.yaml")["jobs"]["plan"], "The test graph and the start releases")
-    given = dict(CANDIDATE=LAST, IMAGE=IMAGE, HOP_FROM="", LINEAGE_FROM="[]", ISO_SOURCE="artifact",
-                 ISO_RUN_ID="", GRAPH_SOURCE="latest", WORKFLOW_REF="x", ASSETS="", RUNNER_TEMP=str(run.path / "temp"))
-    for name, value in (("the build", digest), ("a person", "")):
-        folder = run.path / name
-        folder.mkdir()
-        (folder / "bootc").symlink_to(os.path.join(REPO, "bootc"))
-        proc = subprocess.run(["bash", "-e", "-c", plan["run"]], cwd=folder, capture_output=True, text=True,
-                              check=False, stdin=subprocess.DEVNULL, env=dict(
-                                  run.env, DIGEST=value, GITHUB_OUTPUT=str(folder / "output"), **given))
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "warning" not in proc.stdout
-        assert digest_in(json.loads((folder / "vm-test" / "upgrade-graph.json").read_text()), LAST) == digest
+    folder = run.path / ("plan-" + (digest[-9:] or "by-hand"))
+    folder.mkdir()
+    (folder / "bootc").symlink_to(os.path.join(REPO, "bootc"))
+    proc = subprocess.run(
+        ["bash", "-e", "-c", plan["run"]], cwd=folder, capture_output=True, text=True, check=False,
+        stdin=subprocess.DEVNULL, env=dict(
+            run.env, CANDIDATE=version, DIGEST=digest, IMAGE=IMAGE, HOP_FROM="", LINEAGE_FROM="[]",
+            ISO_SOURCE="artifact", ISO_RUN_ID="", GRAPH_SOURCE="latest", WORKFLOW_REF="x", ASSETS="",
+            RUNNER_TEMP=str(run.path / "temp"), GITHUB_OUTPUT=str(folder / "output"),
+            GH_TOKEN=run.expand(plan["env"].get("GH_TOKEN", ""))))
+    graph = folder / "vm-test" / "upgrade-graph.json"
+    return proc, digest_in(json.loads(graph.read_text()), version) if graph.exists() else None
 
 
-def test_the_lab_takes_the_image_of_a_rehearsal_until_the_release_is_there(world):
-    world.without(LAST)
+def lab(world, run, version=LAST):
+    """The same of a hop in the lab."""
     [part] = [part for part in workflow("lab.yaml")["jobs"]["release"]["steps"] if part.get("id") == "graph"]
-    for build, ref in (("workflow_dispatch", "refs/heads/test/" + LAST), ("push", "refs/tags/" + LAST)):
-        run = world.run(build, ref, **({"version": LAST} if build != "push" else {}))
+    proc = subprocess.run(
+        ["bash", "-e", "-c", part["run"]], cwd=run.checkout(), capture_output=True, text=True, check=False,
+        stdin=subprocess.DEVNULL, env=dict(
+            run.env, SCENARIO="hop", VERSION=version, START="", GRAPH_URL="", FAULT="none", IMAGE=IMAGE,
+            RELEASES="https://github.com/gpillon/k4all/releases", GITHUB_OUTPUT=str(run.path / "output"),
+            GH_TOKEN=run.expand(part["env"].get("GH_TOKEN", ""))))
+    graph = run.checkout() / "graph" / "upgrade-graph.json"
+    return proc, digest_in(json.loads(graph.read_text()), version) if graph.exists() else None
+
+
+def patch_on(world, run, version=NEW):
+    """The same of the rehearsal of a cluster patch on ``version``. Its last job asks again."""
+    run, proc, graph = cluster_patch(world, "true", version=PATCH + "-rc.1")
+    if proc.returncode == 0:
+        proc = still_the_same(run)
+    return proc, digest_in(graph, version) if graph else None
+
+
+BY_HAND = pytest.mark.parametrize("ask, version", [(vm_plan, LAST), (lab, LAST), (patch_on, NEW)])
+
+
+@BY_HAND
+def test_the_image_of_a_rehearsal_is_taken_until_the_release_is_out(world, ask, version):
+    if version == LAST:
+        world.without(LAST)
+    run = rehearsal(world, version)
+    digest = run.push()
+    proc, found = ask(world, run)
+    assert (proc.returncode, found) == (0, digest), proc.stdout + proc.stderr
+    release = tag(world, version)
+    digest = release.push()
+    world.published(version)
+    proc, found = ask(world, release)
+    assert (proc.returncode, found) == (0, digest), proc.stdout + proc.stderr
+
+
+@BY_HAND
+def test_what_a_failed_build_left_is_not_taken_for_the_rehearsal_of_its_repair(world, ask, version):
+    if version == LAST:
+        world.without(LAST)
+    failed = tag(world, version).push()
+    world.delete_tag(version)
+    run = rehearsal(world, version)
+    digest = run.push()
+    proc, found = ask(world, run)
+    assert (proc.returncode, found) == (0, digest), proc.stdout + proc.stderr
+    assert digest != failed == world.registry()[version]
+
+
+@BY_HAND
+@pytest.mark.parametrize("draft", [False, True])
+def test_nobody_guesses_between_a_rehearsal_and_a_tag_whose_release_is_not_out(world, ask, version, draft):
+    if version == LAST:
+        world.without(LAST)
+    rehearsed = rehearsal(world, version).push()
+    run = tag(world, version)
+    digest = run.push()
+    world.published(LISTED[0]["version"], draft=[version] if draft else [])
+    proc, found = ask(world, run)
+    assert proc.returncode != 0 and found is None
+    for word in (rehearsed, digest, "tag %s is there" % version, "When the build of a tag failed"):
+        assert word in proc.stderr
+    assert "once more in" not in proc.stderr        # download.sh: another try has the same answer
+
+
+@BY_HAND
+@pytest.mark.parametrize("fails", ["git-fails", "gh-fails"])
+def test_without_an_answer_of_github_no_image_is_taken(world, ask, version, fails):
+    if version == LAST:
+        world.without(LAST)
+    rehearsal(world, version).push()
+    run = tag(world, version)
+    run.push()
+    world.published(version)
+    world.write(fails, 99)
+    proc, found = ask(world, run)
+    assert proc.returncode != 0 and found is None
+    assert {"git-fails": "Connection timed out", "gh-fails": "502"}[fails] in proc.stderr
+
+
+def test_the_vm_test_of_a_build_takes_the_image_that_the_build_pushed(world):
+    # Its digest comes with the call: nothing has to be decided, whatever other image is there.
+    world.without(LAST)
+    for build in (rehearsal, tag, rehearsal, tag):      # the first, the release, and both again
+        run = build(world, LAST)
         digest = run.push()
-        proc = subprocess.run(
-            ["bash", "-e", "-c", part["run"]], cwd=run.checkout(), capture_output=True, text=True,
-            check=False, stdin=subprocess.DEVNULL, env=dict(
-                run.env, SCENARIO="hop", VERSION=LAST, START="", GRAPH_URL="", FAULT="none", IMAGE=IMAGE,
-                RELEASES="https://github.com/gpillon/k4all/releases", GITHUB_OUTPUT=str(run.path / "output")))
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert digest_in(json.loads((run.checkout() / "graph" / "upgrade-graph.json").read_text()), LAST) == digest
+        proc, found = vm_plan(world, run, digest)
+        assert (proc.returncode, found) == (0, digest), proc.stdout + proc.stderr
+        assert "::" not in proc.stdout + proc.stderr
+    # another build of the same kind has pushed since
+    tag(world, LAST).push()
+    proc, found = vm_plan(world, tag(world, LAST), digest)
+    assert (proc.returncode, found) == (0, digest)
+    assert "::warning::" in proc.stdout and digest in proc.stdout
 
 
 # --- the graph of a release has the image that its run pushed ------------------------
@@ -645,6 +736,7 @@ def test_the_rehearsal_of_a_cluster_patch_takes_the_image_of_a_rehearsal(world, 
     assert still_the_same(run).returncode == 0
     # and once its image release is out, the image of that one: this graph is not published
     out = tag(world).push()
+    world.published(NEW)
     assert still_the_same(run).returncode != 0
     _, proc, graph = cluster_patch(world, "true", ref, version)
     assert proc.returncode == 0 and digest_in(graph, NEW) == out != digest
@@ -692,7 +784,8 @@ def image_digest(world, version, *more):
     return subprocess.run(
         [sys.executable, os.path.join(UPGRADE, "release-checks.py"), "image", IMAGE, version, *more],
         capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, env=dict(
-            os.environ, PATH="%s:%s" % (world.path / "bin", os.environ["PATH"]), WORLD=str(world.path)))
+            os.environ, PATH="%s:%s" % (world.path / "bin", os.environ["PATH"]), WORLD=str(world.path),
+            GH_TOKEN="the job's"))
 
 
 def test_a_version_has_its_own_image_or_the_one_of_its_rehearsal(world):
@@ -707,9 +800,33 @@ def test_a_version_has_its_own_image_or_the_one_of_its_rehearsal(world):
     proc = image_digest(world, NEW)         # it has to be asked for
     assert proc.returncode != 0 and proc.stdout == "" and "%s:%s: not found" % (IMAGE, NEW) in proc.stderr
     digest = tag(world).push()
+    world.published(NEW)
     for more in ((), ("--rehearsal",)):
         proc = image_digest(world, NEW, *more)
         assert (proc.returncode, proc.stdout, proc.stderr) == (0, digest + "\n", "")
+
+
+def test_it_says_which_image_it_does_not_take(world):
+    left = tag(world).push()
+    world.delete_tag(NEW)
+    digest = rehearsal(world).push()
+    proc = image_digest(world, NEW, "--rehearsal")
+    assert (proc.returncode, proc.stdout) == (0, digest + "\n")
+    assert left in proc.stderr and "rehearsal-" + NEW in proc.stderr
+    # another tag, or another release, says nothing about this one
+    world.write("tags", [NEW + "0", NEW + "-rc.1"])
+    world.published(NEW + "0", NEW + "-rc.1")
+    assert image_digest(world, NEW, "--rehearsal").stdout == digest + "\n"
+
+
+def test_one_image_with_both_names_needs_no_answer_of_github(world):
+    tag(world).push()
+    doc = json.loads((world.path / "registry").read_text())
+    doc["%s:rehearsal-%s" % (IMAGE, NEW)] = doc["%s:%s" % (IMAGE, NEW)]
+    world.write("registry", doc)
+    world.write("git-fails", 1)
+    proc = image_digest(world, NEW, "--rehearsal")
+    assert (proc.returncode, proc.stdout) == (0, doc["%s:%s" % (IMAGE, NEW)]["digest"] + "\n")
 
 
 def test_an_image_without_a_digest_is_an_error(world):
