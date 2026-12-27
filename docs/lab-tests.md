@@ -524,7 +524,7 @@ gh workflow run lab.yaml --ref main -f scenario=hop -f size=lab-3node -f workloa
 
 The report says how long each of the two took. When the first step is red the hop does not begin, and the outcome
 is `error`: that says nothing about the candidate. The lines of the sync are in `sync/` of the artifact, as a run
-of `sync` has them.
+of `sync` has them. A graph of your own (the input `graph`) needs the digest of the image release too.
 
 `fault` breaks the hop, never the sync. `no-join`, `lost-vmi` and `old-image` would break the cluster of the
 sync too, so they are refused: start the hop from a release for them.

@@ -69,10 +69,10 @@ def hop(world, size="lab-2node", start=PATCH, **env):  # noqa: F811
     return cluster.scenario(world, "hop", NEXT, size, START=start, **env)
 
 
-def ceph_hop(world, **env):  # noqa: F811
+def ceph_hop(world, console=None, **env):  # noqa: F811
     """With Ceph and a guest, which the sync leaves alone and the hop's drains move."""
     goes_on(with_ceph.ceph_world(world))
-    write(world, {"vmims-hopped": workloads.in_the_hop(workloads.vmim())})
+    write(world, dict({"console": console} if console else {}, **{"vmims-hopped": workloads.in_the_hop(workloads.vmim())}))
     ssh = world / "tests" / "vm" / "vm-ssh.sh"
     replaced(ssh, ('cat "$C/vmims"', 'cat "$C/vmims$([ ! -e "$C/hopped" ] || echo -hopped)"'))
     return hop(world, "lab-3node", **dict({
@@ -164,7 +164,20 @@ def test_ceph_and_the_guest_go_through_both_steps(world):  # noqa: F811
     samples = [(world / "out" / part / "evidence" / "cluster" / "samples.jsonl").read_text().splitlines()
                for part in ("sync", "")]
     assert max(json.loads(row)["at"] for row in samples[0]) <= min(json.loads(row)["at"] for row in samples[1])
+    # and a place of its own, where no late answer of the other one comes in
+    assert len(list((world / "out.work").glob("answers.*"))) == 2
     assert cluster.alive(world) == []
+
+
+def test_the_scripts_ask_for_the_guest_since_the_step_began(world):  # noqa: F811
+    # it stood still for 80 s ten minutes before, which no line of either step may count
+    times = [*range(1500, 670, -10), *range(590, -10800, -10)]
+    proc = ceph_hop(world, console=workloads.console(times=times))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    got = cluster.result(world)
+    for checks in (got["checks"], got["sync"]["checks"]):
+        rows = {c["name"]: c["result"] for c in checks}
+        assert rows["guest"] == "PASS" and "guest-log" not in rows
 
 
 @pytest.mark.parametrize("fault,fine", [("none", True), ("stuck-pdb", True), ("failed-unit", True),
