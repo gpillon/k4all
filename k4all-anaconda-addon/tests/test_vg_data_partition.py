@@ -22,6 +22,8 @@ ROOT = {"name": "sda2", "holds": "LVM2_member", "type": LVM, "pv": True}
 class Disk:
     """The commands the task runs, over a disk with these partitions."""
 
+    devices = None                     # LVM's list, which pvcreate adds to
+
     def __init__(self, partitions, vg_data=False):
         self.partitions = {"/dev/" + p["name"]: p for p in partitions}
         self.vg_data, self.changes = vg_data, []
@@ -53,6 +55,9 @@ class Disk:
             return answer(0, last.get("start", b"") + bytes(4096))
         if name in ("pvcreate", "vgcreate"):
             self.changes.append(cmd)
+            if name == "pvcreate" and self.devices:
+                with open(self.devices, "a") as f:
+                    f.write("DEVNAME=%s\n" % cmd[-1])
             return answer(0)
         raise AssertionError("unexpected: %s" % cmd)
 
@@ -97,6 +102,24 @@ def test_a_partition_with_something_on_it_is_never_taken(setup, partition):
     # and an empty one after it is found
     assert setup({"name": "sda4", **partition}, {"name": "sda6", "type": LINUX})[0] == \
         ["pvcreate", "/dev/sda6"]
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["a list", "no list"])
+def test_the_installed_system_gets_the_new_partition_in_its_list(
+        setup, monkeypatch, tmp_path, there):
+    """Anaconda copied the list before vg_data was there."""
+    devices = tmp_path / "installer.devices"
+    installed = tmp_path / str(devices).lstrip("/")
+    monkeypatch.setattr(installation, "LVM_DEVICES", str(devices))
+    if there:
+        monkeypatch.setattr(Disk, "devices", devices)
+        devices.write_text("DEVNAME=/dev/sda2\n")
+        installed.parent.mkdir(parents=True)
+        installed.write_text("DEVNAME=/dev/sda2\n")
+    assert len(setup({"name": "sda6", "type": LINUX})) == 2
+    assert installed.exists() == there
+    if there:
+        assert installed.read_text() == "DEVNAME=/dev/sda2\nDEVNAME=/dev/sda6\n"
 
 
 def test_a_vg_data_of_the_disk_layout_is_left_alone(setup):

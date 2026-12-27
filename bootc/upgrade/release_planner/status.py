@@ -173,7 +173,7 @@ REASONS = (
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
-    ("look", r"(?P<version>v[\d.]+) comes from a branch, and a person looks at it before "),
+    ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come) from a branch, and a person looks at it before )"),
     ("approval", r"(?P<version>v[\d.]+)( was rejected on |: it was rejected|: nobody approved it|"
                  r" was approved, and nothing came of it|"
                  r" is green, and nobody can be asked| is not what was approved)"),
