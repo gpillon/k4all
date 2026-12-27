@@ -2,9 +2,12 @@
 # lab-look.sh, as root on a node of the lab's cluster (lab-sampler.sh sends it):
 # what the guest wrote on its console here, then "log-cpu " and what the container that
 # logs it waited for its CPU limit, then "mon " and what the mon that runs
-# here says of itself, then "ceph " and Ceph's own status. All without the API server,
+# here says of itself, then "ceph " and Ceph's own status. These without the API server,
 # which is away while the control plane reboots: the console from the logs of the
-# node's pods, Ceph from the mon's container.
+# node's pods, Ceph from the mon's container. Before them "rook ", only on the control plane:
+# the nodes that are cordoned, and what the CephClusters say of Rook's work and of the
+# versions that run. That is one question to the API server, beside the others, and
+# "rook " alone when it gives no answer.
 # "mon " comes from the mon's own socket, as in Rook's liveness probe: it answers
 # outside a quorum too. "ceph " comes from any mon: -m has all of them, for the time
 # while this one starts. The socket gets less time: one that hangs must not cost the
@@ -22,6 +25,14 @@ if grep -h k4all-lab-guest /var/log/pods/k4all-lab-guest_virt-launcher-guest-*/g
             echo "log-cpu $id $(date +%s) $(tr '\n' ' ' <"$stat")"
         done
     done 2>/dev/null &
+fi
+if [ -e /etc/kubernetes/admin.conf ]; then
+    echo "rook $(timeout -k 1 8 kubectl --kubeconfig /etc/kubernetes/admin.conf --request-timeout=6s \
+        get nodes,cephclusters.ceph.rook.io -A -o json 2>/dev/null | jq -c '{
+            cordoned: [.items[] | select(.kind == "Node" and .spec.unschedulable) | .metadata.name],
+            clusters: [.items[] | select(.kind == "CephCluster") | {
+                name: "\(.metadata.namespace)/\(.metadata.name)", phase: .status.phase,
+                message: .status.message, versions: .status.ceph.versions.overall}]}' 2>/dev/null)" &
 fi
 mon=$(crictl ps -q --name '^mon$' --label io.kubernetes.pod.namespace=rook-ceph 2>/dev/null | head -1)
 [ -n "$mon" ] || { wait; exit 0; }

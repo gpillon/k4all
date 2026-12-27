@@ -11,6 +11,7 @@ import subprocess
 import pytest
 import yaml
 
+import test_lab_cilium as with_cilium
 import test_lab_cluster as cluster
 import test_lab_sync as base
 import test_lab_sync_ceph as with_ceph
@@ -167,6 +168,18 @@ def test_ceph_and_the_guest_go_through_both_steps(world):  # noqa: F811
     # and a place of its own, where no late answer of the other one comes in
     assert len(list((world / "out.work").glob("answers.*"))) == 2
     assert cluster.alive(world) == []
+
+
+def test_cilium_is_looked_at_in_each_of_the_two_steps(world):  # noqa: F811
+    goes_on(with_cilium.recorded(world))
+    proc = hop(world, LAB_CNI="cilium")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [step for step in with_cilium.order(world) if step.startswith("cni")] == [
+        "cni first", "cni before", "cni break", "cni after", "cni before", "cni after --hop"]
+    got = cluster.result(world)
+    assert (got["cni"], got["sync"]["cni"]) == ("cilium", "cilium")
+    for checks in (got["checks"], got["sync"]["checks"]):
+        assert ("cni", "PASS") in {(check["name"], check["result"]) for check in checks}
 
 
 def test_the_scripts_ask_for_the_guest_since_the_step_began(world):  # noqa: F811

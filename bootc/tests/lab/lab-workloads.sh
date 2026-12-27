@@ -5,9 +5,10 @@
 #                               cluster, for the hop after a sync: the same guest goes on,
 #                               and what is judged later counts from now on
 # lab-workloads.sh settle OUT   after a hop, before the node checks: wait until Rook has
-#                               moved every daemon and Ceph is healthy after that. It
-#                               tells what it saw, a WARN at most. The verdict on Ceph is
-#                               check's and check-hop's, and they give it no second wait
+#                               moved every daemon and Ceph is healthy after that. The
+#                               verdict on Ceph is check's and check-hop's, and they give
+#                               it no second wait. ROLLOUT_LEVEL=WARN: a daemon that Rook
+#                               left behind is not red (the hop before a sync)
 # lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
 #                               served, KubeVirt has finished its own update, the
 #                               guest was migrated and runs
@@ -49,7 +50,10 @@ SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
 KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-1200}" # to finish its own update after the hop
 CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
-ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1800}"  # for Rook to restart every daemon after a hop or a sync
+# For Rook to finish after a hop or a sync. The longest of the real runs is 526, the sync that
+# moved every daemon (51877290798); after four hops it was 116 to 186. Rook itself waits 600 for
+# a mon that is away, or for an OSD that may not stop yet, and that must fit in once.
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1200}"
 POLL="${POLL:-10}"
 FACTS="$2/evidence/cluster"
 NODES=$(wc -l <"$CLUSTER_DIR/nodes")
@@ -98,11 +102,26 @@ kubevirt_state() {
     { save kubevirt -n kubevirt get kubevirt kubevirt && save cdi get cdi cdi; } || true
     checks kubevirt "$FACTS" ${SYNC:+--sync}
 }
+# since_end: the seconds since the hop or the sync ended. lab-cni.sh may have come in between.
+since_end() { echo $(($(date +%s) - $(cat "$CLUSTER_DIR/ended" 2>/dev/null || date +%s))); }
 rollout_state() {
-    rm -f "$FACTS/daemons.json" "$FACTS/releasemanifest.json"
-    ceph_facts && save daemons -n rook-ceph get deployments -l rook_cluster=rook-ceph \
+    # Nothing old, as in guest_facts.
+    rm -f "$FACTS/cephcluster.json" "$FACTS/daemons.json" "$FACTS/releasemanifest.json"
+    save cephcluster -n rook-ceph get cephcluster rook-ceph \
+        && save daemons -n rook-ceph get deployments -l rook_cluster=rook-ceph \
         && save releasemanifest get releasemanifest k4all || true
-    checks ceph-rollout "$FACTS"
+    checks ceph-rollout "$FACTS" --after "$(since_end)" --of "$ENDED"
+}
+# What Rook's operator said of why it left a daemon as it is, on each node where it ran: the
+# logs that lab-keep-ceph-logs.sh keeps, without the lines that go on all the time.
+rook_said() {
+    local name
+    while read -r name; do
+        echo "## $name"
+        timeout 30 "$HERE/lab-cluster.sh" ssh "$name" "sudo sh -c 'cat /var/log/k4all-lab-ceph/rook-ceph-operator-*.log \
+            | grep -E \" [WE] \\| | not \" | grep -vE \"\\| (disruption|exec|cephclient):\" | tail -c 1000000'" \
+            </dev/null 2>/dev/null || echo "not read"
+    done <"$CLUSTER_DIR/nodes" >"$FACTS/rook-said.txt"
 }
 watched_since() { cat "$CLUSTER_DIR/watched-since"; }
 guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
@@ -177,19 +196,34 @@ memory_of_nodes() {
     done <"$CLUSTER_DIR/nodes" >"$FACTS/memory.txt"
 }
 
+# rolled_out: wait until Rook is done, and say it, with what Rook said when it is not.
+rolled_out() {
+    if until_done "$ROLLOUT_TIMEOUT" rollout_state; then
+        tail -1 <<<"$LAST_TEXT" >>"$FACTS/checks.txt"
+        return
+    fi
+    rook_said
+    checks ceph-rollout "$FACTS" --after "$(since_end)" --of "$ENDED" --late \
+        --since "$(cat "$CLUSTER_DIR/watched-since" 2>/dev/null)" \
+        | sed "s/^FAIL/${ROLLOUT_LEVEL:-FAIL}/" | tee -a "$FACTS/checks.txt"
+    [ "${ROLLOUT_LEVEL:-FAIL}" != FAIL ]
+}
+
 # settled WAIT END: the hop or the sync, END, is over, and does not wait for the daemons,
 # which Rook moves one by one. WAIT: conclude when Ceph's state is a check here, or later
-# when that check comes after the node checks. The time is an upper limit: ceph_state wants a look of Rook
-# at Ceph that is newer than the last daemon's move, also when Ceph was healthy all the time.
+# when that check comes after the node checks. The time is an upper limit: ceph_state wants a
+# look of Rook at Ceph that is newer than the last daemon's move, also when Ceph was healthy
+# all the time.
 settled() {
-    local rc=0 all=yes
-    conclude "$ROLLOUT_TIMEOUT" rollout_state || all=""
+    local rc=0 all=yes ENDED=$2
+    rolled_out || rc=1
+    [[ $(tail -1 "$FACTS/checks.txt") = "PASS "* ]] || all=""
     SINCE=$(on control date -u +%FT%TZ) || return 1
     "$1" "$CEPH_TIMEOUT" ceph_state || { rc=1; all=""; }
     if [ -n "$all" ]; then
-        verdict PASS ceph-settled "at most $SECONDS s after the lab saw the end of the $2 every daemon had its version and Ceph was healthy, by Rook's next look at it"
+        verdict PASS ceph-settled "at most $(since_end) s after the lab saw the end of the $2 every daemon had its version and Ceph was healthy, by Rook's next look at it"
     else
-        verdict WARN ceph-settled "not seen in the $SECONDS s after the end of the $2: every daemon with its version, and then a healthy Ceph"
+        verdict WARN ceph-settled "not seen in the $(since_end) s after the end of the $2: every daemon with its version, and then a healthy Ceph"
     fi
     return "$rc"
 }
@@ -225,6 +259,9 @@ check() {
     # Last: from before the first drain until Ceph has recovered from the last one.
     checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
         --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
+    checks ceph-cordon "$FACTS" --since "$WATCHED" | tee -a "$FACTS/checks.txt" || true
+    # settle's verdict: Rook has had its time.
+    ! grep -q "^FAIL ceph-rollout " "$FACTS/checks.txt" || rc=1
     crashes "$WATCHED" || rc=1
     rook_logs after || true
     return "$rc"
@@ -243,9 +280,9 @@ check_hop() {
     return "$rc"
 }
 
-# After a sync no node was away. Red is only what is surely wrong: Ceph is not healthy
-# at the end, or did worse than in a hop, or the guest stopped or lost what it wrote.
-# The rest is a WARN. For a release it is no small one: the gate wants a PASS of
+# After a sync no node was away. Red is only what is surely wrong: Rook left a daemon behind,
+# Ceph is not healthy at the end, or did worse than in a hop, or the guest stopped or lost
+# what it wrote. The rest is a WARN. For a release it is no small one: the gate wants a PASS of
 # ceph-rollout, kubevirt and guest, and no crash of Ceph (MUST_PASS in
 # release_planner/lab_gate.py).
 check_sync() {
