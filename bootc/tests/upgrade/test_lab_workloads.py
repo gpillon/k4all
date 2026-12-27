@@ -1808,8 +1808,8 @@ def node(tmp_path):
                       "*) [ ! -e %s/hangs ] || sleep 4; echo '%s' ;; esac\n"
                       % (tmp_path, tmp_path, tmp_path, json.dumps(mon_status("c", "bc")), tmp_path, json.dumps(REBOOT)))
     kubectl = tmp_path / "bin" / "kubectl"
-    kubectl.write_text("#!/bin/bash\necho \"kubectl $*\" >>%s/asked\n[ ! -e %s/api-hangs ] || exec sleep 60\ncat %s/api\n"
-                       % ((tmp_path,) * 3))
+    kubectl.write_text("#!/bin/bash\necho \"kubectl $*\" >>%s/asked\n[ ! -e %s/api-hangs ] || exec sleep 60\n"
+                       "[ ! -e %s/api-slow ] || sleep 1\ncat %s/api\n" % ((tmp_path,) * 4))
     (tmp_path / "api").write_text(json.dumps(API, indent=4))
     (tmp_path / "admin.conf").touch()
     for tool in (crictl, kubectl):
@@ -1853,6 +1853,7 @@ def test_a_node_without_the_guest_is_not_asked_for_its_log(node, tmp_path):
 
 @pytest.mark.parametrize("mon", [True, False])
 def test_the_control_plane_says_what_rook_does_and_who_is_cordoned(node, tmp_path, mon):
+    (tmp_path / "api-slow").touch()     # Ceph answers before it, and the look waits for both
     if not mon:
         (tmp_path / "no-mon").touch()
     row, asked, _ = node()
