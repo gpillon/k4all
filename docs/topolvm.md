@@ -18,7 +18,7 @@ does not show it either. k4all does not warn: the preflight of a hop looks only
 at the pool under `/sysroot` and `/var` (`maxThinPoolPercent`), which on a node
 installed with 2.x is not this one.
 
-Do not raise the ratio (in `componentOverrides.topolvm`) to get more room. It
+Do not raise the ratio (in `componentOverrides.topolvm.values`) to get more room. It
 changes only the first number: in the lab, with a ratio of 50, a node with a
 pool of 12 GiB offered more than 500 GiB.
 
@@ -88,3 +88,24 @@ sudo pvcreate /dev/<disk>
 sudo vgextend vg_data /dev/<disk>
 sudo lvextend -l +100%FREE vg_data/thin-pool
 ```
+
+## When you change the class or the chart
+
+`componentOverrides.topolvm.values` in the ClusterConfig changes the values of TopoLVM's chart.
+
+- **The class is made again when its `volumeBindingMode` changes**, also when TopoLVM goes from `Unmanaged` to
+  `Managed`. Volumes stay. CDI makes a new StorageProfile for the class, and k4all puts the `spec` of the old one back
+  (`cloneStrategy`, `claimPropertySets` and the others). Until then it is in the ConfigMap
+  `topolvm-system/topolvm-storageprofile-saved`.
+- **With an embedded lvmd, take the init container away too.** `topolvm-node` waits for the socket of lvmd at its start,
+  and with an embedded lvmd that socket never comes:
+
+  ```yaml
+  spec:
+    componentOverrides:
+      topolvm:
+        values:
+          node:
+            lvmdEmbedded: true
+            initContainers: []
+  ```

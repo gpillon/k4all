@@ -37,6 +37,9 @@ ELSEWHERE = [
      "k4all-operator from v0.5.8: the message of a drain that such a pod stops"),
     ("docs/networking.md", "#a-cni-change-that-stopped-half-way-on-v27x",
      "k4all-operator from v0.8.2: docs/cni-and-main-bridge.md"),
+    ("docs/upgrades.md", "#kubelets-cri-endpoint-the-hop-into-v272", "the wiki: Upgrading k4all (v2.x)"),
+    ("docs/upgrades.md", "#cilium-with-one-control-plane-before-the-hop-into-v272",
+     "the wiki: Upgrading k4all (v2.x)"),
 ]
 
 PAGE = r"docs/(?:[\w-]+/)*[\w.-]+\.md"
