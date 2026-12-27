@@ -117,7 +117,8 @@ reached() {
 }
 
 # failed_jobs RUNS: the names of the jobs that failed in the newest build of main with a result,
-# when that one is red. null: not known. The events are the ones that a fork cannot have.
+# when that one is red. null: not known. The events are the ones that a fork cannot have. main has
+# builds, so a list without any is no answer.
 failed_jobs() {
   local runs id jobs
   runs="$(cat)"
@@ -130,7 +131,7 @@ failed_jobs() {
     runs="$(jq --argjson id "${id}" --argjson jobs "${jobs}" \
       '.runs |= map(if .id == $id then .jobs = $jobs else . end)' <<< "${runs}")" || return 1
   fi
-  jq . <<< "${runs}"
+  jq -e 'select(.runs != [])' <<< "${runs}"
 }
 
 # The runs of a list that are no dry run: the name of a dry run says it.

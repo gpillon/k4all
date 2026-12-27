@@ -223,6 +223,7 @@ def yellow_misses_the_next_thursday(page):
     page.runs["cluster"].insert(0, a_run("2026-12-30", event="workflow_dispatch"))
     page.runs["watch"].insert(0, a_run("2026-12-27"))
     page.runs["vm-weekly"].insert(0, a_run("2026-12-27"))
+    page.runs["build"].insert(0, a_run("2026-12-30"))
     page.runs["lab"].insert(0, a_lab_run("2026-12-30T12:00:00Z"))
     page.thursday_will("nothing")
 
@@ -603,7 +604,7 @@ def test_every_kind_has_a_colour_a_rule_and_its_sentences():
         "decisions", "asked", "together"}
     # these have other sentences in a special case
     assert set(status.KINDS) == tested == set(EN["kinds"]) - {
-        "weekly-before", "lab-release-image", "no-result-lab"}
+        "weekly-before", "lab-release-image", "no-result-lab", "late-build"}
     assert set(status.KINDS.values()) == set(status.COLOURS)
 
 
@@ -1496,6 +1497,19 @@ def test_a_build_of_main_that_ran_out_of_time_has_no_result(page):
     page.runs["build"].insert(0, a_run("2026-12-25T12:00:00Z", "timed_out", "push"))
     page.make()
     assert page.kinds("yellow") == ["no-result"] and page.kinds("red") == []
+
+
+@pytest.mark.parametrize("day, late", [("2026-12-23", False), ("2026-12-22", True)])
+@pytest.mark.parametrize("build", [a_run, a_red_build])
+def test_the_build_of_main_is_late_after_three_days(page, build, day, late):
+    page.runs["build"] = [build(day)]
+    page.make()
+    assert (page.machine("build")["result"] == "late") is late
+    assert page.kinds("red") == (["late"] if late else ["main-failed"] if build is a_red_build else [])
+    if late:
+        text = overview(page)
+        assert "Problem: Build of the main branch overdue" in text and "Last result 22 December" in text
+        assert "No build has passed or failed for several days." in text
 
 
 @pytest.mark.parametrize("jobs, said", [
@@ -4609,7 +4623,29 @@ def test_nobody_asks_for_the_jobs_of_a_green_main(tmp_path):
     found, asked = builds_of_main(tmp_path, a_row(62, "2026-12-25T09:00:00Z", event="push"),
                                   a_row(61, "2026-12-25T08:00:00Z", "failure", "push"))
     assert asked == [] and not any("jobs" in run for run in found)
-    assert builds_of_main(tmp_path) == ([], [])
+
+
+@pytest.mark.parametrize("rows, colour, result, kinds, said", [
+    # main has builds, so an answer without one is no answer
+    ([], "yellow", "not-known", ["not-known"], "builds of the main branch"),
+    ([a_row(number, "2026-12-25", "cancelled", "push") for number in range(1, 101)],
+     "red", "late", ["late", "no-result"], "Build of the main branch of 25 December without a result"),
+    ([a_row(1, "2026-12-05", event="push")], "red", "late", ["late"], "Last result 5 December")])
+def test_a_main_without_a_new_build_is_never_green_without_a_word(tmp_path, page, rows, colour, result, kinds, said):
+    proc, files, _ = fetch(tmp_path, dict({"build.yaml/runs?branch=main": {"workflow_runs": rows}}, **ANSWERS))
+    fact = files.get("runs-build.json")
+    assert (fact is None) is ("no runs-build.json" in proc.stderr) is (not rows)
+    if fact:
+        page.runs["build"], page.since["build"] = fact["runs"], fact["since"]
+    else:
+        page.missing.append("runs-build")
+    page.make()
+    machine = page.machine("build")
+    assert (machine["result"], machine["colour"]) == (result, colour)
+    assert [item["kind"] for item in page.state["items"] if item["colour"] in ("red", "yellow")] == kinds
+    # and nowhere that there never was one
+    text = overview(page) + text_of(page)
+    assert said in text and EN["never"] not in text
 
 
 def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):

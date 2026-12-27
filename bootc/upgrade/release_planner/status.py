@@ -154,7 +154,8 @@ MACHINES = (("watch", "release-watch.yaml"), ("cluster", "cluster-track.yaml"),
 # A last run this many days ago is too old: one day more than the time between two, as
 # GitHub leaves a run out now and then, and for the daily ones another day, because the run
 # of today can come in the evening. last_runs.py has the watch and the cluster track.
-LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 3, "update-answers": 3}
+LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 3, "update-answers": 3,
+             "build": 3}
 # Starts the test in the lab of a release by itself (k4all#259).
 LAB_STARTER = "lab-candidate.yaml"
 # What starts a run that counts, and how one ends that has a result. A fork's
@@ -577,7 +578,7 @@ class State:
         not False, for a run that ended without a result; one that nobody needed
         is left out. running: the ones that did not end."""
         doc = self.facts.json("runs-%s.json" % key)
-        since, runs, running = read_time(doc["since"]).date(), [], []
+        since, runs, running, cancelled = read_time(doc["since"]).date(), [], [], []
         for run in doc["runs"]:
             time, done = read_time(run["created_at"]), run["conclusion"]
             events = EVENTS[:1 if key in SCHEDULED else None] + (("push",) if key in PUSHED else ())
@@ -595,8 +596,11 @@ class State:
                 if run["status"] == "in_progress" \
                         and self.now - time < datetime.timedelta(hours=LAB_HOURS):
                     self.lab_now += [found] if key == "lab" else []
-            elif done != "skipped" and (done != "cancelled" or key not in PUSHED):
+            elif done == "cancelled" and key in PUSHED:
+                cancelled.append(found)
+            elif done != "skipped":
                 runs.append(found)
+        runs = runs or cancelled    # they say something only when there is nothing else
         order = {"key": lambda run: (run.time, run.number), "reverse": True}
         return sorted(runs, **order), since, bool(running)
 

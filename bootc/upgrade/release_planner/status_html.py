@@ -245,6 +245,8 @@ def _sentences(item):
         return "lab-release-image"
     if item["kind"] == "no-result" and item["machine"] == "lab":
         return "no-result-lab"
+    if item["kind"] == "late" and item["machine"] == "build":
+        return "late-build"
     return item["kind"]
 
 

@@ -179,6 +179,13 @@ EN = {
             "text": "Changes since the last run may be missing on this page.",
             "facts": (("Last run", "{last}"), ("Last run", "{never}")),
             "next": ("A manual start of the workflow.", "{form}")},
+        # the same for the build of main, where only a run with a result counts
+        "late-build": {
+            "title": "{machine} overdue",
+            "text": "No build has passed or failed for several days. Errors in the main branch can stay "
+                    "unnoticed.",
+            "facts": (("Last result", "{last}"),),
+            "next": "A manual start of the workflow."},
         "off": {
             "title": "{machine} disabled",
             "text": "GitHub disables a scheduled workflow after a long time without activity. It "
