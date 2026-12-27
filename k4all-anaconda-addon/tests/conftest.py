@@ -255,6 +255,26 @@ class MockFirstbootSpokeMixIn:
 
 pyanaconda.ui.common.FirstbootSpokeMixIn = MockFirstbootSpokeMixIn
 
+pyanaconda.ui.tui.tuiobject = types.ModuleType("pyanaconda.ui.tui.tuiobject")
+
+
+class MockDialog:
+    """Anaconda's question: asks again until every condition accepts."""
+    answers, refusals, titles = [], [], []
+
+    def __init__(self, title, conditions=None):
+        self.titles.append(title)
+        self._conditions = conditions or []
+
+    def run(self):
+        while True:
+            answer = self.answers.pop(0)
+            if all(accepts(answer, self.refusals.append) for accepts in self._conditions):
+                return answer
+
+
+pyanaconda.ui.tui.tuiobject.Dialog = MockDialog
+
 # The flags of Anaconda, as they are with a person at the installer.
 pyanaconda.flags = types.ModuleType("pyanaconda.flags")
 pyanaconda.flags.flags = types.SimpleNamespace(automatedInstall=False, ksprompt=True)
@@ -283,6 +303,7 @@ for mod_name, mod in [
     ("pyanaconda.ui.gui.spokes", pyanaconda.ui.gui.spokes),
     ("pyanaconda.ui.tui", pyanaconda.ui.tui),
     ("pyanaconda.ui.tui.spokes", pyanaconda.ui.tui.spokes),
+    ("pyanaconda.ui.tui.tuiobject", pyanaconda.ui.tui.tuiobject),
     ("pyanaconda.ui.common", pyanaconda.ui.common),
 ]:
     sys.modules[mod_name] = mod

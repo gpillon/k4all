@@ -20,6 +20,7 @@ from com_k4all_installer.api_endpoint import (
 from com_k4all_installer.categories.k4all import K4AllCategory
 from com_k4all_installer.completeness import page_complete
 from com_k4all_installer.constants import K4ALL, VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES
+from com_k4all_installer.tui import questions
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,8 @@ _ = lambda x: x
 N_ = lambda x: x
 
 _API_HOST_VALUES = ("false", "true", "short")
+_POD_NETWORK = "10.100.0.1/18"
+_SERVICE_NETWORK = "10.96.0.0/16"
 
 
 class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
@@ -56,8 +59,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         self._api_hostname = "false"
         self._custom_endpoint = ""
         self._api_control_ep = ""
-        self._pod_network = "10.100.0.1/18"
-        self._service_network = "10.96.0.0/16"
+        self._pod_network = _POD_NETWORK
+        self._service_network = _SERVICE_NETWORK
         self._cilium_devices = ""
         self._cilium_gateway = False
         self._cilium_l2 = False
@@ -318,19 +321,24 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._api_hostname = vals[0]
 
     def _change_custom_endpoint(self, data):
-        self._custom_endpoint = ""
+        self._custom_endpoint = questions.ask(
+            _("Custom API endpoint"), questions.endpoint, _("found by k4all"))
 
     def _change_api_control_ep(self, data):
-        self._api_control_ep = ""
+        self._api_control_ep = questions.ask(
+            _("Control Plane VIP"), questions.address, _("no address"))
 
     def _change_pod_network(self, data):
-        self._pod_network = "10.100.0.1/18"
+        self._pod_network = questions.ask(
+            _("Pod Network CIDR"), questions.network, _POD_NETWORK) or _POD_NETWORK
 
     def _change_service_network(self, data):
-        self._service_network = "10.96.0.0/16"
+        self._service_network = questions.ask(
+            _("Service Network CIDR"), questions.network, _SERVICE_NETWORK) or _SERVICE_NETWORK
 
     def _change_cilium_devices(self, data):
-        self._cilium_devices = ""
+        self._cilium_devices = questions.ask(
+            _("Cilium Additional Devices, with commas between them"), questions.devices, _("none"))
 
     def _toggle_cilium_gateway(self, data):
         self._cilium_gateway = not self._cilium_gateway
@@ -345,13 +353,15 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         self._ingress_traefik = not self._ingress_traefik
 
     def _change_ingress_traefik_ip(self, data):
-        self._ingress_traefik_ip = ""
+        self._ingress_traefik_ip = questions.ask(
+            _("Traefik Dedicated IP"), questions.address, _("the cluster's address"))
 
     def _toggle_ingress_cilium(self, data):
         self._ingress_cilium = not self._ingress_cilium
 
     def _change_ingress_cilium_ip(self, data):
-        self._ingress_cilium_ip = ""
+        self._ingress_cilium_ip = questions.ask(
+            _("Cilium Dedicated IP"), questions.address, _("the cluster's address"))
 
     def _change_ingress_default(self, data):
         self._ingress_default = "cilium" if self._ingress_default == "traefik" else "traefik"
