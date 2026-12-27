@@ -438,6 +438,7 @@ sync() {
     esac
     [ "$rc" = 0 ] || { verdict FAIL sync "$WHY"; return 1; }
     echo "sync $((SECONDS - START))" >>"$CLUSTER_DIR/times"
+    date +%s >"$CLUSTER_DIR/ended"      # for lab-workloads.sh, as after a hop
     [ "$VIA" != timer ] || how+=", seen $WAITED s after it was asked,"
     verdict PASS sync "$IMAGE -> $PATCH $how in $((SECONDS - START)) s"
 }

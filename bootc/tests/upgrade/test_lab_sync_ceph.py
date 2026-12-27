@@ -108,19 +108,29 @@ def test_how_long_cephfs_may_be_degraded_is_a_limit_of_the_hop_only():
     assert "FS_DEGRADED for more than" not in text
 
 
-@pytest.mark.parametrize("rook,ceph_version,status,want", [
-    ("v1.21.5", "20.2.6-0", "20.2.6-0", ""),
-    ("v1.21.5", "20.2.5-0", "20.2.5-0", "osd-0 has Ceph 20.2.5-0"),
-    ("v1.21.4", "20.2.6-0", "20.2.6-0", "osd-0 has Rook v1.21.4"),
-    ("v1.21.5", "20.2.6-0", "20.2.5-0", "the CephCluster says 20.2.5-0"),
-    (None, None, "20.2.6-0", "no daemon"),
+ONE = {"ceph version 20.2.6 (b) tentacle (stable - RelWithDebInfo)": 10}
+TWO = {"ceph version 20.2.5 (a) tentacle (stable - RelWithDebInfo)": 1, "ceph version 20.2.6 (b) tentacle (stable - RelWithDebInfo)": 9}
+
+
+@pytest.mark.parametrize("rook,ceph_version,status,says,want", [
+    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Ready", "ceph": {"versions": {"overall": ONE}}}, ""),
+    # a release whose Rook does not say the phase or the versions
+    ("v1.21.5", "20.2.6-0", "20.2.6-0", {}, ""),
+    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Ready", "ceph": {}}, ""),
+    ("v1.21.5", "20.2.5-0", "20.2.6-0", {}, "osd-0 has Ceph 20.2.5-0"),
+    ("v1.21.4", "20.2.6-0", "20.2.6-0", {}, "osd-0 has Rook v1.21.4"),
+    ("v1.21.4", "20.2.5-0", "20.2.6-0", {}, "osd-0 has Ceph 20.2.5-0 and Rook v1.21.4"),
+    ("v1.21.5", "20.2.6-0", "20.2.5-0", {}, "the CephCluster says 20.2.5-0"),
+    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Ready", "ceph": {"versions": {"overall": TWO}}}, "Ceph counts 1 with 20.2.5, 9 with 20.2.6"),
+    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Progressing", "message": "Configuring Ceph Mons"},
+     "the CephCluster is Progressing: Configuring Ceph Mons"),
+    (None, None, "20.2.6-0", {}, "no daemon"),
 ])
-def test_rook_has_moved_every_daemon(rook, ceph_version, status, want):
+def test_rook_is_done_with_every_daemon(rook, ceph_version, status, says, want):
     labels = {"ceph-version": ceph_version, "rook-version": rook} if rook else {}
     daemons = {"items": [{"metadata": {"name": "osd-0", "labels": labels}, "status": {"availableReplicas": 1}}]}
-    found = {"status": {"version": {"version": status}}}
-    problems, _ = WORKLOADS.rollout_of_ceph(found, daemons, NEW)
-    assert (want in "; ".join(problems)) if want else problems == [], problems
+    behind, problems, _ = WORKLOADS.rollout_of_ceph({"status": dict(says, version={"version": status})}, daemons, NEW)
+    assert "; ".join(["%s %s" % item for item in behind.items()] + problems) == want or want == "no daemon" and want in problems[0]
 
 
 # ---------------------------------------------------------------------------
@@ -226,11 +236,11 @@ def test_ceph_comes_after_the_hop_and_before_the_sync(world):  # noqa: F811
 
 @pytest.mark.parametrize("broken,red,want", [
     ({"look-after": look("HEALTH_ERR", PG_DAMAGED="x")}, "ceph-sync", "HEALTH_ERR (PG_DAMAGED)"),
-    ({"daemons": daemons("v1.21.5")}, None, "Ceph 20.2.5-0"),
+    ({"daemons": daemons("v1.21.5")}, "ceph-rollout", "Ceph 20.2.5-0"),
     ({"kubevirt-after": rollout(observed="v1.9.1", Progressing="True")}, None, "KubeVirt"),
     ({"vmis": {"items": [vmi(uid="u2")]}}, "guest", "started again"),
 ])
-def test_only_a_lost_guest_or_a_sick_ceph_is_red(world, broken, red, want):  # noqa: F811
+def test_only_a_lost_guest_or_a_ceph_that_is_sick_or_not_done_is_red(world, broken, red, want):  # noqa: F811
     ceph_world(world)
     if red == "guest":     # another guest than before, once the cluster patch is there
         write(world, {"vmis-lost": broken["vmis"]})

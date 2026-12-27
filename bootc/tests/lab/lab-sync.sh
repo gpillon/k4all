@@ -90,7 +90,8 @@ hop() { # the hop scenario's steps after the start; its result in OUT/hop
         && { [ "$have" = none ] || within "$WORKLOADS_TIMEOUT" workloads setup "$OUT/hop"; } \
         && within "$UPGRADE_TIMEOUT" cluster-upgrade hop "$IMAGE" "$OUT/hop" || ended=1
     if [ "$ended" = 0 ]; then
-        [ "$have" = none ] || settle "$OUT/hop"
+        # Not red: that hop is not what is tested, and the sync has its own look at every daemon.
+        [ "$have" = none ] || ROLLOUT_LEVEL=WARN settle "$OUT/hop"
         within "$CHECK_TIMEOUT" cluster check "$IMAGE" "$graph" "$OUT/hop" "$START" || rc=1
         [ "$have" = none ] || within "$WORKLOADS_CHECK_TIMEOUT" workloads check-hop "$OUT/hop" || rc=1
         within "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$IMAGE" "$OUT/hop" || rc=1

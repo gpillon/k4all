@@ -36,9 +36,11 @@ group:
                     "approval-wait" (one for each time), and "old-image",
                     "old-image-unseen" and "old-image-avc" (the new components on
                     the nodes with the old image), and with workloads
-                    "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
-                    node checks, never red), "ceph", "ceph-hop" (Ceph during the
-                    hop), "ceph-crash", "kubevirt", "guest", and "guest-log" when the
+                    "ceph-rollout" (Rook is done with every daemon) and
+                    "ceph-settled" (the wait for Ceph before the node checks, never
+                    red), "ceph", "ceph-hop" (Ceph during the hop), "ceph-cordon" (a
+                    node that was cordoned while Rook was at work, never red),
+                    "ceph-crash", "kubevirt", "guest", and "guest-log" when the
                     guest's console came late (what held it, never red)
 
   a hop and a sync:

@@ -176,6 +176,7 @@ hop() {
     done
     [ "$DRAINS" != 0 ] || verdict PASS drain-blocked "none seen, with a look every $POLL s"
     echo "hop $((SECONDS - start))" >>"$CLUSTER_DIR/times"
+    date +%s >"$CLUSTER_DIR/ended"      # for lab-workloads.sh: how long Rook goes on after it
     verdict PASS hop "to $VERSION through the ClusterUpgrade in $((SECONDS - start)) s"
 }
 
