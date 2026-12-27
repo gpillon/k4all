@@ -63,7 +63,7 @@ More about the parts:
 |---|---|
 | [release-automation.md](release-automation.md) | each workflow, what it may do, and what it needs on GitHub |
 | [lab-tests.md](lab-tests.md) | what a release is tested on, and how to read a red lab test |
-| [security-advisories.md](security-advisories.md) | what the watch does with an advisory. One that is "high" in Kubernetes or in the kernel does not make it red: it is on the status page |
+| [security-advisories.md](security-advisories.md) | what the watch does with an advisory. It turns red for a critical one, and for one that leads out of a virtual machine or a container and has a repair. Another one of the rating "high" in Kubernetes or in the kernel does not make it red: the status page shows it, next to the updates that the next system release brings. A red watch never holds a release that is on its way |
 | [release-history.md](release-history.md) | what the history keeps |
 | [status-page-ai-texts.md](status-page-ai-texts.md) | the short texts of an AI on the status page |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | change fragments, and what the release bot merges by itself |
@@ -426,7 +426,7 @@ person, and nothing is lost:
 | A minor waits for its approval | every patch, also an urgent one. A request ends after 30 days, and the next daily run asks again |
 | The pull request with the small updates has a red check | these updates |
 | There is a new minor or major version of a component | only this update |
-| There is a critical security advisory | nothing. The watch is red, and starts no release for it |
+| A security advisory makes the watch red | nothing. A red watch never holds a release that is on its way, and it starts none |
 
 **Nobody takes a bad release back.** The automation says that something is wrong. It never takes a release
 back by itself.

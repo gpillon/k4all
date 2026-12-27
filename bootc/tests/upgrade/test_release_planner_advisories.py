@@ -2,7 +2,9 @@
 
 The fixtures are real answers of the feeds of 2026-12-22, trimmed, and the
 packages of v2.7.6: kernel 7.3.9, crun 1.31, runc 1.5.3, CRI-O 1.36.9 and
-Kubernetes 1.36.7.
+Kubernetes 1.36.7. The KubeVirt of the fixtures, v9.1.0, is made up, and
+so is what OSV says of their kernel: test_release_planner_guest_escapes.py has the rule
+for what crosses a security border.
 """
 
 import datetime
@@ -44,6 +46,8 @@ class World:
 
     def ship(self, package, version):
         self.edit("shipped", lambda doc: doc["packages"].update({package: version}))
+        if package == "kernel-core":        # the script asks OSV about the shipped one
+            self.edit("osv-kernel", lambda doc: doc.update(version=version.split("-")[0]))
 
     def score(self, cve, score):
         def change(doc):

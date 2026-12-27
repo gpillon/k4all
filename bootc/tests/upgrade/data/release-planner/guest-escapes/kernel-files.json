@@ -1,0 +1,53 @@
+{
+ "CVE-2026-138839": [
+  "arch/m68k/68000/entry.S",
+  "arch/m68k/coldfire/entry.S"
+ ],
+ "CVE-2026-143211": [
+  "drivers/ptp/ptp_kvm_x86.c"
+ ],
+ "CVE-2026-143572": [
+  "arch/powerpc/kvm/book3s_hv_nested.c"
+ ],
+ "CVE-2026-145923": [
+  "drivers/xen/events/events_base.c"
+ ],
+ "CVE-2026-145925": [
+  "drivers/net/xen-netback/common.h",
+  "drivers/net/xen-netback/interface.c",
+  "drivers/net/xen-netback/netback.c"
+ ],
+ "CVE-2026-145927": [
+  "drivers/block/xen-blkback/xenbus.c"
+ ],
+ "CVE-2026-98981": [
+  "fs/namespace.c"
+ ],
+ "CVE-2026-98988": [
+  "fs/namespace.c"
+ ],
+ "CVE-2026-99082": [
+  "arch/x86/kvm/x86.h"
+ ],
+ "CVE-2026-99170": [
+  "fs/namespace.c"
+ ],
+ "CVE-2026-99312": [
+  "arch/x86/kvm/x86.c"
+ ],
+ "CVE-2026-99346": [
+  "arch/x86/kvm/svm/nested.c",
+  "arch/x86/kvm/svm/svm.c"
+ ],
+ "CVE-2026-99544": [
+  "drivers/hv/ring_buffer.c"
+ ],
+ "CVE-2026-99999": [
+  "include/net/ip.h",
+  "net/bridge/netfilter/nf_conntrack_bridge.c",
+  "net/ipv4/ip_output.c",
+  "net/netfilter/nfnetlink_queue.c",
+  "net/netfilter/xt_CHECKSUM.c",
+  "net/xfrm/xfrm_output.c"
+ ]
+}
