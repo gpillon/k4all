@@ -54,6 +54,19 @@ RUN dnf install -y \
     && dnf clean all \
     && rm -rf /var/cache/dnf /run/dnf
 
+# systemd-resolved before 262.3 can write a resolv.conf without any DNS server
+# on a node with two network cards, and CoreDNS then does not start (#506).
+# Fedora has the repaired version in updates-testing first: this step takes it
+# from there, only its 262 line, while the base image is older. Once the base
+# image has it, the step changes nothing and can go.
+RUN min=262.3; \
+    older() { [ "$(printf '%s\n' "$(rpm -q --qf '%{VERSION}' systemd-resolved)" "$min" | sort -V | head -n1)" != "$min" ]; }; \
+    if older; then \
+        dnf upgrade -y --enable-repo=updates-testing 'systemd*-262.*' \
+            && dnf clean all && rm -rf /var/cache/dnf /run/dnf; \
+    fi; \
+    if older; then echo "ERROR: no systemd $min or later for this image (#506)" >&2; exit 1; fi
+
 # Fedora 45 keeps its repo files in /usr/share/dnf5/repos.d. bootc-image-builder
 # resolves the installer's packages only from /etc/yum.repos.d, so the ISO
 # build finds no Fedora repo without these links. dnf5 reads both directories.

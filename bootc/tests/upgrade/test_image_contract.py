@@ -121,6 +121,38 @@ def test_prepulled_images_match_the_pinned_kubernetes():
         "bootc never refreshes /var: images must ship under /usr"
 
 
+def systemd_step():
+    """The RUN of the Containerfile that brings the repaired systemd (#506)."""
+    text = read(BOOTC, "Containerfile")
+    step = text[text.index("RUN min=262.3;"):].split("\n\n")[0]
+    return step.removeprefix("RUN ")
+
+
+@pytest.mark.parametrize("before, after, upgrades, right", [
+    ("262.2", "262.3", True, True),
+    ("262.2", "262.10", True, True),
+    ("262.3", None, False, True),
+    ("262.10", None, False, True),
+    ("263", None, False, True),
+    ("262.2", "262.2", True, False),
+])
+def test_the_image_has_the_repaired_systemd(tmp_path, before, after, upgrades, right):
+    version = tmp_path / "version"
+    version.write_text(before)
+    fakes = {"rpm": f'[ "${{*: -1}}" = systemd-resolved ] && cat {version}\n',
+             "dnf": f'echo "$*" >> {tmp_path}/calls\n[ "$1" != upgrade ] || printf %s "{after}" > {version}\n',
+             "rm": "exit 0\n"}
+    for name, text in fakes.items():
+        (tmp_path / name).write_text("#!/bin/bash\n" + text)
+        (tmp_path / name).chmod(0o755)
+    done = subprocess.run(["sh", "-c", systemd_step()], text=True, capture_output=True, check=False,
+                          env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
+    assert (done.returncode == 0) == right, done.stderr
+    assert (calls[:1] == ["upgrade -y --enable-repo=updates-testing systemd*-262.*"]) == upgrades
+    assert right or "no systemd 262.3 or later" in done.stderr
+
+
 def test_no_floating_downloads_in_the_image_build():
     _, text = containerfile_args()
     assert "releases/latest/download/yq" not in text

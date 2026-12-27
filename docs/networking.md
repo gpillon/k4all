@@ -201,6 +201,33 @@ address. If the bootstrap node holds the API address at that moment, the
 address is away for a few seconds (1 to 3 in lab runs). The change stays after a restart of the
 operator and after a reboot.
 
+## The DNS servers of the pods
+
+The kubelet gives CoreDNS, and every pod that uses the node's DNS, the file
+`/run/systemd/resolve/resolv.conf` as it is when the pod starts.
+
+On a node image older than v2.8.3 this file can be without any DNS server, when
+two network cards of the node know the same one. CoreDNS then stops with
+`plugin/forward: no nameservers found`, mostly after a reboot, although the node
+itself resolves names. It is a fault of systemd-resolved, repaired in systemd
+262.3, which the image has from v2.8.3. On an older one:
+
+1. Take the DNS server away from the second card, on the node.
+   `nmcli connection show` has the name of its profile:
+
+   ```bash
+   sudo nmcli connection modify "Wired connection 1" ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yes
+   sudo nmcli connection up "Wired connection 1"
+   ```
+
+   If the profile names the server itself, empty its `ipv4.dns` instead.
+
+2. Make the pods of CoreDNS new:
+
+   ```bash
+   kubectl -n kube-system delete pod -l k8s-app=kube-dns
+   ```
+
 ## The address a node registers
 
 At every boot `k4all-node-ip.service` gives the kubelet the node's own address
