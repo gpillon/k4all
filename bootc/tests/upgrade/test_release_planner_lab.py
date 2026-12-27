@@ -108,6 +108,31 @@ def test_a_hop_says_where_it_went_and_how_long_it_took(tmp_path):
     assert "The hop v2.7.1 -> v2.7.2 -> v2.7.7 did not end" in proc.stdout
 
 
+def test_a_hop_from_a_cluster_patch_has_the_time_of_both_steps(tmp_path):
+    checks = [{"node": "cluster", "name": "ceph-progress", "result": "PASS", "text": "all went on"},
+              {"node": "cluster", "name": "guest", "result": "WARN", "text": "one migration failed before"},
+              {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK, 3 OSDs"}]
+    sync = {"scenario": "sync", "version": "v2.8.2", "start": "v2.8.0", "image": "v2.8.0", "passed": True, "hops": [],
+            "via": "operator", "workloads": "ceph-vm", "seconds": 1500, "sync_seconds": 360, "checks": checks}
+    result = dict(PASSED, scenario="hop", version="v2.8.3", start="v2.8.2", image="v2.8.0", size="lab-3node", nodes=3,
+                  path=["v2.8.3"], seconds=3900, hop_seconds=1200, workloads="none", sync=sync, checks=[])
+    asked = {"name": "hop", "version": "v2.8.3", "start": "v2.8.2"}
+    proc, output = report(tmp_path, [job(name="hop")], result, **asked)
+    assert output == "outcome=passed\n", proc.stdout
+    said = proc.stdout.splitlines()
+    first = said.index("- Before the hop: v2.8.2 synced on image release v2.8.0 in 6 minutes, through the ClusterUpgrade. "
+                       "That step took 25 minutes in all")
+    assert said[first + 1] == "- In that sync, guest: WARN one migration failed before"
+    assert said[first + 2].startswith("- v2.8.2 -> v2.8.3 through the ClusterUpgrade in 20 minutes")
+    # the sync left nothing at all
+    red = dict(result, passed=False, failures=["the sync to v2.8.2, before the hop: it left no reason, see the job's log"],
+               sync={"version": "v2.8.2", "passed": False, "failures": ["x"]}, hop_seconds=None)
+    proc, output = report(tmp_path, [job(name="hop", conclusion="failure")], red, **asked)
+    assert output.splitlines()[-1] == "outcome=error"
+    assert "- Before the hop: the sync to v2.8.2, which left no result\n" in proc.stdout
+    assert "This says nothing about v2.8.3" in proc.stdout and "did not end" not in proc.stdout
+
+
 def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
     golden = {"used": True, "set": "v2.7.6/lab-3node/ceph-vm", "built": "2026-12-24", "reason": ""}
     result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", size="lab-3node",
