@@ -258,6 +258,7 @@ def feed_title(text):
     """", its title is `...`", in backticks, where GitHub reads nothing in it; or
     "". An entry that names no version can be about another project."""
     title = one_line(str(text or "")).replace("`", "'").strip()
+    title = "".join(letter for letter in title if letter.isprintable())
     if len(title) > TITLE_LIMIT:
         title = title[:TITLE_LIMIT - 1].rstrip() + "…"
     return ", its title is `%s`" % title if title else ""
@@ -425,10 +426,11 @@ def counted_lines(name, advisories, acknowledged):
         those = [advisory for advisory in advisories if advisory.counted == why]
         known = sum(1 for advisory in those if set(advisory.ids) & set(acknowledged))
         if those:
-            lines.append("%d hole%s of %s %s %s%s. A run is public, so it does not say which: "
+            one = len(those) == 1
+            lines.append("%d hole%s of %s that reach%s the limit %s %s%s. A run is public, so it does not say which: "
                          "docs/security-advisories.md says how a maintainer sees them" % (
-                             len(those), "" if len(those) == 1 else "s", name,
-                             "is" if len(those) == 1 else "are", why,
+                             len(those), "" if one else "s", name, "es" if one else "",
+                             "is" if one else "are", why,
                              " (acknowledged: %d)" % known if known else ""))
     return lines
 

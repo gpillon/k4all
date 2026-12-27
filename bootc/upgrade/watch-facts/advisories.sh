@@ -19,12 +19,18 @@ BODHI_API="${BODHI_API:-https://bodhi.fedoraproject.org/updates/}"
 BASE_IMAGE="${BASE_IMAGE:-quay.io/fedora/fedora-bootc}"
 OSV_API="${OSV_API:-https://api.osv.dev/v1/query}"
 OSV_SECONDS="${OSV_SECONDS:-360}"
+# A source that hangs costs its own facts and not the ones after it: how long the pages
+# of one source may take together, and how long one image. A run takes seconds and
+# about a minute.
+PAGES_SECONDS="${PAGES_SECONDS:-150}"
+PULL_SECONDS="${PULL_SECONDS:-600}"
 LAUNCHER="${LAUNCHER:-quay.io/kubevirt/virt-launcher}"
 RED_HAT_API="${RED_HAT_API:-https://access.redhat.com/hydra/rest/securitydata}"
 CENTOS_QEMU="${CENTOS_QEMU:-https://gitlab.com/redhat/centos-stream/rpms/qemu-kvm/-/raw}"
 export CVE_API RED_HAT_API
 
 facts="$1"
+rm -f "${facts}"/advisories-*       # else a source that fails leaves its old answer
 upgrade="$(cd "$(dirname "$0")/.." && pwd)"
 api="${upgrade}/github_api.py"
 work="$(mktemp -d)"
@@ -45,6 +51,20 @@ failed() {
   status=1
 }
 
+# before the pages of one source: more_time then says until when a new one may start
+pages_from_now() {
+  PAGES_UNTIL="$(($(date +%s) + PAGES_SECONDS))"
+  export PAGES_UNTIL
+}
+more_time() {
+  [ "$(date +%s)" -lt "${PAGES_UNTIL}" ]
+}
+export -f more_time
+
+pull() {        # in the foreground: whoever stops this script stops it too
+  timeout --foreground "${PULL_SECONDS}" docker pull --quiet "$1" >&2
+}
+
 fetch() {
   curl -fsSL --retry 3 --retry-max-time 180 --max-time 60 -o "$1" "$2"
 }
@@ -62,7 +82,7 @@ shipped() {
   release="$(sed -n 's/^install=//p' <<< "${releases}")"
   [ -n "${release}" ] || return 1
   image="${IMAGE}:${release}"
-  docker pull --quiet "${image}" >&2 || return 1
+  pull "${image}" || return 1
   docker run --rm --network none --entrypoint rpm "${image}" \
     -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n' > "${work}/packages" || return 1
   docker image rm "${image}" > /dev/null
@@ -139,7 +159,8 @@ fi
 # published yet) gets the state NO RECORD; any other failure leaves it out.
 record() {
   local code
-  code="$(curl -sSL --retry 3 --retry-max-time 180 --max-time 60 -o "$2/$1" -w '%{http_code}' "${CVE_API}/$1")"
+  more_time || return 1
+  code="$(curl -sSL --retry 2 --retry-max-time 60 --max-time 60 -o "$2/$1" -w '%{http_code}' "${CVE_API}/$1")"
   case "${code}" in
     200) ;;
     404) printf '{"cveMetadata": {"cveId": "%s", "state": "NO RECORD"}}' "$1" > "$2/$1" ;;
@@ -152,6 +173,7 @@ mkdir "${work}/records"
   jq -r '.items[].id' "${facts}/advisories-kubernetes.json"
   jq -r '.vulnerabilities[] | select(.vendorProject == "Linux") | .cveID' "${facts}/advisories-kev.json"
 } 2> /dev/null | grep -xE 'CVE-[0-9]{4}-[0-9]+' | sort -u > "${work}/ids"
+pages_from_now
 xargs -r -P 8 -I '{}' bash -c 'record "$1" "$2"' _ '{}' "${work}/records" < "${work}/ids" || status=1
 if find "${work}/records" -type f -exec cat '{}' + |
     jq -n 'reduce inputs as $r ({}; .[$r.cveMetadata.cveId] = $r)' > "${work}/records.json"; then
@@ -169,7 +191,7 @@ osv() { # VERSION [first]    first: stop at the first page with something in it
     jq -n --arg version "$1" --arg token "${token}" \
       '{version: $version, package: {ecosystem: "Linux", name: "Kernel"}}
        + if $token == "" then {} else {page_token: $token} end' |
-      curl -fsS --retry 3 --retry-max-time 180 --max-time 100 -o "${page}" \
+      curl -fsS --retry 2 --retry-max-time 100 --max-time 90 -o "${page}" \
         -H 'Content-Type: application/json' -d @- "${OSV_API}" || return 1
     jq -c '.vulns[]? | {id, summary, withdrawn, severity, affected: [.affected[]
       | select(.package.ecosystem == "Linux" and .package.name == "Kernel")
@@ -185,16 +207,18 @@ osv() { # VERSION [first]    first: stop at the first page with something in it
     fi
   done
 }
-# control: how many it names for a kernel of 2022. With none, an empty answer
-# about ours would say nothing.
+# control: how many it names for a kernel of 2022, and how many of those have a score.
+# With none, an empty answer about ours, or one without a score, would say nothing.
 osv_kernel() {
   local version
   version="$(jq -r '.packages["kernel-core"] // "" | split("-")[0] // ""' \
     "${facts}/advisories-shipped.json" 2> /dev/null)"
   [ -n "${version}" ] || return 1
   osv 6.1.1 first > "${work}/osv-control" && osv "${version}" > "${work}/osv" || return 1
-  jq -s --arg version "${version}" --argjson control "$(wc -l < "${work}/osv-control")" \
-    '{version: $version, control: $control, holes: .}' "${work}/osv" > "${work}/osv-kernel.json"
+  jq -s --arg version "${version}" --slurpfile control "${work}/osv-control" \
+    '{version: $version, control: ($control | length),
+      control_scored: ($control | map(select(any(.severity[]?; .type == "CVSS_V3"))) | length),
+      holes: .}' "${work}/osv" > "${work}/osv-kernel.json"
 }
 osv_since="${SECONDS}"
 if osv_kernel; then keep osv-kernel.json; else failed "the vulnerabilities of the kernel in OSV"; fi
@@ -206,6 +230,7 @@ kernel_files() {
     "${facts}/advisories-osv-kernel.json" > "${work}/crossing" || return 1
   mkdir "${work}/kernel-records"
   grep -xE 'CVE-[0-9]{4}-[0-9]+' "${work}/crossing" | sort -u > "${work}/ids"
+  pages_from_now
   xargs -r -P 8 -I '{}' bash -c 'record "$1" "$2" 2> /dev/null' _ '{}' "${work}/kernel-records" \
     < "${work}/ids" || failed "a CVE record of the kernel"
   find "${work}/kernel-records" -type f -exec cat '{}' + |
@@ -235,7 +260,7 @@ launcher() {
   : > "${work}/launchers"
   for version in "${shipped}" ${versions}; do
     image="${LAUNCHER}:${version}"
-    docker pull --quiet "${image}" >&2 || return 1
+    pull "${image}" || return 1
     build="$(docker run --rm --network none --entrypoint /usr/libexec/qemu-kvm "${image}" --version |
       sed -nE 's/^QEMU emulator version .*[(]qemu-kvm-([^)]+)[)]$/\1/p')"
     docker image rm "${image}" > /dev/null
@@ -250,7 +275,8 @@ if launcher; then keep launcher.json; else failed "the QEMU of KubeVirt"; fi
 # What Red Hat says of its qemu-kvm, which CentOS Stream builds and KubeVirt
 # takes: the list has the scores, the page of each one what became of it.
 detail() {
-  curl -fsSL --retry 3 --retry-max-time 180 --max-time 60 -o "$2/$1" "${RED_HAT_API}/cve/$1.json" ||
+  { more_time &&
+    curl -fsSL --retry 2 --retry-max-time 60 --max-time 60 -o "$2/$1" "${RED_HAT_API}/cve/$1.json"; } ||
     { rm -f "$2/$1"; echo "advisories: Red Hat has no answer about one of them" >&2; return 1; }
 }
 export -f detail
@@ -258,6 +284,7 @@ red_hat() {
   fetch "${work}/qemu-list" "${RED_HAT_API}/cve.json?package=qemu-kvm&after=2024-01-01&per_page=1000" ||
     return 1
   mkdir "${work}/details"
+  pages_from_now
   jq -r '.[].CVE' "${work}/qemu-list" | grep -xE 'CVE-[0-9]{4}-[0-9]+' | sort -u |
     xargs -r -P 8 -I '{}' bash -c 'detail "$1" "$2"' _ '{}' "${work}/details" || status=1
   find "${work}/details" -type f -exec cat '{}' + |

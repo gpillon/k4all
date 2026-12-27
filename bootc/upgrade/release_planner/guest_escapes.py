@@ -34,6 +34,12 @@ QEMU_LIMIT = 8.2
 # Red Hat's list has no page two in this fact, so one this long is not whole.
 LIST_LIMIT = 1000
 
+# A source that lost its scores, or part of its list, has no good news. Red Hat's list
+# always has this hole, which was repaired in 2024, and a score for nearly each one. The
+# kernel's team gives about one hole in ten a score: among so many there is one.
+KNOWN_QEMU = "CVE-2024-3446"
+UNRATED_LIMIT = 100
+
 WEIGHTS = {
     "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
     "AC": {"L": 0.77, "H": 0.44},
@@ -111,9 +117,9 @@ def _vector(hole):
     return vectors[0] if vectors else None
 
 
-def _fixed_in(hole, shipped):
-    """The first version with the fix for the line of the shipped kernel, as text,
-    or None when no version has it."""
+def _spans(hole):
+    """[(first, end)] of the kernels with the hole. end: the first version after them,
+    as text, or None when no version ends it."""
     for package in hole["affected"]:
         for span in package["ranges"]:
             first = None
@@ -121,12 +127,26 @@ def _fixed_in(hole, shipped):
                 if "introduced" in event:
                     first = _kernel(event["introduced"]) or (0,)
                 elif first is not None and "fixed" in event:
-                    if first <= shipped < _kernel(event["fixed"]):
-                        return _kernel_text(event["fixed"])
+                    yield first, _kernel_text(event["fixed"])
                     first = None
-            if first is not None and first <= shipped:
-                return None
-    raise FactError("it does not say which kernels have one of them")
+            if first is not None:
+                yield first, None
+
+
+def _has(hole, version):
+    """Whether the kernel ``version`` has the hole."""
+    return any(first <= version and (end is None or version < _kernel(end))
+               for first, end in _spans(hole))
+
+
+def _fixed_in(hole, shipped):
+    """The first version after the shipped kernel with the fix, as text, or None when
+    no version has it. A line of kernels can end without a fix, where the next one
+    starts: 7.3 is no fix of a hole that 7.3.0 has too."""
+    if not _has(hole, shipped):
+        raise FactError("it does not say which kernels have one of them")
+    ends = [end for _, end in _spans(hole) if end and shipped < _kernel(end)]
+    return min((end for end in ends if not _has(hole, _kernel(end))), key=_kernel, default=None)
 
 
 def _not_ours(files):
@@ -135,7 +155,7 @@ def _not_ours(files):
     return bool(files) and all(NOT_OURS.match(name) for name in files)
 
 
-def _node_patch(facts, fixed):
+def _node_patch(facts, hole):
     """What brings a fix that Fedora has: is a rebuild of the image enough? It names
     no kernel of today: a new text is a new comment on the issue of the watch."""
     try:
@@ -143,7 +163,7 @@ def _node_patch(facts, fixed):
     except (FactError, KeyError, TypeError):
         base = None
     enough = ("could not see whether a rebuild of the image is enough" if base is None
-              else "a rebuild of the image is enough, its base image has the fix" if base >= fixed
+              else "a rebuild of the image is enough, its base image has the fix" if not _has(hole, base)
               else "a rebuild of the image is not enough before its base image has the fix too")
     return "Fedora has a kernel with the fix, so a node patch brings it: " + enough
 
@@ -151,6 +171,8 @@ def _node_patch(facts, fixed):
 def kernel(facts, build, first_year):
     """(the holes of the kernel ``build`` that count, other lines of the report)"""
     version = build.split("-")[0]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise FactError("the image has no version of a stable kernel")
     shipped = _kernel(version)
     answer = facts.json("advisories-osv-kernel.json")
     if answer["version"] != version:
@@ -158,11 +180,17 @@ def kernel(facts, build, first_year):
     if not int(answer["control"]):
         # an empty answer is good news only from a source that knows something
         raise FactError("it knows no vulnerability of a very old kernel either")
+    if not int(answer["control_scored"]) or (
+            len(answer["holes"]) >= UNRATED_LIMIT and not any(map(_vector, answer["holes"]))):
+        raise FactError("its scores are missing")
     stable = [_kernel(each["nvr"][len("kernel-"):])
               for update in facts.json("advisories-bodhi-stable.json")["updates"]
               for each in update["builds"] if re.match(r"kernel-\d", each["nvr"])]
     if None in stable or not stable:
         raise FactError("Fedora names no kernel to take")
+    newest = max(stable)
+    if newest < shipped:
+        raise FactError("the newest kernel that Fedora names is older than the shipped one")
     try:
         files = facts.json("advisories-kernel-files.json")
     except FactError:
@@ -181,8 +209,8 @@ def kernel(facts, build, first_year):
             not_ours += 1
             continue
         fixed = _fixed_in(hole, shipped)
-        repaired = fixed is not None and _kernel(fixed) <= max(stable)
-        how = _node_patch(facts, _kernel(fixed)) if repaired else OPEN % "Fedora has no kernel with a fix"
+        repaired = not _has(hole, newest)
+        how = _node_patch(facts, hole) if repaired else OPEN % "Fedora has no kernel with a fix"
         found.append(Hole(cve.group(0), hole.get("summary"), score, fixed, repaired, how, None))
     lines = ["Vulnerabilities in OSV for the kernel %s: %d, of them without a score: %d. Nobody "
              "can tell from those whether they cross a security border"
@@ -220,8 +248,8 @@ def _changelog(facts, stream, builds):
 def _fix(cve, about, stream, changelog):
     """The Fix in a CentOS Stream, None when there is none yet, or NOT_AFFECTED."""
     named = [build for _, build, said in changelog if re.search(re.escape(cve) + r"\b", said)]
-    if named:
-        return Fix(min(named), True)
+    if named:       # the last one: a repair can come in two parts
+        return Fix(max(named), True)
     repairs = []
     for release in about.get("affected_release") or []:
         package = re.fullmatch(r"qemu-kvm-(?:\d+:)?(\S+)", str(release.get("package")))
@@ -244,13 +272,14 @@ def _fix(cve, about, stream, changelog):
     return NOT_AFFECTED if states == {"Not affected"} else None
 
 
-def _cluster_patch(shipped, newer):
-    """What brings the QEMU of a newer KubeVirt."""
+def _cluster_patch(shipped, newer, fix):
+    """What brings the QEMU of a newer KubeVirt, which has this Fix."""
     same_line = KUBEVIRT.fullmatch(shipped).groups()[:2] == KUBEVIRT.fullmatch(newer).groups()[:2]
-    return ("KubeVirt %s has a QEMU with the fix, so a cluster patch brings it%s. A rebuild of the "
+    return ("KubeVirt %s %s a QEMU with the fix, so a cluster patch brings it%s. A rebuild of the "
             "image does not help. A virtual machine that cannot migrate keeps the old QEMU until "
             "it is stopped and started" % (
-                newer, "" if same_line else ", after a person decided on this new minor of KubeVirt"))
+                newer, "may have" if isinstance(fix, Fix) and not fix.sure else "has",
+                "" if same_line else ", after a person decided on this new minor of KubeVirt"))
 
 
 def launcher(facts, manifest):
@@ -279,6 +308,11 @@ def qemu(facts, shipped, first_year):
     doc = facts.json("advisories-qemu.json")
     if not doc["list"] or len(doc["list"]) >= LIST_LIMIT:
         raise FactError("the list is empty, or longer than one answer")
+    vectors = {entry["CVE"]: entry["cvss3_scoring_vector"] for entry in doc["list"]}
+    if KNOWN_QEMU not in vectors:
+        raise FactError("a hole is missing that is always in the list")
+    if not vectors[KNOWN_QEMU] or sum(map(bool, vectors.values())) * 2 < len(vectors):
+        raise FactError("its scores are missing")
     found, unrated = [], 0
     for entry in doc["list"]:
         cve = CVE.fullmatch(entry["CVE"])
@@ -307,7 +341,7 @@ def qemu(facts, shipped, first_year):
         if has_it:
             how, repaired = None, False
         elif taken:
-            how, repaired = _cluster_patch(shipped, taken), True
+            how, repaired = _cluster_patch(shipped, taken, fix_in(taken)[0]), True
         else:
             how, repaired = OPEN % (
                 "CentOS Stream has a package with the fix, and no newer KubeVirt has that one" if fix

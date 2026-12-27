@@ -23,10 +23,10 @@
    "affected_release": null
   }
  },
- "CVE-2026-144214": {
+ "CVE-2026-9000001": {
   "entry": {
-   "CVE": "CVE-2026-144214",
-   "bugzilla_description": "qemu-kvm: e1000: use-after-free via loopback DMA write into its own hot-unplug register",
+   "CVE": "CVE-2026-9000001",
+   "bugzilla_description": "made up: hard to use",
    "cvss3_scoring_vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:C/C:H/I:H/A:H"
   },
   "detail": {

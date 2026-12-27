@@ -29,7 +29,7 @@ jobs:
   watch:
     name: watch
     runs-on: ubuntu-24.04
-    timeout-minutes: 30   # some feeds of advisories take minutes, and a killed job tells nobody
+    timeout-minutes: 30   # a job that runs into this tells nobody: the facts stop before it
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -40,12 +40,19 @@ jobs:
 
       - name: Fetch the facts
         # A fetch that fails leaves its file out, and the planner turns the
-        # gap into a red reason: it must not stop the other checks.
+        # gap into a red reason: it must not stop the other checks. A source that
+        # hangs costs the rest of its script, and the facts so far still count.
+        env:
+          SCRIPT_SECONDS: 900    # one script
+          FACTS_SECONDS: 1500    # all of them: the next steps always come
         run: |
           mkdir facts
           for script in bootc/upgrade/watch-facts/*.sh; do
             echo "== ${script}"
-            bash "${script}" facts || echo "::warning::${script} failed"
+            left="$((FACTS_SECONDS - SECONDS))"
+            if [ "${left}" -gt "${SCRIPT_SECONDS}" ]; then left="${SCRIPT_SECONDS}"; fi
+            { [ "${left}" -gt 0 ] && timeout -k 10 "${left}" bash "${script}" facts; } ||
+              echo "::warning::${script} failed"
           done
 
       - name: Watch

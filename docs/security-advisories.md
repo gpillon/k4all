@@ -70,8 +70,13 @@ that is critical and does not say which versions it affects. Only the holes of t
 kernel and of QEMU without a score do not: most holes of the kernel never get one,
 so the summary says how many there are. A feed, or a CVE record, that cannot be
 fetched or read is red with "could not check", and the other feeds are still
-checked. So is an empty answer of OSV about the shipped kernel when it also knows
-nothing about a very old one.
+checked. The same goes for an answer that looks complete and is not: OSV knows nothing about
+a very old kernel, or has a score for none of its holes; Red Hat's list lacks a hole that
+is always in it, or most of its scores; Fedora names no kernel as new as the shipped one.
+
+A source that hangs costs its own answer and not the others. Each script with facts has a
+limit of 15 minutes and all of them together one of 25, inside the 30 of the job: what is
+fetched by then counts, and the report and the issue always come.
 
 ## What crosses a security border
 
@@ -83,7 +88,7 @@ border than the one where it starts.
 | | Kernel | QEMU of KubeVirt |
 |---|---|---|
 | Counts from a score of | 8.8 | 8.2 |
-| A repair exists when | a stable kernel of the image's Fedora has the fixed version | the QEMU of a newer KubeVirt has it: the newest one of the same minor, or the newest of all |
+| A repair exists when | the newest stable kernel of the image's Fedora does not have the hole | the QEMU of a newer KubeVirt has it: the newest one of the same minor, or the newest of all |
 | What brings it | a node patch | a cluster patch that moves the pins `kubevirt` and `virtctl`. A new minor of KubeVirt is a decision first |
 | Is a rebuild of the image enough | yes, once the base image `fedora-bootc` has that kernel. The watch says whether it does | no |
 | On the cluster | each node reboots once | no reboot. A virtual machine that can migrate moves to the new QEMU by itself. Another one keeps the old QEMU until it is stopped and started |
@@ -91,6 +96,9 @@ border than the one where it starts.
 The limits differ because the two teams count differently. An attack from inside a
 virtual machine needs root in there. Red Hat usually counts that as "high privileges",
 and 8.2 is then the highest possible score. The kernel's team does not count it.
+Below the limits stay the holes that are hard to use, also when they lead to the node, and
+for the kernel those that give less than full control of the node or need root where the
+attack starts.
 
 A hole of the kernel does not count when its CVE record says that it is only in the code
 of a processor that no image of k4all is for, or in the drivers of Xen or Hyper-V. The
@@ -104,8 +112,10 @@ with the fix, the class of release that brings it, and whether a rebuild is enou
 ### Holes without a repair
 
 A run of the watch is public. So of a hole that nobody can repair yet it says neither the
-name nor the address, only that there is one: "2 holes of the QEMU of KubeVirt are open,
-and there is no repair yet". The log and the files of the run do not name it either. It is
+name nor the address, only that there is one: "2 holes of the QEMU of KubeVirt that reach
+the limit are open, and there is no repair yet". The log and the files of the run do not
+name it either. A hole of the kernel that is known to be exploited is the exception: it is
+red with its name, also without a repair, because then people must act. Any other one is
 not red, because nobody can do anything about it, and the status page does not show it. The
 watch asks the same sources each week, so the hole turns red by itself, with its name, in
 the first run after the repair is there.
@@ -113,15 +123,16 @@ the first run after the repair is there.
 A maintainer sees the names on their own computer, in a clone with the tags of k4all:
 
 ```bash
-mkdir facts
-GH_TOKEN="$(gh auth token)" bash bootc/upgrade/watch-facts/advisories.sh facts
-python3 bootc/upgrade/release-planner.py open-holes --facts facts
+facts="$(mktemp -d)"
+GH_TOKEN="$(gh auth token)" bash bootc/upgrade/watch-facts/advisories.sh "$facts"
+python3 bootc/upgrade/release-planner.py open-holes --facts "$facts"
+rm -rf "$facts"
 ```
 
 This takes some minutes and needs Docker, `skopeo`, `jq` and `gh`. It downloads the node image
 (1.6 GB) and up to three launchers of KubeVirt (0.5 GB each), one at a time, and removes each
-one again. `open-holes` refuses to run in GitHub Actions. What it prints does not belong in a
-public issue or pull request.
+one again. `open-holes` refuses to run in GitHub Actions. What it prints, and the folder with
+the facts, do not belong in a public issue or pull request, nor in the clone.
 
 ## Acknowledgements
 

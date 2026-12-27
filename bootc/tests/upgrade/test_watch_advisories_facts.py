@@ -7,11 +7,15 @@ reaches the network. The versions of KubeVirt (v9.x) are made up.
 
 import json
 import os
+import subprocess
 import sys
+import time
 
 import pytest
+import yaml
 
 import test_latest_release as latest_tests
+from conftest import REPO
 from planner import UPGRADE
 
 hub = latest_tests.hub      # the fixture: a gh, a git and more on PATH
@@ -84,7 +88,8 @@ def world(hub, tmp_path):
     hub.api.update({
         "osv": {
             "6.1.1 ": {"next_page_token": "a"},                 # a page can be empty
-            "6.1.1 a": {"vulns": [{"id": "CVE-2024-1", "affected": []},
+            "6.1.1 a": {"vulns": [{"id": "CVE-2024-1", "affected": [], "severity": [
+                {"type": "CVSS_V3", "score": "x"}]},
                                   {"id": "CVE-2024-2", "affected": []}], "next_page_token": "b"},
             "7.3.9 ": {"vulns": [{"id": "CVE-2026-1", "summary": "one", "details": "long", "affected": [
                 kernel_package({"introduced": "0"}, {"fixed": "7.3.10"}),
@@ -121,7 +126,7 @@ def world(hub, tmp_path):
 def test_the_pages_of_osv_become_one_answer_about_the_shipped_kernel(world):
     _, facts = world.facts()
     first, second = facts["osv-kernel"]["holes"]
-    assert (facts["osv-kernel"]["version"], facts["osv-kernel"]["control"]) == ("7.3.9", 2)
+    assert [facts["osv-kernel"][name] for name in ("version", "control", "control_scored")] == ["7.3.9", 2, 1]
     # only what the planner reads: a kernel of some months has thousands of them
     assert first == {"id": "CVE-2026-1", "summary": "one", "withdrawn": None,
                      "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/S:C/x"}],
@@ -211,6 +216,57 @@ def test_a_page_of_red_hat_that_is_missing_is_not_taken_for_an_answer(world):
     proc, facts = world.facts()
     assert proc.returncode == 1 and "no answer about one of them" in proc.stderr
     assert facts["qemu"]["details"] == {} and len(facts["qemu"]["list"]) == 1
+
+
+def test_a_source_that_fails_does_not_leave_its_old_answer(world):
+    # a maintainer can use the folder again
+    assert "qemu" in world.facts()[1]
+    (world.path.parent / "facts" / "other.json").write_text("{}")
+    world.web.pop(LIST)
+    assert "qemu" not in world.facts()[1]
+    assert (world.path.parent / "facts" / "other.json").exists()
+
+
+def test_the_pages_of_a_source_that_takes_too_long_are_left_out(world):
+    proc, facts = world.facts(PAGES_SECONDS="0")
+    assert proc.returncode == 1 and facts["qemu"]["details"] == {} and facts["kernel-files"] == {}
+    assert facts["launcher"] and facts["qemu-changelog"]        # the ones after it are there
+
+
+def test_an_image_that_takes_too_long_costs_only_what_needs_it(world):
+    docker = world.path / "docker"
+    docker.write_text(docker.read_text().replace(
+        'if args[0] == "run"', 'if args[0] == "pull" and "launcher" in args[-1]:\n'
+        '    __import__("time").sleep(60)\nif args[0] == "run"', 1))
+    before = time.monotonic()
+    proc, facts = world.facts(PULL_SECONDS="1")
+    assert time.monotonic() - before < 40
+    assert "launcher" not in facts and {"shipped", "osv-kernel", "qemu"} <= set(facts)
+
+
+@pytest.mark.parametrize("seconds, ran", [
+    ({"SCRIPT_SECONDS": "2"}, ["a", "b", "c"]),                         # only the one that hangs
+    ({"SCRIPT_SECONDS": "60", "FACTS_SECONDS": "2"}, ["a", "b"])])      # no time left for the others
+def test_a_script_that_hangs_does_not_keep_the_report_from_coming(tmp_path, seconds, ran):
+    """The step of the weekly watch, with scripts of its own."""
+    with open(os.path.join(REPO, ".github/workflows/release-watch.yaml"), encoding="utf-8") as fh:
+        job = yaml.safe_load(fh)["jobs"]["watch"]
+    [step] = [step for step in job["steps"] if step["name"] == "Fetch the facts"]
+    limits = step["env"]
+    # one source can hang for ten minutes, and the steps after this one need some too
+    assert 600 < limits["SCRIPT_SECONDS"] < limits["FACTS_SECONDS"] <= (job["timeout-minutes"] - 4) * 60
+    scripts = tmp_path / "bootc/upgrade/watch-facts"
+    scripts.mkdir(parents=True)
+    for name, more in (("a", ""), ("b", "sleep 60 & wait"), ("c", "")):
+        (scripts / (name + ".sh")).write_text("touch $1/%s\n%s\n" % (name, more))
+    before = time.monotonic()
+    proc = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, timeout=50,
+        env={**os.environ, **{name: str(value) for name, value in limits.items()}, **seconds})
+    assert proc.returncode == 0 and time.monotonic() - before < 40
+    assert sorted(path.name for path in (tmp_path / "facts").iterdir()) == ran
+    failed = [line for line in proc.stdout.splitlines() if line.startswith("::warning::")]
+    assert len(failed) == 4 - len(ran) and "b.sh failed" in failed[0]
 
 
 def test_an_answer_of_osv_without_an_end_is_no_answer(world):

@@ -5,9 +5,10 @@ A run of the watch is public. Of the holes that cross a security border it names
 ones that k4all can repair, and of the others only says how many there are. This names
 those too, on the computer of a maintainer: it refuses to run in GitHub Actions.
 
-    mkdir facts
-    GH_TOKEN="$(gh auth token)" bash bootc/upgrade/watch-facts/advisories.sh facts
-    python3 bootc/upgrade/release-planner.py open-holes --facts facts
+    facts="$(mktemp -d)"
+    GH_TOKEN="$(gh auth token)" bash bootc/upgrade/watch-facts/advisories.sh "$facts"
+    python3 bootc/upgrade/release-planner.py open-holes --facts "$facts"
+    rm -rf "$facts"
 
 Exit 1 when it could not look at one of the two.
 """

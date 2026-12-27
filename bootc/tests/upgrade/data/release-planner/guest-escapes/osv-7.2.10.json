@@ -1,5 +1,6 @@
 {"version": "7.2.10",
  "control": 2484,
+ "control_scored": 800,
  "holes": [
   {"id": "CVE-2026-100002", "withdrawn": null, "severity": null, "affected": [{"ranges": [{"events": [{"introduced": "7.1.0"}, {"fixed": "7.3.4"}]}]}], "summary": "ntfs: fail the mount when $MFT needs its own extent records"},
   {"id": "CVE-2026-100003", "withdrawn": null, "severity": null, "affected": [{"ranges": [{"events": [{"introduced": "7.1.0"}, {"fixed": "7.3.4"}]}]}], "summary": "ntfs: do not map an unmappable runlist fragment as a hole"},

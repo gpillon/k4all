@@ -14,6 +14,11 @@
    "CVE": "CVE-2024-4467",
    "bugzilla_description": "qemu-kvm: 'qemu-img info' leads to host file read/write",
    "cvss3_scoring_vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+   "CVE": "CVE-2024-3446",
+   "bugzilla_description": "QEMU: virtio: DMA reentrancy issue leads to double free vulnerability",
+   "cvss3_scoring_vector": "CVSS:3.1/AV:L/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:H"
   }
  ],
  "details": {
@@ -81,6 +86,18 @@
      "advisory": "RHSA-2024:4277",
      "cpe": "cpe:/a:redhat:rhel_eus:9.2",
      "package": "qemu-kvm-17:7.2.0-14.el9_2.11"
+    }
+   ]
+  },
+  "CVE-2024-3446": {
+   "package_state": null,
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-11-12T00:00:00Z",
+     "advisory": "RHSA-2024:9136",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "qemu-kvm-17:9.0.0-10.el9_5"
     }
    ]
   }

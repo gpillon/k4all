@@ -25,7 +25,8 @@ FEDORA_HAS = "7.3.11-300.fc45"
 ESCAPE = "CVE-2026-99999"           # IPv4 in the kernel, fixed in 7.2.11
 VHOST = "CVE-2026-137688"           # vhost-net in QEMU
 SVM = "CVE-2026-99346"              # KVM on processors of AMD
-COUNTED = "hole%s of %s open, and there is no repair yet"
+COUNTED = "hole%s of %s the limit %s open, and there is no repair yet"
+OF_QEMU = "1 " + COUNTED % ("", "the QEMU of KubeVirt that reaches", "is")
 QEMU = "the QEMU of KubeVirt v9.1.0 (10.1.0-20.el9, v0.0.1)"
 
 
@@ -100,6 +101,15 @@ def names_none(red, lines):
     return said and not re.search(r"CVE-|https?://|`|[0-9]+[.][0-9]+", " ".join(said))
 
 
+def only_escape(world, *lines):
+    """OSV knows only this hole, in these lines of kernels: (first, end)."""
+    def change(doc):
+        doc["holes"] = [hole for hole in doc["holes"] if hole["id"] == ESCAPE]
+        doc["holes"][0]["affected"] = [{"ranges": [
+            {"events": [{"introduced": first}, {"fixed": end}]} for first, end in lines]}]
+    world.edit("osv-kernel", change)
+
+
 def kernel_red(world):
     return about(world.check()[0], "the kernel", "crosses a security border")
 
@@ -162,7 +172,7 @@ def test_a_hole_of_the_kernel_is_red_from_the_day_that_fedora_has_the_repair(wor
     ship_kernel(world, "7.2.10", fedora="7.2.10-300.fc45", base="7.2.10-300.fc45")
     red, lines = world.check()
     assert about(red, "kernel") == [] and names_none(red, lines)
-    assert about(lines, "8 " + COUNTED % ("s", "the kernel are"), "docs/security-advisories.md")
+    assert about(lines, "8 " + COUNTED % ("s", "the kernel that reach", "are"), "docs/security-advisories.md")
     assert about(red + lines, ESCAPE) == [] and about(lines, "kernel", "nothing in the vuln") == []
     # nothing but Fedora's own answer changes, and only what this kernel repairs is red
     world.edit("bodhi-stable", lambda doc: doc["updates"].insert(
@@ -193,7 +203,7 @@ def test_a_hole_that_no_kernel_repairs_is_open(world):
     world.edit("osv-kernel", change)
     red, lines = world.check()
     assert kernel_red(world) == [] and names_none(red, lines)
-    assert about(lines, "1 " + COUNTED % ("", "the kernel is"))
+    assert about(lines, "1 " + COUNTED % ("", "the kernel that reaches", "is"))
 
 
 @pytest.mark.parametrize("name, left_out", [
@@ -232,6 +242,41 @@ def test_a_hole_counts_when_nobody_knows_its_files(world, files):
     assert about(world.check()[1], "Left out") == []
 
 
+@pytest.mark.parametrize("fedora, red", [("7.2.15", 0), ("7.3.3", 0), ("7.3.4", 1), ("7.4.1", 1)])
+def test_a_newer_line_of_kernels_that_has_the_hole_too_is_no_repair(world, monkeypatch, capsys, fedora, red):
+    # as in OSV's CVE-2026-100005: 7.2 ends without a fix, and 7.3.0 has the hole
+    ship_kernel(world, "7.2.10", fedora=fedora + "-300.fc45", base=fedora + "-300.fc45")
+    only_escape(world, ("7.2.8", "7.3"), ("7.3.0", "7.3.4"))
+    found = kernel_red(world)
+    assert len(found) == red and all(
+        "fixed in 7.3.4:" in reason and "rebuild of the image is enough" in reason for reason in found)
+    assert bool(about(world.check()[1], "1 hole of the kernel")) == (not red)
+    assert red or "fixed in 7.3.4:" in open_holes(world, monkeypatch, capsys)[1]
+
+
+def test_the_repair_of_the_shipped_line_is_none_in_a_newer_line_without_it(world):
+    # Fedora went from 7.2 to 7.3 before 7.3 got the repair
+    for fedora, red in (("7.2.11", 1), ("7.3.2", 0), ("7.3.4", 1)):
+        ship_kernel(world, "7.2.10", fedora=fedora + "-300.fc45")
+        only_escape(world, ("7.2.0", "7.2.11"), ("7.3.0", "7.3.4"))
+        assert len(about(kernel_red(world), "fixed in 7.2.11:")) == len(kernel_red(world)) == red
+        assert bool(about(world.check()[1], "1 hole of the kernel")) == (not red)
+
+
+def test_a_base_image_with_a_newer_line_that_has_the_hole_too_is_not_enough(world):
+    ship_kernel(world, "7.2.10", fedora="7.3.4-300.fc45", base="7.3.3-300.fc45")
+    only_escape(world, ("7.2.8", "7.3"), ("7.3.0", "7.3.4"))
+    [reason] = kernel_red(world)
+    assert "a rebuild of the image is not enough" in reason
+
+
+def test_a_withdrawn_hole_does_not_count(world):
+    ship_kernel(world, "7.2.10")
+    world.edit("osv-kernel", lambda doc: [hole.update(withdrawn="2026-12-01T00:00:00Z")
+                                          for hole in doc["holes"] if hole["id"] == ESCAPE])
+    assert len(kernel_red(world)) == 7 and about(kernel_red(world), ESCAPE) == []
+
+
 def test_the_reason_stays_the_same_while_fedora_has_newer_kernels(world):
     # another text would be another comment on the issue, each week
     ship_kernel(world, "7.2.10")
@@ -260,7 +305,7 @@ def test_of_a_hole_without_a_repair_only_the_number_is_public(world):
     red_hat_lists(world, VHOST)
     red, lines = world.check()
     assert about(red, "QEMU") == [] and new_red(world) == [] and names_none(red, lines)
-    assert about(lines, "1 " + COUNTED % ("", "the QEMU of KubeVirt is"), "docs/security-advisories.md")
+    assert about(lines, OF_QEMU, "docs/security-advisories.md")
     assert about(red + lines, VHOST) == [] and about(lines, "QEMU", "nothing in the vuln") == []
 
 
@@ -272,7 +317,7 @@ def test_nothing_that_a_run_leaves_names_it(world, tmp_path, capsys):
                                  repo=str(world.repo), verdict=str(tmp_path / "verdict.json")))
     out = capsys.readouterr()
     left = out.out + out.err + (tmp_path / "verdict.json").read_text()
-    assert left.count("1 hole of the QEMU of KubeVirt is open") == 2
+    assert left.count(OF_QEMU) == 2
     assert VHOST not in left and "137688" not in left and "vhost" not in left
 
 
@@ -369,7 +414,7 @@ def test_a_repair_that_only_red_hat_enterprise_linux_names(world, monkeypatch, c
     # its number, 17.el9_8.9, says nothing about CentOS Stream: 20 is older, and higher
     red_hat_lists(world, VHOST, affected_release=REPAIR_OF_RHEL, package_state=None)
     red, lines = world.check()
-    assert about(red, "QEMU") == [] and about(lines, "1 " + COUNTED % ("", "the QEMU of KubeVirt is"))
+    assert about(red, "QEMU") == [] and about(lines, OF_QEMU)
     assert "fixed in qemu-kvm 10.1.0-28" in open_holes(world, monkeypatch, capsys)[1]
     kubevirt_has(world, {"v9.1.1": "10.1.0-28.el9"})
     [reason] = about(world.check()[0], "QEMU")
@@ -378,13 +423,58 @@ def test_a_repair_that_only_red_hat_enterprise_linux_names(world, monkeypatch, c
     write(world, "launcher", {"v9.1.0": "10.1.0-28.el9"})
     red, lines = world.check()
     assert about(red, "QEMU") == [] and about(lines, "is open") == [] and names_none(red, lines)
-    assert about(lines, "1 hole of the QEMU of KubeVirt is in doubt: only the dates say")
+    assert about(lines, "1 hole of the QEMU of KubeVirt that reaches the limit is in doubt: only the dates say")
     assert VHOST in open_holes(world, monkeypatch, capsys)[1]
+
+
+def test_a_repair_by_date_may_be_in_a_newer_kubevirt(world):
+    red_hat_lists(world, VHOST, affected_release=REPAIR_OF_RHEL, package_state=None)
+    kubevirt_has(world, {"v9.1.1": "10.1.0-28.el9"})
+    assert "KubeVirt v9.1.1 may have a QEMU with the fix" in about(world.check()[0], "QEMU")[0]
+
+
+def test_a_repair_in_two_builds_is_there_with_the_second(world):
+    # as CVE-2024-7409, in the builds 8 and 10 of 9.0.0
+    red_hat_lists(world, VHOST)
+    repaired_in(world, "10.1.0-30", "Jan 08 2027", VHOST)
+    repaired_in(world, "10.1.0-31", "Jan 15 2027", VHOST)
+    write(world, "launcher", {"v9.1.0": "10.1.0-30.el9"})
+    assert about(world.check()[1], OF_QEMU)
+    kubevirt_has(world, {"v9.1.1": "10.1.0-31.el9"})
+    assert about(world.check()[0], "QEMU", "fixed in qemu-kvm 10.1.0-31")
+
+
+def test_a_repair_of_another_major_is_none(world):
+    # el10, and the QEMU of KubeVirt is from el9
+    red_hat_lists(world, VHOST, package_state=None, affected_release=[
+        {"product_name": "Red Hat Enterprise Linux 10", "release_date": "2026-10-22T00:00:00Z",
+         "package": package} for package in ("qemu-kvm-18:10.1.0-5.el10", "qemu-kvm-18:10.1.0-17.el10_2.9")])
+    assert about(world.check()[1], OF_QEMU)
+
+
+def test_a_build_that_is_certain_comes_before_one_by_date(world):
+    red_hat_lists(world, VHOST, package_state=None, affected_release=REPAIR_OF_RHEL + [
+        {"product_name": "Red Hat Enterprise Linux 9", "release_date": "2027-05-01T00:00:00Z",
+         "package": "qemu-kvm-17:10.1.0-29.el9_9"}])
+    # by date it would be in 28, and only in doubt
+    write(world, "launcher", {"v9.1.0": "10.1.0-28.el9"})
+    assert about(world.check()[1], OF_QEMU)
+    write(world, "launcher", {"v9.1.0": "10.1.0-29.el9"})
+    assert about(world.check()[1], "the QEMU of KubeVirt v9.1.0 (10.1.0-29.el9, v0.0.1): nothing in")
+
+
+@pytest.mark.parametrize("states, affected", [
+    (["Not affected"], False), (["Not affected", "Affected"], True), ([], True)])
+def test_not_affected_must_be_all_that_red_hat_says(world, states, affected):
+    red_hat_lists(world, VHOST, affected_release=None, package_state=[
+        {"product_name": "Red Hat Enterprise Linux 9", "package_name": "qemu-kvm", "fix_state": state}
+        for state in states] + [
+        {"product_name": "Red Hat Enterprise Linux 8", "package_name": "qemu-kvm", "fix_state": "Not affected"}])
+    assert bool(about(world.check()[1], OF_QEMU)) == affected
 
 
 def test_a_repair_that_came_with_a_minor_of_red_hat_enterprise_linux(world):
     # 9.0.0-10.el9_5 is build 10 of CentOS Stream
-    red_hat_lists(world, "CVE-2024-3446")
     red, lines = world.check()
     assert about(red + lines, "CVE-2024-3446") == []
     write(world, "launcher", {"v9.1.0": "9.0.0-6.el9", "v9.1.1": "9.0.0-10.el9"})
@@ -393,10 +483,10 @@ def test_a_repair_that_came_with_a_minor_of_red_hat_enterprise_linux(world):
 
 @pytest.mark.parametrize("cve", [
     "CVE-2024-6519",        # 8.2, and Red Hat builds its QEMU without that device
-    "CVE-2026-144214",      # 7.8: hard to use
+    "CVE-2026-9000001",     # 7.8: hard to use
     "CVE-2024-4467"])       # stays in one border
 def test_what_is_no_escape_from_this_qemu(world, cve):
-    if cve == "CVE-2026-144214":
+    if cve == "CVE-2026-9000001":
         red_hat_lists(world, cve)
     assert cve in [entry["CVE"] for entry in json.loads(
         (world.path / "advisories-qemu.json").read_text())["list"]]
@@ -432,7 +522,7 @@ def test_an_acknowledged_hole_does_not_turn_red_with_its_repair(world):
     # the entry is public already, and the watch adds nothing to it
     red, lines = world.check()
     assert about(red + lines, VHOST) == [] and names_none(red, lines)
-    assert about(lines, "1 hole of the QEMU of KubeVirt is open", "(acknowledged: 1)")
+    assert about(lines, OF_QEMU + " (acknowledged: 1)")
     assert about(lines, "is stale") == []
     repaired_in(world, "10.1.0-30", "Jan 08 2027", VHOST)
     kubevirt_has(world, {"v9.1.1": "10.1.0-30.el9"})
@@ -466,6 +556,10 @@ def test_an_answer_that_cannot_be_used_is_never_green(world, name, what, content
     # an empty answer from a source that knows nothing, also not an old kernel
     (lambda doc: doc.update(control=0, holes=[]), "knows no vulnerability of a very old kernel"),
     (lambda doc: doc.update(version="7.3.8"), "about another kernel"),
+    # the scores have another name, for each hole or for the new ones
+    (lambda doc: doc.update(control_scored=0), "its scores are missing"),
+    (lambda doc: doc.update(holes=[dict(hole, severity=None) for hole in doc["holes"]] * 5),
+     "its scores are missing"),
     (lambda doc: doc["holes"][0].update(severity=[{"type": "CVSS_V4", "score": "CVSS:4.0/AV:L"}]),
      "a score in a format that is not known (CVSS_V4)"),
     (lambda doc: doc["holes"][0].update(severity=[{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/S:C"}]),
@@ -497,13 +591,57 @@ def test_what_red_hat_and_centos_stream_must_say(world):
     assert reason.startswith("could not check") and "no answer about one of them" in reason
     assert VHOST not in reason
     # one answer has at most 1000: more than that is on a page that nobody read
-    world.edit("qemu", lambda doc: doc.update(list=doc["list"][:1] * 1000))
+    write(world, "qemu", before)
+    world.edit("qemu", lambda doc: doc.update(list=doc["list"] * 200))
     assert about(world.check()[0], "could not check the QEMU", "longer than one answer")
     write(world, "qemu", before)
     write(world, "launcher", {"v9.1.0": "10.1.0-40.el9"})
     assert about(world.check()[0], "could not check the QEMU", "is older than the QEMU of KubeVirt")
     write(world, "launcher", {"v9.0.0": "10.1.0-20.el9"})
     assert about(world.check()[0], "could not check the QEMU", "nobody asked KubeVirt v9.1.0")
+
+
+def test_a_few_holes_without_a_score_are_normal(world):
+    # the newest kernel of a line has one hole, and it has no score yet
+    ship_kernel(world, "7.3.10")
+    world.edit("osv-kernel", lambda doc: doc.update(holes=doc["holes"] * 99))
+    assert about(world.check()[0], "kernel") == []
+
+
+KNOWN = "CVE-2024-3446"
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda entries: [each for each in entries if each["CVE"] != KNOWN], "that is always in the list"),
+    (lambda entries: [dict(each, cvss3_scoring_vector=None) for each in entries], "its scores are missing"),
+    (lambda entries: [dict(each, cvss3_scoring_vector=None) if each["CVE"] == KNOWN else each
+                      for each in entries], "its scores are missing"),
+    (lambda entries: [each if each["CVE"] == KNOWN else dict(each, cvss3_scoring_vector=None)
+                      for each in entries], "its scores are missing")])
+def test_a_list_of_red_hat_that_lost_something_is_not_good_news(world, change, why):
+    world.edit("qemu", lambda doc: doc.update(list=change(doc["list"])))
+    red, lines = world.check()
+    assert about(red, "could not check the QEMU", why) and about(lines, "the QEMU", "nothing in") == []
+
+
+def test_fedora_cannot_be_older_than_the_image(world):
+    ship_kernel(world, "7.2.10", fedora="7.2.9-300.fc45")
+    red, lines = world.check()
+    assert about(red, "could not check the kernel", "is older than the shipped one")
+    assert about(lines, "no repair yet") == []
+
+
+def test_a_kernel_that_osv_cannot_know(world):
+    # OSV answers about any text, with nothing
+    ship_kernel(world, "7.3.11")
+    world.ship("kernel-core", "7.4-300.fc45")
+    assert about(world.check()[0], "could not check the kernel", "no version of a stable kernel")
+
+
+def test_a_title_cannot_steer_the_terminal(world):
+    ship_kernel(world, "7.2.10")
+    world.edit("osv-kernel", lambda doc: [hole.update(summary="a\x1b[2Jb\x9b\u202ec") for hole in doc["holes"]])
+    assert "its title is `a[2Jbc`" in kernel_red(world)[0]
 
 
 # The score
@@ -540,12 +678,15 @@ def test_nothing_that_makes_a_release_reads_what_the_watch_found():
                 with open(path, encoding="utf-8") as fh:
                     text = fh.read()
                 if re.search(r"release-watch\.yaml|watch-verdict|release-planner\.py watch --"
-                             r"|label[= ]ready-for-human|labels=ready-for-human", text):
+                             r"|label[= ]ready-for-human|labels=ready-for-human"
+                             r"|workflows: \[.*\bWatch\b|last_runs\.check\(\"watch\"", text):
                     found.add(os.path.relpath(path, REPO))
     assert found == {
         ".github/workflows/release-watch.yaml", "bootc/upgrade/track-issue.sh",     # writes them
         "bootc/upgrade/status-facts.sh", "bootc/upgrade/release_planner/status.py",
         "bootc/upgrade/history-facts.sh",
+        ".github/workflows/status-page.yaml", ".github/workflows/history.yaml",     # run after it
+        "bootc/upgrade/release_planner/commands/cluster_bump.py",       # only whether it ran, too
         "bootc/upgrade/watch-facts/last-runs.sh"}       # only whether it ran: the next test
 
 
