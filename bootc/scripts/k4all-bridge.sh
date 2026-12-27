@@ -180,7 +180,8 @@ if [ -f "$ROOT/etc/kubernetes/admin.conf" ] && command -v kubectl >/dev/null; th
     if [ -z "$nodes" ]; then
         warn_or_die "cannot reach the cluster with $KC"
     else
-        not_ready=$(echo "$nodes" | awk '$2 != "Ready" {print $1}')
+        # A drained node is "Ready,SchedulingDisabled" here.
+        not_ready=$(echo "$nodes" | awk '$2 !~ /^Ready(,|$)/ {print $1}')
         [ -z "$not_ready" ] || warn_or_die "nodes not Ready: $(echo $not_ready)"
         count=$(echo "$nodes" | wc -l)
         if [ "$count" -gt 1 ]; then
