@@ -2047,11 +2047,12 @@ def test_ceph_that_never_comes_up_ends_before_the_hop(world):
 
 def test_a_hop_starts_from_golden_disks_and_installs_nothing(world):
     directory, _ = golden_set(world)
+    built = time.gmtime(json.loads((directory / "golden.json").read_text())["builtAt"])
     proc = ceph_hop(world)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     got = result(world)
     assert got["golden"] == {"used": True, "set": SET, "reason": "", "warn": False,
-                             "built": time.strftime("%Y-%m-%d", time.gmtime())}
+                             "built": time.strftime("%Y-%m-%d", built)}
     assert isinstance(got["boot_seconds"], int)
     # the hop's one boot is counted from the cold start, not from the install
     digest = "sha256:" + 32 * "07"
