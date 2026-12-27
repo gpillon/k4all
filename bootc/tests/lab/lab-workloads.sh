@@ -49,8 +49,8 @@ GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
 KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-1200}" # to finish its own update after the hop
 CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
 # For Rook to finish after a hop or a sync. The longest of the real runs is 526, the sync that
-# moved every daemon (51877290798); after four hops it was 116 to 186. Rook itself waits 600 for
-# a mon that is away, or for an OSD that may not stop yet, and that must fit in once.
+# moved every daemon (51877290798); after hops it was 116 to 391. Rook itself waits 600 for a
+# mon that is away, or for an OSD that may not stop yet, and that must fit in once.
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1200}"
 POLL="${POLL:-10}"
 FACTS="$2/evidence/cluster"

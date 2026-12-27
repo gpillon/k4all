@@ -529,7 +529,8 @@ the node checks. A hop that did not end has no such wait.
 **`ceph-cordon`** compares two things that the looks saw: a node with a cordon, and a CephCluster that is
 `Progressing`. It is a WARN when Rook was at work before the cordon came. The drain also moves Rook's
 operator, which then looks at every daemon once: work that begins after the cordon is in the line, and
-the line is a PASS. A CephCluster that has no phase gives no line.
+the line is a PASS. The phase stays `Progressing` until Rook is done, also while its operator is away in
+a drain. A CephCluster that has no phase gives no line.
 
 **What `ceph-hop` lets pass:**
 
