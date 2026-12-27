@@ -1914,6 +1914,7 @@ def test_the_control_plane_says_what_rook_does_and_who_is_cordoned(node, tmp_pat
         {"name": "rook-ceph/rook-ceph", "phase": "Progressing", "message": "Configuring Ceph Mons", "versions": VERSIONS}],
         "upgrade": {"reason": "Progressing", "message": 'v2.8.3: waiting for "Rook"', "nodes": ["b"]}}
     assert asked.count("kubectl ") == 1 and (row["ceph"] is not None) is mon and "log_cpu" in row
+    assert " get nodes,cephclusters.ceph.rook.io,clusterupgrades.k4all.magesgate.com -A -o json" in asked
     # beside the others: one after the other would be more than the 15 s of a look when both hang
     assert asked.index("--name ^mon$") < asked.index("API has answered")
 
