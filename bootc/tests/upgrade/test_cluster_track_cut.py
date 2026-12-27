@@ -1164,8 +1164,13 @@ def test_a_word_that_a_person_changes_after_a_failed_tag_does_not_close_the_issu
         assert "Tag %s on main" % cutting.next in cutting.issue(), log(track)
 
 
+# Once for all tests: over midnight a second look would give another day. The programs look
+# themselves, so each limit in days needs a day of room.
+STARTED = datetime.datetime.now(datetime.timezone.utc)
+
+
 def ago(days):
-    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+    return (STARTED - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
 
 
 def on(day):
@@ -1220,7 +1225,7 @@ def test_the_run_leaves_since_when_a_person_prepares_a_release(cutting, more):
     assert "(since %s)" % ago(26) in track.jobs["release"]["log"]
 
 
-@pytest.mark.parametrize("days", [27, 29])
+@pytest.mark.parametrize("days", [26, 29])
 def test_a_change_that_needs_a_node_patch_is_red_after_four_weeks(cutting, days):
     (cutting.path / "seed/bootc/upgrade/changes").mkdir(exist_ok=True)
     cutting.commit_on_main(**{"bootc/upgrade/changes/801.yaml": "class: node\npreReboot: false\n"})
@@ -1230,7 +1235,7 @@ def test_a_change_that_needs_a_node_patch_is_red_after_four_weeks(cutting, days)
     cutting.switch_on_main("report-only")
     track = cutting.cut()
     assert "#801 is `class: node`" in track.jobs["release"]["log"] and cutting.tags() == []
-    if days == 27:
+    if days == 26:
         assert cutting.issue() is None, log(track)
     else:
         assert "Make that release, or take #801 out of main again (since %s)" % ago(29) in cutting.issue()

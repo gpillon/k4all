@@ -913,10 +913,18 @@ RUNS = {"workflow_runs": [{"id": 60, "event": "workflow_run", "status": "in_prog
                           {"id": 40, "event": "workflow_run"}]}
 
 
-# ai-texts.py with another perMonth than the one in the file.
+# ai-texts.py with another perMonth than the one in the file, at 23:30 UTC on TODAY.
+# In its time zone (CET-1, see Steps.run) that is the next day already, so a date
+# that is not the one in UTC makes a test red at every hour.
 PROGRAM = """
-import os, runpy, sys
+import datetime, os, runpy, sys
 month, program = int(sys.argv[1]), sys.argv[2]
+at = datetime.datetime.fromisoformat(os.environ["TEST_TIME"]).timestamp()
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromtimestamp(at, tz)
+datetime.datetime = Clock
 sys.path.insert(0, os.path.dirname(program))
 from release_planner import ai_texts
 settings = ai_texts.settings()
@@ -957,7 +965,8 @@ class Steps:
                 **clean, "PATH": "%s:%s" % (self.folder, clean["PATH"]),
                 "GH_ANSWERS": json.dumps(self.answers), "GH_LOG": str(self.folder / "log"),
                 "GITHUB_STEP_SUMMARY": str(self.folder / "summary"), "GITHUB_REPOSITORY": "gpillon/k4all",
-                "GITHUB_OUTPUT": str(self.folder / "output"), "GITHUB_RUN_ID": "60", **(env or {})})
+                "GITHUB_OUTPUT": str(self.folder / "output"), "GITHUB_RUN_ID": "60",
+                "TZ": "CET-1", "TEST_TIME": "%sT23:30:00+00:00" % TODAY, **(env or {})})
         assert done.returncode == 0, done.stderr
         self.summary = (self.folder / "summary").read_text()
         self.output = (self.folder / "output").read_text()
@@ -1049,7 +1058,7 @@ def test_two_runs_of_the_page(steps, page):
 
 
 def test_a_kept_text_is_shown_and_not_asked_again(steps):
-    store = kept(today=datetime.date.today())
+    store = kept()
     for key in (LOG_KEY, NOTES_KEY):
         store.ask(key)
         store.answer(key, "answer", GOOD)
@@ -1085,7 +1094,7 @@ def test_when_nobody_knows_what_is_kept_nothing_is_asked(steps, page, word, answ
 
 def test_a_run_that_failed_has_counted_too(steps):
     steps.answers["/runs/41/artifacts?name=ai-texts"] = {"artifacts": [{"id": 7, "expired": False}]}
-    store = kept(today=datetime.date.today())
+    store = kept()
     for _ in range(LIMITS["tries"]):
         store.ask(LOG_KEY)
         store.ask(NOTES_KEY)
@@ -1172,7 +1181,7 @@ def test_a_page_asks_nothing_while_the_texts_are_off(steps, page, trial):
 
 
 def test_a_trial_counts_in_the_month_too(steps):
-    store = kept(today=datetime.date.today())
+    store = kept()
     for at in range(LIMITS["perMonth"]):
         store.ask("x:%d" % at)
     steps.answers["/artifacts/9/zip"] = store.doc()
