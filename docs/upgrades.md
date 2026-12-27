@@ -909,10 +909,14 @@ cannot go past a blocked minor, so nobody could reach the release after it.
 If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
 delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
-(["How releases are cut"](#how-releases-are-cut)). List it on main too, in a pull request of its
-own and not with a merge of that branch: the promotion reads `releases.yaml` there. v2.8.4 waits
-for a person, like every release whose tag is not on main's own line. No check says what to look
-at: that needs a given-up minor.
+(["How releases are cut"](#how-releases-are-cut)). After the tag, list it on main too, in a pull
+request of its own and not with a merge of that branch: the promotion reads `releases.yaml` there.
+Before the tag, the check `next-release` refuses that pull request.
+
+v2.8.4 waits for a person, like every release whose tag is not on main's own line. No check says
+what to look at: that needs a given-up minor. A build asks with the code of its own commit. A
+branch that started before v2.8.3 does not ask for `class: minor`, so look for such changes
+yourself.
 
 ### Giving up a minor
 
@@ -1231,8 +1235,10 @@ gone, the next try is v2.9.0 again.
 They also refuse a patch from main that ships a change of `class: minor`: nodes that allow only
 patches would take it. After that v2.9.0, main has its changes, and a v2.8.4 cannot come from main,
 also when the release commit of v2.9.0 deleted their fragments. An urgent v2.8.4 comes from a
-branch that starts at the tag of v2.8.3. When a class is wrong, or its change was reverted, put its
-fragment back with the right class ([CONTRIBUTING.md](../CONTRIBUTING.md#change-fragments)).
+branch that starts at the tag of v2.8.3. When v2.8.3 is a cluster patch, that tag can have such a
+change too, which no image has: revert it on the branch. After a revert put the fragment back with
+`class: node`, and when a class is wrong with the right one
+([CONTRIBUTING.md](../CONTRIBUTING.md#change-fragments)).
 
 The page of the run shows what the release is, what was tested and in which run, what was
 not tested, the text of the release, and its files with their sha256. Then: **Review

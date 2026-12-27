@@ -728,6 +728,8 @@ def test_a_patch_that_ships_a_change_of_class_minor_is_not_built(main, kind):
     assert not green and "%s: in this pull request %s" % (why, ways) in said
     goes_on, said = tagged(main, "v2.8.2")
     assert not goes_on and "%s. Nothing is built. On main, %s" % (why, ways) in said
+    # a patch from a branch has its tag before main lists it
+    assert main.pull()[0]
     main.shipped.update({450: "node", 460: "cluster"})
     assert main.build("v2.8.2")[0]
 
