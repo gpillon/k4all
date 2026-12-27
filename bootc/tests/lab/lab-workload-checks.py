@@ -56,15 +56,18 @@ KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-sync: ceph-hop
 but for FS_DEGRADED, for the time of the sync. RESTART_LIMIT, and a Ceph that warns although
 the cluster patch does not change it, are untested: a WARN.
 ceph-rollout: after a hop and after a sync, Rook is done: every daemon runs, with the
-versions of the ReleaseManifest on its Deployment; Ceph itself counts one version; and the
-CephCluster is Ready. A CephCluster that does not say the last two is judged without them.
+versions of the ReleaseManifest on its Deployment; Ceph itself counts that version alone; and
+the CephCluster is Ready, in its last change. What is not there is not done yet: Rook drops
+Ceph's count when it could not ask for it.
 Exit 10 until then, and with --late, when the time for it is over, exit 1. Then the line has
-what Rook said last of each daemon that stayed behind, from T on: rook-said.txt, the lines of
-its operator's log on each node after "## NODE", or "not read".
+what Rook said last of each daemon that stayed behind, since it began again the last time, and
+from T on: rook-said.txt, the lines of its operator's log on each node after "## NODE", or
+"not read".
 ceph-cordon: after a hop, whether a node was cordoned while Rook was at work on Ceph, by the
 looks of the sampler since T. A WARN with the node, what Rook did and how long, and never red:
-that the guest or the mons stood still has its own checks, and this can be why. No line
-when no CephCluster said a phase.
+that the guest or the mons stood still has its own checks, and this can be why. It has the time
+that k4all's operator had waited for Rook before that cordon, and its last word on it, when it
+said so. No line when no CephCluster said a phase.
 ceph-crash: the crashes of Ceph's daemons: a PASS without one, or when all of them are
 from before T, else a WARN. A cluster in use has old ones, so `ceph` accepts them. This
 one is hours old, and before T only the older release was on it. They are all old when
@@ -75,7 +78,8 @@ memory: the free memory of the machine that runs the nodes, from T until now.
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
 lab-look.sh, or is "-" while there is no guest. Adds a line to samples.jsonl:
   {"at": T, "memory_mb": N or null, "disk_free_gb": N, "ceph": {...} or null, "mons": {...},
-   "rook": {"cordoned": [NODE], "clusters": [{"name", "phase", "message", "versions"}]} or null}
+   "rook": {"cordoned": [NODE], "clusters": [{"name", "phase", "message", "versions"}],
+            "upgrade": {"reason", "message", "nodes"} or null} or null}
 ceph is null when no node had an answer; without a guest both are not there. mons
 has what each mon said of itself at this look: its node, its state, its election
 epoch and the quorum it is in. Any mon may have answered `ceph status` (asked_on:
@@ -83,7 +87,8 @@ the node it was asked on), also one outside the quorum: its quorum is
 status_quorum, its health's last word is health_quorum, and "mons" and "quorum" of
 ceph are the largest that any mon is in. rook is what the API server said: the nodes that
 are cordoned, and of each CephCluster status.phase, its message, and status.ceph.versions.overall,
-{version: daemons}, which Rook asks Ceph for about once a minute. null without an answer.
+{version: daemons}, which Rook asks Ceph for about once a minute. upgrade is the condition
+Progressing of the ClusterUpgrade, and the nodes it is at. null without an answer.
 Where the guest runs there is also log_cpu:
 {node: {container: {at, nr_periods, nr_throttled, throttled_usec}}}, the cpu.stat of the
 container that logs its console, at that second of the node's clock.
@@ -1035,25 +1040,36 @@ def rollout_of_ceph(cluster, daemons, manifest):
         problems.append("the CephCluster says %s" % found)
     # Ceph's own count: a daemon that runs with another version than its Deployment says.
     overall = ((status.get("ceph") or {}).get("versions") or {}).get("overall") or {}
-    if len(overall) > 1:
-        problems.append("Ceph counts %s" % ", ".join(
-            "%s with %s" % (overall[name], name.partition(" (")[0].replace("ceph version ", "")) for name in sorted(overall)))
-    if status.get("phase") not in (None, "Ready"):
+    counted = [(name.partition(" (")[0].replace("ceph version ", ""), overall[name]) for name in sorted(overall)]
+    if not counted:
+        problems.append("Ceph's count of its versions could not be read")
+    elif [version.partition("-")[0] for version, _ in counted] != [ceph]:
+        problems.append("Ceph counts %s" % ", ".join("%s with %s" % (many, version) for version, many in counted))
+    if not status.get("phase"):
+        problems.append("the CephCluster says no phase")
+    elif status["phase"] != "Ready":
         problems.append("the CephCluster is %s: %s" % (status["phase"], status.get("message")))
+    elif status.get("observedGeneration") != cluster["metadata"].get("generation"):
+        problems.append("Rook has not finished with the last change of the CephCluster")
+    # A second mgr that is not there at all: Ceph is healthy without it.
+    wanted = ((cluster.get("spec") or {}).get("mgr") or {}).get("count") or 0
+    if sum((item["metadata"].get("labels") or {}).get("app") == "rook-ceph-mgr" for item in daemons.get("items") or []) < wanted:
+        problems.append("fewer than %d mgr have a Deployment" % wanted)
     return behind, problems, count
 
 
 def rook_lines(text, since):
-    """[(time, who, what)] of the lines of Rook's operator in TEXT, from SINCE on, that say what
-    went wrong or what has to wait. Each node keeps the logs of the pods that ran there."""
+    """[(time, who, what)] of the lines of Rook's operator in TEXT that say what went wrong or
+    what has to wait, from SINCE on and since it began again the last time: what it said before
+    that is over. Each node keeps the logs of the pods that ran there."""
     found = set()
-    for spoken in text.splitlines():
-        match = ROOK_RE.search(spoken)
-        if match and match.group(4) not in NO_REASON and (match.group(3) in "WE" or " not " in match.group(5)):
-            at = when("%sT%sZ" % match.group(1, 2))
-            if at >= since:
-                found.add((at, match.group(4), " ".join(match.group(5).split())))
-    return sorted(found)
+    for match in ROOK_RE.finditer(text):
+        at, what = when("%sT%sZ" % match.group(1, 2)), " ".join(match.group(5).split())
+        if what.endswith("] reconciling ceph cluster"):
+            since = max(since, at)
+        elif match.group(4) not in NO_REASON and (match.group(3) in "WE" or " not " in what):
+            found.add((at, match.group(4), what))
+    return sorted(one for one in found if one[0] >= since)
 
 
 def said_of(name, spoken):
@@ -1063,7 +1079,7 @@ def said_of(name, spoken):
     about = re.compile(r"(%s|\b%s[ .]\"?%s)(?![\w-])" % (re.escape(name), re.escape(kind), re.escape(own or kind)), re.I)
     of_it = [one for one in spoken if about.search(one[2])]
     if not (of_it or spoken):
-        return "Rook's log says nothing of it"
+        return "Rook says nothing of it since it began again"
     at, who, what = (of_it or spoken)[-1]
     return "Rook said %sat %s: %s: %s" % ("" if of_it else "nothing of it, and last ", clock(at), who, what[:400])
 
@@ -1089,6 +1105,19 @@ def cmd_ceph_rollout(args):
     line("FAIL", "ceph-rollout", "Rook is not done%s, and all must have %s: %s"
          % (after if args.late else "", text, "; ".join(problems)))
     return NEVER if args.late else LATER
+
+
+def wait_before(looks, first):
+    """What k4all's operator said of its wait for Rook from the cordon before the one at FIRST
+    until that one, or "". Only an operator that has this wait says it."""
+    since = max((at for at, said in looks if said and at < first and said["cordoned"]), default=looks[0][0])
+    own = [(at, said and ((said.get("upgrade") or {}).get("message") or "")) for at, said in looks if since <= at < first]
+    waited = spells([(at, None if text is None else "waiting for Rook" in text) for at, text in own], first)
+    if not waited:
+        return ""
+    at, text = [one for one in own if one[1] and "waiting for Rook" in one[1]][-1]
+    return ", after the operator had waited for Rook for %d to %d s, and said at %s: %s" % (
+        sum(seconds(one, two) for one, two, _, _ in waited), sum(most for _, _, _, most in waited), clock(at), text)
 
 
 def judge_cordons(samples, since, until):
@@ -1119,15 +1148,21 @@ def judge_cordons(samples, since, until):
             if not dict(both)[first]:
                 later.append(told)
                 continue
-            before = [said for at, said in looks if said and at < first][-1:]
-            met.append(told if before and work(before[0]) else told + ", and nobody saw which came first")
+            # The look before, and no older one: Rook can have been done since, and begun again.
+            before = own[0][1] if own[0][0] < first else None
+            met.append(told + ("" if before and work(before) else ", and nobody saw which came first")
+                       + wait_before(looks, first))
     text = ["cordoned while Rook was at work: " + one for one in met]
-    text += ["Rook began when it was cordoned already: " + one for one in later]
+    if met:
+        text += ["Rook began after the cordon: " + one for one in later]
+    elif later:
+        text = ["Rook was not at work when a node was cordoned, in %d looks" % len(answers),
+                "it began after the cordon: " + ", and of ".join(later)]
+    else:
+        text = ["no node was cordoned while Rook was at work, in %d looks" % len(answers)]
     if len(answers) < len(looks):
         text.append("%d of %d looks had no answer of the API server" % (len(looks) - len(answers), len(looks)))
-    if met:
-        return "WARN", "; ".join(text)
-    return "PASS", "; ".join(["no node was cordoned while Rook was at work, in %d looks" % len(answers)] + text)
+    return "WARN" if met else "PASS", "; ".join(text)
 
 
 def cmd_ceph_cordon(args):
