@@ -21,7 +21,8 @@ prerelease with a final name, LATEST the Latest release:
   LATEST/records/          the records of its promotions, when it has any
   TAG/lab/, and the manifests of TAG and LATEST
                            for the lab test: release_planner/lab_gate.py
-  TAG/branch.json          for a patch of the stream before a minor that was given up:
+  TAG/on-main.json         {"onMain": whether the commit of the tag is on main's own line}
+  TAG/branch.json          for a patch of the stream before a minor that was given up. Both:
                            release_planner/older_stream.py
   approval/, TAG/commit.json
                            for the maintainer's yes to a minor:
@@ -379,13 +380,12 @@ def overtaken(candidate, releases, entries):
 
 
 def _from_a_branch(facts, version, latest, entries):
-    """(red reasons, what to compare by hand, what it brings) of a patch of the stream before
-    a minor that was given up. The build asked the same, and main can have changed."""
-    wrong, by_hand, brings = older_stream.look(facts, "%s/branch.json" % version, version, latest,
-                                               entries)
+    """(red reasons, what a person looks at) of a patch of the stream before a minor that was
+    given up. The build asked the same, and main can have changed."""
+    wrong, look_at = older_stream.look(facts, "%s/branch.json" % version, version, latest, entries)
     return ["%s: %s. When that is not possible for %s, the next patch has the repair, and %s gets "
             "`fixedBy` (docs/upgrades.md, \"Giving up a minor\")"
-            % (problem.what, problem.edit, version, version) for problem in wrong], by_hand, brings
+            % (problem.what, problem.edit, version, version) for problem in wrong], look_at
 
 
 def _is_newer(tag, candidate):
@@ -509,10 +509,12 @@ def _decide(facts, name, kind, now, decision):
         return False
     # What the build of the candidate asked. This is main, which can have changed.
     once_latest = was_latest(facts, releases, latest)
-    wrong, by_hand_too, brings = _from_a_branch(facts, version, latest.tag, entries)
+    wrong, look_at = _from_a_branch(facts, version, latest.tag, entries)
     red += wrong
-    compare = candidates.compare_by_hand(version, entries, once_latest) + by_hand_too
-    lines += compare + brings
+    compare = candidates.compare_by_hand(version, entries, once_latest)
+    lines += compare + look_at
+    # A minor waits for its own yes, and whoever asks for a release by its name said it.
+    branch = None if asked or entries[version].minor else older_stream.needs_a_person(facts, version, entries)
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
                 version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
@@ -531,7 +533,7 @@ def _decide(facts, name, kind, now, decision):
     lab = lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())
     decision["lab"] = lab.state
     red += results + lab.red
-    if kind == SCHEDULE and lab.missing and not (lab.state["needsPerson"] or entries[version].minor):
+    if kind == SCHEDULE and lab.missing and not (lab.state["needsPerson"] or entries[version].minor or branch):
         # Nobody has to do anything for it, but the next Thursday is a week away.
         later = " (the promotion of the next Thursday takes %s when all is green. Sooner: %s)" % (version, by_hand)
         lab.missing[:] = [text + later for text in lab.missing]
@@ -558,13 +560,14 @@ def _decide(facts, name, kind, now, decision):
                      "A dispatch with dry_run=false does not wait"
                      % (version, WAIT.total_seconds() / 3600,
                         (published + WAIT).strftime("%Y-%m-%d %H:%M")))
-    if by_hand_too and not asked and not red and (early or not missing):
-        # Nothing is broken, and no check can answer it. A person who asks for it did look.
-        why = ("%s comes from a branch, and a person looks at it before it is Latest: %s. When all of it is "
-               "right: %s" % (version, "; ".join(by_hand_too), by_hand))
+    if branch and not red and (early or not missing):
+        why = ("%s. This command is the yes, and then each node of its stream gets %s. It makes no red check "
+               "green: %s" % (branch, version, by_hand))
         decision["look"] = {"command": by_hand}
-        decision["person"].append(why)
+        decision["person"] += [why] + look_at
         waits.append(why)
+    elif branch and not red:
+        lines.append("%s. The command for that comes when no result is missing" % branch)
     if waits:
         lines += waits + missing
         return False

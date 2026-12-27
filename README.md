@@ -25,8 +25,9 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 - HA control plane with kube-vip (optional)
 - KubeVirt with [Hangar](https://github.com/kalik1/hangar), a virtual machine
   console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0),
-  with its guest bridge for the VMs' guest agent and files
-  ([docs/guest-bridge.md](docs/guest-bridge.md))
+  with its guest bridge for the VMs' guest agent and files (see
+  [docs/virtualization.md](docs/virtualization.md) and
+  [docs/guest-bridge.md](docs/guest-bridge.md))
 - Backups with Velero and [Cellar](https://github.com/kalik1/cellar), a backup
   console in the dashboard (optional, see [docs/velero.md](docs/velero.md))
 - Kubernetes clusters inside the cluster with
@@ -130,8 +131,9 @@ While waiting you could listen to a nice Kubernetes song:
 
 Nodes upgrade one release at a time with `k4all-upgrade`. Patch releases
 install automatically in the Saturday 02:30 window. Minor releases (a new
-Kubernetes minor, a new Fedora) wait for `sudo k4all-upgrade run`. Nodes on
-v2.0 – v2.2.3 first move to the v2.2.4 bridge with `k4all-bridge.sh`.
+Kubernetes minor, a new Fedora) wait for `sudo k4all-upgrade run`. A cluster on
+a release before v2.8.0 can need a step by hand first: see
+[docs/old-releases.md](docs/old-releases.md).
 
 From v2.4.0 the whole cluster can also be upgraded from Headlamp
 (**k4all > Upgrades**), one node at a time, drained first.

@@ -21,6 +21,12 @@ hours old. The first default maintenance window anywhere opens about 29 hours la
 Friday at 12:30 UTC. That is the time in which a person can still take a release back
 before a node takes it.
 
+**A patch that does not come from main waits for a person,** such as one of the stream
+before a given-up minor
+([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)). It comes
+from main when the commit of its tag is on main's own line. A merge of a release branch into
+main does not count.
+
 **A minor waits for a person.** No path skips a minor
 ([ADR-0001](0001-minor-releases-are-mandatory-stops.md)), so a bad one cannot be blocked
 like a patch, and it can change what no rollback undoes. The yes is given in a GitHub
