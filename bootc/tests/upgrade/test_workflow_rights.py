@@ -65,7 +65,7 @@ RIGHTS = {
     ("approval.yaml", "promote"): "contents: write, actions: read",
     ("approval.yaml", "report"): "contents: read, actions: read, issues: write",
     ("build.yaml", "build-image"): "contents: read, packages: write",
-    ("build.yaml", "push-manifest"): "packages: write",
+    ("build.yaml", "push-manifest"): "contents: read, packages: write",
     ("build.yaml", "build-iso"): "contents: read, packages: read",
     ("build.yaml", "vm-test"): "contents: read, actions: read",
     ("build.yaml", "vm-summary"): "contents: read, actions: read",

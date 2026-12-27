@@ -33,7 +33,7 @@ PATCH = LAST.rsplit(".", 1)[0] + ".100"                 # a cluster patch on it
 ARCHES = ("amd64", "arm64")
 
 # docker, podman, sudo and the other programs that the scripts call. $WORLD has the registry,
-# {reference: {"digest", "of"}}, and the storage of podman.
+# {reference: {"digest", "of"}}, the storage of podman, and the releases on GitHub.
 STAND_IN = r'''
 import hashlib, json, os, shutil, sys
 world, name, argv = os.environ["WORLD"], os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -51,6 +51,14 @@ elif name == "python3":
     os.execv(%(python)r, [%(python)r, *argv])
 elif name == "git" and argv[0] == "ls-remote":
     print("".join("0\trefs/tags/%%s\n" %% tag for tag in read("tags")), end="")
+elif name == "sleep": pass
+elif name == "gh":
+    if argv[:2] != ["release", "list"] or os.environ.get("GH_TOKEN") != "the job's": stop("gh: %%s" %% argv)
+    fails = read("gh-fails") or 0
+    if fails: write("gh-fails", fails - 1); stop("HTTP 502: Bad Gateway")
+    found = read("releases")
+    limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else 30
+    print(json.dumps(found[:limit] if isinstance(found, list) else found))
 elif name == "curl":        # GitHub has the graph of the Latest release, and no other file
     if not argv[-1].endswith("/releases/latest/download/upgrade-graph.json"): stop("curl: (22) error: 404")
     shutil.copy(os.path.join(world, "latest"), argv[argv.index("-o") + 1])
@@ -97,7 +105,7 @@ class World:
         tool = path / "bin" / "stand-in"
         tool.write_text("#!%s\n%s" % (sys.executable, STAND_IN))
         tool.chmod(0o755)
-        for name in ("docker", "podman", "sudo", "python3", "git", "zstd", "curl"):
+        for name in ("docker", "podman", "sudo", "python3", "git", "zstd", "curl", "gh", "sleep"):
             (path / "bin" / name).symlink_to("stand-in")
         self.releases = copy.deepcopy(LISTED) + [dict(
             LISTED[-1], version=NEW, kind="patch", minFrom=LAST, syncManifest=True)]
@@ -105,11 +113,15 @@ class World:
         self.write("registry", {"%s:%s" % (IMAGE, row["version"]): {
             "digest": sha(row["version"]), "of": ["a", "b"]} for row in LISTED})
         self.write("tags", [row["version"] for row in LISTED])
+        self.published(*(row["version"] for row in LISTED))
         self.latest = {"schema": 1, "image": IMAGE, "clusterPatches": [], "releases": [
             dict(row, indexDigest=sha(row["version"])) for row in LISTED]}
 
     def write(self, name, doc):
         (self.path / name).write_text(json.dumps(doc))
+
+    def published(self, *versions, draft=()):
+        self.write("releases", [{"tagName": name, "isDraft": name in draft} for name in (*versions, *draft)])
 
     def registry(self, name="registry"):
         """{tag: digest}"""
@@ -129,6 +141,7 @@ class World:
         self.write("registry", doc)
         self.latest["releases"] = [row for row in self.latest["releases"] if row["version"] != version]
         self.write("latest", self.latest)
+        self.published(*(row["version"] for row in LISTED if row["version"] != version))
 
     def run(self, event, ref, **inputs):
         self.count += 1
@@ -139,7 +152,7 @@ class Run:
     """One run of build.yaml. Each method is a job, or what it does with the image."""
 
     def __init__(self, world, number, event, ref, inputs):
-        self.world, self.number = world, number
+        self.world, self.number, self.said = world, number, None
         self.path = world.path / ("run-%d" % number)
         self.jobs = workflow()["jobs"]
         kind, name = re.fullmatch(r"refs/(heads|tags)/(.*)", ref).groups()
@@ -151,7 +164,7 @@ class Run:
             GITHUB_REF_TYPE={"heads": "branch", "tags": "tag"}[kind],
             GITHUB_REPOSITORY="gpillon/k4all", RUNNER_TEMP=str(self.path / "temp"),
             IMAGE_NAME=IMAGE, LATEST_PIN=workflow()["env"]["LATEST_PIN"])
-        self.known = {"env.IMAGE_NAME": IMAGE, "github.event.inputs.version": inputs.get("version", "")}
+        self.known = {"env.IMAGE_NAME": IMAGE, "github.token": "the job's", "github.event.inputs.version": inputs.get("version", "")}
         (self.path / "temp").mkdir(parents=True)
         self.version = self.extract()
 
@@ -200,15 +213,31 @@ class Run:
             "steps.version.outputs.version": self.version})
         return proc.stderr if proc.returncode else ""
 
+    def may_push(self, job, push):
+        """Whether the steps of ``job`` before ``push`` let it push; what the last one said is in
+        self.said."""
+        steps = self.jobs[job]["steps"]
+        for ask in steps[:steps.index(push)]:
+            if "not-released.sh" in ask.get("run", ""):
+                assert set(ask) == {"name", "env", "run"}, "it is asked each time, and a no is a no"
+                assert "actions/checkout@" in steps[0]["uses"]
+                self.said = self.step(job, ask["name"], check=False)
+                return self.said.returncode == 0
+        return True
+
     def build_image(self, arch):
         [build] = [part for part in self.jobs["build-image"]["steps"]
                    if part.get("uses", "").startswith("docker/build-push-action@")]
+        if not self.may_push("build-image", build):
+            return
         doc = json.loads((self.world.path / "registry").read_text())
         for ref in self.expand(build["with"]["tags"], **{"matrix.arch": arch}).split():
             doc[ref] = {"digest": sha("%s of run %d" % (arch, self.number)), "of": []}
         self.world.write("registry", doc)
 
     def push_manifest(self):
+        if not self.may_push("push-manifest", step(self.jobs["push-manifest"], "Create multi-arch manifest")):
+            return None
         found = self.step("push-manifest", "Create multi-arch manifest")
         self.known["needs.push-manifest.outputs.digest"] = found["digest"]
         return found["digest"]
@@ -325,7 +354,7 @@ def test_every_step_that_pushes_or_pulls_the_image_takes_its_name():
 
 
 def test_the_bridge_release_still_moves_latest(world):
-    world.releases = [row for row in world.releases if row["version"] != "v2.2.4"]
+    world.published()
     run = tag(world, "v2.2.4")
     digest = run.push()
     assert world.registry()["latest"] == digest == world.registry()["v2.2.4"]
@@ -345,11 +374,10 @@ def test_a_rehearsal_that_is_started_again_leaves_the_release_alone(world):
     old.push()
     release = tag(world)
     digest = release.push()
+    world.published(NEW)
     out = {name: found for name, found in world.registry().items() if name.startswith(NEW)}
     # "Re-run failed jobs": the first job is not asked again
-    for arch in ARCHES:
-        old.build_image(arch)
-    old.push_manifest()
+    assert old.push() == world.registry()["rehearsal-" + NEW]
     assert {name: found for name, found in world.registry().items() if name.startswith(NEW)} == out
     proc, graph = release.graph()
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -368,6 +396,49 @@ def test_a_rehearsal_that_still_runs_gives_the_release_none_of_its_images(world)
     for name, run in ((NEW, release), ("rehearsal-" + NEW, old)):
         assert doc["%s:%s" % (IMAGE, name)]["of"] == [
             sha("%s of run %d" % (arch, run.number)) for arch in ARCHES]
+
+
+# --- the run of a release itself, when one of its jobs is started again ----------------
+@pytest.mark.parametrize("version", [NEW, NEW + "-rc.1"])
+@pytest.mark.parametrize("again", [
+    lambda run: run.build_image("amd64"), lambda run: run.build_image("arm64"), lambda run: run.push_manifest()])
+def test_a_job_of_a_release_that_is_out_pushes_nothing(world, version, again):
+    run = tag(world, version)
+    run.push()
+    world.published(*("v99.0.%d" % number for number in range(400)), version)
+    before = (world.path / "registry").read_text()
+    run.number += 100       # the same source gives another image: packages have moved on
+    assert not again(run) and run.said.returncode != 0
+    assert (world.path / "registry").read_text() == before
+    for word in ("the release %s is out" % version, "nothing was pushed", '"Re-run all jobs"'):
+        assert word in run.said.stdout
+
+
+@pytest.mark.parametrize("releases", [
+    {}, {"draft": [NEW]},                               # the first run, and one that stopped at its upload
+    {"versions": [LAST, NEW + "-rc.1", NEW + "0"]},     # others that are out
+])
+@pytest.mark.parametrize("version", [NEW, NEW + "-rc.2"])
+def test_the_run_of_a_release_that_is_not_out_pushes_its_image(world, releases, version):
+    world.published(*releases.get("versions", ()), draft=releases.get("draft", ()))
+    digest = tag(world, version).push()
+    assert digest and world.registry()[version] == digest
+
+
+def test_without_an_answer_of_github_nothing_is_pushed(world):
+    run = tag(world)
+    before = (world.path / "registry").read_text()
+    for answer in (("gh-fails", 99), ("releases", {"message": "Not Found"})):
+        world.write(*answer)
+        for push in (lambda: run.build_image("amd64"), run.push_manifest):
+            assert not push() and run.said.returncode != 0
+            for word in ("does not say whether the release %s is out" % NEW, "was not pushed", '"Re-run failed jobs"'):
+                assert word in run.said.stdout
+        world.write("gh-fails", 0)
+    assert (world.path / "registry").read_text() == before
+    world.published()
+    world.write("gh-fails", 2)      # it is asked again before it is an error
+    assert run.push() == world.registry()[NEW]
 
 
 @pytest.mark.parametrize("build", [rehearsal, tag])
@@ -432,13 +503,17 @@ def test_the_graph_of_a_release_has_the_image_of_its_run(world):
     assert digest_in(graph, NEW) == digest and digest_in(graph, LAST) == sha(LAST)
 
 
-def test_a_prerelease_that_no_graph_lists_goes_through(world):
-    world.releases.pop()
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_prerelease_goes_through_and_is_in_the_graph_when_it_is_listed(world, listed):
+    row = world.releases.pop()
+    if listed:
+        world.releases.append(dict(row, version=NEW + "-rc.1"))
     release = tag(world, NEW + "-rc.1")
-    release.push()
+    digest = release.push()
     proc, graph = release.graph()
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert graph["releases"][-1]["version"] == LAST
+    assert (graph["releases"][-1]["version"], graph["releases"][-1]["indexDigest"]) == (
+        (NEW + "-rc.1", digest) if listed else (LAST, sha(LAST)))
 
 
 def test_an_image_that_was_replaced_after_the_push_makes_the_release_red(world):

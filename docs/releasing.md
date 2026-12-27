@@ -542,7 +542,9 @@ never blocked: [give it up](#giving-up-a-minor).
 
 "Re-run all jobs" for a published release does not build its image again, because
 nodes follow the tag and the graph has the digest. It only tests the published
-files again. No re-run uploads a file to a published release.
+files again. No re-run uploads a file to a published release. "Re-run" of the single
+job `build-image` or `push-manifest` stops before it pushes: the image of a release
+that is out never changes.
 
 A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
@@ -1673,12 +1675,13 @@ build of each release, with an image or without, checks this before it publishes
 
 - An older release has the image that the graph of the Latest release gives it. If not, the build is red:
   `v2.9.0: its image is sha256:..., and the graph of the release before gave nodes sha256:...`.
+  A release that never was Latest is not in that graph, so nothing compares its image.
 - The tag of the release that is built names the image that its own run pushed and tested. If not:
   `v2.9.1: indexDigest is sha256:..., the registry has sha256:... for ghcr.io/gpillon/k4all-bootc:v2.9.1`.
 
-In both cases somebody pushed over the tag. Only the build of the tag `vX.Y.Z` pushes under that name, so
-look for a push by hand, and for a job `build-image` or `push-manifest` of that build that was started again.
-Then put the right image back, with a token that may write the package, and re-run the failed jobs:
+In both cases somebody pushed over the tag. Only the build of the tag `vX.Y.Z` pushes under that name, and
+only before the release is out, so look for a push by hand. Then put the right image back, with a token that
+may write the package, and re-run the failed jobs:
 
 ```bash
 V=vX.Y.Z             # the release that the error names

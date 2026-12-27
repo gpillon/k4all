@@ -287,6 +287,15 @@ jobs:
           # k4all-operator keeps the version committed in the file: each k4all
           # release pins its own operator, and the image build refuses "latest".
 
+      - name: Is a release with this image out already?
+        # "Re-run" of this job alone, in the run of a release that is out, stops here:
+        # the job version is not asked again then. In every build, so that the
+        # question works on the day of a release too.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.version.outputs.image_tag }}
+        run: bootc/upgrade/not-released.sh "$IMAGE_TAG"
+
       - name: Build and push (${{ matrix.arch }})
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6.19.2
         with:
@@ -312,18 +321,29 @@ jobs:
     needs: [version, build-image]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
     outputs:
       # The multi-arch index digest of the image (vm-test checks the booted
       # image against it, and the release job puts it in the upgrade graph).
       digest: ${{ steps.manifest.outputs.digest }}
     steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Is a release with this image out already?
+        # As in build-image.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.version.outputs.image_tag }}
+        run: bootc/upgrade/not-released.sh "$IMAGE_TAG"
 
       - name: Create multi-arch manifest
         id: manifest
