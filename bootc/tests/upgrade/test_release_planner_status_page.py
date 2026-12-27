@@ -13,13 +13,16 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 
 import pytest
 import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
+import github_api       # planner.py has put it on the path
 from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
@@ -664,6 +667,45 @@ def test_a_missing_fact_is_never_good(page, fact):
     assert page.item("not-known")["data"]["facts"] == ["merged"] * (fact == "tags") + [fact]
     assert EN["facts"][fact] in text_of(page)
     assert EN["conditions"]["nothing"] not in page.html
+
+
+@pytest.mark.parametrize("key", [key for key, _ in status.MACHINES])
+def test_the_runs_of_each_machine_can_be_missing(page, key):
+    file = dict(status.MACHINES)[key]
+    page.crons[file.removesuffix(".yaml")] = "23 5 * * *"
+    page.missing.append("runs-" + key)
+    page.make()
+    # there is a workflow for the promotion then, and nobody says what it would do
+    assert page.item("not-known")["data"]["facts"] == ["runs-" + key] + ["promotion"] * (key == "promotion")
+    assert EN["facts"]["runs-" + key] in text_of(page) and EN["facts"]["other"] not in text_of(page)
+
+
+def test_a_fact_without_a_name_does_not_stop_the_page(page):
+    page.missing.append("runs-lab")
+    page.make()
+    for facts, said in ((["new"], "other data"), (["new", "newer"], "other data"),
+                        (["runs-lab", "new"], "runs of the lab test and other data")):
+        page.item("not-known")["data"]["facts"] = facts
+        pages = status_html.pages(page.state, EN)
+        assert set(pages) == {"index.html", "releases.html", "components.html", "automation.html"}
+        text = Parsed(pages["index.html"]).text
+        assert "Not available %s" % said in text and text.count("other data") == 1
+
+
+def test_each_fact_that_the_script_can_leave_out_has_a_name():
+    script = facts_script()
+    kept = set(re.findall(r'\bkeep "?([a-z-]+)\.json"? ', script))
+    machines = script.partition("<< 'MACHINES'\n")[2].partition("\nMACHINES\n")[0]
+    kept |= {"runs-" + line.split()[0] for line in machines.splitlines()} | {"upstream"}
+    assert len(kept) == 19 and "previous" in kept and "runs-update-answers" in kept
+    # and what the page itself calls missing
+    with open(os.path.join(UPGRADE, "release_planner", "status.py"), encoding="utf-8") as fh:
+        code = fh.read()
+    kept |= set(re.findall(r'(?:self\._read\(|self\.missing\.append\()"([a-z-]+)"[,)]', code))
+    kept |= {"runs-" + key for key, _ in status.MACHINES}
+    # without the choices an update has no button, and the page is complete
+    assert kept - set(EN["facts"]) == {"choices"}
+    assert "other" not in kept
 
 
 @pytest.mark.parametrize("fact", FACTS)
@@ -4242,6 +4284,9 @@ import json, os, sys
 path = sys.argv[-1]
 with open(os.environ["GH_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
+if os.environ.get("GH_HANGS") and os.environ["GH_HANGS"] in path:
+    import time
+    time.sleep(600)
 for word, answer in json.loads(os.environ["GH_ANSWERS"]).items():
     if word in path:
         if answer is None:
@@ -4548,6 +4593,72 @@ def test_whose_review_stops_the_pull_request(tmp_path, reviews, asked):
     assert files["pulls.json"][0]["changesAsked"] is asked
 
 
+@pytest.mark.parametrize("word", ["/releases/latest", "/issues?", "watch.yaml/runs"])
+def test_a_call_that_gets_no_answer_costs_only_what_comes_after_it(tmp_path, word):
+    """The step has a time limit. Then GitHub kills all that it started."""
+    whole = fetch(tmp_path, ANSWERS)[1]
+    shutil.rmtree(tmp_path / "facts")
+    env = dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), GH_LOG=str(tmp_path / "log"),
+               GH_ANSWERS=json.dumps(ANSWERS), GH_HANGS=word, GITHUB_REPOSITORY="gpillon/k4all",
+               STATUS_PROMOTION="false", STATUS_UPSTREAM="false")
+    (tmp_path / "log").write_text("")
+    script = subprocess.Popen(["bash", os.path.join(UPGRADE, "status-facts.sh"), str(tmp_path / "facts")],
+                              env=env, start_new_session=True, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(600):
+            if word in (tmp_path / "log").read_text():
+                break
+            time.sleep(0.05)
+        assert script.poll() is None and word in (tmp_path / "log").read_text()
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+    left = {path.name for path in (tmp_path / "facts").rglob("*.json")}
+    assert left < {os.path.basename(name) for name in whole}
+    assert ("releases.json" in left) is (word != "/releases/latest")
+    proc = run("status-page", "--facts", tmp_path / "facts", "--now", NOW, "--output", tmp_path / "page")
+    assert proc.returncode == 0, proc.stderr
+    # and what nobody could see is on it
+    [gap] = [item for item in json.loads((tmp_path / "page" / "status.json").read_text())["items"]
+             if item["kind"] == "not-known"]
+    assert set(gap["data"]["facts"]) >= {"runs-watch", "runs-lab"} and "runs-lab.json" not in left
+
+
+def test_a_step_that_hangs_leaves_time_for_the_page():
+    job = WORKFLOW["jobs"]["page"]
+    names = [step["name"] for step in job["steps"]]
+    before = job["steps"][names.index("Check out the repository") + 1:names.index("Make the page")]
+    # whatever they need, and whatever they leave, the page is made after them
+    assert before and all(step["continue-on-error"] is True and step["timeout-minutes"] for step in before)
+    # a rate limit is waited out for 5 minutes (github_api.py), and the facts take less than 2
+    assert before[0]["timeout-minutes"] * 60 >= github_api.MAX_WAIT + 200
+    # GitHub ends a job at its limit, and no step after that starts
+    assert sum(step.get("timeout-minutes", 0) for step in job["steps"]) + 5 <= job["timeout-minutes"]
+
+
+def test_the_page_is_made_whatever_file_is_missing(tmp_path):
+    fetch(tmp_path, ANSWERS, STATUS_PROMOTION="""echo {"action":"nothing","version":null,"red":[]}""")
+    facts, out = tmp_path / "facts", tmp_path / "page"
+    (facts / "upstream.json").write_text("{}")
+    (facts / "choices.json").write_text("{}")
+    files = sorted(path for path in facts.rglob("*") if path.is_file())
+    assert {"runs-ready-updates.json", "runs-update-answers.json", "promotion.json"} <= {
+        path.name for path in files}
+    # of the many files of releases and merges one each is enough
+    seen, one_each = set(), []
+    for path in files:
+        kind = str(path.relative_to(facts)).split("/")[0]
+        one_each += [path] if kind not in seen else []
+        seen.add(kind)
+    for gone in [*one_each, facts]:     # the last one: the script did not even start
+        aside = tmp_path / "aside"
+        gone.rename(aside)
+        proc = run("status-page", "--facts", facts, "--now", NOW, "--output", out)
+        assert proc.returncode == 0, (gone.name, proc.stderr)
+        assert EN["facts"]["other"] not in (out / "index.html").read_text(), gone.name
+        aside.rename(gone)
+
+
 @pytest.mark.parametrize("word, gone", [
     ("/releases/latest", "releases.json"), ("/releases?", "releases.json"),
     ("/git/matching-refs/tags/v", "tags.json"), ("/runs?", "runs-watch.json"),
@@ -4583,6 +4694,8 @@ def test_the_page_is_made_after_each_machine_and_every_day():
             # an issue of anybody must not start a page: a job that any issue starts is not listed
             workflow = yaml.safe_load(WORKFLOWS[file])
             assert (workflow["name"] in listed) is ("issues" not in triggers(workflow)), file
+    # GitHub starts nothing after a lab test that this one started. It ends when that test does
+    assert yaml.safe_load(WORKFLOWS[status.LAB_STARTER])["name"] in listed
     # what that one merges starts another one that is listed
     ready = yaml.safe_load(WORKFLOWS["ready-updates.yaml"])
     assert HOLDS in ready[True]["push"]["paths"] and ready["name"] in listed
@@ -4614,7 +4727,7 @@ def test_only_main_publishes_and_only_the_last_job_may():
     text = WORKFLOWS["status-page.yaml"]
     assert "gh-pages" not in text and "enablement" not in text
     # nothing of the run that started it is checked out, or gets into a shell
-    assert "github.event.workflow_run" not in text
+    assert set(re.findall(r"github\.event[\w.]*", text)) == {"github.event.workflow_run.conclusion"}
     assert not [step["run"] for job in WORKFLOW["jobs"].values() for step in job["steps"]
                 if "${{" in step.get("run", "")]
 

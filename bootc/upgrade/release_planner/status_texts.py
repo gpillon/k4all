@@ -700,6 +700,9 @@ EN = {
         "runs-vm-weekly": "runs of the weekly test", "runs-lab": "runs of the lab test",
         "merged": "merged updates without a release", "previous": "status data of the last update",
         "advisories": "security advisories of the system image",
+        "runs-ready-updates": "runs of the decision preparation",
+        "runs-update-answers": "runs of the decision processing",
+        "other": "other data",      # one that has no name here
     },
 
     # a version, where a chart has numbers of its own
