@@ -323,14 +323,23 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
     return [problem for problem in found if problem]
 
 
-def wrong_number(version, latest, tags, listed):
-    """[Problem]: ``version`` is the first release of its stream, and no vX.Y.0. Where that one
-    has a tag or an entry, problems() says what to do with it."""
-    first = given_up.minor_of(version)
-    if version == first or not is_newer_stream(version, latest) or first in listed or first in tags:
+def is_no_patch(version, latest, tags, listed, minors):
+    """[Problem]: ``version`` is a minor, and its number is the one of a patch. minors: the pull
+    requests of `class: minor` that it ships. Where the minor itself has a tag or an entry,
+    problems() says what to do with it."""
+    newer = is_newer_stream(version, latest)
+    minor = given_up.minor_of(version) if newer else minor_after(latest)
+    if version == minor or minor in listed or minor in tags or not (newer or minors):
         return []
-    return [Problem("%s would be the first release of its stream, and a stream begins with a minor"
-                    % version, "give this release the number %s, with `kind: minor`" % first)]
+    if newer:
+        return [Problem("%s would be the first release of its stream, and a stream begins with a minor"
+                        % version, "give this release the number %s, with `kind: minor`" % minor)]
+    # The nodes that allow only patches would take it, also after a yes of the maintainer.
+    return [Problem("%s is no patch: it ships changes of `class: minor` (%s), which no node may skip"
+                    % (version, ", ".join("#%d" % number for number in minors)),
+                    "make it the next minor, %s, with `kind: minor`. An urgent patch without them comes from a "
+                    "branch that starts at the tag %s. When a class is wrong, or its change was reverted, put "
+                    "the fragment back with the right class" % (minor, latest))]
 
 
 def wrongly_given_up(latest, listed, was_latest):

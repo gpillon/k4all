@@ -1132,7 +1132,8 @@ not:
   (["Giving up a minor"](#giving-up-a-minor)), and so does every other patch whose tag is not on
   main's own line, `git log --first-parent main`, or when git cannot tell. The run is not red for
   that. So tag the merge of a release pull request, and not a commit of its branch: that one stays
-  off the line, also after the merge;
+  off the line, also after the merge. Not for a patch of an older stream: main has the changes of
+  the minor, so its tag stays on its branch, and a person promotes it;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -1238,6 +1239,12 @@ than the one of the Latest release waits here, also when `kind` in `releases.yam
 `patch`. A stream begins with vX.Y.0: without a v2.9.0, the check of the pull request and the
 build of the tag refuse v2.9.1. When the build of v2.9.0 failed, and its tag and its entry are
 gone, the next try is v2.9.0 again.
+
+They also refuse a patch from main that ships a change of `class: minor`: nodes that allow only
+patches would take it. After that v2.9.0, main has its changes, and a v2.8.4 cannot come from main,
+also when the release commit of v2.9.0 deleted their fragments. An urgent v2.8.4 comes from a
+branch that starts at the tag of v2.8.3. When a class is wrong, or its change was reverted, put its
+fragment back with the right class ([CONTRIBUTING.md](../CONTRIBUTING.md#change-fragments)).
 
 The page of the run shows what the release is, what was tested and in which run, what was
 not tested, the text of the release, and its files with their sha256. Then: **Review

@@ -5,6 +5,7 @@ test_release_planner_promote.py."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -965,7 +966,76 @@ def test_the_latest_release_cannot_be_given_up(main):
     assert not good and "it is the Latest release: clusters take it now" in said
 
 
-# --- when the facts are fetched -------------------------------------------------------------------------
+# --- the classes of what a patch from main ships ------------------------------------------------------
+def shipped(tree, commit="HEAD", latest="v2.8.3"):
+    """{the number of the fragment: its class}"""
+    proc = subprocess.run([sys.executable, os.path.join(UPGRADE, "branch-facts.py"), "--fragments", latest, commit],
+                          env=dict(os.environ, BRANCH_FACTS_REPO=str(tree)),
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    found = json.loads(proc.stdout)
+    assert found["latest"] == latest
+    return {int(re.search(r"(\d+)\.yaml$", each["path"])[1]): re.match(r"class: (\w+)\n", each["text"])[1]
+            for each in found["fragments"]}
+
+
+def without(repo, *numbers):
+    """The commit of a release: it deletes the fragments of what it ships."""
+    repo.git("rm", "-q", *("bootc/upgrade/changes/%d.yaml" % number for number in numbers))
+    return repo.commit("release: a number that failed", {})
+
+
+def test_a_fragment_that_a_release_deleted_still_says_what_is_in_the_next_one(repo):
+    repo.git("checkout", "-q", "main")
+    assert shipped(repo.path) == {}
+    repo.pull("big", "feat(host)!: big", dict(fragment(460, "minor"), **{HOST: "x\n"}))
+    repo.pull("small", "feat(host): small", dict(fragment(461, "node"), other="2\n"))
+    assert shipped(repo.path) == {460: "minor", 461: "node"}
+    without(repo, 460, 461)
+    assert shipped(repo.path) == {460: "minor", 461: "node"}
+    # the last class counts, also when that one is deleted too
+    repo.commit("chore: the right class of #460", fragment(460, "node"))
+    assert shipped(repo.path) == {460: "node", 461: "node"}
+    without(repo, 460)
+    assert shipped(repo.path) == {460: "node", 461: "node"}
+
+
+def a_minor_that_failed(repo):
+    """The release pull request collects #460, and its release commit deletes the fragment: no
+    commit on main's own line ever had it."""
+    repo.git("checkout", "-q", "-b", "release/v2.9.0", "main")
+    repo.pull("big", "feat(host)!: big", dict(fragment(460, "minor"), **{HOST: "x\n"}), into="release/v2.9.0")
+    without(repo, 460)
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #462 from release/v2.9.0", "release/v2.9.0")
+    repo.push("main")
+
+
+@pytest.mark.parametrize("depth", [1, 2])       # of the build of a tag, and of a pull request
+def test_a_release_that_collects_others_hides_none(repo, tmp_path, depth):
+    a_minor_that_failed(repo)
+    assert shipped(repo.path) == {460: "minor"}
+    assert shipped(repo.as_the_runner_has_it(tmp_path / "runner", "main", depth)) == {460: "minor"}
+    assert shipped(repo.path, "v2.8.3") == {}
+
+
+def test_after_a_cluster_patch_it_is_all_that_no_image_has(tmp_path):
+    repo = Repository(tmp_path, image="v2.8.2")
+    assert shipped(repo.path, "main") == {440: "minor", 441: "node"}
+
+
+def test_a_history_with_an_end_says_nothing(repo, tmp_path):
+    a_minor_that_failed(repo)
+    whole = repo.origin.with_name("whole.git")
+    repo.origin.rename(whole)
+    subprocess.run(["git", "clone", "-q", "--bare", "--depth=1", "--no-single-branch", "file://%s" % whole,
+                    str(repo.origin)], check=True)
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "main")
+    proc = subprocess.run([sys.executable, os.path.join(UPGRADE, "branch-facts.py"), "--fragments", "v2.8.3", "HEAD"],
+                          env=dict(os.environ, BRANCH_FACTS_REPO=str(tree)), capture_output=True, text=True, check=False)
+    assert (proc.returncode, proc.stdout) == (1, "") and "shallow" in proc.stderr
+
+
 @pytest.mark.parametrize("prepares, fetched", [("v2.8.2", True), ("v2.10.0", False), (None, False)])
 def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares, fetched):
     if prepares:
@@ -973,7 +1043,28 @@ def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares,
     os.makedirs(tmp_path / "git")
     repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
     repo.start().pick(repo.fix).release()
-    tree = repo.as_the_runner_has_it(tmp_path / "runner", "refs/tags/v2.8.2")
+    out = fetched_next(main, tmp_path, repo, "refs/tags/v2.8.2")
+    assert (out / "branch.json").exists() is fetched
+    assert json.loads((out / "older-stream.json").read_text()) == {"latest": "v2.8.1", "olderStream": False}
+    if fetched:
+        assert json.loads((out / "branch.json").read_text()) == facts_of(repo.path, latest="v2.8.1")
+
+
+def test_a_patch_from_main_after_a_minor_that_failed_is_not_built(tmp_path):
+    """The tag of v2.9.0 and its entry are gone. The real promote-facts.sh, git and next-release."""
+    main = Main(tmp_path / "main").node("v2.8.2").tag("v2.8.2", published=False)
+    os.makedirs(tmp_path / "git")
+    repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
+    a_minor_that_failed(repo)
+    repo.git("push", "-q", "origin", ":refs/tags/v2.9.0")
+    out = fetched_next(main, tmp_path, repo, "main")
+    proc = run("next-release", "--facts", out, "--repo", main.path / "repo", "--tag", "v2.8.2")
+    assert proc.returncode == 1 and "v2.8.2 is no patch: it ships changes of `class: minor` (#460)" in proc.stderr
+
+
+def fetched_next(main, tmp_path, repo, ref):
+    """What promote-facts.sh finds in the mode `next` in a checkout of ``ref``."""
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", ref)
     facts, listed = main.write()
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
@@ -987,7 +1078,4 @@ def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares,
         env=dict(os.environ, PATH="%s:%s" % (gh.parent, os.environ["PATH"]), K4ALL_REPO=str(listed),
                  BRANCH_FACTS_REPO=str(tree)), capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
-    assert (out / "branch.json").exists() is fetched
-    assert json.loads((out / "older-stream.json").read_text()) == {"latest": "v2.8.1", "olderStream": False}
-    if fetched:
-        assert json.loads((out / "branch.json").read_text()) == facts_of(repo.path, latest="v2.8.1")
+    return out
