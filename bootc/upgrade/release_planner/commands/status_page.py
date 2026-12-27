@@ -35,7 +35,9 @@ Facts (status-facts.sh fetches them; no fact stops the others):
                      ("latest": the one of that day), fault (null: none), graph
                      (whether it had another upgrade graph), cni}, or null; and
                      "reached" when it failed: false when no lab took it, so it
-                     tested nothing
+                     tested nothing. The newest build of main that has a result
+                     has "jobs" when it failed: the names of those that did,
+                     or null: not known
     builds/TAG.json  the build of a release: {id, started, status, conclusion,
                      bot, jobs: [{name, status, conclusion}]}
     tags/TAG/...     the files with the pins of a release, at their own paths

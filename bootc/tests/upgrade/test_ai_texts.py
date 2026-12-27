@@ -368,7 +368,8 @@ def test_only_what_is_red_or_open_gets_a_text(page):
     ({"kind": "lab-release"}, False), ({"kind": "late"}, False),
     ({"kind": "run-failed", "link": WEB + "/actions/workflows/build.yaml"}, False),
     ({"kind": "run-failed", "link": "https://github.com/evil/k4all/actions/runs/5"}, False),
-    ({"kind": "run-failed", "link": None}, False), ({"kind": "run-failed"}, True)])
+    ({"kind": "run-failed", "link": None}, False), ({"kind": "run-failed"}, True),
+    ({"kind": "main-failed"}, True)])
 def test_which_red_things_have_a_log_to_read(item, wants):
     item = {"id": "x", "data": {}, "link": WEB + "/actions/runs/5", **item}
     assert ai_texts.wanted({"items": [item]}) == (

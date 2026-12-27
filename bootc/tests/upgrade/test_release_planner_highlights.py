@@ -299,7 +299,10 @@ def test_the_facts_of_all_releases_since_then(tmp_path):
     _, files, calls = fetch(tmp_path, answers)
     built = {os.path.basename(name)[:-len(".json")] for name in files if name.startswith("builds/")}
     assert len(built) == 20 and {"v2.8.0", "v2.7.29", "v2.7.11"} <= built
-    assert len([call for call in calls if "build.yaml" in call[-1] or "/runs/9/" in call[-1]]) == 40
+    # two for each. The list of the builds of main is asked for once, however many releases there are
+    asked = [call[-1] for call in calls if "build.yaml" in call[-1] or "/runs/9/" in call[-1]]
+    of_main = [path for path in asked if "branch=main&" in path]
+    assert (len(asked) - len(of_main), len(of_main)) == (40, 1)
     # one more than the page has, to compare the oldest with
     real = set(subprocess.run(["git", "tag"], cwd=REPO, capture_output=True, text=True,
                               check=True).stdout.split())
