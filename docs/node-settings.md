@@ -29,12 +29,13 @@ A change goes to one node at a time, by itself. What a node does depends on its 
 
 | Setting | What each node does | Class |
 |---|---|---|
-| `kubelet.maxPods` | kubelet restarts. No drain, the pods keep running | `restart` |
+| `kubelet.maxPods` | kubelet restarts. No drain, the pods keep running, [as long as they fit](#settings-that-leave-too-little-room) | `restart` |
 | `kubelet.cpuManagerPolicy`, `reservedSystemCPUs`, `topologyManagerPolicy`, `topologyManagerScope` | it is drained, then kubelet restarts | `drain-restart` |
 | `hugepages`, `iommu` | it is drained, then it reboots with the new kernel arguments | `drain-reboot` |
 
 **On a cluster of one node nothing can move.** For a change that drains, the node is only cordoned. Hugepages and the
-IOMMU reboot it, and its workloads stop for that time. The CPU and topology settings restart kubelet alone.
+IOMMU reboot it, and its workloads stop for that time. The CPU and topology settings restart kubelet alone: the pods
+keep running, [as long as they fit](#settings-that-leave-too-little-room).
 
 ## A field that you leave out
 
@@ -118,6 +119,34 @@ A node refuses kernel arguments that clash with yours: hugepages that you set by
 IOMMU. Remove yours (`sudo rpm-ostree kargs --delete=...`), or leave the setting out. It also refuses the IOMMU on a
 CPU that is neither Intel's nor AMD's, and a reboot while another deployment is staged. The rollout waits at this node:
 see [`NodeRefused`](#when-it-does-not-go-on).
+
+### Settings that leave too little room
+
+**The operator does not check whether the pods that run now fit the new settings**
+([k4all-operator#245](https://github.com/gpillon/k4all-operator/issues/245)). When kubelet starts again, it stops the pods
+that do not fit any more, with the reason `OutOfpods` or `OutOfcpu`. A pod of a Deployment gets a new one, which waits
+for room. A pod without a controller is gone. Look before you save:
+
+- **`maxPods`, on a cluster of any size:** keep it well above the number of pods on the fullest node. An update starts new
+  pods beside the old ones. The same holds when you clear the field, and the value before was lower.
+
+  ```bash
+  kubectl get pods -A --field-selector=status.phase=Running --no-headers -o custom-columns=NODE:.spec.nodeName | sort | uniq -c
+  ```
+
+- **`reservedSystemCPUs`, on a cluster of one node:** the CPUs that are not reserved must be enough for all that the pods
+  ask for. `kubectl describe node` has the sum, under "Allocated resources", in the line `cpu`.
+
+With a `maxPods` that is too low, the k4all-operator can be one of the pods that stop, and then a correction in the
+ClusterConfig does nothing. Correct it there all the same. Then do this on a node that takes ordinary pods, so that the
+operator can start there:
+
+```bash
+sudo sed -i 's/^maxPods: .*/maxPods: 250/' /var/lib/kubelet/config.yaml   # your own value
+sudo systemctl restart kubelet
+```
+
+The operator then brings the right value to every node.
 
 ## What holds a node
 
