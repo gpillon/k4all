@@ -1154,7 +1154,7 @@ def test_a_log_of_rook_that_nobody_read_is_not_a_rook_that_said_nothing(tmp_path
         (tmp_path / "rook-said.txt").write_text(said)
     assert WORKLOADS.main(["ceph-rollout", str(tmp_path), "--after", "1200", "--late", "--since", SINCE]) == NEVER
     text = capsys.readouterr().out
-    assert text.count("(Rook's log could not be read)") == 4 and "says nothing" not in text, text
+    assert text.count("; Rook's log could not be read") == 1 and "says nothing" not in text, text
 
 
 def cordons(*looks, every=10):

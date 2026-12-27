@@ -1080,8 +1080,10 @@ def cmd_ceph_rollout(args):
     if args.late:
         said = load(args.dir, "rook-said.txt")
         spoken = rook_lines(said, when(args.since))
-        for name in behind:
-            behind[name] += " (%s)" % (said_of(name, spoken) if ROOK_RE.search(said) else "Rook's log could not be read")
+        if not ROOK_RE.search(said):
+            problems.append("Rook's log could not be read")
+        else:
+            behind = {name: "%s (%s)" % (why, said_of(name, spoken)) for name, why in behind.items()}
     problems = ["%s %s" % item for item in behind.items()] + problems
     # Without the seconds while it goes on: the log of the job has a line only when something changed.
     line("FAIL", "ceph-rollout", "Rook is not done%s, and all must have %s: %s"
