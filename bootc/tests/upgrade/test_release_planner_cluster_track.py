@@ -946,8 +946,13 @@ elif method == "GET" and parts[0] == "contents":
     save()
     print(git("show", "%s:%s" % (asked["ref"][0], "/".join(parts[1:]))), end="")
     sys.exit()
+elif method == "GET" and parts == ["releases"]:
+    out = [{"tag_name": each["tagName"], "draft": each["isDraft"], "created_at": "2020-01-01T00:00:00Z",
+            "updated_at": each.get("changed", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))}
+           for each in state["releases"] if not each["isDraft"] or TOKEN == "app-token"]
 elif method == "GET" and parts[:2] == ["releases", "tags"]:
-    out = {"assets": []}
+    out = {"assets": [{"name": "promotion.json", "state": "uploaded", "digest": None,
+                       "created_at": "2026-12-01T00:00:00Z"}] if parts[2] in state.get("records", []) else []}
 elif method == "GET" and parts[:3] == ["git", "matching-refs", "heads"]:
     out = [{"ref": line.split()[1], "object": {"sha": line.split()[0]}} for line in git(
         "for-each-ref", "--format=%(objectname) %(refname)",

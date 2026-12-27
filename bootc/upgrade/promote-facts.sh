@@ -17,7 +17,8 @@
 # for a patch of the stream before a minor that was given up where its commits come from
 # (branch-facts.py): only a person promotes what does not come from main. A file is there
 # only when its fetch succeeded: the planner turns a gap into a red reason, or into a lab
-# test with Cilium too. Exit 1 when something is missing.
+# test with Cilium too. What an earlier run left in OUT is taken away first. Exit 1 when
+# something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
 # and the assets of each of those prereleases; whether the Latest release has the rules
@@ -38,6 +39,12 @@ REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 status=0
+
+# A fact of an earlier run is no answer of today, and nobody could tell the two apart. Only
+# what this script writes: a person names the directory.
+rm -rf "$OUT"/{releases,tags,older-stream,branch}.json "$OUT/approval" \
+  "$OUT"/v*/{release,commit,on-main,branch,upgrade-graph}.json "$OUT"/v*/k4all-release.yaml \
+  "$OUT"/v*/{records,since,results,lab} || exit 1
 
 # keep FILE COMMAND...: the command's output as FILE, if it succeeded
 keep() {

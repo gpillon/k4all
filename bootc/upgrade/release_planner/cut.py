@@ -31,6 +31,8 @@ The facts, of bootc/upgrade/cut-facts.sh, in one directory:
                    have, or, when it has none, the one that it points to} and {version
                    without a tag: when its entry came to main}. What is there for too
                    long is red, so a date that is missing is red too
+  draft-dates.json {tag that a draft release names: when somebody changed it last}. Only a
+                   token with contents: write sees a draft
   classify-*.json  what came to main since the last release (watch-facts/classify.sh)
   written-by.json  {version without a tag: the addresses of who last changed its entry
                    in releases.yaml and its notes}
@@ -44,8 +46,8 @@ platforms.json. A fact that is missing is a red reason, never "nothing is in the
 import collections
 import os
 
-from release_planner import bot_branches, bot_owned, classifier, cluster_patches, entry, given_up
-from release_planner import in_flight, ladder, promotion, release_notes, versions
+from release_planner import bot_branches, bot_owned, candidates, classifier, cluster_patches
+from release_planner import entry, given_up, in_flight, ladder, promotion, release_notes, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, PolicyError, load_components
@@ -64,7 +66,7 @@ World = collections.namedtuple(
     "World", "latest tags releases published was_latest doc holds mine pull left_out")
 
 # red: reasons for a person. waits: what a cut waits for, nobody has to act yet. since:
-# {one of these texts: since when; None for a draft}. mine, pull: as in the World.
+# {one of these texts: since when}. mine, pull: as in the World.
 Plan = collections.namedtuple(
     "Plan", "action version image files red waits lines since mine pull")
 
@@ -137,7 +139,8 @@ def read_world(facts, now):
                  for release in in_flight.releases(latest.tag, dates, doc, now)]
         holds += in_flight.rehearsals(dates, now)
         holds += in_flight.drafts(latest.tag, [release.tag for release in releases
-                                               if release.draft and release.tag not in tags])
+                                               if release.draft and release.tag not in tags],
+                                  facts.json("draft-dates.json"), now)
         ready = in_flight.prepared(latest.tag, tags, listed)
         mine = [version for version in ready if _is_the_bots(facts, doc, version)]
         if len(ready) != 1:
@@ -217,6 +220,26 @@ def stands_in_the_way(facts, world, now):
     return red, holds, ships
 
 
+def after_taking_back(world):
+    """Why the bot does not make the next release after one that was Latest and was taken back:
+    a text for each patch that is newer than the Latest release and that main blocks, or gives
+    up although clusters can have it.
+
+    main can still have what was wrong with it, and the same content under the next number is
+    as green as before. That main has the repair, a person says by making the next release:
+    when that is Latest, this is over. No line in a file says it. `fixedBy` would also say
+    that no cluster has the release, and then a pin may go back (candidates.failed()). And
+    the notes of the bot compare with the Latest release: a cluster that runs the one that
+    was taken back would read nothing about itself. A minor has its own reason, of
+    entry.follows() or of _after_a_given_up_minor()."""
+    listed, _ = candidates.entries(world.doc)
+    return ["%s was Latest and was taken back, and main can still have what was wrong with it. The "
+            "bot cuts nothing until a newer release is Latest: a person makes the next release, with "
+            "the repair (docs/upgrades.md, \"To take a promotion back\")" % version
+            for version in sorted(world.was_latest & set(listed), key=versions.release_key)
+            if listed[version].why and not given_up.is_minor(version)]
+
+
 def wrong_version(world, version, image, doc):
     """Why ``version`` cannot be tagged, as texts. doc: releases.yaml with its entry."""
     red = entry.taken(version, world.tags, {release.tag for release in world.releases})
@@ -293,7 +316,9 @@ def decide(facts, now, sections=None):
         version = version_of(world)
         text, problems = sections(world) if sections else (NOT_KNOWN, [])
         image, files, wrong = make(facts, world, version, ships, text)
-        plan = plan._replace(version=version, image=image, files=files, red=problems + wrong)
+        # A person who makes the release asks for the files too (`entry`): not in make().
+        plan = plan._replace(version=version, image=image, files=files,
+                             red=problems + wrong + after_taking_back(world))
         if plan.red:
             return plan
         right = all(as_written(read_text(facts.repo_path(path)), text)

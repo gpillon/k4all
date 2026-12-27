@@ -5,7 +5,8 @@
 # (release_planner/cut.py says what each file has): GitHub's releases and tags, the
 # open pull requests, the release branches, what came to main since the last release,
 # and the commit that this checkout has. A file is there only when its fetch
-# succeeded: the planner turns a gap into a red reason. Exit 1 when one is missing.
+# succeeded: the planner turns a gap into a red reason. What an earlier run left in DIR
+# is taken away first. Exit 1 when one is missing.
 #
 #   notes       also what the notes need: the charts and manifests that changed
 #               (chart-facts.sh, it needs helm), the architectures of the new images
@@ -31,6 +32,11 @@ PLANNER=(python3 "$UPGRADE/release-planner.py")
 mkdir -p "$1" && facts="$(cd "$1" && pwd)" && cd "$UPGRADE/../.." || exit 1
 shift
 status=0
+
+# As in promote-facts.sh. That one and classify.sh take away what they write themselves.
+rm -rf "$facts"/{head,tag-dates,branches,branch-dates,draft-dates,pulls,written-by}.json \
+  "$facts"/{listed-since,sources,upstream,platforms,commit}.json \
+  "$facts"/{latest.yaml,images.txt,pulls,charts,pull,commit} || exit 1
 
 # save NAME COMMAND...
 save() {
@@ -76,6 +82,15 @@ branch_dates() {
         TZ=UTC git log -1 "${WHEN[@]}" "$ref"; } |
       jq -R --arg branch "${ref#refs/cut/heads/}" '{($branch): .}'
   done | jq -s 'add // {}'
+}
+
+# {tag that a draft release names: when somebody changed that draft last}. GitHub does not say
+# when it was made: `created_at` is the time of its tag or of its commit. Of two drafts with
+# one name the newer change counts.
+draft_dates() {
+  gh api --paginate "repos/{owner}/{repo}/releases?per_page=100" |
+    jq -s '[.[][] | select(.draft)] | sort_by(.updated_at) | map({(.tag_name): .updated_at}) |
+           add // {}'
 }
 
 # {version of releases.yaml without a tag: when its entry came to main}
@@ -159,6 +174,7 @@ save head.json head_json
 save tag-dates.json dates
 save branches.json branches
 save branch-dates.json branch_dates
+save draft-dates.json draft_dates
 save pulls.json pulls
 rm -f "$facts"/*.part
 if [ -f "$facts/tag-dates.json" ]; then

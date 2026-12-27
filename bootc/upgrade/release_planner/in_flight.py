@@ -10,8 +10,8 @@ from release_planner import bot_branches, candidates, code, versions
 # The promotion runs every Thursday and wants a release that is 24 hours old
 # (k4all#254): when nothing is wrong, a release waits for 8 days at most.
 NORMAL = datetime.timedelta(days=8)
-# For what a person may need some weeks: a release branch, or the node patch or the minor
-# that a change on main waits for. The cluster track runs every two weeks.
+# For what a person may need some weeks: a release branch, a draft release, or the node patch
+# or the minor that a change on main waits for. The cluster track runs every two weeks.
 LONG = datetime.timedelta(days=28)
 
 # A final version that is tagged and not the Latest release yet. hangs: it
@@ -20,8 +20,7 @@ Release = collections.namedtuple("Release", "tag hangs since")
 
 # Why the cluster track cuts nothing now. why: what waits and what a person can do, the
 # same text in each run. hangs: a person has to look, for most because it is there for
-# longer than it should be. since: since when it is there, a time in UTC, or None for a
-# draft, which has no date.
+# longer than it should be. since: since when it is there, a time in UTC.
 Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
@@ -76,11 +75,14 @@ def rehearsals(tags, now):
                  too_old(tags[last], now), tags[last])]
 
 
-def drafts(latest, names):
-    """[Hold] for the draft releases ``names`` that are newer than ``latest``. Only a token
-    that may write sees a draft. The date that GitHub gives can be the one of its commit."""
+def drafts(latest, names, changed, now):
+    """[Hold] for the draft releases ``names``, which have no tag, that are newer than
+    ``latest``. Only a token that may write sees a draft. changed: {name: when somebody
+    changed it last}. KeyError, ValueError."""
     tool = versions.tool()
-    return [Hold("%s is a draft release on GitHub: somebody prepares it" % name, False, None)
+    return [Hold("%s is a draft release on GitHub and has no tag: somebody prepares it, or a build "
+                 "that was cancelled left it. If nobody does, delete that draft" % name,
+                 too_old(changed[name], now, LONG), changed[name])
             for name in sorted(names) if tool.is_version(name)
             and tool.parse_version(name) > versions.release_key(latest)]
 

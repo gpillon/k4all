@@ -75,7 +75,7 @@ class World:
         self.changes = [change(431, MANIFEST, author=BOT)]
         self.before = []        # since the last image, and in the Latest release
         self.written_by, self.missing = {}, set()
-        self.dates = {}         # {branch, or version without a tag: since when}
+        self.dates = {}         # {branch, draft, or version without a tag: since when}
         self.upstream = {"github:metallb/metallb": {"versions": [
             {"version": version, "date": "2026-12-01T00:00:00Z",
              "url": "https://github.com/metallb/metallb/releases/tag/" + version}
@@ -92,6 +92,18 @@ class World:
         self.files[RELEASES] = self.files[RELEASES].replace(
             "\nreleases:\n", "\n  - version: %s\n    imageRelease: %s\n%s    notes: by hand, "
             "operator v0.8.1\n\nreleases:\n" % (version, image, lines), 1)
+        return self
+
+    def node(self, version, **fields):
+        """An entry of a node patch, or of a minor, on main."""
+        text = self.files[RELEASES]
+        last = text[text.index("  - version: v2.8.0\n"):].partition("\n\n")[0].rstrip("\n")
+        lines = "".join("    %s: %s\n" % (name, str(value).lower() if value is True else value)
+                        for name, value in fields.items())
+        last = last.replace("v2.8.0\n", version + "\n", 1).replace("    kind: minor\n", "    kind: %s\n%s" % (
+            "minor" if version.endswith(".0") else "patch", lines)).replace(
+                "minFrom: v2.7.8", "minFrom: v2.8.0")
+        self.files[RELEASES] = text.rstrip("\n") + "\n\n" + last + "\n"
         return self
 
     def tag(self, version, when="2027-01-02T00:00:00Z", published=False, draft=False):
@@ -154,6 +166,9 @@ class World:
         for name, known in (("branch-dates.json", self.branches), ("listed-since.json", listed)):
             self.json(name, {each: self.dates.get(each, "2027-01-02T00:00:00Z") for each in known
                              if each not in self.tags})
+        self.json("draft-dates.json", {
+            tag: self.dates.get(tag, "2027-01-02T00:00:00Z")
+            for tag, (draft, _) in self.releases.items() if draft})
         self.json("head.json", {"commit": SHA})
         self.json("latest.yaml", at_v281(MANIFEST))
         self.json("upstream.json", {"sources": self.upstream})
@@ -449,20 +464,19 @@ SINCE = {
     "a candidate": "2027-01-02T00:00:00Z", "a tag alone": "2027-01-02T00:00:00Z",
     "a rehearsal": "2027-01-02T00:00:00Z", "a pull request": "2027-01-02T00:00:00Z",
     "a branch": "2026-12-10T00:00:00Z", "an entry": "2026-12-30T00:00:00Z",
-    "a draft": None,        # GitHub gives no date that is surely the one of the draft
+    "a draft": "2026-12-30T00:00:00Z",
 }
 
 
 @pytest.mark.parametrize("name", SINCE)
 def test_the_run_leaves_the_reason_and_since_when(world, name):
     IN_FLIGHT[name][0](world)
-    world.dates = {"release/v2.8.2": SINCE["a branch"], "v2.8.2": SINCE["an entry"]}
+    world.dates = {"release/v2.8.2": SINCE["a branch"], "v2.8.2": "2026-12-30T00:00:00Z"}
     decision, said, _ = world.plan()
     [found] = decision["waits"]
     assert IN_FLIGHT[name][1] in found["why"] and found["since"] == SINCE[name]
-    day = SINCE[name] and "(since %s)" % SINCE[name][:10]
     for text in (said, world.in_flight()[1]):
-        assert (day in text) if day else "(since" not in text
+        assert "(since %s)" % SINCE[name][:10] in text
 
 
 # Else it would wait for ever, in green.
@@ -470,7 +484,8 @@ def test_the_run_leaves_the_reason_and_since_when(world, name):
                                  '{"release/v2.8.2": null, "v2.8.2": "yesterday"}'])
 @pytest.mark.parametrize("fact, change_it", [
     ("branch-dates.json", lambda w: w.branches.append("release/v2.8.2")),
-    ("listed-since.json", lambda w: w.cluster("v2.8.2"))])
+    ("listed-since.json", lambda w: w.cluster("v2.8.2")),
+    ("draft-dates.json", lambda w: w.releases.update({"v2.8.2": (True, False)}))])
 def test_a_date_that_nobody_knows_is_red(world, fact, change_it, doc):
     change_it(world)
     world.write()
@@ -644,6 +659,9 @@ HANGS = {
                  "take its entry and its notes out of main"),
     "a branch": (lambda w, when: [w.branches.append("release/v2.8.2"),
                                   w.dates.update({"release/v2.8.2": when})], 28, "delete it"),
+    # nobody else sees one that a cancelled build left
+    "a draft": (lambda w, when: [w.releases.update({"v2.8.2": (True, False)}),
+                                 w.dates.update({"v2.8.2": when})], 28, "delete that draft"),
     "a change of class node": (for_another_class, 28, "Make that release, or take #440 out"),
     "a change of class minor": (lambda w, when: for_another_class(w, when, "minor"), 28,
                                 "Make that release, or take #440 out"),
@@ -756,7 +774,107 @@ def test_a_given_up_node_patch_keeps_its_number_and_holds_nothing(world):
     give_up(world, "v2.8.2")
     decision, _, red = world.plan()
     assert red == [] and (decision["version"], decision["go"]) == ("v2.8.3", "write")
+    # but not when GitHub knows better than `wasLatest: false`
+    world.records.append("v2.8.2")
+    decision, _, [why] = world.plan()
+    assert decision["go"] == "" and why.startswith(BACK % "v2.8.2")
+    world.records.clear()
     assert "`givenUp`" in entry.taken("v2.8.2", [], set(), yaml.safe_load(world.files[RELEASES]))[0]
+
+
+# --- a release that was taken back from Latest ----------------------------------------------
+def taken_back(world, version="v2.8.2", kind="cluster", record=True):
+    """``version`` was Latest, somebody made v2.8.1 Latest again, and main blocks it. The
+    change with the fault is still on main."""
+    getattr(world, "cluster" if kind == "cluster" else "node")(version, blocked=True)
+    world.tag(version, "2026-12-20T00:00:00Z", published=True)
+    if record:
+        world.records.append(version)
+    else:       # nobody made it a prerelease again
+        world.releases[version] = (False, False)
+    return world
+
+
+BACK = "%s was Latest and was taken back, and main can still have what was wrong with it"
+
+
+@pytest.mark.parametrize("kind", ["cluster", "node"])
+@pytest.mark.parametrize("record", [True, False])
+def test_after_a_release_that_was_taken_back_a_person_makes_the_next_one(world, kind, record):
+    # the bot would give the same content the next number, and its tests are as green
+    taken_back(world, kind=kind, record=record)
+    decision, said, [why] = world.plan()
+    assert (decision["action"], decision["go"]) == ("stop", "") and world.made() == {}
+    assert why.startswith(BACK % "v2.8.2") and "The next release:" not in said
+    # what is missing, and where it says how
+    assert "a person makes the next release, with the repair" in why
+    assert "To take a promotion back" in why
+    # the same words in each run
+    assert world.plan(now="2027-01-18T07:00:00Z")[2] == [why]
+
+
+def test_the_repair_goes_out_and_then_the_track_cuts_again(world):
+    taken_back(world)
+    # the person begins: that one goes first, and nobody has to be told
+    world.branches.append("release/v2.8.3")
+    assert world.plan()[0]["action"] == "wait" and world.plan()[2] == []
+    world.branches.remove("release/v2.8.3")
+    world.cluster("v2.8.3").tag("v2.8.3", published=True)
+    decision, _, red = world.plan()
+    assert (decision["action"], red) == ("wait", []) and "v2.8.3" in decision["waits"][0]["why"]
+    # its tests fail: what was wrong is still there, whatever its entry says
+    good = world.files[RELEASES]
+    world.files[RELEASES] = good.replace(
+        "  - version: v2.8.3\n    imageRelease: v2.8.0\n",
+        "  - version: v2.8.3\n    imageRelease: v2.8.0\n    blocked: true\n    fixedBy: v2.8.4\n")
+    decision, _, [why] = world.plan()
+    assert decision["go"] == "" and why.startswith(BACK % "v2.8.2")
+    # they are green, and it is Latest
+    world.files[RELEASES] = good
+    world.latest, world.releases["v2.8.3"] = "v2.8.3", (False, False)
+    decision, _, red = world.plan()
+    assert red == [] and (decision["version"], decision["go"]) == ("v2.8.4", "write")
+
+
+def test_the_person_gets_the_files_of_the_next_release(world):
+    # `entry` asks for no reason to wait: this is how a person starts that release
+    taken_back(world)
+    proc = world.run("entry", "--write")
+    assert proc.returncode == 0 and (world.repo / "docs/release-notes/v2.8.3.md").exists()
+
+
+def test_with_nothing_to_ship_nobody_is_told(world):
+    taken_back(world).changes = []
+    decision, _, red = world.plan()
+    assert (decision["action"], red) == ("nothing", [])
+
+
+def test_two_that_were_taken_back_are_both_named(world):
+    taken_back(taken_back(world), "v2.8.3")
+    assert [why.partition(" was ")[0] for why in world.plan()[2]] == ["v2.8.2", "v2.8.3"]
+
+
+def test_one_that_nobody_blocked_yet_waits_as_a_release_on_its_way(world):
+    taken_back(world)
+    world.files[RELEASES] = world.files[RELEASES].replace("    blocked: true\n", "")
+    world.tags["v2.8.2"] = "2027-01-02T00:00:00Z"
+    decision, _, red = world.plan()
+    assert (decision["action"], decision["go"], red) == ("wait", "", [])
+    assert "v2.8.2 is on its way" in decision["waits"][0]["why"]
+
+
+def test_a_minor_that_was_taken_back_has_its_own_reason(world):
+    taken_back(world, "v2.9.0", "node")
+    decision, _, [why] = world.plan()
+    assert decision["go"] == "" and "v2.9.0 is published already and is higher than v2.8.2" in why
+
+
+def test_one_that_was_never_latest_holds_nothing_once_its_entry_says_what_follows(world):
+    # the candidate that waits today, when the next release takes it over
+    world.cluster("v2.8.2", blocked=True, takenOverBy="v2.8.3").tag("v2.8.2", published=True)
+    assert world.plan()[2] == []
+    world.records.append("v2.8.2")      # and with a record clusters can have it
+    assert [why for why in world.plan()[2] if why.startswith(BACK % "v2.8.2")]
 
 
 def test_an_entry_without_a_tag_keeps_its_number_too(world):
@@ -790,7 +908,7 @@ def test_a_cluster_patch_that_would_move_kube_vip_is_not_tagged(world):
 @pytest.mark.parametrize("name", [
     "releases.json", "tags.json", "tag-dates.json", "branches.json", "pulls.json",
     "classify-cluster.json", "classify-node.json", "written-by.json", "head.json", "latest.yaml",
-    "upstream.json", "platforms.json"])
+    "draft-dates.json", "upstream.json", "platforms.json"])
 def test_a_missing_fact_is_red_and_nothing_is_cut(world, name):
     world.merged()          # with an entry, so that written-by.json counts
     world.missing.add(name)
@@ -1331,6 +1449,30 @@ def test_a_release_that_came_in_between_goes_first(judged, name):
     assert decision["merge"] is False and red == [] and IN_FLIGHT[name][1] in said
 
 
+def test_a_draft_that_nobody_ends_is_red_right_before_the_merge(judged):
+    # only the job with the bot's key sees it
+    judged.judge()
+    judged.releases["v2.8.3"], judged.dates["v2.8.3"] = (True, False), "2026-12-01T00:00:00Z"
+    decision, [why], _ = judged.confirm()
+    assert decision["merge"] is False and "v2.8.3 is a draft release on GitHub" in why
+    assert why.endswith("(since 2026-12-01)")
+
+
+def back_to_v280(world):
+    """v2.8.1 is taken back while the run looks: v2.8.0 is Latest again."""
+    world.latest, world.releases["v2.8.1"] = "v2.8.0", (False, True)
+    world.records.append("v2.8.1")
+    world.files[RELEASES] = world.files[RELEASES].replace(
+        "  - version: v2.8.1\n", "  - version: v2.8.1\n    blocked: true\n", 1)
+
+
+def test_a_release_that_is_taken_back_in_between_merges_nothing(judged):
+    judged.judge()
+    back_to_v280(judged)
+    for decision, red, _ in (judged.confirm(), judged.judge()):
+        assert decision["merge"] is False and BACK % "v2.8.1" in " ".join(red)
+
+
 @pytest.mark.parametrize("name", ["pull", "checks", "rules", "commits", "reviews", "labels", "stops"])
 def test_a_missing_fact_about_the_pull_request_merges_nothing(judged, name):
     judged.judge()
@@ -1458,6 +1600,12 @@ def test_what_came_after_the_merge_holds_the_tag_and_is_red(tagging, name):
     decision, [why], _ = tagging.tagged()
     assert decision["tag"] is False and AGAIN in why
     assert why.startswith("main has the entry and the notes of v2.8.2, and no tag: ")
+
+
+def test_a_release_that_is_taken_back_after_the_merge_gets_no_tag(tagging):
+    back_to_v280(tagging)
+    decision, red, _ = tagging.tagged()
+    assert decision["tag"] is False and BACK % "v2.8.1" in " ".join(red)
 
 
 def test_somebody_made_the_tag(tagging):

@@ -1886,6 +1886,57 @@ def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
         assert name not in tree(out)
 
 
+# --- a directory that was used before -----------------------------------------------------------
+def away(world):
+    """GitHub, when it does not answer."""
+    github = GitHub(world)
+    github.api = dict.fromkeys(github.api)
+    return github
+
+
+@pytest.mark.parametrize("mode", [(), ("next",)])
+def test_nothing_of_an_earlier_run_stays_when_github_does_not_answer(world, mode):
+    with open(os.path.join(UPGRADE, "promote-facts.sh"), encoding="utf-8") as fh:
+        text = fh.read()
+    # every file and directory that the script keeps, so that a new one is not forgotten here
+    names = {re.sub(r"\$\w+", "v2.8.1", name) for name in re.findall(
+        r'\b(?:keep|all_or_nothing) "?([a-z$][\w$./-]*[./][\w$./-]+)"?', text)}
+    assert {"releases.json", "v2.8.1/release.json", "v2.8.1/lab", "v2.8.1/since/v2.8.1/image.json",
+            "approval/requests"} <= names and len(names) > 15
+    assert '--dir "$OUT/$tag/records"' in text
+    out = world.path / "fetched"
+    for name in names | {"v2.8.1/records"}:
+        path = out / (name if name.endswith((".json", ".yaml")) else name + "/x.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+    # a person named the directory, and can have more in it
+    mine = {"v2.8.1/k4all-v2.8.1-amd64.iso", "v2.8.1.md", "notes/releases.json"}
+    for name in mine:
+        (out / name).parent.mkdir(exist_ok=True)
+        (out / name).write_text("{}")
+    assert away(world).script("promote-facts.sh", out, *mode)[0].returncode == 1
+    assert {str(path.relative_to(out)) for path in out.rglob("*") if path.is_file()} == mine
+
+
+def test_a_command_by_hand_does_not_believe_an_earlier_run(world):
+    # v2.8.1 waited then. Whether it still does, nobody can say now
+    world.cluster("v2.8.1")
+    world.node("v2.8.2")
+    world.releases = [entry for entry in world.releases if entry["tagName"] != "v2.8.2"]
+    out = world.path / "fetched"
+    assert GitHub(world).script("promote-facts.sh", out, "next")[0].returncode == 0
+    releases = world.repo / "bootc/upgrade/releases.yaml"
+    before = releases.read_text()
+    assert away(world).script("promote-facts.sh", out, "next")[0].returncode == 1
+    proc = run("take-over", "v2.8.2", "--facts", out, "--repo", world.repo)
+    assert proc.returncode == 1 and "no releases.json: its fetch failed" in proc.stderr
+    assert releases.read_text() == before
+    # and with an answer the same command writes the lines
+    assert GitHub(world).script("promote-facts.sh", out, "next")[0].returncode == 0
+    assert run("take-over", "v2.8.2", "--facts", out, "--repo", world.repo).returncode == 0
+    assert "takenOverBy: v2.8.2" in releases.read_text()
+
+
 @pytest.mark.parametrize("fields, code", [(None, 1), ({"takenOverBy": "v2.8.2"}, 0)])
 def test_the_planner_reads_what_the_build_fetched(world, fields, code):
     world.cluster("v2.8.1")

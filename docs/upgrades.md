@@ -502,7 +502,7 @@ and what a person can do:
 | a branch `release/v2.8.3` or `release-v2.8.3` with no pull request that counts, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
 | a [given-up minor](#giving-up-a-minor), until the next minor is Latest, since the `date` of its entry | 4 weeks |
-| a draft release on GitHub: it has no date | never |
+| a draft release on GitHub without a tag, since somebody changed it last. A cancelled build can leave one | 4 weeks |
 
 A branch without a version in its name, like `release-notes-typo`, does not count.
 
@@ -523,6 +523,9 @@ and since when. The same is in `decision.json` of the run's artifact `release`, 
 - a fact that cannot be read. That is never the same as "nothing is in the way";
 - a blocked release, when its entry does not say which release follows it
   (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
+- a patch that was Latest, was [taken back](#promoting-a-candidate) and is blocked: `main` can
+  still have what was wrong with it. The track cuts nothing until a newer release is Latest,
+  and a person makes that one, with the repair;
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the
