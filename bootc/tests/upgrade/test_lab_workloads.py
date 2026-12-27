@@ -1139,6 +1139,12 @@ def test_the_reason_is_what_rook_said_last_of_that_daemon(name, since, want):
     assert WORKLOADS.said_of(name, WORKLOADS.rook_lines(said, since)).startswith(want)
 
 
+def test_a_word_on_osd_10_is_not_one_on_osd_1():
+    spoken = WORKLOADS.rook_lines(ROOK_SAID.replace("OSD 0 is", "OSD 10 is"), EARLY)
+    assert WORKLOADS.said_of("rook-ceph-osd-1", spoken).startswith("Rook said at 23:51:00: ")
+    assert WORKLOADS.said_of("rook-ceph-osd-10", spoken).startswith("Rook said at 23:51:01: ")
+
+
 @pytest.mark.parametrize("said", ["## control\nnot read\n## worker1\nnot read\n", "## control\n", None])
 def test_a_log_of_rook_that_nobody_read_is_not_a_rook_that_said_nothing(tmp_path, capsys, said):
     old = daemons(version="20.2.4-0")
