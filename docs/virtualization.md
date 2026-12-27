@@ -74,7 +74,7 @@ must allow nested virtualization.
 | `cpuModel` | Hangar, or you |
 | `permittedHostDevices` | Hangar, when you map a device there, or you |
 | `evictionStrategy`, `vmRolloutStrategy` | you. Without a value KubeVirt takes `None` and `LiveUpdate` |
-| every other field | you. k4all does not touch it |
+| every other field that KubeVirt's own CR does not set | you. k4all does not touch it |
 
 A gate that you take away from the CR stays away, unless `features.virt.kubevirt.featureGates` names it: then take it
 away there. One in `disabledFeatureGates` is taken away again when somebody adds it to the CR. Of CDI's gates,
@@ -106,7 +106,7 @@ virtctl image-upload dv my-disk --size=10Gi --image-path=disk.img --insecure --f
 ```
 
 `--force-bind` is for a class that waits for the first pod of a volume, such as `topolvm-provisioner`. Without it
-`virtctl` stops there with `cannot upload to DataVolume in WaitForFirstConsumer phase`. The disk then lies on the node
+`virtctl` stops there with `cannot upload to DataVolume in PendingPopulation phase`. The disk then lies on the node
 that the upload got, and the VM runs only there. For another class add `--storage-class ceph-rbd`. A try that failed
 leaves its DataVolume: `kubectl delete dv my-disk` deletes it, and the disk with it.
 
@@ -126,12 +126,15 @@ maintenance".
 | none, or `None`: the default | the VM shuts down, **also when it could move live** |
 | `LiveMigrateIfPossible` | it moves live when it can. Else it shuts down |
 | `LiveMigrate` | it moves live. When it cannot, it holds the node |
+| `External` | it waits for a controller of yours, which has to move it. When it cannot move live, it holds the node |
 
 A VM without a value of its own takes the one of the KubeVirt CR. A VM that shut down starts again by itself only when
 its `runStrategy` says so, such as `Always`, and only on its own node when its disk is there.
 
-The check before the upgrade lists each VM and what will happen to it. Its fix `vm-migrate-first` moves a VM live before
-the drain that would shut it down: see [upgrade-checks.md](upgrade-checks.md#the-fixes).
+The check before the upgrade lists each VM and what will happen to it. To move a VM live before the drain, approve the
+fix `vm-migrate-first` for it, or set that fix to `auto`. **An upgrade does not wait for your answer**: without one the
+VM shuts down. For a VM that holds its node there is `vm-stop-start`. See
+[upgrade-checks.md](upgrade-checks.md#the-fixes).
 
 **On a single node** nothing drains. The VMs shut down at the reboot. Each has its own grace period, but at most
 `podStopMaxSeconds`, which is 300 seconds by default: see [VMs on a single node](upgrades.md#vms-on-a-single-node).

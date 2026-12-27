@@ -20,6 +20,7 @@ from conftest import REPO, release
 from older_stream_repo import Repository
 from planner import UPGRADE, run
 from release_planner import promotion as rules
+from release_planner import status
 from release_planner.commands import promoted as promoted_command
 from release_planner.facts import Facts
 from release_planner.release_text import candidate as candidate_text
@@ -88,6 +89,7 @@ class World:
         self.compared, self.changed = {}, {}
         self.commits = {}       # {tag: its commit, when it is not COMMIT}
         self.branches = {}      # {tag: where its commits come from, of branch-facts.py}
+        self.on_main = {}       # {tag: whether main has its commit, or None: nobody could read it}
         self.environment = PROTECTED        # None: GitHub does not have it
         self.requests = []      # [(a run of approval.yaml, what it asked for, its reviews)]
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
@@ -244,6 +246,10 @@ class World:
                 json.dumps({"assets": self.listed(tag)}))
             (self.facts / tag / "commit.json").write_text(
                 json.dumps({"sha": self.commits.get(tag, COMMIT)}))
+            on_main = self.on_main.get(tag, True)
+            (self.facts / tag / "on-main.json").write_text(json.dumps({"onMain": on_main}))
+            if on_main is None:
+                (self.facts / tag / "on-main.json").unlink()
             (self.facts / tag / "branch.json").unlink(missing_ok=True)
             if tag in self.branches:
                 (self.facts / tag / "branch.json").write_text(json.dumps(self.branches[tag]))
@@ -789,26 +795,24 @@ def from_a_branch(world, **fields):
     world.give_up("v2.9.0")
     world.node("v2.8.1", checks=NODE)
     pins = {name: spec["version"] for name, spec in world.components.items()}
-    commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/x"], "sources": [
-        {"commit": "b" * 40, "merge": "b" * 40, "onMain": True, "paths": ["bootc/x"], "fragments": [],
-         "pull": [], "reverts": []}],
-        "reverts": [], "same": True}
+    commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/overlay/x"], "sources": [
+        {"commit": "b" * 40, "onMain": True, "fragments": [], "pull": []}], "reverts": [], "same": True}
     world.branches["v2.8.1"] = dict({"latest": "v2.8.0", "hasLatest": True, "fromMain": [], "own": [commit],
-                                     "image": None, "unshipped": [], "gaveUp": {
+                                     "image": None, "unshipped": [], "takenBack": [], "gaveUp": {
                                          "v2.9.0": {"before": pins, "own": pins}},
                                      "pins": {"own": pins, "main": pins, "latest": pins}}, **fields)
     return pins
 
 
 @pytest.mark.parametrize("prepares", [False, True])
-def test_a_patch_from_a_branch_is_promoted_below_a_given_up_minor(world, prepares):
+def test_a_person_promotes_a_patch_from_a_branch_below_a_given_up_minor(world, prepares):
     from_a_branch(world)
     if prepares:    # main is already on the way to the next minor, which has no tag
         world.graph["releases"].append(release("v2.10.0", "minor", "v2.7.0", "1.36.8", "1.36", 45,
                                                syncManifest=True))
-    code, decision, report = world.ask()
+    code, decision, report = world.ask("v2.8.1", kind="dispatch")
     assert (code, decision["version"]) == (PROMOTE, "v2.8.1"), report
-    assert "comes from a branch that starts at v2.8.0, with 1 change of main: `fix: the bug`" in report
+    assert "v2.8.1, to look at: `fix: the bug` (aaaaaaaaaaaa) is picked from main" in report
     assert rules.for_the_lab(Facts(str(world.facts), None, str(world.repo)))[0::3] == ("v2.8.1", None)
 
 
@@ -835,56 +839,96 @@ def test_a_cluster_patch_below_a_given_up_minor_is_not_promoted(world):
     stays(world, "v2.8.1 is a cluster patch, which only main can build")
 
 
-LOOK = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
+YES = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
+# What starts without a person: the schedule, "Re-run" of it, what the page shows of the next
+# Thursday, and the job after the click for a minor
+CLOCK = [("schedule", ""), ("schedule", "v2.8.1"), ("dry-run", ""), ("approved", "v2.8.1")]
 
 
-def moves_cilium(world, in_the_minor=True):
-    """v2.8.1 has a newer Cilium, and v2.9.0 had one too."""
-    pins = from_a_branch(world)
-    moved = dict(pins, cilium="1.0.1")
-    world.branches["v2.8.1"]["pins"].update(own=moved, main=moved)
-    world.branches["v2.8.1"]["gaveUp"] = {"v2.9.0": {
-        "before": pins, "own": dict(pins, cilium="1.1.0") if in_the_minor else dict(pins, multus="v9.9.9")}}
-
-
-@pytest.mark.parametrize("kind", ["schedule", "dry-run"])
-def test_what_git_cannot_tell_waits_for_a_person(world, kind):
-    moves_cilium(world)
-    code, decision, report = world.ask(kind=kind)
-    assert (code, decision["action"], decision["red"]) == (NOTHING, "nothing", [])
+@pytest.mark.parametrize("kind, name", CLOCK)
+@pytest.mark.parametrize("listed, on_main", [(True, True), (True, False), (True, None), (False, False),
+                                             (False, None), (False, "yes")])
+def test_the_clock_promotes_no_patch_of_an_older_stream(world, monkeypatch, kind, name, listed, on_main):
+    """Whatever the report says of it. listed: whether main gives v2.9.0 up. on_main: whether main
+    has the commit of v2.8.1, as far as GitHub said it."""
+    if listed:
+        from_a_branch(world)
+    else:       # somebody took the entry of v2.9.0 out, and its release and its tag are gone
+        world.node("v2.8.1", checks=NODE)
+    world.on_main["v2.8.1"] = on_main
+    monkeypatch.setattr(rules.older_stream, "look", lambda *_: ([], []))
+    world.write()
+    facts = Facts(str(world.facts), None, str(world.repo))
+    decision = rules.decide(facts, name, kind, rules.time_of(THURSDAY))
+    assert (decision["action"], decision["red"], decision["look"]) == ("nothing", [], {"command": YES})
     (why,) = decision["person"]
-    assert "v2.8.1 comes from a branch, and a person looks at it before it is Latest: v2.8.1 moves cilium " \
-        "from 1.0.0 to 1.0.1, and v2.9.0 moved it too: check by hand" in why and why.endswith(LOOK)
-    assert decision["look"] == {"command": LOOK} and why in report
+    assert re.match(r"v2\.8\.1 (comes|may come) from a branch, and a person looks at it before it is Latest: ", why)
+    assert why.endswith(YES) and why in decision["lines"]
+    assert rules.decide(facts, "v2.8.1", "dispatch", rules.time_of(THURSDAY))["action"] == "promote"
 
 
-def test_a_person_who_looked_promotes_it(world):
-    moves_cilium(world)
-    code, decision, report = world.ask(candidate="v2.8.1", kind="dispatch")
-    assert (code, decision["look"]) == (PROMOTE, None) and "and v2.9.0 moved it too" in report
+def test_what_the_yes_means_is_said(world):
+    from_a_branch(world)
+    why, *points = world.ask()[1]["person"]
+    assert "it is a patch of the stream before v2.9.0, which was given up" in why
+    assert "This command is the yes, and then each node of its stream gets v2.8.1. It makes no red check green" in why
+    assert points == ["v2.8.1, to look at: `fix: the bug` (aaaaaaaaaaaa) is picked from main, no class known"]
+    report = world.ask()[2]
+    assert "- %s\n" % points[0] in report and "- %s\n" % why in report
+    # the status page knows both, and does not take them for a fault
+    assert [status.reason_kind(reason) for reason in (why, *points)] == [("look", {"version": "v2.8.1"})] * 2
 
 
-def test_a_component_that_the_minor_did_not_move_needs_nobody(world):
-    moves_cilium(world, in_the_minor=False)
-    code, decision, report = world.ask()
-    assert code == PROMOTE and decision["person"] == [] and "It moves cilium from 1.0.0 to 1.0.1" in report
+def test_a_release_branch_that_nobody_merged_waits_until_somebody_does(world):
+    world.node("v2.8.1", checks=NODE)
+    world.on_main["v2.8.1"] = False
+    (why,) = world.ask()[1]["person"]
+    assert "main does not have the commit of its tag. When nobody merged its release branch yet, merge it with a " \
+        "merge commit, and the promotion of the next Thursday takes v2.8.1" in why
+    assert "`givenUp`" in why
+    says_where_to_look(why, "Giving up a minor")
+    world.on_main["v2.8.1"] = True
+    code, decision, _ = world.ask()
+    assert (code, decision["person"], decision["look"]) == (PROMOTE, [], None)
+
+
+@pytest.mark.parametrize("state, more", [("ahead", {}), ("identical", {}), ("diverged", None), ("behind", None),
+                                         (None, None)])
+def test_github_says_whether_main_has_the_commit(world, state, more):
+    world.node("v2.8.1", checks=NODE)
+    world.commits["v2.8.1"] = "d" * 40
+    github, out = GitHub(world), world.path / "fetched"
+    github.api[API + "compare/%s...main" % ("d" * 40)] = state and {"status": state, "commits": []}
+    proc, _ = github.script("promote-facts.sh", out)
+    assert (proc.returncode == 0) is bool(state)
+    world.facts = out
+    code, decision, _ = world.ask(write=False)
+    assert code == (PROMOTE if more == {} else NOTHING)
+    assert bool(decision["person"]) == (more is None)
+    assert state or "v2.8.1 may come from a branch" in decision["person"][0]
 
 
 @pytest.mark.parametrize("complete", [True, False])
 def test_a_person_can_look_on_the_first_day(world, complete):
-    moves_cilium(world)
+    from_a_branch(world)
     next(entry for entry in world.releases if entry["tagName"] == "v2.8.1")["publishedAt"] = "2026-12-31T01:00:00Z"
     if not complete:        # a check did not end yet
         world.results["v2.8.1"].popitem()
     code, decision, report = world.ask()
-    assert code == NOTHING and len(decision["person"]) == 1 and "less than 24 hours ago" in report
+    assert code == NOTHING and decision["look"] and "less than 24 hours ago" in report
 
 
 def test_what_is_red_or_missing_comes_before_the_look(world):
-    moves_cilium(world)
+    from_a_branch(world)
     world.results["v2.8.1"].popitem()
     decision = stays(world)
     assert decision["look"] is None and decision["person"] == []
+
+
+def test_no_later_thursday_takes_it_either(world):
+    from_a_branch(world)
+    world.lab.clear()
+    assert "the promotion of the next Thursday takes" not in stays(world, "is waiting for a lab")["red"][0]
 
 
 @pytest.mark.parametrize("how", ["a record", "no prerelease"])
@@ -948,7 +992,8 @@ def test_git_is_asked_for_a_patch_of_the_older_stream(world, tmp_path):
     assert [row["subject"] for row in found["own"]] == ["fix: the bug", "release: v2.8.1"]
     assert not (out / "v2.9.0" / "branch.json").exists()
     world.facts = out
-    assert world.ask(write=False)[0] == PROMOTE
+    assert world.ask(write=False)[0] == NOTHING
+    assert world.ask("v2.8.1", kind="dispatch", write=False)[0] == PROMOTE
 
 
 def test_a_list_that_cannot_be_read_promotes_nothing(world):
@@ -1673,6 +1718,7 @@ class GitHub:
         for tag in world.assets:
             api[API + "commits/refs/tags/" + tag] = {
                 "sha": world.commits.get(tag, COMMIT), "commit": {"message": "m"}}
+            api[API + "compare/%s...main" % world.commits.get(tag, COMMIT)] = {"status": "ahead", "files": []}
         for entry in world.releases:
             if entry["isLatest"]:
                 api[OLDER_STREAM % entry["tagName"]] = {"sha": "0"}
@@ -1748,6 +1794,7 @@ def test_the_facts_are_the_ones_the_planner_reads(world):
                             "v2.8.1/k4all-release.yaml", "v2.8.1/upgrade-graph.json",
                             "v2.8.1/results/kind-e2e.json", "v2.8.1/results/vm-sync.json",
                             "v2.8.1/lab/runs.json", "v2.8.1/lab/501.json", "v2.8.1/commit.json",
+                            "v2.8.1/on-main.json",
                             "approval/environment.json", "approval/requests/runs.json"}
     assert fetched["tags.json"] == world.tags
     world.facts = out
@@ -1925,7 +1972,7 @@ def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
     assert proc.returncode == 1 and "no v2.8.1/since/v2.8.0/operator.json" in proc.stderr
     assert not (world.facts / "v2.8.1" / "since" / "v2.8.0" / "operator.json").exists()
     # and no text of a manifest gets into an address of GitHub
-    assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
+    assert len([call for call in calls if "k4all-operator/compare/" in " ".join(call)]) == (version == "1.0.1")
     # what nobody can read may be about Cilium: it is tested there, and nobody is asked
     decision = stays(world, "v2.8.1 is waiting for a lab with Cilium since", write=False)
     assert len(decision["red"]) == 1 and not decision["lab"]["needsPerson"]

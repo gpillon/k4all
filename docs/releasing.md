@@ -73,6 +73,7 @@ More about the parts:
 | A red run of the automation | in its open issue with the label `ready-for-human`. There is one issue at most for each part, and its next good run closes it | see the issue |
 | A candidate with a red test | with the next release: ["One candidate at a time"](#one-candidate-at-a-time) | nothing else is promoted |
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
+| A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |
 | The pull request with the small updates, when the bot does not merge it | with a merge, or with one of the stops below | its next run updates it |
 | A new minor or major version of a component | with a merge, "Later" or "No": ["Updates that need the maintainer"](#updates-that-need-the-maintainer) | it does not ship |
 
@@ -195,13 +196,147 @@ promotion, it stays a prerelease: let the next release take it over.
 
 ## Giving up a minor
 
-A minor that failed, or that an urgent fix cannot wait for, can be given up: it leaves the upgrade graph for
-good. The next minor takes the place of v2.9.0, and that is v2.10.0. When v2.9.0 was never Latest, the stream
-before it is open again at once, and v2.8.4 can bring an urgent fix from a branch.
-
-The steps for both, and what the checks ask, are in
-[upgrades.md](upgrades.md#giving-up-a-minor).
+A minor that failed, or that an urgent fix cannot wait for, can be given up. The stream
+before it is open again at once: with v2.9.0 given up, v2.8.4 can go out. The next minor
+takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again, and
+there is no v2.9.1. This needs no new node image and no new operator: the published tools and
+operators, from v2.2.4 on, understand the upgrade graph with a given-up minor.
 [ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
+
+What it means for a cluster is in [upgrades.md](upgrades.md#giving-up-a-minor).
+
+### Give up a minor that was never Latest
+
+Only a person gives a release up. The steps:
+
+1. In a pull request on main, move its entry in `releases.yaml` from `releases` to
+   `givenUp`, and the entries of its patches too:
+
+   ```yaml
+   givenUp:
+     - version: v2.9.0
+       date: 2027-01-08
+       reason: Cilium 1.21 loses the routes of a node that restarts.
+       wasLatest: false
+   ```
+
+   The published graph has this list, so the `reason` is a sentence for everybody. The file
+   in `docs/release-notes/` stays.
+   The pull request also puts back what the build of v2.9.0 took out of `main`: its change
+   fragments, so that the notes of v2.10.0 have these changes, and in `acceptances.yaml` the
+   CRD changes that it had accepted, with `release: v2.10.0`. The check `chart-pins` names the
+   CRD changes that are missing.
+2. When it is merged, say it in the text of the GitHub release of v2.9.0. This command puts a
+   warning after the title, with the `reason`, what a cluster on v2.9.0 does, and what takes its
+   place. Run it again when `replacedBy` names a release:
+
+   ```bash
+   V=v2.9.0
+   gh release view "$V" --repo gpillon/k4all --json body,isPrerelease \
+       --jq 'select(.isPrerelease) | .body' \
+     | python3 bootc/upgrade/release-planner.py release-text given-up --version "$V" > notes.md \
+     && gh release edit "$V" --repo gpillon/k4all --notes-file notes.md
+   ```
+
+3. The next release says what became of the releases that v2.9.0 had taken over: they name
+   v2.8.4 or v2.10.0 now, the one that comes first. The check `next-release` asks for it.
+
+### An urgent patch of the stream before it
+
+v2.8.4 brings an urgent fix while v2.10.0 is not there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
+
+1. Merge the fix into main. v2.10.0 has it from there.
+2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
+   `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
+   main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
+
+   When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
+   of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
+   each one with `class: minor` back on the branch: use `git revert` (a merge needs `-m 1`), or
+   pick the commit of main that reverted it, if that one is not of `class: minor` itself. Keep the
+   line `This reverts commit SHA`. The other ones may stay. What main reverted itself before the
+   tag v2.8.3 needs nothing.
+3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
+   `releases`. It is a patch with an image of its own. It may sync its manifest.
+4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
+   reads it there. It is a candidate like every other one, with the same tests.
+5. When all is green, a person looks at it and promotes it: see below.
+
+The check `next-release` of a pull request into the branch, the first job of the build, and the
+promotion ask the same questions. They are red when v2.8.4:
+
+- does not contain the Latest release, or has another commit of main that the Latest release
+  does not have: it would bring the content of v2.9.0 to the nodes;
+- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree,
+  and no commit says that it was taken back;
+- picks a change with `class: minor` from main, of the host or of the release manifest, such as a
+  new major version of a component. The class is the one that the change fragment has on main, or
+  the last one that it had there, also when the fragment came in a later pull request: it has the
+  number of the pull request of the change. A title on main that ends with `(#450)` counts as the
+  squash of #450. A pull request without its number in the title on main, for example after a
+  rebase, has only the fragments that it brought itself;
+- has a commit that names no source on main, and no such change that it takes back. A commit that
+  changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
+- pins a component newer than main does, because v2.10.0 would take it back;
+- is a cluster patch. Only main builds one.
+
+**A person promotes it, always.** No check knows why v2.9.0 was given up, or whether a revert took
+back all of a change. So the promotion on Thursday never takes v2.8.4. When all is green, its run
+is green too, and the issue of the promotion has the points to look at. The check `next-release`
+shows them before that:
+
+- each component that v2.8.4 moves, and whether v2.9.0 moved it too;
+- each change that it picks from main, with its class, or "no class known". The point also says
+  when the commit is only a part of a pull request of another class, and when it is not the same
+  change as on main, or stands between other lines there;
+- each commit that takes a change of v2.8.3 back, and whether it is the exact opposite;
+- when v2.8.3 is a cluster patch, each change of `class: minor` of the host in its tree, also one
+  that was taken back, with the files that are not as in the last image. The other changes of the
+  host that no image has are one point together;
+- each release that v2.8.4 takes over.
+
+A point is not a fault. Look at the pull request of a change with no class known, and ask whether
+it needs a minor. For a file that is not as in the last image, `git diff v2.8.2 v2.8.4 -- FILE`
+shows what is left: a change of another class can have moved it too. When something is wrong, the
+next patch has the repair, and v2.8.4 gets `fixedBy`. When all of it is right, this command is the
+yes:
+
+```bash
+gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
+```
+
+It means that a person read the points, and that each node of the 2.8 stream gets v2.8.4. It makes
+no red check green: the promotion asks all its questions again.
+
+The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
+main, because it would bring the content of v2.9.0 along.
+
+**When v2.10.0 is bad too**, before it is Latest, it is given up with the same steps, and the
+stream is open once more. The next patch, v2.8.5, starts at the tag of v2.8.4 when that is Latest.
+The pull request that gives v2.10.0 up takes `replacedBy: v2.10.0` out of the entry of v2.9.0, and
+v2.11.0 takes the place of both. Only when v2.9.0 was Latest, v2.10.0 stays in `releases` until the
+pull request of v2.11.0 gives it up.
+
+### The next minor
+
+v2.10.0 has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0 gets
+`replacedBy: v2.10.0` in the same pull request. It may have an older version of a component than
+v2.9.0 had, which can be the repair. Two things are different:
+
+- **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
+- **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
+  `kubernetesGoesBack: true` on the entry of v2.9.0. Only a minor that was never Latest can have
+  that. A cluster that somebody installed from v2.9.0 has to be installed again then. The text of
+  the release says it: the command above writes it.
+
+### What stands in the way
+
+A minor can be given up when the Latest release has the rules for a patch of an older
+stream, because such a patch is built with the code of its branch. `next-release` refuses a new
+minor, and its rehearsals, as long as that is not so. A minor that was Latest stays in
+`releases` with `blocked: true` until the pull request of v2.10.0 gives it up with
+`wasLatest: true`: see ["Taking a release back"](#taking-a-release-back). The check
+compares `wasLatest: false` with the releases on GitHub.
 
 ## When the maintainer is away
 
@@ -831,8 +966,10 @@ cannot go past a blocked minor, so nobody could reach the release after it.
 If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
 delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
-(["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
-reads `releases.yaml` there.
+(["How releases are cut"](#how-releases-are-cut)). List it on main too, in a pull request of its
+own and not with a merge of that branch: the promotion reads `releases.yaml` there. v2.8.4 waits
+for a person, like every release whose commit `main` does not have. No check says what to look
+at: that needs a given-up minor.
 
 ## Promoting a candidate
 
@@ -851,8 +988,8 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
 **Nobody has to do anything for a release that is green.** Only a minor waits for a
-click: ["Approving a minor"](#approving-a-minor). An urgent patch of an older stream can wait
-for a look: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
+click: ["Approving a minor"](#approving-a-minor). And a patch of an older stream waits for a
+person who looks at it: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
 `ready-for-human` issue. The first run with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
@@ -886,8 +1023,11 @@ not:
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that, also when the minor was rejected. It is red when nobody can be asked:
   ["Approving a minor"](#approving-a-minor);
-- it is no patch of the stream before a given-up minor that has something for a person to
-  look at. The run is not red for that: ["Giving up a minor"](#giving-up-a-minor);
+- it comes from `main`. A patch of the stream before a given-up minor always waits for a person
+  (["Giving up a minor"](#giving-up-a-minor)), and so does every other patch when GitHub does not
+  say that `main` has the commit of its tag. The run is not red for that. A tag on a release
+  branch waits until the branch is merged with a merge commit: a squash or a rebase leaves the
+  commit out of `main`;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
