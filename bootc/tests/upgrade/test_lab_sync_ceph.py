@@ -108,29 +108,54 @@ def test_how_long_cephfs_may_be_degraded_is_a_limit_of_the_hop_only():
     assert "FS_DEGRADED for more than" not in text
 
 
-ONE = {"ceph version 20.2.6 (b) tentacle (stable - RelWithDebInfo)": 10}
-TWO = {"ceph version 20.2.5 (a) tentacle (stable - RelWithDebInfo)": 1, "ceph version 20.2.6 (b) tentacle (stable - RelWithDebInfo)": 9}
+def changed(**status):
+    """A CephCluster that Rook is done with, but for STATUS. None: the field is not there."""
+    found = hop.rolled("20.2.6-0")
+    if "versions" in status:
+        found["status"]["ceph"]["versions"] = status.pop("versions")
+    found["status"] = {name: value for name, value in dict(found["status"], **status).items() if value is not None}
+    return found
 
 
-@pytest.mark.parametrize("rook,ceph_version,status,says,want", [
-    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Ready", "ceph": {"versions": {"overall": ONE}}}, ""),
-    # a release whose Rook does not say the phase or the versions
-    ("v1.21.5", "20.2.6-0", "20.2.6-0", {}, ""),
-    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Ready", "ceph": {}}, ""),
-    ("v1.21.5", "20.2.5-0", "20.2.6-0", {}, "osd-0 has Ceph 20.2.5-0"),
-    ("v1.21.4", "20.2.6-0", "20.2.6-0", {}, "osd-0 has Rook v1.21.4"),
-    ("v1.21.4", "20.2.5-0", "20.2.6-0", {}, "osd-0 has Ceph 20.2.5-0 and Rook v1.21.4"),
-    ("v1.21.5", "20.2.6-0", "20.2.5-0", {}, "the CephCluster says 20.2.5-0"),
-    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Ready", "ceph": {"versions": {"overall": TWO}}}, "Ceph counts 1 with 20.2.5, 9 with 20.2.6"),
-    ("v1.21.5", "20.2.6-0", "20.2.6-0", {"phase": "Progressing", "message": "Configuring Ceph Mons"},
+OF_20_2_5, OF_20_2_6 = ("ceph version %s (%s) tentacle (stable - RelWithDebInfo)" % one for one in (("20.2.5", "a"), ("20.2.6", "b")))
+NOT_READ = "Ceph's count of its versions could not be read"
+
+
+@pytest.mark.parametrize("rook,ceph_version,found,want", [
+    ("v1.21.5", "20.2.6-0", changed(), ""),
+    ("v1.21.5", "20.2.5-0", changed(), "osd-0 has Ceph 20.2.5-0"),
+    ("v1.21.4", "20.2.6-0", changed(), "osd-0 has Rook v1.21.4"),
+    ("v1.21.4", "20.2.5-0", changed(), "osd-0 has Ceph 20.2.5-0 and Rook v1.21.4"),
+    ("v1.21.5", "20.2.6-0", changed(version={"version": "20.2.5-0"}), "the CephCluster says 20.2.5-0"),
+    # what runs, and not only what the Deployments say
+    ("v1.21.5", "20.2.6-0", changed(versions={"overall": {OF_20_2_5: 1, OF_20_2_6: 9}}), "Ceph counts 1 with 20.2.5, 9 with 20.2.6"),
+    ("v1.21.5", "20.2.6-0", changed(versions={"overall": {OF_20_2_5: 10}}), "Ceph counts 10 with 20.2.5"),
+    ("v1.21.5", "20.2.6-0", changed(versions={"overall": {OF_20_2_6: 9, OF_20_2_6.replace("(b)", "(c)"): 1}}),
+     "Ceph counts 9 with 20.2.6, 1 with 20.2.6"),
+    # Rook drops them when its own question to Ceph fails
+    ("v1.21.5", "20.2.6-0", changed(versions=None), NOT_READ),
+    ("v1.21.5", "20.2.6-0", changed(versions={"overall": {}}), NOT_READ),
+    ("v1.21.5", "20.2.6-0", changed(phase=None), "the CephCluster says no phase"),
+    ("v1.21.5", "20.2.6-0", changed(phase="Progressing", message="Configuring Ceph Mons"),
      "the CephCluster is Progressing: Configuring Ceph Mons"),
-    (None, None, "20.2.6-0", {}, "no daemon"),
+    # the CephCluster is new, and the phase is still the old one
+    ("v1.21.5", "20.2.6-0", changed(observedGeneration=1), "Rook has not finished with the last change of the CephCluster"),
+    ("v1.21.5", "20.2.6-0", changed(observedGeneration=None), "Rook has not finished with the last change of the CephCluster"),
+    (None, None, changed(), "no daemon of Ceph could be read"),
 ])
-def test_rook_is_done_with_every_daemon(rook, ceph_version, status, says, want):
+def test_rook_is_done_with_every_daemon(rook, ceph_version, found, want):
     labels = {"ceph-version": ceph_version, "rook-version": rook} if rook else {}
     daemons = {"items": [{"metadata": {"name": "osd-0", "labels": labels}, "status": {"availableReplicas": 1}}]}
-    behind, problems, _ = WORKLOADS.rollout_of_ceph({"status": dict(says, version={"version": status})}, daemons, NEW)
-    assert "; ".join(["%s %s" % item for item in behind.items()] + problems) == want or want == "no daemon" and want in problems[0]
+    behind, problems, _ = WORKLOADS.rollout_of_ceph(found, daemons, NEW)
+    assert "; ".join(["%s %s" % item for item in behind.items()] + problems) == want
+
+
+@pytest.mark.parametrize("wanted,there,want", [(2, 2, []), (2, 1, ["fewer than 2 mgr have a Deployment"]), (None, 1, [])])
+def test_a_mgr_whose_deployment_is_gone_is_missed(wanted, there, want):
+    daemons = {"items": [{"metadata": {"name": "mgr-%d" % i, "labels": {"app": "rook-ceph-mgr", "ceph-version": "20.2.6-0", "rook-version": "v1.21.5"}},
+                          "status": {"availableReplicas": 1}} for i in range(there)]}
+    found = dict(changed(), spec={"mgr": {"count": wanted}} if wanted else {})
+    assert WORKLOADS.rollout_of_ceph(found, daemons, NEW)[:2] == ({}, want)
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +195,7 @@ def ceph_world(world, new=NEW):  # noqa: F811
     operator.write_text(operator.read_text().replace('names = ["b", "w"]', 'names = ["b", "w", "x"]'))
     (world / "bin" / "qemu-img").write_text('#!/bin/bash\necho "qemu-img $*" >>"$C/calls"\n')
     (world / "bin" / "qemu-img").chmod(0o755)
-    write(world, {"ceph": dict(ceph(), status=dict(ceph()["status"], version={"version": "20.2.6-0" if moved else "20.2.5-0"})),
+    write(world, {"ceph": hop.rolled("20.2.6-0" if moved else "20.2.5-0"),
                   "ceph-warn": ceph("HEALTH_WARN", ["OSD_DOWN"]), "osds": osds(),
                   "daemons": daemons("v1.21.5", "20.2.6-0") if moved else daemons(),
                   "vmis": {"items": [vmi()]}, "vmis-lost": {"items": []}, "vmims": {"items": []},
@@ -208,6 +233,16 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
     assert len([c for c in cluster.calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
     assert (world / "out" / "evidence" / "cluster" / "samples.jsonl").stat().st_size
     assert cluster.alive(world) == [] and "guest-log" not in checks
+
+
+def test_the_time_of_rook_counts_from_the_end_of_the_sync(world):  # noqa: F811
+    script = ceph_world(world) / "tests" / "lab" / "lab-cluster-sync.sh"
+    text, stamp = script.read_text(), 'date +%s >"$CLUSTER_DIR/ended"'
+    assert text.count(stamp) == 1
+    script.write_text(text.replace(stamp, 'echo $(($(date +%s) - 500)) >"$CLUSTER_DIR/ended"'))
+    assert ceph_sync(world).returncode == 0
+    for name in ("ceph-rollout", "ceph-settled"):
+        assert 500 <= int(re.search(r"at most (\d+) s after", said(world)[name]["text"]).group(1)) < 560
 
 
 def test_a_sync_says_what_held_the_log_and_is_red_for_nothing_of_it(world):  # noqa: F811

@@ -99,7 +99,7 @@ def waits_for_a_minor(result):
     """Why main ships in no patch, or None."""
     return result["gaveUp"] and (
         "%s was given up, and main has its content: that ships with the next minor. An urgent patch "
-        "comes from a branch (docs/upgrades.md, \"Giving up a minor\")" % result["gaveUp"])
+        "comes from a branch (docs/releasing.md, \"Giving up a minor\")" % result["gaveUp"])
 
 
 def _pre_reboot(facts, since):

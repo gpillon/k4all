@@ -910,7 +910,9 @@ def test_the_next_update_run_is_named(page):
 def test_every_component_of_the_policy_is_explained():
     # a new component needs one line in status_texts.py: what it is
     names = {entry.name for entry in load_policy(os.path.join(REPO, POLICY))}
-    assert names - set(EN["components"]) == set()
+    missing = sorted(names - set(EN["components"]))
+    assert not missing, "add a line for %s to `components` in %s" % (
+        ", ".join(missing), "bootc/upgrade/release_planner/status_texts.py")
 
 
 # --- the choices of an orange thing -----------------------------------------------------
@@ -1619,6 +1621,14 @@ def test_a_request_that_waits_is_where_the_page_leads_to(page):
     assert "Approval or rejection of the request on GitHub." in text
 
 
+def test_a_release_of_a_newer_stream_waits_for_its_approval_whatever_its_entry_says(page):
+    a_minor(page, "due")
+    page.tags[-1] = page.candidate["version"] = page.promotion["version"] = "v2.9.1"
+    page.graph["releases"][-1] = {"version": "v2.9.1", "kind": "patch"}
+    page.make()
+    assert page.kinds() == ["candidate-big"]
+
+
 def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
     a_minor(page, "due")
     page.make()
@@ -1631,7 +1641,7 @@ def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
     (orange_the_maintainer_said_no, REJECTED, "success", "green", "candidate-rejected",
      "v2.9.0 rejected", "/actions/workflows/approval.yaml"),
     (orange_nobody_can_say_yes, NO_REVIEWER, "failure", "orange", "candidate-no-review",
-     "v2.9.0: approval not possible", "/blob/main/docs/upgrades.md#approving-a-minor")])
+     "v2.9.0: approval not possible", "/blob/main/docs/releasing.md#approving-a-minor")])
 def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, reason, run, colour, kind,
                                                                title, link):
     change(page)
@@ -2149,7 +2159,7 @@ def test_without_its_fact_the_candidate_is_read_from_its_build(page):
     page.builds["v2.8.1"] = page.a_build()
     page.releases.append(page.a_release("v2.8.1", "2026-12-25", prerelease=True))
     item = page.make().item("candidate-lab")
-    assert item["data"]["steps"].endswith("/docs/upgrades.md#cutting-a-cluster-patch")
+    assert item["data"]["steps"].endswith("/docs/releasing.md#cutting-a-cluster-patch")
     # nothing says whether the lab is needed, or was asked
     assert {"name": "lab", "from": None, "result": "not-known"} in item["tests"]
 

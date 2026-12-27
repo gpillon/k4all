@@ -46,6 +46,15 @@ def ceph(health="HEALTH_OK", details=(), phase="Ready", checked="2026-12-24T01:0
         "details": {name: {"severity": "HEALTH_WARN", "message": "why"} for name in details}}}}
 
 
+def rolled(version="20.2.5-0"):
+    """A CephCluster that Rook is done with."""
+    found = dict(ceph(), metadata={"generation": 2})
+    found["status"].update(version={"version": version}, observedGeneration=2)
+    found["status"]["ceph"]["versions"] = {"overall": {
+        "ceph version %s (a) tentacle (stable - RelWithDebInfo)" % version.partition("-")[0]: 10}}
+    return found
+
+
 def osds(up=3, down=0):
     return {"items": [{"status": {"availableReplicas": 1}}] * up + [{"status": {}}] * down}
 
@@ -1102,6 +1111,7 @@ def test_what_the_api_remembers_is_no_proof_that_a_cluster_runs(facts, want):
 # ---------------------------------------------------------------------------
 # Rook's operator in run 52022811826, as CRI-O writes it, with its lines that come all the time.
 ROOK_SAID = "".join("2026-12-26T%s.1+00:00 stderr F 2026-12-26 %s.441214 %s\n" % (at, at, text) for at, text in (
+    ("23:33:17", "I | cluster-controller: [rook-ceph/rook-ceph] reconciling ceph cluster"),
     ("23:45:33", 'W | op-mon: mon "a" not found in quorum, waiting for timeout (599 seconds left) before failover'),
     ("23:50:58", "I | op-osd: OSD 1 is not ok-to-stop. will try updating it again later"),
     ("23:50:59", "I | op-osd: 2 of the 3 storage nodes are valid"),
@@ -1112,9 +1122,9 @@ ROOK_SAID = "".join("2026-12-26T%s.1+00:00 stderr F 2026-12-26 %s.441214 %s\n" %
     ("23:59:20", "I | cluster-controller: [rook-ceph] done reconciling ceph cluster")))
 
 
-def rook(phase="Ready", *cordoned):
-    """What lab-look.sh gives of the API server."""
-    return {"cordoned": list(cordoned), "clusters": [{
+def rook(phase="Ready", *cordoned, waits=None):
+    """What lab-look.sh gives of the API server. WAITS: what the ClusterUpgrade says."""
+    return {"cordoned": list(cordoned), "upgrade": waits and {"reason": "Progressing", "message": waits, "nodes": []}, "clusters": [{
         "name": "rook-ceph/rook-ceph", "phase": phase, "versions": None,
         "message": "Configuring Ceph Mons" if phase == "Progressing" else "Cluster created successfully"}]}
 
@@ -1126,17 +1136,27 @@ EARLY = datetime.datetime(2026, 12, 26, 23, 0, tzinfo=datetime.timezone.utc)
     ("rook-ceph-osd-1", EARLY, 'Rook said at 23:51:00: op-osd: [rook-ceph] not updating OSD 1 on node "kube-worker-w60c1". node no longer'),
     ("rook-ceph-osd-0", EARLY, "Rook said at 23:51:01: op-osd: OSD 0 is not ok-to-stop"),
     ("rook-ceph-mon-a", EARLY, 'Rook said at 23:45:33: op-mon: mon "a" not found in quorum'),
-    # no word on it: the last one that may hold up every daemon, and not as if it were of this one
-    ("rook-ceph-osd-11", EARLY, "Rook said nothing of it, and last at 23:51:01: op-osd: OSD 0 is not"),
-    ("rook-ceph-exporter-w", EARLY, "Rook said nothing of it, and last at 23:51:01: op-osd: OSD 0 is not"),
+    # no word on it: the last warning, which may hold up every daemon, and not as if it were of this one
+    ("rook-ceph-osd-11", EARLY, "Rook said nothing of it, and last at 23:51:00: op-osd: [rook-ceph] not updating OSD 1"),
+    ("rook-ceph-exporter-w", EARLY, "Rook said nothing of it, and last at 23:51:00: op-osd: [rook-ceph] not updating OSD 1"),
     # before the hop
-    ("rook-ceph-osd-1", EARLY + datetime.timedelta(hours=1), "Rook's log says nothing of it"),
+    ("rook-ceph-osd-1", EARLY + datetime.timedelta(hours=1), "Rook says nothing of it since it began again"),
 ])
 def test_the_reason_is_what_rook_said_last_of_that_daemon(name, since, want):
     # two nodes: the operator moved, and each keeps its own part
-    first, second = ROOK_SAID.splitlines()[:3], ROOK_SAID.splitlines()[3:]
+    first, second = ROOK_SAID.splitlines()[:4], ROOK_SAID.splitlines()[4:]
     said = "\n".join(["## worker1", *second, "## worker2", *first])
     assert WORKLOADS.said_of(name, WORKLOADS.rook_lines(said, since)).startswith(want)
+
+
+def test_what_rook_said_before_it_began_again_is_no_reason():
+    """As in run 52039853038: in a round during a drain Rook left an OSD out, and a later one moved it."""
+    later = [("23:59:21", "I | cluster-controller: [rook-ceph/rook-ceph] reconciling ceph cluster")]
+    for words, want in (([], "Rook says nothing of it since it began again"),
+                        ([("23:59:30", "I | ceph-spec: not applying network settings")], "Rook says nothing of it since it began again"),
+                        ([("23:59:40", 'E | op-mon: failed to check mon "a" health')], "Rook said nothing of it, and last at 23:59:40: op-mon: ")):
+        again = "".join("2026-12-26 %s.000001 %s\n" % one for one in later + words)
+        assert WORKLOADS.said_of("rook-ceph-osd-1", WORKLOADS.rook_lines(ROOK_SAID + again, EARLY)).startswith(want)
 
 
 def test_a_word_on_osd_10_is_not_one_on_osd_1():
@@ -1185,24 +1205,63 @@ def test_a_cordon_beside_the_work_of_rook_is_good(looks):
 def test_work_that_the_drain_itself_began_is_told_and_is_no_warning():
     """The drain moves Rook's operator, which looks at everything once when it starts."""
     level, text = cordons(rook(), rook("Ready", "w"), rook("Progressing", "w"), rook("Progressing", "w"), BUSY, rook())
-    assert level == "PASS" and "Rook began when it was cordoned already: w from " in text and "for 10 to 30 s" in text, text
+    assert level == "PASS" and re.match(r"Rook was not at work when a node was cordoned, in 6 looks; "
+                                        r"it began after the cordon: w from .*, for 10 to 30 s \(", text), text
 
 
 def test_each_node_and_each_cordon_is_judged_alone():
     level, text = cordons(rook("Ready", "b"), rook("Progressing", "b"), BUSY, rook("Progressing", "w"), BUSY, rook("Progressing", "b"), BUSY)
-    assert level == "WARN" and text.count("cordoned while Rook was at work: ") == 2 and text.count("cordoned already: b") == 1, text
+    assert level == "WARN" and text.count("cordoned while Rook was at work: ") == 2 and text.count("Rook began after the cordon: b") == 1, text
 
 
-@pytest.mark.parametrize("before", [[], [rook()], [rook(), None, None]])
+@pytest.mark.parametrize("before", [[], [rook()], [rook(), None, None], [BUSY, None, None]])
 def test_a_cordon_and_work_that_one_look_found_together_has_no_order(before):
+    """Also when Rook was at work in an older look: it can have been done and begun again since."""
     level, text = cordons(*before, rook("Progressing", "w"), rook())
     assert level == "WARN" and "and nobody saw which came first" in text, text
     assert ("2 of 5 looks had no answer" in text) is (None in before), text
 
 
+WAITS = "v2.8.3: waiting for Rook to replace rook-ceph-mon-b and 2 more: until 10 minutes after the last Ceph daemon it replaced"
+
+
+def test_a_cordon_after_a_wait_for_rook_says_how_long_it_was():
+    """So a wait that came to its end is told from one that was not there."""
+    wait, last = rook("Progressing", waits=WAITS), rook("Progressing", waits=WAITS.replace("-b and 2 more", "-c"))
+    both = rook("Progressing", "w", waits="v2.8.3: draining w")
+    level, text = cordons(rook("Progressing", "b", waits=WAITS), BUSY, wait, None, last, both, rook("Ready"))
+    assert level == "WARN" and re.search(
+        r"\), after the operator had waited for Rook for 20 to 40 s, and said at \d\d:\d\d:\d\d: "
+        r"v2.8.3: waiting for Rook to replace rook-ceph-mon-c: until", text), text
+    assert text.count("after the operator had waited") == 1 and "at %s: v2.8.3" % WORKLOADS.clock(WORKLOADS.when(at(20))) in text, text
+
+
+@pytest.mark.parametrize("what", ["to replace rook-ceph-osd-1", "to finish its work on Ceph"])
+def test_both_waits_for_rook_are_known(what):
+    wait = rook("Progressing", waits="v2.8.3: waiting for Rook %s: until 10 minutes after the last Ceph daemon it replaced" % what)
+    assert "said at %s: v2.8.3: waiting for Rook %s: until" % (WORKLOADS.clock(WORKLOADS.when(at(10))), what) \
+        in cordons(BUSY, wait, rook("Progressing", "w"))[1]
+
+
+# the last is a finding of the readiness check, of a CephCluster without a phase
+@pytest.mark.parametrize("says", [None, "", "v2.8.3: waiting for pod n/p on b to be Ready, for 5 minutes at most",
+                                  "v2.8.3: waiting for Rook to report its state"])
+def test_an_operator_that_says_nothing_of_a_wait_for_rook_changes_nothing(says):
+    assert cordons(*[dict(one, upgrade={"reason": "Progressing", "message": says, "nodes": []}) for one in (BUSY, BUSY, rook("Progressing", "w"), BUSY)]) \
+        == cordons(*[{key: one[key] for key in ("cordoned", "clusters")} for one in (BUSY, BUSY, rook("Progressing", "w"), BUSY)])
+
+
 def test_a_look_without_an_answer_ends_no_cordon_and_is_told():
     level, text = cordons(BUSY, rook("Progressing", "w"), None, None, rook("Progressing", "w"), rook())
     assert level == "WARN" and text.count(" w from ") == 1 and "for 30 to 50 s" in text and "2 of 6 looks had no answer" in text, text
+
+
+def test_a_look_without_an_answer_is_no_time_that_somebody_saw():
+    """One look with the wait, and one with the cordon while Rook was at work; the others say nothing."""
+    level, text = cordons(BUSY, rook("Progressing", waits=WAITS), None, None, None, rook("Progressing", "w"), None, None, rook())
+    assert level == "WARN" and "had waited for Rook for 0 to 50 s" in text, text
+    level, text = cordons(BUSY, rook("Progressing", "w"), None, None, rook())
+    assert level == "WARN" and re.search(r"w from \S+, for 0 to 40 s \(", text), text
 
 
 def test_an_api_server_that_never_answered_is_not_a_good_hop():
@@ -1354,7 +1413,7 @@ def world(lab, monkeypatch):  # noqa: F811
     monkeypatch.setenv("GH_TOKEN", "t")
     monkeypatch.setenv("LAB_GOLDEN", str(lab / "golden"))
     monkeypatch.setenv("LAB_GOLDEN_DEVICE", str(lab / "no-device"))
-    for name, facts in (("ceph", dict(ceph(), status=dict(ceph()["status"], version={"version": "20.2.5-0"}))),
+    for name, facts in (("ceph", rolled()),
                         ("daemons", daemons()), ("release", RELEASE), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
                         ("vmis-stays", {"items": [vmi(migrates="False")]}),
@@ -1593,6 +1652,7 @@ def test_an_osd_that_rook_left_behind_is_red_with_the_reason_that_rook_gives(wor
     assert proc.stdout.count("waiting: ceph-rollout: ") == 1
     kept = (world / "out" / "evidence" / "cluster" / "rook-said.txt").read_text()
     assert kept.count("## ") == 3 and kept.count("not read") == 1 and "disruption" not in kept
+    assert "] reconciling ceph cluster" in kept     # where its last round began
 
 
 def test_a_ceph_that_counts_two_versions_is_waited_for(world):
@@ -1795,7 +1855,11 @@ API = {"kind": "List", "items": [
     {"kind": "Node", "metadata": {"name": "a"}, "spec": {}},
     {"kind": "Node", "metadata": {"name": "b"}, "spec": {"unschedulable": True}},
     {"kind": "CephCluster", "metadata": {"namespace": "rook-ceph", "name": "rook-ceph"}, "status": {
-        "phase": "Progressing", "message": "Configuring Ceph Mons", "ceph": {"versions": {"overall": VERSIONS}}}}]}
+        "phase": "Progressing", "message": "Configuring Ceph Mons", "ceph": {"versions": {"overall": VERSIONS}}}},
+    {"kind": "ClusterUpgrade", "metadata": {"name": "k4all"}, "status": {
+        "nodes": [{"name": "a", "phase": "Done"}, {"name": "b", "phase": "Draining"}, {"name": "c", "phase": "Pending"}],
+        "conditions": [{"type": "GraphAvailable", "reason": "Read", "message": "x"},
+                       {"type": "Progressing", "status": "True", "reason": "Progressing", "message": "v2.8.3: waiting for \"Rook\""}]}}]}
 STAT = "usage_usec 9000\nuser_usec 5000\nnr_periods %d\nnr_throttled %d\nthrottled_usec %d\nnr_bursts 0\n"
 
 
@@ -1820,7 +1884,7 @@ def node(tmp_path):
                       % (tmp_path, tmp_path, tmp_path, json.dumps(mon_status("c", "bc")), tmp_path, json.dumps(REBOOT)))
     kubectl = tmp_path / "bin" / "kubectl"
     kubectl.write_text("#!/bin/bash\necho \"kubectl $*\" >>%s/asked\n[ ! -e %s/api-hangs ] || exec sleep 60\n"
-                       "[ ! -e %s/api-slow ] || sleep 1\ncat %s/api\n" % ((tmp_path,) * 4))
+                       "[ ! -e %s/api-slow ] || sleep 2\ncat %s/api\necho \"API has answered\" >>%s/asked\n" % ((tmp_path,) * 5))
     (tmp_path / "api").write_text(json.dumps(API, indent=4))
     (tmp_path / "admin.conf").touch()
     for tool in (crictl, kubectl):
@@ -1869,26 +1933,37 @@ def test_the_control_plane_says_what_rook_does_and_who_is_cordoned(node, tmp_pat
         (tmp_path / "no-mon").touch()
     row, asked, _ = node()
     assert row["rook"] == {"cordoned": ["b"], "clusters": [
-        {"name": "rook-ceph/rook-ceph", "phase": "Progressing", "message": "Configuring Ceph Mons", "versions": VERSIONS}]}
+        {"name": "rook-ceph/rook-ceph", "phase": "Progressing", "message": "Configuring Ceph Mons", "versions": VERSIONS}],
+        "upgrade": {"reason": "Progressing", "message": 'v2.8.3: waiting for "Rook"', "nodes": ["b"]}}
     assert asked.count("kubectl ") == 1 and (row["ceph"] is not None) is mon and "log_cpu" in row
+    assert " get nodes,cephclusters.ceph.rook.io,clusterupgrades.k4all.magesgate.com -A -o json" in asked
+    # beside the others: one after the other would be more than the 15 s of a look when both hang
+    assert asked.index("--name ^mon$") < asked.index("API has answered")
 
 
 @pytest.mark.parametrize("status,want", [({}, None), ({"phase": "Ready"}, "Ready")])
-def test_a_cephcluster_that_does_not_say_its_versions_is_an_answer_too(node, tmp_path, status, want):
-    (tmp_path / "api").write_text(json.dumps({"items": [dict(API["items"][2], status=status)]}))
+@pytest.mark.parametrize("upgrade,says", [
+    ([], None),
+    ([{"kind": "ClusterUpgrade"}], {"nodes": [], "reason": None, "message": None}),
+    ([{"kind": "ClusterUpgrade", "status": {"conditions": [{"type": "Progressing", "reason": "Idle", "message": ""}]}}],
+     {"nodes": [], "reason": "Idle", "message": ""})])
+def test_a_field_that_is_not_there_costs_no_other(node, tmp_path, status, want, upgrade, says):
+    (tmp_path / "api").write_text(json.dumps({"items": [API["items"][0], dict(API["items"][2], status=status)] + upgrade}))
     row, _, _ = node()
-    assert row["rook"] == {"cordoned": [], "clusters": [
+    assert row["rook"] == {"cordoned": [], "upgrade": says, "clusters": [
         {"name": "rook-ceph/rook-ceph", "phase": want, "message": None, "versions": None}]}
 
 
-@pytest.mark.parametrize("wrong", ["api-hangs", "no-answer", "half", "a worker"])
+@pytest.mark.parametrize("wrong", ["api-hangs", "no-answer", "half", "a worker", "no Node", "no CephCluster"])
 def test_an_api_server_without_an_answer_costs_nothing_else(node, tmp_path, wrong):
     if wrong == "a worker":
         (tmp_path / "admin.conf").unlink()
     elif wrong == "api-hangs":
         (tmp_path / wrong).touch()
     else:
-        (tmp_path / "api").write_text("" if wrong == "no-answer" else json.dumps(API)[:200])
+        # kubectl prints what it has when only one of its questions fails
+        some = {"items": [item for item in API["items"] if "no " + item["kind"] != wrong]}
+        (tmp_path / "api").write_text({"no-answer": "", "half": json.dumps(API)[:200]}.get(wrong, json.dumps(some)))
     row, asked, took = node()
     assert "rook" in row and row["rook"] is None and ("kubectl" in asked) is (wrong != "a worker")
     assert row["ceph"]["mons"] == 2 and row["mons"]["c"]["state"] == "peon" and "log_cpu" in row
@@ -1977,11 +2052,12 @@ def test_ceph_that_never_comes_up_ends_before_the_hop(world):
 
 def test_a_hop_starts_from_golden_disks_and_installs_nothing(world):
     directory, _ = golden_set(world)
+    built = time.gmtime(json.loads((directory / "golden.json").read_text())["builtAt"])
     proc = ceph_hop(world)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     got = result(world)
     assert got["golden"] == {"used": True, "set": SET, "reason": "", "warn": False,
-                             "built": time.strftime("%Y-%m-%d", time.gmtime())}
+                             "built": time.strftime("%Y-%m-%d", built)}
     assert isinstance(got["boot_seconds"], int)
     # the hop's one boot is counted from the cold start, not from the install
     digest = "sha256:" + 32 * "07"

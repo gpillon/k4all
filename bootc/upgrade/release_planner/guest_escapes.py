@@ -36,9 +36,11 @@ LIST_LIMIT = 1000
 
 # A source that lost its scores, or part of its list, has no good news. Red Hat's list
 # always has this hole, which was repaired in 2024, and a score for nearly each one. The
-# kernel's team gives about one hole in ten a score: among so many there is one.
+# kernel's team gives about one hole in ten a score, a day or more after it is
+# published, and publishes hundreds on one day: so many older ones have one among them.
 KNOWN_QEMU = "CVE-2024-3446"
 UNRATED_LIMIT = 100
+UNRATED_DAYS = 3
 
 WEIGHTS = {
     "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
@@ -180,8 +182,11 @@ def kernel(facts, build, first_year):
     if not int(answer["control"]):
         # an empty answer is good news only from a source that knows something
         raise FactError("it knows no vulnerability of a very old kernel either")
+    # one without a day counts as old
+    since = (facts.today - datetime.timedelta(days=UNRATED_DAYS)).isoformat()
+    older = sum((hole.get("published") or "")[:10] < since for hole in answer["holes"])
     if not int(answer["control_scored"]) or (
-            len(answer["holes"]) >= UNRATED_LIMIT and not any(map(_vector, answer["holes"]))):
+            older >= UNRATED_LIMIT and not any(map(_vector, answer["holes"]))):
         raise FactError("its scores are missing")
     stable = [_kernel(each["nvr"][len("kernel-"):])
               for update in facts.json("advisories-bodhi-stable.json")["updates"]

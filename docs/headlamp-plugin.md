@@ -303,7 +303,7 @@ the nodes drain for the CPU and topology settings.
 
 | Change | What each node does |
 |---|---|
-| Max pods only | kubelet restarts; no drain, pods keep running |
+| Max pods only | kubelet restarts; no drain, pods keep running, [as long as they fit](node-settings.md#settings-that-leave-too-little-room) |
 | CPU manager, reserved CPUs, topology manager | drained, kubelet restarts |
 | Hugepages, IOMMU | drained, reboots with the new kernel arguments |
 

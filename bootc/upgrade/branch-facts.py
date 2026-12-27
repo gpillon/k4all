@@ -3,6 +3,7 @@
 """Where a release of an older stream comes from, for release_planner/older_stream.py.
 
     branch-facts.py LATEST COMMIT > branch.json
+    branch-facts.py --fragments LATEST COMMIT > fragments.json
 
 It applies no rule. LATEST is the tag of the Latest release. COMMIT is the one that the
 new release is built from: HEAD, or refs/tags/TAG. It writes
@@ -38,6 +39,16 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
     gaveUp           {version: {before, own}}: the same of each release newer than LATEST
                      that main gives up and that has a tag, and of the commit where its
                      line and the one of LATEST part
+
+With --fragments it writes the changes that COMMIT ships and no image up to LATEST has, for
+`next-release`:
+
+    latest           LATEST
+    fragments        [{path, text}] of each change fragment that a commit after the image
+                     release adds, changes or deletes. The text is the last one that the
+                     history of COMMIT has: a release deletes those of what it ships, and
+                     its content stays on main when it never comes out. One that the image
+                     release has in its tree with the same text is not there: it shipped that
 
 It asks git and nothing else, and fetches from `origin` what a shallow checkout does not
 have. Exit 1, and no output, when a part cannot be read: a list with a gap would hide
@@ -84,6 +95,8 @@ def fetch(repo, latest):
     shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
     git(repo, "fetch", "--quiet", "--no-tags", *(("--unshallow",) if shallow else ()), "origin",
         "+refs/heads/main:" + MAIN, "+refs/tags/%s:refs/tags/%s" % (latest, latest))
+    if git(repo, "rev-parse", "--is-shallow-repository").strip() != "false":
+        raise ValueError("the checkout is still shallow")
 
 
 def fetch_tag(repo, tag):
@@ -110,6 +123,21 @@ def title(repo, commit):
     return git(repo, "log", "-1", "--format=%s", commit).strip()
 
 
+def last_text(repo, path, ref, *others):
+    """The file ``path`` at ``ref``, or as its history had it last, or at the first of ``others``."""
+    def newest(kind):
+        """The newest commit that did this to the file, or None. -c: a merge can do it too, when
+        somebody resolves a conflict. git names each merge, and the file only under those that did."""
+        log = git(repo, "log", "--full-history", "-c", "--name-only", "--format=%x00%H",
+                  "--diff-filter=" + kind, ref, "--", path)
+        return next((words[0] for words in map(str.split, log.split("\0")) if len(words) > 1), None)
+
+    # What the newest deletion took away. The newest commit that wrote the file can be the one of
+    # a side that a merge did not take. A merge that never takes the file in leaves no deletion.
+    gone = newest("D")
+    return text_at(repo, path, ref, gone + "^" if gone else newest("AM"), *others)
+
+
 def brought(repo, commit, paths, line):
     """The change fragments among ``paths``, what ``commit`` changes, and the one of its own
     pull request. One that it deletes is none. The text is the one of main, or the last one that
@@ -121,8 +149,7 @@ def brought(repo, commit, paths, line):
     if number:
         found.setdefault(fragments.path_of(int(number.group(1))), None)
     for path, here in found.items():
-        last = git(repo, "log", "-1", "--format=%H", "--diff-filter=AM", MAIN, "--", path).strip()
-        found[path] = text_at(repo, path, MAIN, last, here)
+        found[path] = last_text(repo, path, MAIN, here)
     return [{"path": path, "text": text} for path, text in sorted(found.items()) if text is not None]
 
 
@@ -253,15 +280,32 @@ def facts(repo, latest, commit):
                                  "latest": pins(repo, old)}}
 
 
+def shipped(repo, latest, commit):
+    """The facts of --fragments."""
+    image = image_of(repo, latest, "refs/tags/%s^{commit}" % latest) or latest
+    fetch_tag(repo, image)
+    # Each commit by itself, and of a merge only what it has from no side (-c): main's own line
+    # does not show what a pull request adds and deletes again.
+    paths = names(git(repo, "log", "--format=", "--full-history", "-c", "--name-only", "--no-renames", "-z",
+                      "refs/tags/%s^{commit}..%s" % (image, commit), "--", fragments.CHANGES))
+    texts = {path: last_text(repo, path, commit) for path in sorted(set(paths)) if FRAGMENT.fullmatch(path)}
+    # A text that is not found stays: nobody knows its class.
+    return {"latest": latest, "fragments": [
+        {"path": path, "text": text} for path, text in texts.items()
+        if text is None or text != text_at(repo, path, "refs/tags/" + image)]}
+
+
 def main():
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    look = shipped if args[:1] == ["--fragments"] else facts
+    if len(args) != (3 if look is shipped else 2):
         print(__doc__, file=sys.stderr)
         return 2
-    latest, commit = sys.argv[1:]
+    latest, commit = args[-2:]
     repo = os.environ.get("BRANCH_FACTS_REPO", REPO)
     try:
         fetch(repo, latest)
-        doc = facts(repo, latest, commit)
+        doc = look(repo, latest, commit)
     except (subprocess.CalledProcessError, yaml.YAMLError, KeyError, TypeError, ValueError,
             AttributeError) as exc:
         print("cannot read where %s comes from: %r" % (commit, exc), file=sys.stderr)

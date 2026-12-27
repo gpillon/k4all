@@ -54,12 +54,12 @@ class World:
             doc[cve]["containers"]["cna"]["metrics"] = [{"cvssV3_1": {"baseScore": score}}]
         self.edit("records", change)
 
-    def check(self):
+    def check(self, today=datetime.date(2026, 12, 22)):
         if UPGRADE not in sys.path:
             sys.path.insert(0, UPGRADE)
         from release_planner.facts import Facts
         from release_planner.watch_checks import advisories
-        return advisories.check(Facts(str(self.path), datetime.date(2026, 12, 22), str(self.repo)))
+        return advisories.check(Facts(str(self.path), today, str(self.repo)))
 
 
 @pytest.fixture

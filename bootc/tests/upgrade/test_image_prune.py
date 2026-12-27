@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import types
 
 import pytest
 
@@ -21,6 +22,17 @@ from conftest import REPO
 
 BOOTC = os.path.join(REPO, "bootc")
 SCRIPT = os.path.join(BOOTC, "overlay", "usr", "local", "bin", "k4all-image-prune")
+
+# The script counts its looks by the day. One day for all runs of a test, also over midnight.
+DAY = datetime.date(2027, 1, 1)
+ON_THE_DAY = textwrap.dedent("""\
+    import datetime, runpy, sys
+    class Date(datetime.date):
+        today = classmethod(lambda cls: cls.fromisoformat("%s"))
+    datetime.date = Date
+    del sys.argv[0]
+    runpy.run_path(sys.argv[0], run_name="__main__")
+    """) % DAY
 
 FAKE = textwrap.dedent("""\
     #!%s
@@ -133,7 +145,7 @@ class Node:
     def run(self, *args, rc=0):
         # --used-percent 0: how full the test machine is does not matter
         got = subprocess.run(
-            [sys.executable, SCRIPT, "--used-percent", "0", *args],
+            [sys.executable, "-c", ON_THE_DAY, SCRIPT, "--used-percent", "0", *args],
             env={"PATH": str(self.bin), "K4ALL_ROOT": str(self.root),
                  "FAKE_NODE": str(self.file)},
             capture_output=True, text=True, check=False)
@@ -560,6 +572,8 @@ def load(node, monkeypatch, used):
     script = importlib.util.module_from_spec(
         importlib.util.spec_from_loader("k4all_image_prune", loader))
     loader.exec_module(script)
+    monkeypatch.setattr(script, "datetime", types.SimpleNamespace(
+        date=types.SimpleNamespace(today=lambda: DAY), timedelta=datetime.timedelta))
     left = list(used)
     monkeypatch.setattr(script, "used_percent",
                         lambda: left.pop(0) if len(left) > 1 else left[0])

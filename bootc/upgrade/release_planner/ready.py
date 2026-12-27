@@ -439,7 +439,7 @@ def body(offer, components, plan, checks, head, web, today, waiting=()):
                  "Closing this page is no answer: the bot opens it again. "
                  "The bot writes this text and these commits again when something changes, for "
                  "example for a newer version. When you push a commit of your own, it leaves the "
-                 "pull request to you. [How this works](%s/blob/main/docs/upgrades.md"
+                 "pull request to you. [How this works](%s/blob/main/docs/releasing.md"
                  "#updates-that-need-the-maintainer)" % (red_from, web))
     return "\n\n".join(parts) + "\n"
 

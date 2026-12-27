@@ -537,7 +537,7 @@ jobs:
   # Latest, whatever its class: a candidate (k4all#254). Nodes read the graph of
   # the Latest release, so none takes it by itself. The tests of the published
   # files (section 6) follow, and the promotion makes it Latest later
-  # (docs/upgrades.md, "Promoting a candidate"). No job of this workflow does.
+  # (docs/releasing.md, "Promoting a candidate"). No job of this workflow does.
   release:
     # A tag is released only once its node passed the VM test (ADR-0012).
     needs: [version, build-image, build-iso, release-pins, vm-test]
@@ -728,7 +728,7 @@ jobs:
             --json isPrerelease --jq .isPrerelease)
           if [ "$HELD" != true ]; then
             LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see \"Promoting a candidate\" in docs/upgrades.md."
+            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see \"Promoting a candidate\" in docs/releasing.md."
             exit 0
           fi
           echo "::notice::${VERSION} is published, but no cluster takes it by itself: it is a prerelease and not Latest. This run tests its files now. The steps that make it Latest by hand are in the summary of this run."
@@ -750,7 +750,7 @@ jobs:
   #
   # A rehearsal is a version with a suffix (v2.8.1-rc.1) cut on a test/
   # branch: its release is a prerelease, which is never Latest, so no
-  # cluster reads it unless its graphUrl names the tag (docs/upgrades.md).
+  # cluster reads it unless its graphUrl names the tag (docs/releasing.md).
 
   # 5a. The checks at cut time, and the assets
   cluster-patch:
@@ -982,7 +982,7 @@ jobs:
   # as Latest: nodes read the graph of the Latest release, so no cluster
   # takes this one by itself. The job ends there and never makes a release
   # Latest: the tests of the published files follow (section 6), and then the
-  # promotion. The last step says how a person does that (docs/upgrades.md).
+  # promotion. The last step says how a person does that (docs/releasing.md).
   release-cluster-patch:
     needs: [version, test, release-pins, cluster-patch, vm-sync]
     if: needs.version.outputs.path == 'cluster-patch' && needs.version.outputs.is_tag == 'true'
@@ -1154,7 +1154,7 @@ jobs:
             --json isPrerelease --jq .isPrerelease)
           if [ "$HELD" != true ]; then
             LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see \"Promoting a candidate\" in docs/upgrades.md."
+            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see \"Promoting a candidate\" in docs/releasing.md."
             exit 0
           fi
           echo "::notice::${VERSION} is published, but no cluster takes it by itself: it is a prerelease and not Latest. This run tests its files now. The steps that make it Latest by hand are in the summary of this run."

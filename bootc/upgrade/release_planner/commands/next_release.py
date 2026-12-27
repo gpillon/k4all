@@ -17,6 +17,11 @@ A patch of the stream before a minor that was given up comes from a branch, and 
 rules of its own (release_planner/older_stream.py). So a minor, and a rehearsal of one,
 waits until the Latest release has these rules.
 
+A minor has the number vX.Y.0. So a release with another number is refused before all other
+questions when it would open a stream, and a patch with an image of its own when it ships a
+change whose fragment says `class: minor`, also one that a release deleted which never came
+out. For a cluster patch `classify --track cluster` answers that.
+
 A release also has to bring the k4all-operator that its tree pins, by name: `main` may
 pin a new one before the release that brings it to the clusters.
 
@@ -27,8 +32,8 @@ built, and when a fact is missing.
 import datetime
 import re
 
-from release_planner import (REPO, candidates, cluster_patches, error, older_stream, promotion,
-                             versions, warning)
+from release_planner import (REPO, candidates, cluster_patches, error, fragments, older_stream,
+                             promotion, versions, warning)
 from release_planner.facts import FactError, Facts
 from release_planner.policy import MANIFEST, PolicyError, load_components
 
@@ -42,6 +47,24 @@ def add_arguments(parser):
                         help="the tag that is built (default: what releases.yaml prepares)")
     parser.add_argument("--repo", default=REPO, metavar="DIR",
                         help="the tree with releases.yaml (default: this one)")
+
+
+def minors_in(facts, latest, entry):
+    """The pull requests of `class: minor` that a release with this Entry ships. FactError: a
+    class that nobody can read is not the one of a patch."""
+    if not entry or entry.kind == "cluster":
+        return []
+    found = facts.json("fragments.json")
+    try:
+        if found["latest"] != latest:
+            raise FactError("fragments.json is not about %s" % latest)
+        return [fragments.number_of(each["path"]) for each in found["fragments"]
+                if fragments.parse(each["text"], each["path"]).release_class == "minor"]
+    except fragments.FragmentError as exc:
+        raise FactError("the classes of the changes that it ships: %s. Put that file back with a class"
+                        % exc) from None
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise FactError("the classes of the changes that it ships: %s" % exc) from None
 
 
 def look(args):
@@ -80,8 +103,12 @@ def look(args):
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
-        found = both + candidates.problems(version, latest.tag, tags, alone, before, published) + \
-            candidates.missing_operator(version, latest.tag, doc, operator)
+        # The other questions are about a release with the right number.
+        minors = minors_in(facts, latest.tag, listed.get(version)) \
+            if versions.release_key(version) > latest.key else []
+        found = both + (candidates.is_no_patch(version, latest.tag, tags, listed, minors) or
+                        candidates.problems(version, latest.tag, tags, alone, before, published) +
+                        candidates.missing_operator(version, latest.tag, doc, operator))
         if version in listed and listed[version].minor and versions.release_key(version) > latest.key:
             found += filter(None, [older_stream.too_early(
                 version, latest.tag, older_stream.read_rules(facts, latest.tag))])

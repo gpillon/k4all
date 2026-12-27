@@ -81,11 +81,11 @@ class Repository:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.head()
 
-    def pull(self, branch, message, files, **pins):
-        """A pull request, merged into main with a merge commit. Its merge."""
+    def pull(self, branch, message, files, into="main", **pins):
+        """A pull request, merged with a merge commit. Its merge."""
         self.git("checkout", "-q", "-b", branch)
         self.commit(message, files, **pins)
-        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", into)
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + branch, branch)
         return self.head()
 

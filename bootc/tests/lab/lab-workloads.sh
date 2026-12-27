@@ -50,10 +50,12 @@ SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
 KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-1200}" # to finish its own update after the hop
 CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
-# For Rook to finish after a hop or a sync. The longest of the real runs is 526, the sync that
-# moved every daemon (51877290798); after four hops it was 116 to 186. Rook itself waits 600 for
-# a mon that is away, or for an OSD that may not stop yet, and that must fit in once.
-ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1200}"
+# For Rook to finish after a hop or a sync. The longest of the real runs is 570, a sync that
+# moved every daemon (51884264761); after hops it was 95 to 391. Rook itself waits 600 for a mon
+# that is away, or for an OSD that may not stop yet, and that must fit in once, with a slow
+# registry too: each node pulls the image of Ceph while its mon waits. It is wide because it is
+# red: such a run stops a release, and none starts again by itself.
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1800}"
 POLL="${POLL:-10}"
 FACTS="$2/evidence/cluster"
 NODES=$(wc -l <"$CLUSTER_DIR/nodes")
@@ -113,13 +115,14 @@ rollout_state() {
     checks ceph-rollout "$FACTS" --after "$(since_end)" --of "$ENDED"
 }
 # What Rook's operator said of why it left a daemon as it is, on each node where it ran: the
-# logs that lab-keep-ceph-logs.sh keeps, without the lines that go on all the time.
+# logs that lab-keep-ceph-logs.sh keeps, without the lines that go on all the time, and with
+# those that say when it began again.
 rook_said() {
     local name
     while read -r name; do
         echo "## $name"
         timeout 30 "$HERE/lab-cluster.sh" ssh "$name" "sudo sh -c 'cat /var/log/k4all-lab-ceph/rook-ceph-operator-*.log \
-            | grep -E \" [WE] \\| | not \" | grep -vE \"\\| (disruption|exec|cephclient):\" | tail -c 1000000'" \
+            | grep -E \" [WE] \\| | not |\\] reconciling ceph cluster\" | grep -vE \"\\| (disruption|exec|cephclient):\" | tail -c 1000000'" \
             </dev/null 2>/dev/null || echo "not read"
     done <"$CLUSTER_DIR/nodes" >"$FACTS/rook-said.txt"
 }

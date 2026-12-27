@@ -1,8 +1,8 @@
 """A release that is taken back after a node planned it.
 
 A person takes a release back by making the one before it Latest again: the
-published graph then ends at that older release (docs/upgrades.md, "To take
-a promotion back"). A node that saved a plan for the bad release drops it,
+published graph then ends at that older release (docs/releasing.md, "Taking
+a release back"). A node that saved a plan for the bad release drops it,
 or plans again, before the hop starts and once more when its image is
 downloaded. From the first change of the cluster on, the hop goes to its
 end. A node that cannot read the published graph goes on with its plan.

@@ -3,7 +3,7 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow
 
 # The updates that never ship by themselves (a new minor or major of a component, for
 # example), each as a pull request that is ready for the maintainer (k4all#396;
-# docs/upgrades.md, "Updates that need the maintainer"). The release bot opens it, keeps it
+# docs/releasing.md, "Updates that need the maintainer"). The release bot opens it, keeps it
 # up to date and closes it when it is decided. It never merges one: that is the
 # maintainer's answer "accept". The other two answers are in update-answers.yaml.
 #
