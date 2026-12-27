@@ -267,8 +267,9 @@ EN = {
         "candidate-look": {
             "title": "{version} awaits a manual check",
             "text": ("Published, not yet the current release.",
-                     "It is an urgent update of the release line before a withdrawn release. A manual "
-                     "check confirms that it has nothing of the cause of the withdrawal.",
+                     "Only a release from the main line becomes current by itself. An urgent update of the "
+                     "release line before a withdrawn release always has a manual check, which confirms that "
+                     "it has nothing of the cause of the withdrawal.",
                      "Component updates are paused until the approval."),
             "facts": (("Published", "{since}"),),
             "next": "The check of the changes that the issue of the promotion names, then approval."},

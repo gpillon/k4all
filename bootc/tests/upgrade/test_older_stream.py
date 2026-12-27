@@ -15,6 +15,7 @@ from planner import UPGRADE, run
 from release_planner import candidates, given_up, older_stream
 from release_planner.facts import FactError
 from test_release_planner_candidates import Main
+from test_release_planner_promote import NOTHING, STAY, World, from_a_branch
 
 GONE = given_up.GivenUp("v2.9.0", "2027-01-08", "It loses routes.", False, None)
 
@@ -49,14 +50,27 @@ def one(tree):
     return reason
 
 
+def said_of(repo):
+    """([why it may not go out], [what a person looks at]) of the branch."""
+    branch = facts_of(repo.path)
+    found = older_stream.look_at("v2.8.4", LISTED, branch)
+    assert all(text.startswith("v2.8.4, to look at: ") for text in found)
+    return ([problem.what for problem in older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch)],
+            [text.removeprefix("v2.8.4, to look at: ") for text in found])
+
+
+def own(repo, ref="HEAD~1"):
+    """How a message names a commit of the branch: by default the one before the release."""
+    return "`%s` (%s)" % (repo.git("log", "-1", "--format=%s", ref), repo.git("rev-parse", ref)[:12])
+
+
+NO_CLASS = "is picked from main, no class known"
+
+
 # --- what may go out -----------------------------------------------------------------------------
 def test_a_branch_at_the_latest_release_with_a_picked_fix_may_go_out(repo):
     repo.start().pick(repo.fix).release()
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    assert older_stream.compare_by_hand("v2.8.4", LISTED, branch) == []
-    assert older_stream.brings("v2.8.4", "v2.8.3", branch).startswith(
-        "v2.8.4 comes from a branch that starts at v2.8.3, with 1 change of main: `fix: the bug` (")
+    assert said_of(repo) == ([], ["%s %s" % (own(repo), NO_CLASS)])
 
 
 def test_a_fix_can_be_a_pull_request_and_the_branch_can_have_one_too(repo):
@@ -86,12 +100,10 @@ def test_a_component_that_main_has_too_may_move(repo):
     repo.start()
     repo.commit("fix(traefik): 43.3.2\n\n(cherry picked from commit %s)" % move, {}, traefik="43.3.2")
     branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
     # v2.9.0 did not have it, so it is not why that was given up
-    assert older_stream.compare_by_hand("v2.8.4", LISTED, branch) == []
-    assert older_stream.brings("v2.8.4", "v2.8.3", branch).endswith(". It moves traefik from 43.3.1 to 43.3.2")
+    assert said_of(repo) == ([], ["it moves traefik from 43.3.1 to 43.3.2", "%s %s" % (own(repo, "HEAD"), NO_CLASS)])
     # somebody deleted the tag, and nobody knows
-    assert "and v2.9.0 moved it too" in older_stream.compare_by_hand(
+    assert "and v2.9.0 moved it too" in older_stream.look_at(
         "v2.8.4", LISTED, dict(branch, gaveUp={}))[0]
 
 
@@ -154,32 +166,40 @@ def test_a_change_of_a_minor_that_no_image_has_does_not_go_out(after_a_cluster_p
     assert "take each of them back on the branch" in problem.edit and problem.branch
 
 
+def is_in_the_tree(repo, commit, *left, said=True):
+    """The line of a change of `class: minor` in the tree of the cluster patch. left: its files
+    that are not as in the image. said: whether a commit says that it was taken back."""
+    return "%s, `class: minor`, is in %s, a cluster patch, and no image has it. %s" % (
+        own(repo, commit), repo.latest, "Not as in %s, the last image: %s%s" % (
+            repo.image, ", ".join("`%s`" % path for path in left),
+            ". A commit says that it was taken back" if said else "")
+        if left else "Each of its files of the host is as in %s, the last image" % repo.image)
+
+
+def others(repo, *commits, said="`class: node`"):
+    return "it is the first image with %d other change%s of the host that v2.8.3, a cluster patch, has: %s" % (
+        len(commits), "s" if len(commits) > 1 else "", "; ".join("%s, %s" % (own(repo, one), said) for one in commits))
+
+
+def takes_back(repo, ref="HEAD~1", more=""):
+    return "%s takes back a change of v2.8.3%s" % (own(repo, ref), more)
+
+
 def test_the_branch_can_take_it_back_and_the_other_ones_are_named(after_a_cluster_patch):
     repo = after_a_cluster_patch
     repo.start().revert(repo.big).pick(repo.fix).release()
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
-    assert said == ("v2.8.4 is the first image of its stream with 1 change of the host, which v2.8.3, a cluster "
-                    "patch, has in its tree, and which went out in v2.9.0: `Merge pull request #1 from small` "
-                    "(%s). Check by hand that none of this is why v2.9.0 was given up" % repo.small[:12])
-    repo.start().revert(repo.small).revert(repo.big).pick(repo.fix).release()
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    assert older_stream.compare_by_hand("v2.8.4", LISTED, branch) == []
+    # #441 changed the same file, so git cannot tell that nothing of #440 is left
+    assert said_of(repo) == ([], [takes_back(repo, "HEAD~2"), "%s %s" % (own(repo), NO_CLASS),
+                                  is_in_the_tree(repo, repo.big, HOST), others(repo, repo.small)])
+    repo.start().revert(repo.small).revert(repo.big).release()
+    assert said_of(repo) == ([], [takes_back(repo, "HEAD~2"), takes_back(repo), is_in_the_tree(repo, repo.big)])
 
 
-@pytest.mark.parametrize("again", ["pick the merge", "pick its commit", "revert the revert"])
-def test_a_change_that_comes_back_on_the_branch_is_there(after_a_cluster_patch, again):
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_change_of_a_minor_that_the_branch_picks_again_is_refused(after_a_cluster_patch, merge):
     repo = after_a_cluster_patch
-    repo.start().revert(repo.big)
-    if again == "pick the merge":
-        repo.pick("-m", "1", repo.big)
-    elif again == "pick its commit":
-        repo.pick(repo.big + "^2")
-    else:
-        repo.git("revert", "--no-edit", "HEAD")
-    assert len(reasons(repo.path)) == 1
+    pick_a_pull(repo.start().revert(repo.big), repo.big, merge)
+    assert "picks 1 change of `class: minor` from main" in one(repo.path)
 
 
 def test_only_what_a_cluster_patch_has_can_be_taken_back(after_a_cluster_patch):
@@ -196,26 +216,25 @@ def test_the_class_is_the_one_that_main_says_now(after_a_cluster_patch):
     repo.push("main")
     repo.start().pick(repo.fix).release()
     assert "1 change of `class: minor`" in one(repo.path) and repo.small[:12] in one(repo.path)
-    # the build of v2.9.0 took them out of main: the tree of v2.8.3 has them
+    # the build of v2.9.0 took them out of main: the last text counts
     repo.git("checkout", "-q", "main")
     repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
     repo.commit("release: x", {})
     repo.push("main")
     (reason,) = reasons(repo.path, "refs/tags/v2.8.4")
-    assert "1 change of `class: minor`" in reason and repo.big[:12] in reason
+    assert "1 change of `class: minor`" in reason and repo.small[:12] in reason
 
 
-def test_or_the_one_that_the_cluster_patch_says_when_main_has_none(after_a_cluster_patch):
-    repo = after_a_cluster_patch
-    # main corrected the class of #440 before it tagged v2.8.3
-    repo.start().commit("chore: correct the class of #440", fragment(440, "node"))
-    repo.git("tag", "-f", "v2.8.3")
+def test_or_the_last_one_that_main_had(tmp_path):
+    def then(repo):
+        repo.commit("chore: correct the class of #440", fragment(440, "node"))
+    repo = Repository(tmp_path, image="v2.8.2", then=then)
     repo.git("checkout", "-q", "main")
     repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
     repo.commit("release: x", {})
-    repo.push("main", "v2.8.3")
+    repo.push("main")
     repo.start().pick(repo.fix).release()
-    assert reasons(repo.path) == []
+    assert said_of(repo) == ([], ["%s %s" % (own(repo), NO_CLASS), others(repo, repo.big, repo.small)])
 
 
 def test_a_pull_request_that_collects_others_has_the_latest_class_of_them(after_a_cluster_patch):
@@ -236,14 +255,8 @@ def test_a_change_with_no_class_is_named(after_a_cluster_patch, text):
     branch["unshipped"][0]["fragments"] = [] if text is None else [
         {"path": "bootc/upgrade/changes/440.yaml", "text": text}]
     assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    assert "with 2 changes of the host" in older_stream.compare_by_hand("v2.8.4", LISTED, branch)[0]
-
-
-def said_of(repo):
-    """([why it may not go out], [what a person looks at]) of the branch."""
-    branch = facts_of(repo.path)
-    return ([problem.what for problem in older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch)],
-            older_stream.compare_by_hand("v2.8.4", LISTED, branch))
+    assert "with 2 other changes of the host that v2.8.3, a cluster patch, has: %s, no class known; %s, `class: " \
+        "node`" % (own(repo, repo.big), own(repo, repo.small)) in older_stream.look_at("v2.8.4", LISTED, branch)[-1]
 
 
 def with_a_try(repo):
@@ -265,77 +278,41 @@ def test_what_main_took_back_itself_is_not_asked_of_the_branch(tmp_path, then):
     repo = Repository(tmp_path, image="v2.8.2", then=then)
     repo.start().pick(repo.fix).release()
     red, look = said_of(repo)
-    assert red == [] and len(look) == 1
-    # only #441, and not the revert, which is nothing new for a node
-    assert "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
+    assert red == [] and look[1] == is_in_the_tree(repo, repo.big, HOST)
+    assert own(repo, repo.small) in look[2]
 
 
-def test_a_revert_on_main_that_is_not_the_opposite_is_said_to_a_person(tmp_path):
-    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.pull_a_revert(
-        repo.big, "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nNINE\n"))
-    red, look = said_of(repo.start().pick(repo.fix).release())
-    assert red == [] and "with 2 changes of the host" in look[0] and "from revert-" in look[0]
-
-
-def test_a_revert_on_main_of_what_nodes_have_is_a_change(tmp_path):
-    def then(repo):
-        repo.git("checkout", "-q", "main")
-        repo.revert(repo.shipped)
-    repo = Repository(tmp_path, image="v2.8.2", then=then)
-    red, look = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
-    assert red == [] and "with 2 changes of the host" in look[0] and "Revert \"feat: a tool\"" in look[0]
-
-
-def test_a_revert_on_main_that_also_takes_back_what_nodes_have_is_a_change(tmp_path):
-    def then(repo):
-        repo.git("checkout", "-q", "-b", "both")
-        repo.revert(repo.big).revert(repo.shipped)
-        repo.git("checkout", "-q", "main")
-        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from both", "both")
-    red, look = said_of(Repository(tmp_path, image="v2.8.2", then=then).start())
-    assert red == [] and "with 2 changes of the host" in look[0] and "from both" in look[0]
-
-
-def bring_it_back(repo):
-    repo.gone = repo.pull_a_revert(repo.big)
-    repo.again = repo.pull_a_revert(repo.gone)
-
-
-def test_what_main_brought_back_does_not_go_out(tmp_path):
-    repo = Repository(tmp_path, image="v2.8.2", then=bring_it_back)
-    red, _ = said_of(repo.start().pick(repo.fix).release())
-    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
-    # the branch takes back the change, or the one that brought it back
-    for commit in (repo.big, repo.again):
-        red, look = said_of(repo.start().revert(commit).pick(repo.fix).release())
-        assert red == [] and "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
-
-
-def test_nor_what_the_branch_brings_back(tmp_path):
-    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: setattr(
-        repo, "gone", repo.pull_a_revert(repo.big)))
-    red, _ = said_of(repo.start().revert(repo.gone).pick(repo.fix).release())
-    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
-
-
-def test_a_part_of_a_change_that_main_took_back_leaves_the_rest(tmp_path):
-    def then(repo):
+@pytest.mark.parametrize("before_the_tag", [True, False])
+def test_a_revert_of_a_part_takes_nothing_back(tmp_path, before_the_tag):
+    # one of the two commits of a pull request: nobody says that all of it is gone
+    def two(repo):
         repo.git("checkout", "-q", "-b", "two")
-        repo.commit("feat(host)!: one half", dict(fragment(442, "minor"), **{HOST + "-a": "a\n"}))
-        half = repo.commit("feat(host)!: the other half", {HOST + "-b": "b\n"})
+        repo.commit("feat(host): one", dict(fragment(442, "minor"), **{HOST + "-1": "x\n"}))
+        repo.commit("feat(host): two", {HOST + "-2": "x\n"})
         repo.git("checkout", "-q", "main")
-        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from two", "two")
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #442 from two", "two")
         repo.two = repo.head()
-        repo.pull_a_revert(half)
-        repo.pull_a_revert(repo.big)
-    repo = Repository(tmp_path, image="v2.8.2", then=then)
-    red, _ = said_of(repo.start().pick(repo.fix).release())
-    assert len(red) == 1 and "1 change of `class: minor`" in red[0] and repo.two[:12] in red[0]
+        if before_the_tag:
+            repo.pull_a_revert(repo.two + "^2")
+    repo = Repository(tmp_path, image="v2.8.2", then=two)
+    repo.start().revert(repo.big)
+    if not before_the_tag:
+        repo.revert(repo.two + "^2")
+    assert "would ship 1 change of `class: minor`" in one(repo.path) and repo.two[:12] in one(repo.path)
+    assert reasons(repo.revert(repo.two + "^2^").path) == []
 
 
-def test_a_checkout_with_one_commit_is_enough_for_that_too(after_a_cluster_patch, tmp_path):
-    repo = after_a_cluster_patch
-    repo.start().revert(repo.big).pick(repo.fix).release()
+def test_a_minor_of_which_nothing_is_left_is_not_refused(tmp_path):
+    # somebody wrote the old file again before the tag, and no message names what that takes back
+    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.commit(
+        "fix(host): as it was", {HOST: repo.git("show", "v2.8.2:" + HOST) + "\n"}))
+    assert said_of(repo.start().pick(repo.fix).release()) == (
+        [], ["%s %s" % (own(repo), NO_CLASS), is_in_the_tree(repo, repo.big)])
+
+
+def test_the_tree_can_be_shallow_too(tmp_path):
+    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.pull_a_revert(repo.big))
+    repo.start().pick(repo.fix).release()
     tree = repo.as_the_runner_has_it(tmp_path / "runner", "refs/tags/v2.8.4")
     assert facts_of(tree) == facts_of(repo.path) and facts_of(tree)["image"] == "v2.8.2"
 
@@ -385,8 +362,9 @@ def test_a_change_of_a_minor_cannot_be_picked(repo, merge):
 @pytest.mark.parametrize("merge", [True, False])
 def test_a_change_of_a_patch_can(repo, merge):
     pulled = a_change_of_the_host(repo, "node", apart=True)
-    repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).pick(repo.fix).release()
-    assert said_of(repo) == ([], [])
+    repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).release()
+    assert said_of(repo) == ([], ["%s is picked from main, %s" % (
+        own(repo), "`class: node`" if merge else "a part of a pull request of `class: node`")])
 
 
 @pytest.mark.parametrize("merge", [True, False])
@@ -394,20 +372,15 @@ def test_the_class_of_a_pick_is_the_one_that_main_says_now(repo, merge):
     pulled = a_change_of_the_host(repo, "minor", apart=not merge)
     repo.commit("chore: correct the class of #450", fragment(450, "node"))
     repo.push("main")
-    repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).release()
-    assert said_of(repo) == ([], [])
+    red, (look,) = said_of(picks(repo, pulled, merge))
+    assert red == [] and "`class: node`" in look
 
 
 def test_a_part_of_a_change_of_a_minor_is_said_to_a_person(repo):
     # the fragment is another commit of that pull request, and this part can be harmless
-    a_change_of_the_host(repo, "minor", apart=True)
-    repo.commit("fix: something else, later", {"other": "2\n"})
-    repo.push("main")
-    repo.start().pick(repo.host).pick(repo.fix).release()
-    red, look = said_of(repo)
-    assert red == [] and look == [
-        "v2.8.4: its commit `feat(host): a new tool` (%s) is a part of a pull request of `class: minor`: check by "
-        "hand that this part does not need a minor" % repo.git("rev-parse", "HEAD~2")[:12]]
+    pulled = a_change_of_the_host(repo, "minor", apart=True)
+    assert said_of(picks(repo, pulled, merge=False)) == (
+        [], [own(repo) + " is picked from main, a part of a pull request of `class: minor`"])
 
 
 @pytest.mark.parametrize("merge", [True, False])
@@ -419,7 +392,8 @@ def test_a_component_of_a_minor_cannot_be_picked_either(repo, merge):
 
 def test_a_component_of_a_cluster_patch_can(repo):
     pulled = a_change_of_the_host(repo, "cluster", files={}, traefik="43.3.2")
-    assert said_of(picks(repo, pulled)) == ([], [])
+    assert said_of(picks(repo, pulled)) == ([], [
+        "it moves traefik from 43.3.1 to 43.3.2", own(repo) + " is picked from main, `class: cluster`"])
 
 
 @pytest.mark.parametrize("squash", [False, True])
@@ -435,7 +409,7 @@ def test_a_fragment_that_came_to_main_later_counts(repo, squash, deleted):
     assert "picks 1 change of `class: minor` from main" in one(repo.path)
     if not squash:      # one commit of it
         red, look = said_of(picks(repo, pulled, merge=False))
-        assert red == [] and "is a part of a pull request of `class: minor`" in look[0]
+        assert red == [] and "picked from main, a part of a pull request of `class: minor`" in look[0]
 
 
 def test_a_number_that_a_commit_only_names_does_not_count(repo):
@@ -445,7 +419,7 @@ def test_a_number_that_a_commit_only_names_does_not_count(repo):
     merge = repo.pull("other", "fix(host): what somebody saw (#450)", {HOST: "new\n"})
     repo.push("main")
     repo.start().pick(merge + "^2").release()
-    assert said_of(repo) == ([], [])
+    assert said_of(repo) == ([], ["%s %s" % (own(repo), NO_CLASS)])
 
 
 def test_a_later_fragment_counts_in_the_tree_of_a_cluster_patch_too(tmp_path):
@@ -453,23 +427,19 @@ def test_a_later_fragment_counts_in_the_tree_of_a_cluster_patch_too(tmp_path):
         repo.git("checkout", "-q", "main")
         a_change_of_the_host(repo, None, files={HOST + "-new": "x\n"})
     repo = Repository(tmp_path, image="v2.8.2", then=then)
-    red, look = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
-    assert red == [] and "with 2 changes of the host" in look[0]
+    red, look = said_of(repo.start().revert(repo.big).release())
+    assert red == [] and "`Merge pull request #450 from host` (" in look[-1] and "), no class known" in look[-1]
     repo.git("checkout", "-q", "main")
     repo.commit("chore(release): the fragment that #450 had not", fragment(450, "minor"))
     repo.push("main")
-    red, _ = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    red, _ = said_of(repo.start().revert(repo.big).release())
     assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
 
 
 @pytest.mark.parametrize("merge", [True, False])
-def test_a_pick_whose_class_nobody_can_read_is_said_to_a_person(repo, merge):
+def test_a_pick_whose_class_nobody_can_read_has_none(repo, merge):
     pulled = a_change_of_the_host(repo, "big", apart=not merge)
-    red, look = said_of(picks(repo, pulled, merge))
-    title = "Merge pull request #450 from host" if merge else "feat(host): a new tool"
-    assert red == [] and look == [
-        "v2.8.4: its commit `%s` (%s) has a change fragment on main that has no readable class: check by hand that "
-        "it does not need a minor" % (title, repo.git("rev-parse", "HEAD~1")[:12])]
+    assert said_of(picks(repo, pulled, merge)) == ([], ["%s %s" % (own(repo), NO_CLASS)])
 
 
 def test_a_class_that_nobody_can_read_does_not_hide_a_minor(repo, tmp_path):
@@ -492,7 +462,8 @@ def after_the_tag(repo, commit, **more):
     return merge
 
 
-def pick_a_pull(repo, commit, merge):
+def pick_a_pull(repo, commit, merge, start=False):
+    repo = repo.start() if start else repo
     return repo.pick(*(("-m", "1", commit) if merge else (commit + "^2",)))
 
 
@@ -501,22 +472,8 @@ def test_the_branch_can_pick_the_revert_of_main(after_a_cluster_patch, merge):
     # the title of the merge does not say what it reverts, the commit in it does
     repo = after_a_cluster_patch
     revert = after_the_tag(repo, repo.big)
-    pick_a_pull(repo.start(), revert, merge).pick(repo.fix).release()
-    red, look = said_of(repo)
-    assert red == [] and len(look) == 1
-    assert "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
-
-
-@pytest.mark.parametrize("first", [True, False])
-@pytest.mark.parametrize("second", [True, False])
-def test_but_not_with_the_one_that_brings_the_change_back(after_a_cluster_patch, first, second):
-    # the fragment of #440 stayed, as CONTRIBUTING.md says, so no diff of the two has it
-    repo = after_a_cluster_patch
-    gone = after_the_tag(repo, repo.big, keep_fragments=True)
-    again = after_the_tag(repo, gone)
-    assert said_of(pick_a_pull(repo.start(), gone, first).pick(repo.fix).release())[0] == []
-    red, _ = said_of(pick_a_pull(pick_a_pull(repo.start(), gone, first), again, second).release())
-    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+    assert said_of(pick_a_pull(repo.start().revert(repo.small), revert, merge).release()) == (
+        [], [takes_back(repo, "HEAD~2"), "%s %s" % (own(repo), NO_CLASS), is_in_the_tree(repo, repo.big)])
 
 
 def test_the_message_names_both_ways_to_take_a_change_back(after_a_cluster_patch):
@@ -524,15 +481,26 @@ def test_the_message_names_both_ways_to_take_a_change_back(after_a_cluster_patch
     (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(
         repo.start().pick(repo.fix).release().path))
     assert problem.edit == (
-        "take each of them back on the branch: pick the commit of main that reverted it, if there is one, or "
-        "use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"")
+        "take each of them back on the branch: use git revert (a merge needs -m 1), or pick the commit of main "
+        "that reverted it, if that one is not of `class: minor` itself, and keep the line \"This reverts commit "
+        "SHA\"")
+
+
+def test_the_message_names_the_file_with_the_class(repo):
+    pulled = a_change_of_the_host(repo, "minor")
+    (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(picks(repo, pulled).path))
+    assert problem.edit.endswith(
+        "When a change needs no minor, correct the `class` of its change fragment on main: the file in "
+        "bootc/upgrade/changes/ with the number of its pull request")
 
 
 def test_only_what_the_pick_brings_to_a_node_counts(repo):
     # somebody left the change of the host out, and kept what is written about it
     pulled = a_change_of_the_host(repo, "minor")
     repo.start().commit("docs: x\n\n(cherry picked from commit %s)" % pulled, {"docs/notes": "x\n"})
-    assert said_of(repo)[0] == []
+    assert said_of(repo) == ([], [
+        own(repo, "HEAD") + " is picked from main, `class: minor`. It changes neither the host nor the release "
+        "manifest. It is not the same change as on main, or the lines around it are others"])
 
 
 def test_a_fix_can_be_a_revert(repo):
@@ -544,7 +512,125 @@ def test_a_fix_can_be_a_revert(repo):
     # its message names what it reverts, and the commit of main that it comes from
     message = repo.git("log", "-1", "--format=%B", "HEAD~1")
     assert "This reverts commit" in message and "(cherry picked from commit" in message
-    assert said_of(repo) == ([], [])
+    assert said_of(repo) == ([], ["%s %s" % (own(repo), NO_CLASS)])
+
+
+# --- what no program sees: a person looks, and the promotion waits ---------------------------------------
+def the_rest_of_a_minor_by_rebase(new):
+    repo = new()
+    a_change_of_the_host(repo, "minor")
+    rest = repo.commit("feat(host)!: the rest of it (#450)", {HOST + "-rest": "x\n"})
+    return repo.start().pick(rest), STAY, "picks 1 change of `class: minor` from main"
+
+
+def a_minor_by_rebase_with_the_fragment_in_the_next_commit(new):
+    repo = new()
+    repo.git("checkout", "-q", "main")
+    host = repo.commit("feat(host): a new tool", {HOST: "new\n"})
+    repo.commit("chore(release): the change fragment", fragment(450, "minor"))
+    repo.start().pick(host)
+    return repo, NOTHING, "%s %s" % (own(repo, "HEAD"), NO_CLASS)
+
+
+def the_revert_of_a_revert(new):
+    repo = new()
+    gone = after_the_tag(repo, a_change_of_the_host(repo, "minor"), keep_fragments=True)
+    pick_a_pull(repo, after_the_tag(repo, gone, keep_fragments=True), True, start=True)
+    return repo, NOTHING, "%s %s" % (own(repo, "HEAD"), NO_CLASS)
+
+
+def a_minor_that_main_picked_again(new):
+    repo = new()
+    pulled = a_change_of_the_host(repo, "minor")
+    after_the_tag(repo, pulled, keep_fragments=True)
+    repo.git("checkout", "-q", "-b", "again")
+    repo.pick("-m", "1", pulled)
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #451 from again", "again")
+    pick_a_pull(repo, repo.head(), True, start=True)
+    return repo, NOTHING, "%s %s" % (own(repo, "HEAD"), NO_CLASS)
+
+
+def reverted_and_brought_back_before_the_tag(new):
+    def then(repo):
+        repo.git("checkout", "-q", "-b", "back")
+        repo.revert(repo.big).revert("HEAD").commit("docs: why", {"docs/why": "x\n"})
+        repo.git("checkout", "-q", "main")
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #451 from back", "back")
+    repo = new("v2.7.8", then)
+    return repo.start().pick(repo.fix), NOTHING, is_in_the_tree(repo, repo.big, HOST)
+
+
+def a_text_that_quotes_the_line(new):
+    repo = new("v2.7.8", lambda repo: repo.commit(
+        "docs: how to revert\n\nThis reverts commit %s." % repo.big, {"docs/how": "x\n"}))
+    return repo.start().pick(repo.fix), NOTHING, is_in_the_tree(repo, repo.big, HOST)
+
+
+def the_line_in_the_pick_of_another_fix(new):
+    repo = new("v2.7.8")
+    repo.start().commit("fix: the bug\n\nThis reverts commit %s.\n\n(cherry picked from commit %s)" % (
+        repo.big, repo.fix), {FIX: "repaired\n"})
+    return repo, NOTHING, is_in_the_tree(repo, repo.big, HOST)
+
+
+def a_merge_that_keeps_the_old_file(new):
+    repo = new("v2.7.8")
+    revert = after_the_tag(repo, repo.big)
+    repo.start().git("checkout", "-q", "-b", "topic")
+    pick_a_pull(repo, revert, True).git("checkout", "-q", repo.branch)
+    repo.git("merge", "-q", "--no-ff", "-s", "ours", "-m", "Merge pull request #452 from topic", "topic")
+    return repo, NOTHING, is_in_the_tree(repo, repo.big, HOST)
+
+
+def reverted_and_written_again(new):
+    repo = new("v2.7.8")
+    text = (repo.path / HOST).read_text()
+    gone = after_the_tag(repo, repo.big)
+    again = repo.pull("again", "feat(host): once more", {HOST: text})
+    pick_a_pull(pick_a_pull(repo, gone, True, start=True), again, True)
+    return repo, NOTHING, is_in_the_tree(repo, repo.big, HOST)
+
+
+def a_class_that_was_corrected_and_deleted(new):
+    repo = new()
+    pulled = a_change_of_the_host(repo, "node")
+    repo.commit("chore: correct the class of #450", fragment(450, "minor"))
+    repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
+    repo.commit("release: x", {})
+    pick_a_pull(repo, pulled, True, start=True)
+    return repo, STAY, "picks 1 change of `class: minor` from main"
+
+
+def a_component_that_was_reverted_before_the_tag(new):
+    def then(repo):
+        repo.traefik = a_change_of_the_host(repo, "minor", files={}, traefik="44.0.0")
+        repo.pull_a_revert(repo.traefik)
+        repo.read_pins()
+    repo = new("v2.7.8", then)
+    repo.git("checkout", "-q", "main")
+    repo.pull("again", "feat(traefik)!: 44", {}, traefik="44.0.0")
+    pick_a_pull(repo, repo.traefik, True, start=True)
+    return repo, STAY, "picks 1 change of `class: minor` from main"
+
+
+@pytest.mark.parametrize("history", [
+    the_rest_of_a_minor_by_rebase, a_minor_by_rebase_with_the_fragment_in_the_next_commit, the_revert_of_a_revert,
+    a_minor_that_main_picked_again, reverted_and_brought_back_before_the_tag, a_text_that_quotes_the_line,
+    the_line_in_the_pick_of_another_fix, a_merge_that_keeps_the_old_file, reverted_and_written_again,
+    a_class_that_was_corrected_and_deleted, a_component_that_was_reverted_before_the_tag])
+def test_no_history_brings_a_minor_out_without_a_person(tmp_path, history):
+    """The promotion on Thursday, with the facts of real git and every check green."""
+    (tmp_path / "git").mkdir()
+    repo, code, line = history(lambda image=None, then=None: Repository(
+        tmp_path / "git", "v2.8.0", "v2.8.1", image, then))
+    repo.push("main")
+    world = World(tmp_path)
+    from_a_branch(world)
+    world.branches["v2.8.1"] = facts_of(repo.path, latest="v2.8.0")
+    found, decision, report = world.ask()
+    assert found == code, report
+    assert any(line in reason for reason in decision["red"] + decision["person"]), report
 
 
 # --- what the given-up minor moved -------------------------------------------------------------------
@@ -566,7 +652,7 @@ def test_a_given_up_release_without_a_tag_can_have_moved_everything(repo):
     repo.start().pick("-m", "1", repo.git("rev-parse", "main~4"))
     branch = facts_of(repo.path)
     assert branch["gaveUp"] == {}
-    assert "v2.9.0 moved it too" in older_stream.compare_by_hand("v2.8.4", LISTED, branch)[0]
+    assert "v2.9.0 moved it too" in older_stream.look_at("v2.8.4", LISTED, branch)[0]
 
 
 # --- what the next minor would lose ----------------------------------------------------------------
@@ -593,25 +679,13 @@ def test_no_component_is_newer_than_on_main(repo):
 def test_a_component_that_the_minor_moved_by_a_pick_is_said_to_a_person(repo):
     # Git cannot know that this change is the reason why the minor was given up.
     repo.start().pick("-m", "1", repo.git("rev-parse", "main~4"))
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
-    assert said == ("v2.8.4 moves cilium from 1.20.6 to 1.21.0, and v2.9.0 moved it too: check by hand that "
-                    "this is not why v2.9.0 was given up")
-
-
-def test_a_pick_that_changes_more_than_its_source_is_said_to_a_person(repo):
-    repo.start()
-    repo.commit("fix: the bug\n\n(cherry picked from commit %s)" % repo.fix,
-                {FIX: "repaired\n", "other": "3\n", "docs/x": "x"})
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
-    assert "`fix: the bug`" in said and "is not the same change as its source on main" in said
-    assert "and it changes other files too (`other`): check by hand that this is only the fix" in said
+    assert said_of(repo) == ([], [
+        "it moves cilium from 1.20.6 to 1.21.0, and v2.9.0 moved it too: this can be why v2.9.0 was given up",
+        "%s %s" % (own(repo, "HEAD"), NO_CLASS)])
 
 
 @pytest.mark.parametrize("files, pins", [
+    ({FIX: "repaired\n", "other": "3\n"}, {}),
     ({FIX: "something else\n"}, {}),
     ({FIX: " repaired\n"}, {}),                     # in YAML and in Python that is content
     ({FIX: "repaired\n"}, {"traefik": "43.3.0"}),
@@ -619,10 +693,9 @@ def test_a_pick_that_changes_more_than_its_source_is_said_to_a_person(repo):
 def test_a_pick_with_other_content_is_said_to_a_person(repo, files, pins):
     repo.start()
     repo.commit("fix: the bug\n\n(cherry picked from commit %s)" % repo.fix, files, **pins)
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    assert any("`fix: the bug`" in said and "is not the same change as its source on main" in said
-               for said in older_stream.compare_by_hand("v2.8.4", LISTED, branch))
+    red, look = said_of(repo)
+    assert red == [] and look[-1].startswith("%s %s. It " % (own(repo, "HEAD"), NO_CLASS))
+    assert look[-1].endswith(". It is not the same change as on main, or the lines around it are others")
 
 
 def test_two_picks_in_one_commit_are_the_same_change(repo):
@@ -632,26 +705,23 @@ def test_two_picks_in_one_commit_are_the_same_change(repo):
     repo.start()
     repo.commit("fix: both\n\n(cherry picked from commit %s)\n(cherry picked from commit %s)" % (
         repo.fix, second), {FIX: "repaired\n", "other": "2\n", "docs/x": "for this release\n"})
-    assert older_stream.compare_by_hand("v2.8.4", LISTED, facts_of(repo.path)) == []
+    assert said_of(repo) == ([], ["%s %s" % (own(repo, "HEAD"), NO_CLASS)])
 
 
 def test_a_revert_that_is_not_the_opposite_is_said_to_a_person(after_a_cluster_patch):
     repo = after_a_cluster_patch
-    repo.start().revert(repo.small)
-    repo.commit("Revert the big one\n\nThis reverts commit %s." % repo.big, {"other": "x\n"})
-    branch = facts_of(repo.path)
-    assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
-    (said,) = older_stream.compare_by_hand("v2.8.4", LISTED, branch)
-    assert "`Revert the big one`" in said and "is not the exact opposite of the change that it takes back, and " \
-        "it changes other files too (`other`): check by hand that this is only that change" in said
+    repo.start().commit("Revert the big one\n\nThis reverts commit %s." % repo.big, {HOST + "-more": "x\n"})
+    red, look = said_of(repo)
+    assert red == [] and look[0] == takes_back(repo, "HEAD", ". It is not the exact opposite of that change")
+    assert look[1] == is_in_the_tree(repo, repo.big, HOST)
 
 
 def test_a_release_that_it_takes_over_is_said_to_a_person(repo):
     branch = facts_of(repo.start().pick(repo.fix).path)
     listed = dict(LISTED, **{"v2.8.3": entry()._replace(why="blocked", next="v2.8.4",
                                                         field="takenOverBy")})
-    assert older_stream.compare_by_hand("v2.8.4", listed, branch) == [
-        "v2.8.4 takes v2.8.3 over: check by hand that its branch has each change of v2.8.3"]
+    assert older_stream.look_at("v2.8.4", listed, branch)[-1] == \
+        "v2.8.4, to look at: it takes v2.8.3 over, so its branch needs each change of v2.8.3"
 
 
 # --- the start of the branch -------------------------------------------------------------------------
@@ -743,14 +813,14 @@ def test_a_patch_from_a_branch_passes_the_minor_that_was_given_up(main, tmp_path
     os.makedirs(tmp_path / "git")
     with_facts(main.node("v2.8.2"), tmp_path, lambda repo: repo.pick(repo.fix).release())
     if ask == "build":
-        assert main.tag("v2.8.2", published=False).build("v2.8.2") == (True, "")
+        assert main.tag("v2.8.2", published=False).build("v2.8.2")[0]
         said = run("next-release", "--tag", "v2.8.2", "--facts", tmp_path / "facts", "--repo",
                    tmp_path / "repo").stdout
     else:
         green, said = main.pull()
         assert green
     assert "v2.8.2 may be built" in said
-    assert "comes from a branch that starts at v2.8.1, with 1 change of main: `fix: the bug`" in said
+    assert "v2.8.2, to look at: `fix: the bug` (" in said
 
 
 @pytest.mark.parametrize("ask", ["build", "pull"])
@@ -824,7 +894,7 @@ def test_it_opens_again_when_the_replacement_is_given_up_too(main, tmp_path, pub
     assert not main.pull()[0]
     assert not main.tag("v2.8.2", published=False).build("v2.8.2")[0]
     main.give_up("v2.10.0")
-    assert main.build("v2.8.2") == (True, "")
+    assert main.build("v2.8.2")[0]
     main.tags.remove("v2.8.2")
     green, said = main.pull()
     assert green and "v2.8.2 may be built" in said
