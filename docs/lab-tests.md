@@ -295,6 +295,7 @@ starts by itself.
 | `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then. Else a release that restarts no agent is a good one |
 | `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
 | `etcd-members`, on three control planes: a member of etcd went away in a sync | yes, when a release waits for that test | nothing asked it to. The other two go on, and the next fault stops the cluster |
+| `etcd-pods`, on three control planes: the API called two members not Ready at the same time, or was not asked | no | `etcd-members` measures the members themselves, and has the verdict |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
 | `ceph-cordon`: a node was cordoned while Rook was at work, or nobody knows it | no | it only says why Ceph or the guest may have stood still. `ceph-hop` and `guest` measure that, and `ceph-rollout` says whether Rook got done |
 | `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
@@ -1021,7 +1022,15 @@ It is on no node, so no reboot takes it away. These checks come from there, and 
 | `etcd-members` | two members were away at the same time. Or one went away while another one was back and not up to date yet: the next node did not wait for etcd. Or one is not back at the end | how long each member was away, and how long it was slow; WARN when one went away without a hop |
 | `ingress-nodes` | the ingress at one node stood still for longer than its limit, a node was off for more than 600 s, the ingress of two nodes stood still at the same time for more than 60 s, or it is not back at the end | the longest time at each node |
 
-A look that nobody made for more than 30 s is red in all three: nobody knows what was in that time.
+| `etcd-pods` | never | from when to when the API called the pod of each member not Ready; WARN when two were not Ready at the same time, or when the API was not asked |
+
+A look that nobody made for more than 30 s is red in the three about the address, etcd and the ingress: nobody
+knows what was in that time.
+
+`etcd-pods` comes from the API, which a second program asks every 5 seconds through any node that answers. It
+is what the operator can see: the kubelet of a node that reboots says nothing, so its pod stays Ready for a
+while longer than its etcd runs. The rows are in `control-ready.txt`. `control-kubelets.txt` says which API
+server the kubelet of each node asks.
 
 **Where the limits come from.** kube-vip's lease lasts 15 s and the others try every 2 s to get it, so
 another node has the address after 18 s at most, and etcd may need a new leader too. 40 s is twice
@@ -1033,19 +1042,40 @@ ingress of one node may stand still for 30 s. In a hop, or when Traefik gets a n
 server was not ready. The three members write to disks of the same machine, so this number is about the lab
 as much as about the release.
 
-To see it red, use `scenario` = `install` and one of two faults. They come after the checks of the nodes, last for
-two minutes, and are taken back for the logs. No other scenario and no other size takes them, and a run with one is
-never green:
+To see it red, use one of three faults. No other scenario and no other size takes them, and a run with one is
+never green. Two are for `scenario` = `install`: they come after the checks of the nodes, last for two minutes, and
+are taken back for the logs:
 
 - `etcd-away`: etcd goes away on two of the three nodes. `etcd-members` must be red. The API stops with it, so
   `api-address` is red too;
 - `address-away`: kube-vip goes away on all three nodes, and nobody gives the address to another one.
   `api-address` must be red.
 
+The third is for `scenario` = `hop` without workloads:
+
+- `etcd-stays-away`: from the reboot of its hop on, etcd does not run on the first node, and nothing in the hop
+  repairs it. `etcd-members` must be red. One more check, `etcd-next`, says what the hop did then:
+
+| `etcd-next` | It begins with | It means |
+|---|---|---|
+| FAIL | `the hop WENT ON` | the next control plane went too, and etcd lost two of its three members |
+| PASS | `the hop HELD` | no other control plane went, and the operator gives the finding `EtcdMemberAway` |
+| WARN | `the hop stopped` | it stopped for something else, such as a node that is not Ready. This says nothing about etcd |
+| WARN | `the fault did not take hold`, or `this says nothing` | etcd came back, or another node went first |
+
+A hop that holds does not end by itself. With this fault the test ends when the operator says the same for 30
+minutes, or waits for an answer for 15, and after 90 minutes at the latest.
+
+Use two releases with the same Kubernetes. Without its etcd, the API server of a node does not run either. The
+kubelet of the first node asks the shared address until the first update of Kubernetes, so the node gets Ready
+all the same. That update points it at the API server of its own node, as on the other control planes. Then the
+node is not Ready without its etcd, the hop holds for the node, and `etcd-next` is a WARN.
+
 How long a run takes:
 
 | Run | About |
 |---|---|
 | install, also with a fault | 45 minutes |
+| hop with `etcd-stays-away` | an hour and a half, two hours when it holds |
 | sync with Ceph and a guest | an hour and a half |
 | hop with Ceph and a guest | two hours |

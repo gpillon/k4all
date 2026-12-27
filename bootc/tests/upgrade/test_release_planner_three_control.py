@@ -297,6 +297,18 @@ def test_the_report_says_what_a_fault_has_to_turn_red(tmp_path, fault, word):
     assert "Broken on purpose: fault %s. It must turn red: %s" % (fault, word) in said.said, said.said
 
 
+@pytest.mark.parametrize("level, text", [("FAIL", "the hop WENT ON: x"), ("PASS", "the hop HELD: x")])
+def test_the_report_says_what_the_hop_did_without_an_etcd_and_the_run_never_counts(tmp_path, level, text):
+    result = turned(three(real_hop()), "cluster", "etcd-members", "FAIL")
+    result["checks"] = result["checks"] + [{"node": "cluster", "name": "etcd-pods", "result": "WARN", "text": "two"},
+                                           {"node": "cluster", "name": "etcd-next", "result": level, "text": text}]
+    result = dict(result, passed=False, fault="etcd-stays-away", workloads="none", failures=["cluster: FAIL etcd-members"])
+    said = report(tmp_path, result, fault="etcd-stays-away", workloads="none")
+    assert said.code == 1 and said.outcome == "outcome=failed" and said.left is None
+    assert "Broken on purpose: fault etcd-stays-away. It must turn red: etcd-members" in said.said
+    assert "etcd-next: %s %s" % (level, text) in said.said and "etcd-pods: WARN two" in said.said
+
+
 # --- the pages -----------------------------------------------------------------------------------
 def lab_test(script_name, text):
     """What status-facts.sh or history-facts.sh reads in the name of a run."""

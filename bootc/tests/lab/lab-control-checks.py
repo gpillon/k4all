@@ -13,6 +13,8 @@ read from what lab-control.sh saved in DIR.
     lab-control-checks.py looks DIR --api ADDRESS --now T [--hop]
                                                 what those who looked saw. T: when the rows
                                                 were asked for
+    lab-control-checks.py next DIR              with LAB_FAULT=etcd-stays-away: did the hop go on
+                                                to the next control plane, or did it hold?
 
 kickstart: the bootstrap ISO's own (/osbuild.ks), with the other words where an admin writes
 them: --ha, --api-control-endpoint and --api-control-endpoint-subnet of the %addon line, and
@@ -25,7 +27,7 @@ control-nodes.json, control-pods.json, control-config.json, control-manifest.jso
 etcd's own tool says: etcd-members.json, etcd-health.json. Exit 10 while it may still come.
 
 looks: three checks, from the rows of lab-control-look.py (control-looks.txt), from
-control-began.txt on. That script says what each look is.
+control-began.txt on. That script says what each look is. And a line that is never red.
 
   api-address    the API at the address that kube-vip gives to one of the nodes. Red: no
                  answer there, or an API server that is not ready, for longer than API_LIMIT
@@ -39,10 +41,19 @@ control-began.txt on. That script says what each look is.
                  without the time in which that node was off. Or two nodes at the same time for
                  longer than TWO_LIMIT. In a hop a node may be off for HOP_OFF
 
+  etcd-pods      when the API called the pod of each member not Ready, by control-ready.txt. The
+                 operator sees the members like this, and the kubelet asks etcd itself. A WARN
+                 when two were not Ready at the same time, or when the API was never asked
+
 A stop is the time from the first look without an answer to the next one with one, so a few
-seconds too long. All three are red when something has not come back at the end, and when
+seconds too long. The three checks are red when something has not come back at the end, and when
 nobody looked for longer than UNSEEN, from the first moment to T: the one who looks is on no
 node, so no reboot takes it away. Exit 10 while something may still come back.
+
+next: the line `etcd-next`, for a hop in which the etcd of the first node does not come back after
+its reboot, and the node does. FAIL: the hop went on, and the next control plane went too. PASS: it
+held, by the operator's finding EtcdMemberAway. WARN: it stopped for something else, or the fault did
+not take hold, so it says nothing about that. The run is red in each case: it was broken on purpose.
 
 Every line is a check, as node-checks.py prints them: PASS, WARN or FAIL, name, text.
 """
@@ -85,6 +96,11 @@ INGRESS_LIMIT, MOVED_LIMIT = 30, 300
 TWO_LIMIT = 60
 HOP_OFF = 600           # a node reboots in 2 to 4 minutes in this lab
 ROW_RE = re.compile(r"^(\S+Z) (\S+) (\w+) (ok|no)$", re.M)
+READY_RE = re.compile(r"^(\S+Z) (node|etcd|-) (\S+) (\S+)$", re.M)
+# The operator's own word for it (k4all-operator, internal/readiness): "etcd" alone is also in the
+# name of a pod, which it may name for something else.
+FINDING = "EtcdMemberAway"
+NO_ANSWER = ("-", "-")      # a row of control-ready.txt for a question that the API did not answer
 # The installers up to v2.8.3 install nothing without the size too, and nothing else reads it.
 KS_WORDS = ((r"^(%addon com_k4all_installer .*)--ha=none\b",
              r"\1--ha=kubevip --api-control-endpoint=@API@ --api-control-endpoint-subnet=@BITS@", "--ha=none of the %addon line"),
@@ -185,6 +201,19 @@ def names_of(directory):
     return [text.split()[0] for text in load(directory, "control-hosts.txt").splitlines() if text.strip()]
 
 
+def ready_of(directory, began):
+    """({(node or etcd, NAME): [(time, whether the API called it Ready)]}, [(time, whether the API
+    answered)]), oldest first, from BEGAN on. A pod that the API does not have is not Ready"""
+    hosts = [text.split() for text in load(directory, "control-hosts.txt").splitlines() if len(text.split()) == 2]
+    looks = {}
+    for at, what, host, word in READY_RE.findall(load(directory, "control-ready.txt")):
+        if when(at) >= began:
+            looks.setdefault(when(at), {})[(what, host)] = word
+    looks = sorted(looks.items())
+    return {(what, name): [(at, said.get((what, host)) == "True") for at, said in looks if NO_ANSWER not in said]
+            for what in ("node", "etcd") for name, host in hosts}, [(at, NO_ANSWER not in said) for at, said in looks]
+
+
 def unseen(what, rows, began, now):
     """([why it is red], [why it is not over yet]): whether somebody looked all the time"""
     if not rows:
@@ -274,6 +303,77 @@ def judge_etcd(rows, names, began, now, hop):
                    "never two members at the same time: " * (not never) + ", ".join(told), warn)
 
 
+def judge_pods(ready, answers, names):
+    """(level, text). It is for a person: etcd-members has the verdict"""
+    seen = {name: ready.get(("etcd", name)) or [] for name in names}
+    if not any(seen.values()):
+        return "WARN", "the API was never asked for the pods of etcd, or never answered"
+    told = []
+    for name in names:
+        times = ["from %s %s" % (clock(first), "to %s" % clock(first + datetime.timedelta(seconds=long)) if back else "on")
+                 for long, first, back in stops(seen[name])]
+        told.append("%s not Ready %s" % (name, ", ".join(times)) if times else "%s always Ready" % name)
+    long, first, both = together({name: spells(seen[name]) for name in names})
+    silent, since, _ = longest(answers)
+    return "WARN" if both else "PASS", "by the API the pods of etcd were: %s. %s. Asked %d times%s" % (
+        "; ".join(told), "Two at the same time, %s and %s, for %d s from %s" % (*both, long, clock(first))
+        if both else "Never two at the same time", len(answers),
+        ", no answer for at most %d s from %s" % (silent, clock(since)) if since else "")
+
+
+def operator_says(upgrade):
+    """The phase and the message of the ClusterUpgrade, what blocks it, and what it says of a node"""
+    status = upgrade.get("status") or {}
+    told = ["%s: %s" % (status.get("phase") or "nothing", status.get("message") or "")]
+    told += ["%s: %s" % (one.get("reason"), one.get("message") or "") for one in status.get("conditions") or []
+             if (one.get("type"), one.get("status")) == ("Blocked", "True")]
+    told += ["%s: %s" % (node.get("name"), node["message"]) for node in status.get("nodes") or [] if node.get("message")]
+    return "; ".join(told)
+
+
+def judge_next(rows, names, ready, upgrade, kubelets):
+    """(level, text)"""
+    first = names[0]
+    gone = stops(rows.get((first, "etcd"), []))
+    if not gone or gone[-1][2]:
+        return "WARN", "the fault did not take hold, so this says nothing: the etcd of %s %s" % (
+            first, "came back after %d s" % gone[-1][0] if gone else "never went away")
+    since, turns = gone[-1][1], sorted((spell[0], name) for name in names[1:] for spell in spells(rows.get((name, "etcd"), []), BLIP))
+    if turns and turns[0][0] < since:
+        return "WARN", "this says nothing: the etcd of %s went away at %s, before that of %s at %s" % (
+            turns[0][1], clock(turns[0][0]), first, clock(since))
+    says = operator_says(upgrade)
+    until = turns[0][0] if turns else None
+    known = [good for at, good in ready.get(("node", first)) or [] if until is None or at <= until]
+    node = "nobody knows whether the node was Ready" if not known else "the API called the node %s" % (
+        "Ready" if known[-1] else "not Ready")
+    node += "".join(" (its kubelet asks %s)" % url for name, url in kubelets if name == first)
+    away_since = "the etcd of %s is away since %s, and %s" % (first, clock(since), node)
+    if turns:
+        return "FAIL", "the hop WENT ON: %s. The etcd of %s went away all the same, %d s later, at %s" % (
+            away_since, turns[0][1], seconds(since, until), clock(until))
+    if not known or not known[-1]:
+        return "WARN", "the hop stopped, and not for etcd: %s. The operator says: %s" % (away_since, says)
+    if FINDING not in says:
+        return "WARN", "the hop stopped, and the operator does not say that it is for etcd (%s): %s. It says: %s" % (
+            FINDING, away_since, says)
+    return "PASS", "the hop HELD, by the finding %s: %s. No other control plane went in the %d s until the end. The operator says: %s" % (
+        FINDING, away_since, gone[-1][0], says)
+
+
+def cmd_next(args):
+    names, began = names_of(args.dir), load(args.dir, "control-began.txt").strip()
+    if not names or not began:
+        line("WARN", "etcd-next", "nobody looked, so this says nothing")
+        return 0
+    began = when(began)
+    kubelets = [text.split() for text in load(args.dir, "control-kubelets.txt").splitlines() if len(text.split()) == 2]
+    level, text = judge_next(rows_of(args.dir, began), names, ready_of(args.dir, began)[0],
+                             load(args.dir, "clusterupgrade.json"), kubelets)
+    line(level, "etcd-next", text)
+    return 0
+
+
 def moved_traefik(directory):
     old, new = (sorted({image for pod in load(directory, name).get("items") or []
                         if pod["metadata"].get("namespace") == "traefik" for image in images(pod)})
@@ -322,6 +422,8 @@ def cmd_looks(args):
             ("ingress-nodes", judge_ingress(rows, names, began, now, args.hop, moved_traefik(args.dir)))):
         line(level, name, text)
         codes.append(code)
+    level, text = judge_pods(*ready_of(args.dir, began), names)
+    line(level, "etcd-pods", text)
     return NEVER if NEVER in codes else max(codes)
 
 
@@ -343,7 +445,8 @@ def cmd_answers(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, run in (("kickstart", cmd_kickstart), ("cluster", cmd_cluster), ("answers", cmd_answers), ("looks", cmd_looks)):
+    for name, run in (("kickstart", cmd_kickstart), ("cluster", cmd_cluster), ("answers", cmd_answers), ("looks", cmd_looks),
+                      ("next", cmd_next)):
         p = sub.add_parser(name)
         p.set_defaults(run=run)
         p.add_argument("address" if name == "kickstart" else "dir")

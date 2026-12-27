@@ -57,6 +57,8 @@ MUST_BE_RED = {
     "cilium-agent": "cni, after the sync has restarted the agents, and what depends on that agent",
     "etcd-away": "etcd-members: two of the three went away. The API stops too",
     "address-away": "api-address: no node has it, and it does not come back",
+    "etcd-stays-away": "etcd-members: the one of the first node does not come back. etcd-next says what the hop did then: "
+                       "FAIL, it went on to the next control plane, or PASS, it held",
 }
 
 
@@ -149,11 +151,14 @@ def workloads(result):
                            if (check.get("name"), check.get("result")) == ("pods", "WARN")})
 
 
+ETCD = ("etcd-pods", "etcd-next")       # for a person: no release waits for them
+
+
 def noticed(result):
     """What a user would have noticed on a cluster with Cilium, or with three control planes."""
     return ["%s: %s %s" % (check["name"], check["result"], check["text"]) for check in result.get("checks") or []
             if check.get("node") == "cluster" and (str(check.get("name")).split("-")[0] == "cni"
-                                                   or check.get("name") in lab_gate.WITH_CONTROLS)]
+                                                   or check.get("name") in (*lab_gate.WITH_CONTROLS, *ETCD))]
 
 
 WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgrade",

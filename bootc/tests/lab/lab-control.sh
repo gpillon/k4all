@@ -8,20 +8,25 @@
 #                                    address, etcd's members and the ingress were away
 # lab-control.sh break OUT           between the two, LAB_FAULT=etcd-away: etcd goes away on two
 #                                    of the three nodes. address-away: kube-vip goes away on all
-#                                    three, and the API's address with it. Else nothing
+#                                    three, and the API's address with it. etcd-stays-away: from
+#                                    its next boot on, which is the one of the hop, etcd does not
+#                                    run on the first node. Else nothing
+# lab-control.sh ready OUT           what the API says of the nodes and of the pods of etcd, again
+#                                    and again, until somebody ends it: before starts it
 #
 # For a cluster that lab-cluster.sh made with the size lab-3control, and only for that one
 # (with_controls in scenario.sh).
 #
-# OUT/evidence/cluster gets the facts and checks.txt; lab-control-checks.py judges them. The
-# one who looks is lab-control-look.py, a process of this machine, CLUSTER_DIR/control-watch/pid,
-# from before until after. lab-cluster.sh down ends it too. What break took away stays away until
-# the end of after, which puts it back, for the logs. Exit 0 when all is well.
+# OUT/evidence/cluster gets the facts and checks.txt; lab-control-checks.py judges them. Two look
+# from before until after, as processes of this machine: lab-control-look.py from outside
+# (CLUSTER_DIR/control-watch/pid), and ready through the API (CLUSTER_DIR/control-ready/pid).
+# lab-cluster.sh down ends them too. What break took away stays away until the end of after,
+# which puts it back, for the logs. Exit 0 when all is well.
 # shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh; LAB_API_IP: from network.env
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 FIRST_TIMEOUT="${FIRST_TIMEOUT:-480}"       # seconds, for kube-vip and etcd after the last join
 ANSWER_TIMEOUT="${ANSWER_TIMEOUT:-600}"     # seconds, until every look has an answer
@@ -30,8 +35,9 @@ BACK_TIMEOUT="${BACK_TIMEOUT:-600}"         # and then for what those who look s
 QUIET="${QUIET:-20}"                        # looks after that: it stays
 HOLD="${HOLD:-120}"                         # so long a fault lasts before anybody asks
 POLL="${POLL:-10}"
+READY_EVERY="${READY_EVERY:-5}"             # between two questions of ready
 FAULT="${LAB_FAULT:-none}"
-FACTS="$2/evidence/cluster" WATCH="$CLUSTER_DIR/control-watch"
+OUT=$2 FACTS="$2/evidence/cluster" WATCH="$CLUSTER_DIR/control-watch" ASKER="$CLUSTER_DIR/control-ready"
 KEPT=/var/lib/k4all-lab-fault               # on a node: what break took away
 PKI=/etc/kubernetes/pki/etcd
 mkdir -p "$FACTS"
@@ -43,13 +49,17 @@ checks() { "$HERE/lab-control-checks.py" "$@"; }
 nodes() { cat "$CLUSTER_DIR/nodes"; }
 ask() { save "$1" "--request-timeout=15s ${*:2}"; }     # the API may not be there at all
 
-etcd() { # NAME ARGS...: what etcd's own tool says on the first node, in NAME.json
-    local host
-    host=$(on control hostname </dev/null 2>/dev/null) || true
-    timeout 60 "$HERE/lab-cluster.sh" ssh control "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl --request-timeout=15s \
-        -n kube-system exec etcd-$host -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=$PKI/ca.crt \
-        --cert=$PKI/healthcheck-client.crt --key=$PKI/healthcheck-client.key -w json ${*:2}" \
-        </dev/null >"$FACTS/$1.json" 2>/dev/null || true
+etcd() { # NAME ARGS...: what etcd's own tool says, on the first node where it runs, in NAME.json
+    local name host
+    for name in $(nodes); do
+        host=$(on "$name" hostname </dev/null 2>/dev/null) || continue
+        timeout 60 "$HERE/lab-cluster.sh" ssh "$name" "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl --request-timeout=15s \
+            -n kube-system exec etcd-$host -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=$PKI/ca.crt \
+            --cert=$PKI/healthcheck-client.crt --key=$PKI/healthcheck-client.key -w json ${*:2}" \
+            </dev/null >"$FACTS/$1.json" 2>/dev/null || true
+        # It prints what it knows also when a member is not healthy.
+        [ ! -s "$FACTS/$1.json" ] || return 0
+    done
 }
 
 cluster_state() { # [NAME of the check]
@@ -74,18 +84,48 @@ first() {
     return "$rc"
 }
 
+# control-ready.txt: "TIME node|etcd HOST True|False|Unknown", a row for each node and each pod of
+# etcd, or "TIME - - -" without an answer. Each node reboots in a hop: any that answers will do.
+ready() {
+    local name last="" at answer get
+    get="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl --request-timeout=5s get"
+    local word='{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
+    while :; do
+        for name in $last $(nodes | grep -vx "${last:-none}"); do
+            at=$(date -u +%FT%T.%3NZ)
+            answer=$(timeout 12 "$HERE/lab-cluster.sh" ssh "$name" \
+                "$get nodes -o jsonpath='{range .items[*]}node {.metadata.name} $word' \
+                && $get pods -n kube-system -l component=etcd -o jsonpath='{range .items[*]}etcd {.spec.nodeName} $word'" \
+                </dev/null 2>/dev/null) || answer=""
+            [ -z "$answer" ] || { last=$name; break; }
+        done
+        sed "s/^/$at /" <<<"${answer:-- - -}" >>"$FACTS/control-ready.txt"
+        sleep "$READY_EVERY"
+    done
+}
+
+kubelets() { # NAME: which API server the kubelet of each node asks, the shared address or its own
+    local name
+    for name in $(nodes); do
+        echo "$name $(on "$name" "sudo grep -m1 -o 'https://[^ ]*' /etc/kubernetes/kubelet.conf" </dev/null 2>/dev/null)"
+    done >"$FACTS/$1.txt"
+}
+
 before() {
     local name at=() rc=0
-    mkdir -p "$WATCH"
+    mkdir -p "$WATCH" "$ASKER"
     for name in $(nodes); do
         echo "$name $(on "$name" hostname </dev/null)"
         at+=("$name=$("$HERE/lab-network.sh" node "$name" | cut -d' ' -f3)")
     done >"$FACTS/control-hosts.txt"
     ask control-pods-before get pods -A || true
+    kubelets control-kubelets-before
     kc "apply -f -" <"$HERE/control-probes.yaml"
     setsid "$HERE/lab-control-look.py" "$FACTS/control-looks.txt" "$LAB_API_IP" "${at[@]}" \
         >"$FACTS/control-look.log" 2>&1 </dev/null &
     echo $! >"$WATCH/pid"
+    setsid "$HERE/lab-control.sh" ready "$OUT" >"$FACTS/control-ready.log" 2>&1 </dev/null &
+    echo $! >"$ASKER/pid"
     until_done "$ANSWER_TIMEOUT" checks answers "$FACTS" || rc=1
     date -u +%FT%T.%3NZ >"$FACTS/control-began.txt"
     echo "$LAST_TEXT" >>"$FACTS/checks.txt"
@@ -99,13 +139,19 @@ looks_state() { # [--hop]
 after() { # [--hop]
     local rc=0
     # Nobody waits for what is broken on purpose.
-    case "$FAULT" in etcd-away | address-away) WHOLE_TIMEOUT=5 ;; esac
+    case "$FAULT" in
+        etcd-away | address-away) WHOLE_TIMEOUT=5 ;;
+        etcd-stays-away) WHOLE_TIMEOUT=5 BACK_TIMEOUT=60 ;;     # for what is not etcd
+    esac
+    kubelets control-kubelets
     until_done "$WHOLE_TIMEOUT" cluster_state || rc=1
     echo "$LAST_TEXT" >>"$FACTS/checks.txt"
     sleep "$QUIET"
     until_done "$BACK_TIMEOUT" looks_state "$@" || rc=1
     echo "$LAST_TEXT" >>"$FACTS/checks.txt"
+    [ "$FAULT" != etcd-stays-away ] || checks next "$FACTS" | tee -a "$FACTS/checks.txt"
     kill -- "-$(cat "$WATCH/pid")" 2>/dev/null || true
+    kill -- "-$(cat "$ASKER/pid")" 2>/dev/null || true
     mend
     return "$rc"
 }
@@ -118,9 +164,35 @@ take_away() { # POD NAME...: the kubelet of each node ends that static pod
     done
 }
 
+# A unit that is there before the hop, and does its work at each boot before the kubelet starts.
+# A kubeadm of the hop, which writes etcd's manifest again, is over by then, and nothing after the
+# reboot writes it. The pod stays in the API, and its container ends at once each time.
+stays_away() {
+    on control "sudo sh -s" <<'BOOT'
+set -e
+grep -q '^ *- etcd$' /etc/kubernetes/manifests/etcd.yaml
+cat >/etc/k4all-lab-fault-etcd.sh <<'EOF'
+file=/etc/kubernetes/manifests/etcd.yaml
+grep -q -e --k4all-lab-fault "$file" || sed -i 's/^\( *\)- etcd$/&\n\1- --k4all-lab-fault/' "$file"
+EOF
+cat >/etc/systemd/system/k4all-lab-fault-etcd.service <<'EOF'
+[Unit]
+Before=kubelet.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /etc/k4all-lab-fault-etcd.sh
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable k4all-lab-fault-etcd.service
+BOOT
+    say "control: from the next boot on etcd does not run, on purpose (LAB_FAULT)"
+}
+
 break_it() {
     local name
     case "$FAULT" in
+        etcd-stays-away) stays_away; return ;;
         etcd-away) take_away etcd control2 control3 ;;
         address-away)
             # shellcheck disable=SC2046 # one word each
@@ -145,7 +217,19 @@ SH
 
 mend() {
     local name
-    case "$FAULT" in etcd-away | address-away) ;; *) return 0 ;; esac
+    case "$FAULT" in
+        etcd-away | address-away) ;;
+        etcd-stays-away)
+            # Not in place: the kubelet reads each new file of that directory.
+            on control "sudo sh -s" <<'MEND' || true
+systemctl disable k4all-lab-fault-etcd.service
+rm -f /etc/systemd/system/k4all-lab-fault-etcd.service /etc/k4all-lab-fault-etcd.sh
+good=$(grep -v -e '^ *- --k4all-lab-fault$' /etc/kubernetes/manifests/etcd.yaml) \
+    && printf '%s\n' "$good" >/etc/kubernetes/manifests/etcd.yaml
+MEND
+            return 0 ;;
+        *) return 0 ;;
+    esac
     for name in $(nodes); do
         on "$name" "sudo sh -c 'for one in $KEPT/*.yaml; do [ ! -e \"\$one\" ] || mv \"\$one\" /etc/kubernetes/manifests/; done'" \
             </dev/null || true
@@ -153,7 +237,7 @@ mend() {
 }
 
 case "$1 $#" in
-    "first 2" | "before 2") "$1" ;;
+    "first 2" | "before 2" | "ready 2") "$1" ;;
     "after 2") after ;;
     "after 3") [ "$3" = --hop ] || usage; after --hop ;;
     "break 2") break_it ;;

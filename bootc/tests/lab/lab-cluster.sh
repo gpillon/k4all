@@ -491,7 +491,7 @@ switch_off() { # NAME: exit 1 when it is not gone
 
 down() {
     local name
-    for name in $(nodes 2>/dev/null) graph watch control-watch; do switch_off "$name" || true; done
+    for name in $(nodes 2>/dev/null) graph watch control-watch control-ready; do switch_off "$name" || true; done
 }
 
 COMMAND="${1:-}"

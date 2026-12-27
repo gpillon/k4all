@@ -43,6 +43,9 @@
 # check of Ceph or of the guest fail. old-image (with ceph-vm) = the new virt-handler cannot
 # start on the node that hops last until that one has the new image: the hop must end, and only
 # "old-image" fail. It needs a START and a VERSION with another KubeVirt.
+# etcd-stays-away (with lab-3control and no workloads) = etcd does not run on the first node after
+# its reboot. The check "etcd-next" says whether the hop went on to the next one or held, also when
+# the hop does not end.
 #
 # From the sync of the bootstrap node on, the other nodes run the new components on the old
 # image, each until its own reboot. lab-old-image.sh looks at them during the hop, and
@@ -134,6 +137,7 @@ UNIT
             # container with it. /run is empty again after the reboot.
             "$HERE/lab-cluster.sh" ssh "$worker" "sudo sh -c 'cd /run && mv kubevirt-libvirt-runtimes \
                 k4all-lab-fault && ln -s kubevirt-libvirt-runtimes kubevirt-libvirt-runtimes'" </dev/null || return 1 ;;
+        etcd-stays-away) SCENARIO_TIMEOUT=$BEFORE_HOP within 300 control break "$OUT"; return ;;
         *) return 0 ;;
     esac
     echo "$worker: broken on purpose (LAB_FAULT=$LAB_FAULT)"
@@ -144,6 +148,8 @@ FIRST_STEP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT))
 BEFORE_HOP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT))
 AFTER_HOP=$((BEFORE_HOP + UPGRADE_TIMEOUT))
 
+controls_after() { SCENARIO_TIMEOUT=$AFTER_HOP with_controls within 2700 control after "$OUT" --hop; }
+
 # The checks run after a hop that ended, good or bad for the first of them.
 RC=0 SYNC_RED=""
 if ready \
@@ -153,7 +159,7 @@ if ready \
         && break_it \
         && limited "$UPGRADE_TIMEOUT" cluster-upgrade hop "$VERSION" "$OUT"; then
     SCENARIO_TIMEOUT=$AFTER_HOP with_cilium within 2700 cni after "$OUT" --hop || RC=1
-    SCENARIO_TIMEOUT=$AFTER_HOP with_controls within 2700 control after "$OUT" --hop || RC=1
+    controls_after || RC=1
     # This wait adds nothing to the sum of the limits: it has the time that the steps
     # before it left over.
     [ "$LAB_WORKLOADS" = none ] \
@@ -165,6 +171,10 @@ if ready \
     limited "$FAULT_TIMEOUT" workloads fault "$OUT" || RC=1
 else
     RC=1
+    # With this fault a hop that holds has a verdict too.
+    if [ "${LAB_FAULT:-}" = etcd-stays-away ] && [ -e "$OUT/evidence/cluster/control-began.txt" ]; then
+        controls_after || true
+    fi
 fi
 mkdir -p "$OUT/evidence/cluster"
 if [ -z "$SYNC_RED" ]; then     # else all there is to know is in OUT/sync

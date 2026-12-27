@@ -31,6 +31,7 @@ case "$FAULT" in
     hold) [ "$SCENARIO $WORKLOADS" = "sync ceph-vm" ] || no "$FAULT is for the scenario sync with the workloads ceph-vm" ;;
     cilium-agent) [ "$SCENARIO $CNI" = "sync cilium" ] || no "$FAULT is for the scenario sync with the CNI cilium" ;;
     etcd-away | address-away) [ "$SCENARIO $SIZE" = "install lab-3control" ] || no "$FAULT is for the scenario install with the size lab-3control" ;;
+    etcd-stays-away) [ "$SCENARIO $SIZE $WORKLOADS" = "hop lab-3control none" ] || no "$FAULT is for the scenario hop with the size lab-3control and no workloads" ;;
     ceph-unhealthy | lost-vmi | old-image) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
 esac

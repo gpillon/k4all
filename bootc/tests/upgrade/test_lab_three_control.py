@@ -167,6 +167,22 @@ GOOD_HOP = {("api", "answers"): [(100, 118)], ("api", "ready"): [(100, 120)],
             **reboot("control", 100, 220), **reboot("control2", 400, 520), **reboot("control3", 700, 820)}
 
 
+def asked(length, away=None, silent=()):
+    """control-ready.txt: the API is asked each 5 s for LENGTH seconds. AWAY: {(node or etcd, NAME): [(first, last,
+    the word)]}. SILENT: [(first, last)] without an answer"""
+    text = ""
+    for second in range(0, length, 5):
+        if any(first <= second < last for first, last in silent):
+            text += "%s - - -\n" % at(second)
+            continue
+        for what in ("node", "etcd"):
+            for name in NAMES:
+                words = [word for first, last, word in (away or {}).get((what, name), ()) if first <= second < last]
+                if words != [None]:         # None: the API does not have it
+                    text += "%s %s kube-%s %s\n" % (at(second), what, name, (words or ["True"])[0])
+    return text
+
+
 def seen(directory, stops=None, args=("--hop",), length=1000, gone=(), late=None, limits=None, facts=None, names=NAMES):
     """The checks after LENGTH seconds with a look each second. STOPS: {(who, what): [(first, last)]}.
     GONE: seconds without a row. LATE: {(who, what): the second of its first row}"""
@@ -176,10 +192,11 @@ def seen(directory, stops=None, args=("--hop",), length=1000, gone=(), late=None
         rows += ["%s %s %s %s\n" % (at(second), *key, "no" if second in no else "ok")
                  for second in range((late or {}).get(key, 0), length) if second not in gone]
     base.write(directory, dict({"control-looks.txt": "".join(rows), "control-began.txt": at(0) + "\n",
+                                "control-ready.txt": asked(length),
                                 "control-hosts.txt": "".join("%s kube-%s\n" % (name, name) for name in names)}, **(facts or {})))
     proc = checks("looks", directory, "--api", API, "--now", at(length), *args, limits=limits)
     found = said(proc)
-    assert list(found) == ["api-address", "etcd-members", "ingress-nodes"]
+    assert list(found) == ["api-address", "etcd-members", "ingress-nodes", "etcd-pods"]
     return proc.returncode, found
 
 
@@ -333,6 +350,7 @@ def test_each_look_that_nobody_made_is_red(tmp_path, key, name):
 def test_a_time_in_which_nobody_looked_is_red_in_a_hop_too(tmp_path, args):
     # the one who looks is on no node
     code, found = seen(tmp_path, args=args, gone=range(500, 531))
+    del found["etcd-pods"]
     assert code == 1 and {level for level, _ in found.values()} == {"FAIL"}
     assert all("nobody looked at" in text and "for 32 s from " + clock(499) in text for _, text in found.values())
     assert seen(tmp_path, args=args, gone=range(500, 529))[0] == 0
@@ -340,6 +358,7 @@ def test_a_time_in_which_nobody_looked_is_red_in_a_hop_too(tmp_path, args):
 
 def test_the_one_who_looks_and_ends_early_is_red(tmp_path):
     code, found = seen(tmp_path, gone=range(960, 1000))
+    del found["etcd-pods"]
     assert code == 10 and all("nobody looks at" in text for _, text in found.values())
 
 
@@ -492,6 +511,99 @@ def test_the_probes_are_what_the_one_who_looks_asks_for():
 
 
 # ---------------------------------------------------------------------------
+# What the API said of the pods of etcd, and whether the hop went on without one
+# ---------------------------------------------------------------------------
+def test_when_each_pod_of_etcd_was_not_ready(tmp_path):
+    away = {("etcd", "control"): [(150, 240, "False")], ("etcd", "control2"): [(450, 500, "Unknown"), (500, 540, None)],
+            ("etcd", "control3"): [(990, 1000, "False")]}
+    code, found = seen(tmp_path, GOOD_HOP, facts={"control-ready.txt": asked(1000, away, silent=[(100, 120)])})
+    assert code == 0 and found["etcd-pods"] == ("PASS", (
+        "by the API the pods of etcd were: control not Ready from %s to %s; control2 not Ready from %s to %s; "
+        "control3 not Ready from %s on. Never two at the same time. Asked 200 times, no answer for at most 20 s from %s" % (
+            *map(clock, (150, 240, 450, 540, 990, 100)),)))
+
+
+def test_two_pods_that_are_not_ready_at_the_same_time_are_told_and_not_red(tmp_path):
+    away = {("etcd", "control"): [(150, 480, "False")], ("etcd", "control2"): [(450, 540, "False")]}
+    code, found = seen(tmp_path, GOOD_HOP, facts={"control-ready.txt": asked(1000, away)})
+    assert code == 0 and found["etcd-pods"][0] == "WARN"
+    assert "Two at the same time, control and control2, for 30 s from %s" % clock(450) in found["etcd-pods"][1]
+
+
+@pytest.mark.parametrize("text", ["", asked(1000, silent=[(0, 1000)])])
+def test_an_api_that_nobody_asked_or_that_never_answered_is_told(tmp_path, text):
+    code, found = seen(tmp_path, GOOD_HOP, facts={"control-ready.txt": text})
+    assert code == 0 and found["etcd-pods"] == ("WARN", "the API was never asked for the pods of etcd, or never answered")
+
+
+def test_what_the_api_said_before_the_test_does_not_count(tmp_path):
+    rows = asked(1000, {("etcd", "control"): [(0, 100, "False")]})
+    code, found = seen(tmp_path, facts={"control-ready.txt": rows, "control-began.txt": at(100) + "\n"})
+    assert code == 0 and "control always Ready; control2 always" in found["etcd-pods"][1], found
+
+
+UPGRADE = {"status": {"phase": "Progressing", "message": "control is Done, waiting"}}
+AWAY = ("kube-control2 is held: EtcdMemberAway kube-system/etcd-kube-control: etcd is not Ready on kube-control: the reboot of "
+        "kube-control2 would leave 1 of 3 members, etcd needs 2, and the Kubernetes API would stop")
+HELD = {"status": {"phase": "Progressing", "message": AWAY}}
+
+
+def gone_on(directory, stops=None, upgrade=None, ready_rows=None, names=NAMES, **facts):
+    rows = ["%s %s etcd %s\n" % (at(second), name, "no" if any(
+        first <= second < last for first, last in (stops or {}).get(name, ())) else "ok") for name in NAMES for second in range(1000)]
+    base.write(directory, dict({"control-looks.txt": "".join(rows), "control-began.txt": at(0) + "\n", "clusterupgrade.json": upgrade or UPGRADE,
+                                "control-kubelets.txt": "control https://%s:6443\ncontrol2 https://10.213.77.12:6443\n" % API,
+                                "control-ready.txt": asked(1000) if ready_rows is None else ready_rows,
+                                "control-hosts.txt": "".join("%s kube-%s\n" % (name, name) for name in names)}, **facts))
+    proc = checks("next", directory)
+    assert proc.returncode == 0, proc.stderr
+    [(name, found)] = said(proc).items()
+    assert name == "etcd-next"
+    return found
+
+
+def test_a_hop_that_goes_on_without_the_etcd_of_the_first_node_is_red(tmp_path):
+    level, text = gone_on(tmp_path, {"control": [(100, 1000)], "control2": [(400, 500)], "control3": [(700, 800)]},
+                          ready_rows=asked(1000, {("node", "control"): [(150, 200, "False"), (450, 1000, "False")]}))
+    assert level == "FAIL" and text == (
+        "the hop WENT ON: the etcd of control is away since %s, and the API called the node Ready (its kubelet asks https://%s:6443). "
+        "The etcd of control2 went away all the same, 300 s later, at %s" % (clock(100), API, clock(400)))
+
+
+def test_a_hop_that_holds_for_etcd_is_the_good_one(tmp_path):
+    level, text = gone_on(tmp_path, {"control": [(100, 1000)]}, HELD)
+    assert level == "PASS" and text.startswith("the hop HELD, by the finding EtcdMemberAway: the etcd of control is away since %s" % clock(100))
+    assert "No other control plane went in the 899 s until the end" in text
+    assert text.endswith("The operator says: Progressing: " + AWAY)
+    # it may say it of the node, or as what blocks the hop
+    for status in ({"conditions": [{"type": "Blocked", "status": "True", "reason": "EtcdMemberAway"}]},
+                   {"nodes": [{"name": "kube-control2", "message": AWAY}]}):
+        assert gone_on(tmp_path, {"control": [(100, 1000)]}, {"status": dict(status, phase="Progressing")})[0] == "PASS"
+
+
+@pytest.mark.parametrize("stops, change, why", [
+    ({}, {}, "the fault did not take hold, so this says nothing: the etcd of control never went away"),
+    ({"control": [(100, 160)]}, {}, "the etcd of control came back after 60 s"),
+    ({"control": [(400, 1000)], "control2": [(100, 200)]}, {}, "the etcd of control2 went away at %s, before that of control at %s" % (
+        clock(100), clock(400))),
+    # the operator holds a hop for a node that is not Ready, with or without etcd
+    ({"control": [(100, 1000)]}, {"upgrade": HELD, "ready_rows": asked(1000, {("node", "control"): [(150, 1000, "Unknown")]})},
+     "the hop stopped, and not for etcd: the etcd of control is away since %s, and the API called the node not Ready" % clock(100)),
+    ({"control": [(100, 1000)]}, {"upgrade": HELD, "ready_rows": ""}, "nobody knows whether the node was Ready"),
+    ({"control": [(100, 1000)]}, {}, "the operator does not say that it is for etcd"),
+    # it names the pod in a wait too, and goes on after five minutes
+    ({"control": [(100, 1000)]}, {"upgrade": {"status": {"message": "waiting for pod kube-system/etcd-kube-control on kube-control to be Ready"}}},
+     "the operator does not say that it is for etcd (EtcdMemberAway)"),
+    # what does not block does not count
+    ({"control": [(100, 1000)]}, {"upgrade": {"status": {"conditions": [{"type": "Blocked", "status": "False", "reason": "EtcdMemberAway"}]}}},
+     "the operator does not say that it is for etcd"),
+    ({"control": [(100, 1000)]}, {"names": ()}, "nobody looked, so this says nothing")])
+def test_a_hop_that_proves_nothing_about_etcd_says_so(tmp_path, stops, change, why):
+    level, text = gone_on(tmp_path, stops, **change)
+    assert level == "WARN" and why in text, text
+
+
+# ---------------------------------------------------------------------------
 # lab-control.sh
 # ---------------------------------------------------------------------------
 NODES_SSH = r"""#!/bin/bash
@@ -500,6 +612,9 @@ name=$2; shift 2
 echo "$name $*" >>"$C/calls"
 case "$*" in
 hostname) echo "kube-$name" ;;
+*jsonpath=*) [ ! -e "$C/off-$name" ] && cat "$C/answer" ;;
+*"/etc/kubernetes/kubelet.conf") echo "https://$name:6443" ;;
+*"member list"* | *"endpoint health"*) [ ! -e "$C/no-etcd-$name" ] || exit 1 ;;&
 *"apply -f -"*) cat >"$C/applied" ;;
 *"member list"*) cat "$C/facts/etcd-members.json" ;;
 *"endpoint health --cluster"*) cat "$C/facts/etcd-health.json"; exit 1 ;;
@@ -541,6 +656,7 @@ def three(tmp_path):
     (tmp_path / "state" / "nodes").write_text("".join(name + "\n" for name in NAMES))
     base.write(tmp_path / "facts", whole_cluster())
     (tmp_path / "rows").write_text(rows())
+    (tmp_path / "answer").write_text("".join("%s kube-%s True\n" % (what, name) for what in ("node", "etcd") for name in NAMES))
     yield tmp_path
     cluster.end_children(tmp_path)
 
@@ -553,7 +669,8 @@ def rows(stops=(), length=100):
 def control(there, *args, **env):
     return subprocess.run([there / "lab" / "lab-control.sh", args[0], there / "out", *args[1:]], capture_output=True, text=True,
                           check=False, timeout=HANG, env=dict(os.environ, **dict(
-                              {"ANSWER_TIMEOUT": "20", "WHOLE_TIMEOUT": "2", "FIRST_TIMEOUT": "2", "BACK_TIMEOUT": "2", "QUIET": "0", "HOLD": "0"}, **env),
+                              {"ANSWER_TIMEOUT": "20", "WHOLE_TIMEOUT": "2", "FIRST_TIMEOUT": "2", "BACK_TIMEOUT": "2", "QUIET": "0", "HOLD": "0",
+                               "READY_EVERY": "0.1"}, **env),
                               C=str(there), CLUSTER_DIR=str(there / "state"), POLL="0.1",
                               PATH="%s:%s" % (there / "bin", os.environ["PATH"])))
 
@@ -570,17 +687,44 @@ def test_what_looks_is_there_before_the_test_and_ends_after_it(three):
         str(three / "out/evidence/cluster/control-looks.txt"), API, *("%s=%s" % item for item in AT.items())]
     with open(os.path.join(LAB, "control-probes.yaml"), encoding="utf-8") as fh:
         assert (three / "applied").read_text() == fh.read()
-    pid = int((three / "state" / "control-watch" / "pid").read_text())
-    os.killpg(pid, 0)
+    for name in ("control-watch", "control-ready"):
+        os.killpg(int((three / "state" / name / "pid").read_text()), 0)
+    ready_rows = three / "out/evidence/cluster/control-ready.txt"
+    wait_until(lambda: ready_rows.exists() and ready_rows.read_text().count("\n") >= 12)
+    assert ready_rows.read_text().splitlines()[:6] == [
+        "%s %s kube-%s True" % (at(0), what, name) for what in ("node", "etcd") for name in NAMES]
     assert control(three, "break").returncode == 0
     (three / "clock").write_text("99")
     proc = control(three, "after")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert {name: level for name, (level, _) in of_cluster(three).items()} == dict.fromkeys(
-        ("controls-first", "controls-before", "controls", "api-address", "etcd-members", "ingress-nodes"), "PASS")
+        ("controls-first", "controls-before", "controls", "api-address", "etcd-members", "ingress-nodes", "etcd-pods"), "PASS")
+    for name in ("control-kubelets-before.txt", "control-kubelets.txt"):
+        assert (three / "out/evidence/cluster" / name).read_text() == "".join("%s https://%s:6443\n" % (each, each) for each in NAMES)
     wait_until(lambda: not cluster.children(three))
     # a run without a fault never takes anything away, and has nothing to put back
     assert "manifests" not in (three / "calls").read_text() and not list(three.glob("script-*"))
+
+
+def test_the_api_is_asked_through_any_node_that_answers(three):
+    (three / "off-control").touch()
+    assert control(three, "before").returncode == 0
+    path = three / "out/evidence/cluster/control-ready.txt"
+    wait_until(lambda: path.exists() and path.read_text().count("\n") >= 18)
+    calls = [line.split()[0] for line in (three / "calls").read_text().splitlines() if "jsonpath=" in line]
+    # and stays with it
+    assert calls[:2] == ["control", "control2"] and set(calls[2:]) == {"control2"}
+    for name in NAMES:
+        (three / ("off-" + name)).touch()
+    wait_until(lambda: "%s - - -\n" % at(0) in path.read_text())
+
+
+def test_etcd_is_asked_on_a_node_where_it_runs(three):
+    (three / "no-etcd-control").touch()
+    assert control(three, "first").returncode == 0
+    (three / "no-etcd-control2").touch()
+    (three / "no-etcd-control3").touch()
+    assert control(three, "first", FIRST_TIMEOUT="1").returncode == 1
 
 
 @pytest.mark.parametrize("command", ["first", "after"])
@@ -647,6 +791,105 @@ def test_a_fault_takes_away_what_it_says_and_puts_it_back(three, fault, away):
     assert back == list(NAMES)
 
 
+MANIFEST = """apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    component: etcd
+spec:
+  containers:
+  - command:
+    - etcd
+    - --advertise-client-urls=https://10.213.77.11:2379
+    - --data-dir=/var/lib/etcd
+    image: registry.k8s.io/etcd:3.6.8-0
+    name: etcd
+"""
+
+
+def on_a_node(there, script):
+    """SCRIPT, which lab-control.sh runs as root on a node, with the /etc of THERE in place of the real one"""
+    script = script.replace("/etc/", "%s/etc/" % there)
+    # nothing of this machine: it runs here as whoever runs the tests
+    assert {path for path in re.findall(r"(?<![\w.])/[\w./-]{2,}", script) if not path.startswith(str(there) + "/etc/")} <= {"/bin/sh"}
+    workflow.script(there / "systemctl", 'echo "$*" >>"%s/units"\n' % there)
+    return subprocess.run(["sh", "-s"], input=script, text=True, check=False, capture_output=True, timeout=HANG,
+                          env=dict(os.environ, PATH="%s:%s" % (there, os.environ["PATH"])))
+
+
+def heredoc(word):
+    with open(os.path.join(LAB, "lab-control.sh"), encoding="utf-8") as fh:
+        [script] = re.findall(r"<<'%s'[^\n]*\n(.*?)\n%s\n" % (word, word), fh.read(), re.S)
+    return script
+
+
+@pytest.fixture
+def node(tmp_path):
+    base.write(tmp_path / "etc/kubernetes/manifests", {"etcd.yaml": MANIFEST})
+    (tmp_path / "etc/systemd/system").mkdir(parents=True)
+    return tmp_path
+
+
+def test_etcd_ends_at_once_from_the_next_boot_on_and_not_before(node):
+    manifest = node / "etc/kubernetes/manifests/etcd.yaml"
+    proc = on_a_node(node, heredoc("BOOT"))
+    assert proc.returncode == 0, proc.stderr
+    assert manifest.read_text() == MANIFEST
+    [unit] = (node / "etc/systemd/system").iterdir()
+    assert (node / "units").read_text() == "enable %s\n" % unit.name
+    text = unit.read_text()
+    # what it must not do is start after the kubelet, which has the old manifest then
+    assert "\nBefore=kubelet.service\n" in text and "\nWantedBy=multi-user.target" in text
+    [command] = re.findall(r"^ExecStart=/bin/sh (.*)$", text, re.M)
+    for _ in range(2):      # the reboot, and a rollback
+        subprocess.run(["sh", command], check=True, timeout=HANG)
+        said_now = yaml.safe_load(manifest.read_text())["spec"]["containers"][0]
+        assert said_now["command"][:3] == ["etcd", "--k4all-lab-fault", "--advertise-client-urls=https://10.213.77.11:2379"]
+        assert manifest.read_text().replace("    - --k4all-lab-fault\n", "") == MANIFEST
+        assert manifest.read_text().count("--k4all-lab-fault") == 1
+    # a kubeadm of the hop wrote it again, before the reboot
+    manifest.write_text(MANIFEST.replace("3.6.8", "3.6.9"))
+    subprocess.run(["sh", command], check=True, timeout=HANG)
+    assert "3.6.9" in manifest.read_text() and "--k4all-lab-fault" in manifest.read_text()
+    proc = on_a_node(node, heredoc("MEND"))
+    assert proc.returncode == 0, proc.stderr
+    assert manifest.read_text() == MANIFEST.replace("3.6.8", "3.6.9")
+    assert (node / "units").read_text().splitlines()[1:] == ["disable %s" % unit.name]
+    assert not unit.exists() and [path.name for path in (node / "etc").iterdir() if path.is_file()] == []
+
+
+def test_a_manifest_that_the_fault_does_not_know_ends_the_run(node):
+    (node / "etc/kubernetes/manifests/etcd.yaml").write_text(MANIFEST.replace("- etcd\n", "- /usr/bin/etcd\n"))
+    assert on_a_node(node, heredoc("BOOT")).returncode != 0
+    assert not (node / "units").exists()
+
+
+def test_the_fault_of_a_hop_is_put_in_and_judged_and_taken_back(three):
+    assert control(three, "before").returncode == 0
+    (three / "calls").write_text("")
+    proc = control(three, "break", LAB_FAULT="etcd-stays-away", HOLD="600")     # nothing to wait for
+    assert proc.returncode == 0 and "on purpose (LAB_FAULT)" in proc.stdout, proc.stdout + proc.stderr
+    assert (three / "calls").read_text() == "control sudo sh -s\n"
+    assert (three / "script-control").read_text() == heredoc("BOOT") + "\n"
+    # the hop: etcd stays away on the first node, and the next one goes too
+    with (three / "out/evidence/cluster/control-looks.txt").open("a") as fh:
+        fh.writelines("%s %s %s %s\n" % (at(second), *key, "no" if key == ("control", "etcd") or (
+            key == ("control2", "etcd") and 140 <= second < 170) else "ok") for key in SERIES for second in range(100, 200))
+    (three / "clock").write_text("199")
+    assert control(three, "after", "--hop", LAB_FAULT="etcd-stays-away").returncode == 1
+    found = of_cluster(three)
+    assert found["etcd-members"][0] == found["etcd-next"][0] == "FAIL"
+    assert "its kubelet asks https://control:6443" in found["etcd-next"][1]
+    assert (three / "script-control").read_text() == heredoc("MEND") + "\n"
+    wait_until(lambda: not cluster.children(three))
+
+
+def test_a_node_that_takes_no_fault_ends_the_run(three):
+    text = (three / "lab" / "lab-cluster.sh").read_text()
+    (three / "lab" / "lab-cluster.sh").write_text(text.replace('*"sudo sh -s"*) cat >"$C/script-$name" ;;', '*"sudo sh -s"*) exit 1 ;;'))
+    assert control(three, "break", LAB_FAULT="etcd-stays-away").returncode != 0
+
+
 def test_the_address_goes_from_the_interface_that_has_it(tmp_path):
     with open(os.path.join(LAB, "lab-control.sh"), encoding="utf-8") as fh:
         [script] = re.findall(r"<<'SH'\n(.*?)\nSH\n", fh.read(), re.S)
@@ -678,11 +921,18 @@ mkdir -p "$2/evidence/cluster"
 [ ! -e "$C/control-$1-fails" ] || { printf 'FAIL %-18s broken\n' "$(cat "$C/control-$1-fails")" >>"$2/evidence/cluster/checks.txt"; exit 1; }
 [ "$1" != after ] || printf 'PASS %-18s whole\n' api-address >>"$2/evidence/cluster/checks.txt"
 [ "$1" = before ] || exit 0
-mkdir -p "$CLUSTER_DIR/control-watch"
-setsid sleep 600 >/dev/null 2>&1 &
-echo $! | tee "$C/control-watch" >"$CLUSTER_DIR/control-watch/pid"
+echo now >"$2/evidence/cluster/control-began.txt"
+for name in control-watch control-ready; do
+    mkdir -p "$CLUSTER_DIR/$name"
+    setsid sleep 600 >/dev/null 2>&1 &
+    echo $! | tee "$C/$name" >"$CLUSTER_DIR/$name/pid"
+done
 """
 JOIN = cluster.JOIN.replace("10.213.77.11", API) + " --control-plane --certificate-key " + "cd" * 32
+
+
+def nobody_looks(there):
+    return not [name for name in ("control-watch", "control-ready") if os.path.exists("/proc/%s/exe" % (there / name).read_text().strip())]
 
 
 def ours(there):
@@ -730,7 +980,7 @@ def test_three_control_planes_are_installed_and_joined_as_an_admin_does_it(lab):
     assert (got["size"], got["nodes"], got["passed"], got["failures"]) == (SIZE, 3, True, [])
     assert ("cluster", "api-address") in {(check["node"], check["name"]) for check in got["checks"]}
     # and no VM and nobody who looks stays behind
-    assert cluster.alive(lab) == [] and not os.path.exists("/proc/%s/exe" % (lab / "control-watch").read_text().strip())
+    assert cluster.alive(lab) == [] and nobody_looks(lab)
 
 
 def test_an_installer_that_gives_up_says_why_in_the_log_of_the_job(lab):  # noqa: F811
@@ -846,9 +1096,64 @@ def test_a_hop_of_three_control_planes(lab):  # noqa: F811
     assert steps(lab) == ["first", "before", "targetRelease", "after --hop", "check"]
     got = cluster.result(lab)
     assert (got["size"], got["nodes"], got["golden"]) == (SIZE, 3, None)       # it asks for no golden disks
-    assert not os.path.exists("/proc/%s/exe" % (lab / "control-watch").read_text().strip())
+    assert nobody_looks(lab)
     # etcd's logs from before the reboot, of every node
     assert cluster.calls(lab, "ssh").count("%s sudo sh -s" % AT["control3"]) == 1
+
+
+@pytest.mark.parametrize("ends, env, why", [
+    ("", {}, None), ("slow", {"STILL_LIMIT": "5"}, "says the same since 5s: Progressing: draining w"),
+    ("hold", {}, "Failed: w: HOLD: no space"), ("held", {"BLOCKED_LIMIT": "2"}, "waits for an answer since 2s: DrainBlocked: a budget"),
+    ("slow", {"HOP_TIMEOUT": "4"}, "not over after 4s")])
+def test_a_hop_without_the_etcd_of_the_first_node_has_its_verdict_however_it_ends(lab, ends, env, why):  # noqa: F811
+    three_nodes(ours(lab))
+    if ends:
+        (lab / ends).touch()
+    (lab / "control-after-fails").write_text("etcd-members")
+    proc = cluster.hop(lab, SIZE, LAB_FAULT="etcd-stays-away", **env)
+    assert proc.returncode == 1
+    assert steps(lab) == ["first", "before", "break", "targetRelease", "after --hop"] + ([] if why else ["check"])
+    failures = cluster.result(lab)["failures"]
+    assert "cluster: FAIL etcd-members       broken" in failures
+    assert [why in line for line in failures if " hop " in line] == ([True] if why else []), failures
+
+
+@pytest.mark.parametrize("step, want", [
+    ("first", ["first"]), ("before", ["first", "before"]), ("break", ["first", "before", "break", "after --hop"])])
+def test_what_goes_wrong_before_that_hop_is_red_and_there_is_no_hop(lab, step, want):  # noqa: F811
+    three_nodes(ours(lab))
+    (lab / ("control-%s-fails" % step)).write_text("controls-before")
+    assert cluster.hop(lab, SIZE, LAB_FAULT="etcd-stays-away").returncode == 1
+    assert steps(lab) == want and cluster.result(lab)["passed"] is False
+
+
+def test_another_hop_waits_as_long_as_ever_and_is_not_judged_when_it_does_not_end(lab):  # noqa: F811
+    three_nodes(ours(lab))
+    (lab / "slow").touch()
+    assert cluster.hop(lab, SIZE, STILL_LIMIT="1", HOP_TIMEOUT="6").returncode == 1
+    assert any("not over after 6s" in line for line in cluster.result(lab)["failures"])
+    assert steps(lab) == ["first", "before", "targetRelease"]
+
+
+def test_an_operator_that_says_something_new_is_not_one_that_holds(lab):  # noqa: F811
+    three_nodes(ours(lab))
+    text = (lab / "operator").read_text()
+    assert text.count('message="draining w")') == 1
+    (lab / "operator").write_text(text.replace('message="draining w")', 'message="draining %d" % status["polls"])'))
+    (lab / "slow").touch()
+    (lab / "control-after-fails").write_text("etcd-members")
+    assert cluster.hop(lab, SIZE, LAB_FAULT="etcd-stays-away", STILL_LIMIT="4", HOP_TIMEOUT="9").returncode == 1
+    assert any("not over after 9s" in line for line in cluster.result(lab)["failures"]), cluster.result(lab)["failures"]
+
+
+def test_the_time_of_that_hop():
+    with open(os.path.join(LAB, "lab-cluster-upgrade.sh"), encoding="utf-8") as fh:
+        [lines] = re.findall(r"^(HOP_TIMEOUT=.*?\[ \"\$\{LAB_FAULT.*?)\n", fh.read(), re.M | re.S)
+    for fault, given, want in ((None, None, 7200), ("none", None, 7200), ("stuck-pdb", None, 7200), ("etcd-stays-away", None, 5400),
+                               ("etcd-stays-away", "60", 60)):
+        env = {key: value for key, value in (("LAB_FAULT", fault), ("HOP_TIMEOUT", given), ("PATH", os.environ["PATH"])) if value}
+        proc = subprocess.run(["bash", "-euc", lines + "\necho $HOP_TIMEOUT $STILL_LIMIT"], env=env, capture_output=True, text=True, check=True)
+        assert proc.stdout.split() == [str(want), "1800"]
 
 
 def test_a_sync_of_three_control_planes(world):  # noqa: F811
@@ -881,9 +1186,12 @@ def test_the_steps_take_no_time_that_a_scenario_has_not():
         limits = {step: int(limit) for limit, step in re.findall(r"within (\d+) control (first|before|break|after)", script)}
         assert limits["first"] > inside["FIRST_TIMEOUT"] + 60 and limits["before"] > inside["ANSWER_TIMEOUT"] + 60
         assert limits["after"] > sum(inside[each] for each in ("WHOLE_TIMEOUT", "BACK_TIMEOUT", "QUIET")) + 300
-        # nothing is broken in a hop or a sync
-        assert ("break" in limits) is (name == "install")
+        # nothing is broken in a sync
+        assert ("break" in limits) is (name != "sync")
         assert name != "install" or limits["break"] > inside["HOLD"] + 3 * 90
+    # and nobody waits long for an etcd that is away on purpose
+    with open(os.path.join(LAB, "lab-control.sh"), encoding="utf-8") as fh:
+        assert "\n        etcd-stays-away) WHOLE_TIMEOUT=5 BACK_TIMEOUT=60 ;;" in fh.read()
 
 
 # ---------------------------------------------------------------------------
@@ -894,6 +1202,8 @@ def test_the_steps_take_no_time_that_a_scenario_has_not():
     ("hop lab-3control ceph-vm none command cilium", True), ("install lab-3control none etcd-away", True),
     ("install lab-3control none address-away", True), ("install lab-3control none no-join", True),
     ("install lab-3node none etcd-away", False), ("install lab-2node none address-away", False),
+    ("hop lab-3control none etcd-stays-away", True), ("hop lab-3node none etcd-stays-away", False),
+    ("hop lab-3control ceph-vm etcd-stays-away", False), ("install lab-3control none etcd-stays-away", False),
     ("hop lab-3control none etcd-away", False), ("sync lab-3control ceph-vm address-away operator", False),
     ("smoke lab-3control none etcd-away", False), ("hop lab-2node ceph-vm none", False)])
 def test_what_fits_together(args, fine):
@@ -901,14 +1211,14 @@ def test_what_fits_together(args, fine):
     assert (proc.returncode == 0) is fine, proc.stderr
 
 
-def test_the_two_faults_are_on_no_way_of_a_normal_run():
+def test_the_faults_are_on_no_way_of_a_normal_run():
     """Only the input `fault` starts them, and a run with one never passes and never counts."""
-    texts = {name: path for name, path in workflow.WORKFLOWS.items() if "etcd-away" in path or "address-away" in path}
+    texts = {name: path for name, path in workflow.WORKFLOWS.items() if re.search("etcd-away|address-away|stays-away", path)}
     assert set(texts) == {"lab.yaml"}
     given = yaml.safe_load(texts["lab.yaml"])
     assert given[True]["workflow_dispatch"]["inputs"]["fault"]["default"] == "none"
     # the only thing that lab.yaml does with them is to refuse what does not fit
-    assert re.findall(r'"(\w+) (?:etcd|address)-away"', texts["lab.yaml"]) == ["install", "install"]
+    assert re.findall(r'"(\w+) (?:etcd|address|etcd-stays)-away"', texts["lab.yaml"]) == ["install", "install", "hop"]
 
 
 def test_it_needs_the_machine_of_three_nodes(tmp_path):

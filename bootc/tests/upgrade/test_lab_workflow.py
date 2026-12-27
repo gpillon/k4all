@@ -395,6 +395,7 @@ def test_every_choice_of_the_workflow_is_known_to_the_scripts():
                 ["sync", "lab-3node", "ceph-vm", value] if value == "hold" else \
                 ["sync", "lab-3node", "none", value, "command", "cilium"] if value == "cilium-agent" else \
                 ["install", "lab-3control", "none", value] if value in ("etcd-away", "address-away") else \
+                ["hop", "lab-3control", "none", value] if value == "etcd-stays-away" else \
                 ["hop", "lab-3node", "none", "none", "command", value] if key == "cni" else \
                 ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
                 ["hop", "lab-3node", value, "none"]

@@ -16,8 +16,9 @@ group:
   fault             what was broken on purpose, or none
   size, nodes       lab-3node | lab-2node | lab-3control, and how many nodes that is. A
                     cluster of lab-3control has the checks "controls-first",
-                    "controls-before", "controls", "api-address", "etcd-members" and
-                    "ingress-nodes" too (lab-control-checks.py)
+                    "controls-before", "controls", "api-address", "etcd-members",
+                    "ingress-nodes" and "etcd-pods" too, the last never red, and with the
+                    fault etcd-stays-away "etcd-next" (lab-control-checks.py)
   cni               cilium, only when the cluster was made with it: then the cluster
                     has the checks "cni" and "cni-..." too (lab-cni-checks.py)
   passed            the verdict: true only when every step and check was good. With
@@ -103,6 +104,7 @@ MUST_BE_RED = {
     "cilium-agent": ("cluster", "cni"),
     "etcd-away": ("cluster", "etcd-members"),
     "address-away": ("cluster", "api-address"),
+    "etcd-stays-away": ("cluster", "etcd-members"),     # and etcd-next says what the hop did
 }
 
 

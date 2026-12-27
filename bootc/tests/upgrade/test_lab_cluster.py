@@ -473,7 +473,8 @@ FAULTS = {"no-join": None, "stuck-pdb": ("cluster", "readiness-before"), "failed
           "ceph-unhealthy": ("cluster", "ceph"), "lost-vmi": ("cluster", "guest"),
           "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync"),
           "cilium-agent": ("cluster", "cni"), "old-image": ("cluster", "old-image"),
-          "etcd-away": ("cluster", "etcd-members"), "address-away": ("cluster", "api-address")}
+          "etcd-away": ("cluster", "etcd-members"), "address-away": ("cluster", "api-address"),
+          "etcd-stays-away": ("cluster", "etcd-members")}
 
 
 def write_result(tmp_path, fault, lines, code=1, failures="", times=""):

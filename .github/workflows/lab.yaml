@@ -90,9 +90,9 @@ on:
         type: boolean
         default: false
       fault:
-        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last node never joins. Install with lab-3control, etcd-away = etcd goes away on two of the three nodes; address-away = the address of the API goes away and does not come back. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down; old-image = the new virt-handler cannot start on the node that hops last while that has the old image (needs two releases with another KubeVirt). Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last node never joins. Install with lab-3control, etcd-away = etcd goes away on two of the three nodes; address-away = the address of the API goes away and does not come back. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down; old-image = the new virt-handler cannot start on the node that hops last while that has the old image (needs two releases with another KubeVirt). With lab-3control and no workloads, etcd-stays-away = etcd does not run on the first node after its reboot, and the check etcd-next says whether the hop went on or held. Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold; with cilium, cilium-agent = the agent of the last worker cannot start again
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, old-image, wrong-sha256, hold, cilium-agent, etcd-away, address-away]
+        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, old-image, wrong-sha256, hold, cilium-agent, etcd-away, address-away, etcd-stays-away]
         default: none
 
 permissions:
@@ -162,7 +162,7 @@ jobs:
           set -euo pipefail
           case "$SCENARIO $FAULT" in
             *" none" | "install no-join" | "install etcd-away" | "install address-away" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
-              | "hop ceph-unhealthy" | "hop lost-vmi" | "hop old-image" | "sync no-join" \
+              | "hop ceph-unhealthy" | "hop lost-vmi" | "hop old-image" | "hop etcd-stays-away" | "sync no-join" \
               | "sync wrong-sha256" | "sync hold" | "sync cilium-agent") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
           esac
