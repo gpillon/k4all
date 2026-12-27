@@ -26,8 +26,8 @@ import re
 
 import yaml
 
-from release_planner import (bumps, candidates, cluster_patches, given_up, highlights, last_runs,
-                             site, versions)
+from release_planner import (bumps, candidates, cluster_patches, fragments, given_up, highlights,
+                             last_runs, site, versions)
 from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -120,6 +120,8 @@ CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person",
              "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-lab-again",
              "candidate-early", "candidate-rejected", "candidate-no-review",
              "candidate-runs", "candidate-overtaken", "candidate-next")
+# A new version that the next cluster update takes without a decision.
+COMES_BY_ITSELF = ("next-update", "needs-lab", "together", "too-new")
 HOLD_ENDS_DAYS = 14
 # The updates of the system image wait for a release that a person makes about
 # every three months. The days count from the oldest version that was skipped.
@@ -129,6 +131,7 @@ SYSTEM_SOON_DAYS = 14
 MERGED_DAYS = 14
 HISTORY_FROM = "v2.7.0" # the oldest release on the page; status-facts.sh has it too
 NOTES = "docs/release-notes/%s.md"
+TITLE_LIMIT = 120       # of the title of a pull request
 TEXT_LIMIT = 300        # of any other text from outside; the longest reason of a hold has 204
 
 # How long something may take, in hours. After that it is not green any more.
@@ -215,6 +218,9 @@ ADVISORY = re.compile(
     r"(?P<acknowledged>\. Acknowledged by .*)?$")
 LOOKED_AT = re.compile(r"(the kernel|[\w-]+) \S+ \((?P<release>v[\d.]+)\)[ :]")
 MOVE = re.compile(r"(?:^|, )(\S+)(?: \(upgrade path step\))? \S+ → ")
+# How the title of a pull request begins: "fix(installer): ".
+CHANGE_TYPE = re.compile(r"(build|chore|ci|docs|feat|fix|perf|refactor|style|test)(\([^()]*\))?!?:\s*",
+                         re.I)
 MARKER = re.compile(r"^<!-- k4all-track: (\S+) -->\s*$", re.M)
 
 # Why bumps.py calls an update out of line, as codes.
@@ -277,8 +283,8 @@ ACCEPT = re.compile(re.escape(site.OURS) + r"/pull/\d+")
 ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
 
 # What a fact raises that is not there, or not in its format.
-BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexError, KeyError,
-          OSError, OverflowError, TypeError, ValueError, yaml.YAMLError)
+BROKEN = (FactError, fragments.FragmentError, PolicyError, PinError, EntryError, AttributeError,
+          IndexError, KeyError, OSError, OverflowError, TypeError, ValueError, yaml.YAMLError)
 
 # good: True, False, or None when it ended without a result, or runs. test: what
 # a run of the lab tested, or None.
@@ -1698,6 +1704,77 @@ class State:
                 "by": build and ("bot" if build.get("bot") is True else "hand")})
         return rows
 
+    # --- what is on main, and comes after the newest release (k4all#536) ---
+    def _in_preparation(self):
+        """What the next release of each kind brings, as far as it is known now. It is a
+        preview and no check: a fact that is missing here makes no item, and no colour."""
+        newest = self._optional(self._newest)
+        found = {kind: self._optional(self._waiting_changes, kind, newest)
+                 or {"changes": None, "more": 0} for kind in fragments.CLASSES}
+        # one that a person prepares does not come by itself, not even while it is too new
+        parts = {entry.name for entry in self.policy
+                 if entry.track == "cluster" and not entry.by_hand}
+        found["cluster"].update(
+            merged=self._optional(self._since_release, newest),
+            updates=[{"id": item["id"], "kind": item["kind"], "counts": item["data"].get("counts"),
+                      **{key: item["data"][key] for key in ("name", "from", "to", "package")}}
+                     for item in self._of(*COMES_BY_ITSELF) if item["data"]["name"] in parts]
+            if self.updates_known else None,
+            unread=sorted(self.unknown & parts), nextRun=self._machine_of("cluster")["next"])
+        return found
+
+    def _newest(self):
+        """The highest version that is published and was not stopped, a candidate too."""
+        if "graph" in self.missing:
+            raise FactError("nobody knows which releases were stopped")
+        found = [each["tag"] for each in self.releases if not self._withdrawn(each["tag"])]
+        return found[0]         # an IndexError when every one was stopped
+
+    def _waiting_changes(self, kind, newest):
+        """{changes, more} of the pull requests of a class on main. A node release and a minor
+        delete the fragments that they ship; a cluster patch keeps them, in its tree too."""
+        waiting = [number for number, given in self._fragments().items() if given == kind]
+        if kind == "cluster" and waiting:
+            if newest is None:
+                raise FactError("nobody knows the newest release")
+            shipped = self.facts.json("tags/%s/fragments.json" % newest)
+            if not isinstance(shipped, list) or not all(isinstance(each, int) for each in shipped):
+                raise FactError("not the changes of a release")
+            waiting = [number for number in waiting if number not in shipped]
+        if not waiting:
+            return {"changes": [], "more": 0}
+        titles = self.facts.json("titles.json")
+        if not isinstance(titles, list):
+            raise FactError("not a list")
+        titles = {int(row["number"]): _change_title(row["title"]) for row in titles}
+        listed = [{"number": number, "title": titles[number]}
+                  for number in sorted(waiting, reverse=True) if number in titles]
+        return {"changes": listed, "more": len(waiting) - len(listed)}
+
+    def _fragments(self):
+        """{number: class} of the change fragments on main."""
+        try:
+            names = os.listdir(self.facts.repo_path(fragments.CHANGES))
+        except FileNotFoundError:
+            return {}           # the last release deleted all, and git keeps no empty folder
+        numbers = filter(None, (fragments.number_of("%s/%s" % (fragments.CHANGES, name))
+                                for name in names))
+        return {number: fragments.load(self.facts.repo, number).release_class for number in numbers}
+
+    def _since_release(self, newest):
+        """[{name, from, to, package}] of the components that main has in another version."""
+        released, pins, found = self._pins(newest), self._pins_of(self.facts.repo), []
+        for entry in self.policy:
+            old, new = released.get(entry.name), pins.get(entry.name)
+            if entry.track != "cluster" or new in (None, old):
+                continue
+            if old and bumps.parse(new) < bumps.parse(old) \
+                    and not any(then.get(entry.name) == old for _, then in self._merges()):
+                continue        # main never had it: a release was made elsewhere
+            found.append({"name": entry.name, "from": old, "to": new,
+                          "package": entry.name in self.packages})
+        return sorted(found, key=lambda each: each["name"])
+
     # --- the state ---
     def _doc(self):
         order = list(KINDS)
@@ -1719,6 +1796,7 @@ class State:
             "items": self.items,
             "latest": latest and {"version": latest["tag"], "date": latest["date"]},
             "candidate": self.candidate, "machines": self.machines, "history": self._history(),
+            "inPreparation": self._in_preparation(),
             "otherIssues": None if self.issues is None else len(
                 [issue for issue in self.issues if not issue["tracks"]]),
             "unread": self.unread,
@@ -1733,6 +1811,18 @@ def _result(conclusion):
 def _name(text):
     """The name of a check, which its own workflow chose."""
     return _short(site.without_secrets(" ".join(str(text).split())), 80)
+
+
+def _change_title(text):
+    """The title of a pull request for the page, or None. Somebody wrote it: no private
+    address stays in it, and it is cut."""
+    if text is None:
+        return None
+    text = " ".join(site.without_secrets(text).split())
+    text = text[CHANGE_TYPE.match(text).end():] if CHANGE_TYPE.match(text) else text
+    if re.match(r"[a-z]+(?![\w.-])", text):     # but not the name of a program: k4all-upgrade
+        text = text[0].upper() + text[1:]
+    return _short(text, TITLE_LIMIT) or None
 
 
 def _checks(rows):

@@ -88,6 +88,11 @@ is one that failed, and names the jobs that failed. A build that still runs or w
 to `main` cancels the build before it. Neither does the build of a tag or of another branch. When no build passed or
 failed for three days, the page says that in red. The history has nothing of these builds.
 
+The page "Releases" also shows what is on `main` and in no release yet, as "In preparation": the pull requests with a
+change fragment, by their titles, that the newest published release does not have, and for the next cluster patch the
+new versions that need no decision. It is a preview: it makes nothing red or yellow, and what could not be read is
+"Not available" there.
+
 A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
 cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready
 updates, the answers and the build of `main`. Nothing says it of `approval.yaml`, `lab-candidate.yaml` and

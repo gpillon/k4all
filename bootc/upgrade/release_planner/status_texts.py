@@ -95,7 +95,7 @@ EN = {
     # --- the headings ---
     "headings": {"previous": "Previous releases", "current": "Current release",
                  "upcoming": "Upcoming release", "red": "Problems", "orange": "Pending actions",
-                 "yellow": "Notices"},
+                 "yellow": "Notices", "preparation": "In preparation"},
     "next": "Next step",
     "command": "Command",
     "validation": "Validation",
@@ -652,6 +652,18 @@ EN = {
     "unfinished": ", run of {unfinished} without a result",
     "byHand": "Started by hand",
     "onRelease": "With the next release, or by hand",
+
+    # --- what is on the main branch and in no release yet ---
+    "preparation": {
+        "note": "The content and the day can still change.",
+        "cluster": "Next cluster update", "node": "Next node update", "minor": "Next minor release",
+        "changes": "Changes", "components": "Components",
+        "none": "No change merged yet.",
+        "further": ("1 further change", "{count} further changes"),
+        "more": ("1 more change is not listed.", "{count} more changes are not listed."),
+        "merged": "Merged",         # a word of STATES
+        "mergedNotKnown": "Merged versions: not available.",
+    },
 
     # --- the releases ---
     # (type, what it means for a cluster)

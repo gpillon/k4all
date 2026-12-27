@@ -360,6 +360,19 @@ table~.quiet{margin-top:.9rem}
 .c-last{width:12%}
 .c-result{width:23%}
 
+.preparation h3{font-size:1.625rem;line-height:1.2}
+.preparation h4,.preparation h5{margin:0;font-size:inherit}
+.preparation h4{font-size:1.25rem;line-height:1.3}
+.preparation h5{font-weight:400;color:var(--quiet)}
+.preparation article{padding:1.35rem 0;border-bottom:1px solid var(--rule)}
+.preparation dl{margin-top:.3rem}
+.part{display:grid;grid-template-columns:8.5rem 1fr;gap:0 1rem;padding-block:.12rem}
+.part>div{min-width:0}
+.part li{padding-block:.1rem;max-width:44rem}
+.part summary{font-weight:600;margin-top:.35rem}
+.part .more{color:inherit}
+.part .more p{margin-top:.35rem;color:var(--quiet)}
+
 .releases{--rail:.625rem;--stop:1.75rem}
 .release{position:relative;display:grid;grid-template-columns:11rem 1fr;gap:0 2rem;
 padding:0 0 2.5rem 3rem}
@@ -494,6 +507,7 @@ background:repeating-linear-gradient(var(--edge) 0 .4rem,transparent .4rem .8rem
 .notes .thing+.thing{margin-top:1.1rem}
 .thing dl{margin-top:.6rem}
 dl div{grid-template-columns:7.5rem 1fr}
+.part{display:block;margin-top:.6rem}
 .foot ul{margin-top:1rem}
 .release{display:block;padding:0 0 2rem 2.35rem}
 .when{display:flex;flex-wrap:wrap;gap:0 .7rem;align-items:baseline}
