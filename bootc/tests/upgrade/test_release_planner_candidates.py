@@ -204,9 +204,9 @@ def test_a_second_candidate_is_not_built(main, waits, new, version, published, s
         "is Latest, re-run the failed jobs of this run. If %(new)s cannot wait: on main, set "
         "`blocked: true` and `takenOverBy: %(new)s` on v2.8.2 (`fixedBy` in its place, if that one "
         "failed its tests). Then delete the tag %(new)s, which published nothing, and tag again. "
-        "See docs/upgrades.md, \"One candidate at a time\"\n" % {"state": state, "new": version})
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        assert "\n### One candidate at a time\n" in fh.read()
+        "See docs/releasing.md, \"One candidate at a time\"\n" % {"state": state, "new": version})
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
+        assert "\n## One candidate at a time\n" in fh.read()
 
 
 def test_a_draft_is_not_published_yet(main):

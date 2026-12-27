@@ -1,0 +1,37 @@
+{
+ "updates": [
+  {
+   "alias": "FEDORA-2026-90a71a0b18",
+   "type": "security",
+   "severity": "medium",
+   "status": "stable",
+   "builds": [
+    {
+     "nvr": "kernel-7.3.10-300.fc45"
+    }
+   ]
+  },
+  {
+   "alias": "FEDORA-2026-7fac088da9",
+   "type": "security",
+   "severity": "medium",
+   "status": "stable",
+   "builds": [
+    {
+     "nvr": "kernel-7.3.9-300.fc45"
+    }
+   ]
+  },
+  {
+   "alias": "FEDORA-2026-3438017919",
+   "type": "bugfix",
+   "severity": "medium",
+   "status": "stable",
+   "builds": [
+    {
+     "nvr": "kernel-7.3.7-300.fc45"
+    }
+   ]
+  }
+ ]
+}

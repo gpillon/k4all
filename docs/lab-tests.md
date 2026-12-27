@@ -148,7 +148,7 @@ ended, that has failed, or whose container has ended and started again gets no s
 
 ## The lab test of a candidate
 
-A release that waits as a [candidate](upgrades.md#promoting-a-candidate) is promoted only
+A release that waits as a [candidate](releasing.md#promoting-a-candidate) is promoted only
 after a lab has tested its published files. Nobody has to start that test, and nobody has to
 copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
 

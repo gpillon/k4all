@@ -513,10 +513,11 @@ esac
 
 
 def the_docs(stage="failed"):
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         (command,) = [block for block in re.findall(r"^ *```bash\n(.*?)```", fh.read(), re.S | re.M)
                       if "release-text " + stage in block]
-    return command
+    assert command.count("V=vX.Y.Z ") == 1
+    return command.replace("V=vX.Y.Z ", "V=v2.8.2 ")
 
 
 def docs_command(tmp_path, body, stage="failed", command=None, **release):
@@ -563,6 +564,14 @@ def test_the_command_of_the_docs_names_the_release_once():
     assert re.findall(r"v\d+\.\d+\.\d+", the_docs()) == ["v2.8.2"]
 
 
+def test_no_command_of_the_docs_names_a_release():
+    # Every number is a real release one day, and a copied command would change that one.
+    with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
+        blocks = re.findall(r"^ *```bash\n(.*?)```", fh.read(), re.S | re.M)
+    commands = [line.partition("  #")[0] for block in blocks for line in block.splitlines()]
+    assert len(blocks) > 30 and [line for line in commands if re.search(r"v\d+\.\d+\.\d+", line)] == []
+
+
 # --- a release that was given up ------------------------------------------------------------
 def give_up(tmp_path, body=None, version="v2.9.0", listed="v2.9.0", **fields):
     """The process of `release-text given-up` with an entry of ``listed``."""
@@ -603,8 +612,8 @@ def test_the_command_of_the_docs_marks_a_given_up_release(tmp_path):
     marked = give_up(tmp_path, version="v2.8.2", listed="v2.8.2").stdout
     candidate = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
     command = the_docs("given-up")
-    assert re.findall(r"v\d+\.\d+\.\d+", command) == ["v2.9.0"]     # named once
-    command = command.replace("v2.9.0", "v2.8.2").replace(
+    assert re.findall(r"v\d+\.\d+\.\d+", command) == ["v2.8.2"]     # named once
+    command = command.replace(
         "given-up", "given-up --repo %s" % (tmp_path / "given"))
     calls = ["gh release view v2.8.2", "gh release edit v2.8.2"]
     assert docs_command(tmp_path, candidate, command=command) == (0, marked, calls)

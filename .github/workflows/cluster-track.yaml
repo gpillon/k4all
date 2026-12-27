@@ -10,7 +10,7 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule
 # is bot-owned and nobody stopped it (k4all#256; CONTRIBUTING.md, "When the
 # release bot merges by itself"); the switch is autoMerge in
 # bootc/upgrade/bump-policy.yaml.
-# After that it cuts a cluster patch of what main has then (k4all#257; docs/upgrades.md,
+# After that it cuts a cluster patch of what main has then (k4all#257; docs/releasing.md,
 # "The cluster track cuts a cluster patch"; ADR-0020): it opens the release pull request,
 # merges it, and tags the merge. The switch is autoCut in the same file. While that is
 # off, and in a dry run, it only says which release it would cut, with its entry and its
