@@ -47,8 +47,8 @@ the cluster track then has nothing to do, and the watch looks again. What you st
 
 **Most jobs that did not run are found**: the watch looks at the cluster track and the promotion, the cluster track
 looks at the watch, and the status page says after 26 hours that it is out of date. Nothing says it of the approval,
-the lab test of a candidate and the history. [GitHub's clock](release-automation.md#githubs-clock) says it for each
-job.
+the lab test of a candidate and the history. [GitHub's clock](release-automation.md#githubs-clock) says for each job
+what a run that is left out costs.
 
 **Some of it has a switch**, a line in
 [`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). `report-only` means off: each run then says
