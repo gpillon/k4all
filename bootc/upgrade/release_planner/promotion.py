@@ -21,7 +21,7 @@ prerelease with a final name, LATEST the Latest release:
   LATEST/records/          the records of its promotions, when it has any
   TAG/lab/, and the manifests of TAG and LATEST
                            for the lab test: release_planner/lab_gate.py
-  TAG/on-main.json         {"onMain": whether main has the commit of the tag}
+  TAG/on-main.json         {"onMain": whether the commit of the tag is on main's own line}
   TAG/branch.json          for a patch of the stream before a minor that was given up. Both:
                            release_planner/older_stream.py
   approval/, TAG/commit.json
