@@ -100,7 +100,8 @@ A minor that turns out to be bad can leave the upgrade graph for good. Its numbe
 takes the place of v2.9.0. The first lines of the release v2.9.0 on GitHub then say so, and why.
 
 - **Your cluster runs v2.8.** It goes from v2.8 to v2.10.0. If v2.9.0 was never the Latest release, v2.8 can
-  still get an urgent patch before that. You need nothing for it, no newer image and no newer operator.
+  still get an urgent patch before that. You need nothing for it, no newer image and no newer operator. If
+  v2.9.0 was the Latest release for some time, there is no such patch: v2.10.0 is the next release for v2.8.
 - **Your cluster runs v2.9.0.** It stays as it is, and gets no repair: neither the node's tool nor the
   k4all-operator does anything. When v2.10.0 is Latest, its nodes go there like the ones on v2.8. If v2.10.0
   has an older version of a component, the update stops on HOLD, and the message names the annotation that
