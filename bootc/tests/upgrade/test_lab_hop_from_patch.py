@@ -73,7 +73,11 @@ def hop(world, size="lab-2node", start=PATCH, **env):  # noqa: F811
 def ceph_hop(world, console=None, **env):  # noqa: F811
     """With Ceph and a guest, which the sync leaves alone and the hop's drains move."""
     goes_on(with_ceph.ceph_world(world))
-    write(world, dict({"console": console} if console else {}, **{"vmims-hopped": workloads.in_the_hop(workloads.vmim())}))
+    # Rook and Ceph stay what the sync made of them
+    after = with_ceph.with_rook(NEXT, "1.21.5", "v20.2.6", **{"cert-manager": "v1.22.0", "traefik": "42.5.0"})
+    write(world, dict({"console": console} if console else {}, **{
+        "vmims-hopped": workloads.in_the_hop(workloads.vmim()), "hopped.json": live(after),
+        "rook": workloads.rook(), "rook-after": workloads.rook()}))
     ssh = world / "tests" / "vm" / "vm-ssh.sh"
     replaced(ssh, ('cat "$C/vmims"', 'cat "$C/vmims$([ ! -e "$C/hopped" ] || echo -hopped)"'))
     return hop(world, "lab-3node", **dict({
@@ -156,9 +160,10 @@ def test_ceph_and_the_guest_go_through_both_steps(world):  # noqa: F811
     now, first = ({c["name"]: c["result"] for c in checks if c["node"] == "cluster"}
                   for checks in (got["checks"], got["sync"]["checks"]))
     assert {"ceph-rollout", "ceph", "kubevirt", "guest", "ceph-sync", "ceph-crash", "memory"} <= set(first)
-    assert {name: now[name] for name in ("guest-before", "ceph", "ceph-hop", "ceph-crash", "kubevirt", "guest", "old-image",
-                                         "old-image-avc", "memory")} == dict.fromkeys(
-        ("guest-before", "ceph", "ceph-hop", "ceph-crash", "kubevirt", "guest", "old-image", "old-image-avc", "memory"), "PASS")
+    assert {name: now[name] for name in ("guest-before", "ceph-rollout", "ceph", "ceph-hop", "ceph-cordon", "ceph-crash", "kubevirt",
+                                         "guest", "old-image", "old-image-avc", "memory")} == dict.fromkeys(
+        ("guest-before", "ceph-rollout", "ceph", "ceph-hop", "ceph-cordon", "ceph-crash", "kubevirt", "guest", "old-image",
+         "old-image-avc", "memory"), "PASS")
     assert got["migrations"] == [{"by": "drain", "seconds": 42}]
     # k4all sets both up once, and each step has samples of its own
     assert len([c for c in cluster.calls(world, "ssh") if "patch clusterconfig" in c]) == 1
