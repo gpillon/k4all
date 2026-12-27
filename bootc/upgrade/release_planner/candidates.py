@@ -104,6 +104,16 @@ def minor_after(version):
     return "v%d.%d.0" % (versions.release_key(version)[0], versions.release_key(version)[1] + 1)
 
 
+def is_newer_stream(version, latest):
+    return versions.release_key(version)[:2] > versions.release_key(latest)[:2]
+
+
+def is_minor_after(version, latest, listed):
+    """Whether the nodes of ``latest``, the Latest release, get ``version`` as a minor. They
+    count the numbers, and `kind` is what somebody wrote. listed: {version: Entry}."""
+    return listed[version].minor or is_newer_stream(version, latest)
+
+
 def on_its_way(latest, known, listed):
     """Those of the versions ``known`` that are on their way to become Latest, the
     oldest first: a final one, newer than ``latest``, that nobody blocked or gave up.
@@ -311,6 +321,16 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
         else:
             found.append(_not_blocked(old, version, listed, was_latest, state))
     return [problem for problem in found if problem]
+
+
+def wrong_number(version, latest, tags, listed):
+    """[Problem]: ``version`` is the first release of its stream, and no vX.Y.0. Where that one
+    has a tag or an entry, problems() says what to do with it."""
+    first = given_up.minor_of(version)
+    if version == first or not is_newer_stream(version, latest) or first in listed or first in tags:
+        return []
+    return [Problem("%s would be the first release of its stream, and a stream begins with a minor"
+                    % version, "give this release the number %s, with `kind: minor`" % first)]
 
 
 def wrongly_given_up(latest, listed, was_latest):

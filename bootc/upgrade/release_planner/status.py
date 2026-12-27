@@ -1126,6 +1126,9 @@ class State:
             return found
         version, step, stopped = found["version"], found["step"], found["stopped"]
         name, kind = "candidate:" + version, self.graph.get(version, (None,))[0]
+        if version in self.listed and self._latest() \
+                and candidates.is_minor_after(version, self._latest()["tag"], self.listed):
+            kind = "minor"
         works = self._machine_of("promotion")["result"] not in ("not-built", "off")
         run, item, said = found["run"], "candidate-runs", None
         lab = _lab_result(step, stopped, found["lab"])

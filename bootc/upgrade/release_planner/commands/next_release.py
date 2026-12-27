@@ -17,6 +17,9 @@ A patch of the stream before a minor that was given up comes from a branch, and 
 rules of its own (release_planner/older_stream.py). So a minor, and a rehearsal of one,
 waits until the Latest release has these rules.
 
+A stream begins with vX.Y.0: another number that would open one is refused, before all
+other questions.
+
 A release also has to bring the k4all-operator that its tree pins, by name: `main` may
 pin a new one before the release that brings it to the clusters.
 
@@ -80,8 +83,10 @@ def look(args):
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
-        found = both + candidates.problems(version, latest.tag, tags, alone, before, published) + \
-            candidates.missing_operator(version, latest.tag, doc, operator)
+        # The other questions are about a release with the right number.
+        found = both + (candidates.wrong_number(version, latest.tag, tags, listed) or
+                        candidates.problems(version, latest.tag, tags, alone, before, published) +
+                        candidates.missing_operator(version, latest.tag, doc, operator))
         if version in listed and listed[version].minor and versions.release_key(version) > latest.key:
             found += filter(None, [older_stream.too_early(
                 version, latest.tag, older_stream.read_rules(facts, latest.tag))])

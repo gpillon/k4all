@@ -1216,6 +1216,12 @@ A green minor waits for a yes. `approval.yaml` asks for it every day at 15:47 UT
 for each candidate, when every check is green and the release is a day old. GitHub tells
 the reviewers, and the status page leads to the run.
 
+The numbers decide what a minor is, as they do for the nodes: each release of a newer stream
+than the one of the Latest release waits here, also when `kind` in `releases.yaml` says
+`patch`. A stream begins with vX.Y.0: without a v2.9.0, the check of the pull request and the
+build of the tag refuse v2.9.1. When the build of v2.9.0 failed, and its tag and its entry are
+gone, the next try is v2.9.0 again.
+
 The page of the run shows what the release is, what was tested and in which run, what was
 not tested, the text of the release, and its files with their sha256. Then: **Review
 deployments**, tick `release-approval`, and one of the two:

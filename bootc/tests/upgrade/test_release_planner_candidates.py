@@ -681,6 +681,42 @@ def test_a_minor_is_followed_by_the_next_minor_and_is_given_up(main, new, minor)
         assert [release.version for release in path] == ["v2.10.0"]
 
 
+@pytest.mark.parametrize("kind", ["patch", "minor"])
+@pytest.mark.parametrize("version, first", [("v2.9.1", "v2.9.0"), ("v2.10.3", "v2.10.0"), ("v3.0.1", "v3.0.0")])
+def test_a_stream_begins_with_the_number_0(main, version, first, kind):
+    """The build of v2.9.0 failed, and its tag and its entry are gone, as docs/upgrades.md says."""
+    main.node(version, kind)
+    main.operator = "v0.8.9"        # its notes do not name it: a question for the right number
+    why = ("%s would be the first release of its stream, and a stream begins with a minor: %%s"
+           "give this release the number %s, with `kind: minor`" % (version, first))
+    green, said = main.pull()
+    assert not green and why % "in this pull request " in said
+    goes_on, said = tagged(main, version)
+    assert not goes_on and said.count("error: ") == 1
+    assert why.replace(": %s", ". Nothing is built. On main, ") in said
+    main.tags.remove(version)
+    main.operator = "v0.8.1"
+    main.text = main.text.replace("version: %s\n    kind: %s" % (version, kind),
+                                  "version: %s\n    kind: minor" % first)
+    assert main.pull() == (True, "%s may be built\n" % first) and tagged(main, first)[0]
+
+
+@pytest.mark.parametrize("given_up, answer", [
+    (False, "v2.9.0 is listed before v2.9.1 and has no tag"), (True, "v2.9.0 is in `givenUp` and has no tag")])
+def test_where_the_first_release_has_an_entry_the_answer_is_about_that_one(main, given_up, answer):
+    main.minor("v2.9.0").node("v2.9.1")
+    if given_up:
+        main.give_up("v2.9.0")
+    goes_on, said = tagged(main, "v2.9.1")
+    assert not goes_on and answer in said and "a stream begins with a minor" not in said
+
+
+def test_after_its_first_release_a_stream_has_patches(main):
+    main.minor("v2.9.0").tag("v2.9.0").node("v2.9.1", min_from="v2.9.0")
+    main.latest = "v2.9.0"
+    assert main.pull()[0] and tagged(main, "v2.9.1")[0]
+
+
 def test_an_entry_that_is_only_taken_out_gives_nothing_up(main):
     # nobody would know why, and the number could be used again
     main.tag("v2.9.0").minor("v2.10.0")
