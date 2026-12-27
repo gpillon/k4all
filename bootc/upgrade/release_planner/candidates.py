@@ -338,8 +338,9 @@ def is_no_patch(version, latest, tags, listed, minors):
     return [Problem("%s is no patch: it ships changes of `class: minor` (%s), which no node may skip"
                     % (version, ", ".join("#%d" % number for number in minors)),
                     "make it the next minor, %s, with `kind: minor`. An urgent patch without them comes from a "
-                    "branch that starts at the tag %s. When a class is wrong, or its change was reverted, put "
-                    "the fragment back with the right class" % (minor, latest))]
+                    "branch that starts at the tag %s: revert there what that tag has of them. After a revert "
+                    "put the fragment back with `class: node`, and when a class is wrong with the right one"
+                    % (minor, latest))]
 
 
 def wrongly_given_up(latest, listed, was_latest):

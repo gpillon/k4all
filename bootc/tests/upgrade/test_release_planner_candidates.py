@@ -722,8 +722,8 @@ def test_a_patch_that_ships_a_change_of_class_minor_is_not_built(main, kind):
     main.shipped = {450: "minor", 451: "node", 460: "minor"}
     why = "v2.8.2 is no patch: it ships changes of `class: minor` (#450, #460), which no node may skip"
     ways = ("make it the next minor, v2.9.0, with `kind: minor`. An urgent patch without them comes from a branch "
-            "that starts at the tag v2.8.1. When a class is wrong, or its change was reverted, put the fragment back "
-            "with the right class")
+            "that starts at the tag v2.8.1: revert there what that tag has of them. After a revert put the fragment "
+            "back with `class: node`, and when a class is wrong with the right one")
     green, said = main.pull()
     assert not green and "%s: in this pull request %s" % (why, ways) in said
     goes_on, said = tagged(main, "v2.8.2")
@@ -762,6 +762,9 @@ def test_a_class_that_nobody_can_read_is_not_the_one_of_a_patch(main, text):
     path.unlink() if text is None else path.write_text(text)
     goes_on, said = main.build("v2.8.2", write=False)
     assert not goes_on and "could not check" in said
+    # the release itself can have deleted it
+    assert ("450.yaml` must have the keys `class` and `preReboot`, and no other. Put that file back with a class"
+            in said) is ("class: big" in str(text))
 
 
 def test_after_its_first_release_a_stream_has_patches(main):

@@ -60,7 +60,10 @@ def minors_in(facts, latest, entry):
             raise FactError("fragments.json is not about %s" % latest)
         return [fragments.number_of(each["path"]) for each in found["fragments"]
                 if fragments.parse(each["text"], each["path"]).release_class == "minor"]
-    except (KeyError, TypeError, AttributeError, fragments.FragmentError) as exc:
+    except fragments.FragmentError as exc:
+        raise FactError("the classes of the changes that it ships: %s. Put that file back with a class"
+                        % exc) from None
+    except (KeyError, TypeError, AttributeError) as exc:
         raise FactError("the classes of the changes that it ships: %s" % exc) from None
 
 
