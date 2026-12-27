@@ -157,8 +157,8 @@ shows its verdict ("1 thing will stop the upgrade; 10 VMs will shut down, 7 of
 them until their node is back", per hop when the path has several), then a card
 per node in upgrade order:
 
-- what **stops the drain** (a single-instance database, a VM that cannot
-  move live, a pod that declares no controller, Ceph not healthy), each with
+- what **stops the drain** (a single-instance database, a VM that must
+  move live and cannot, a pod that declares no controller, Ceph not healthy), each with
   its fixes;
 - what **disrupts** (a VM that shuts down, a pod that waits for its node);
 - what is good to know, folded.
@@ -254,7 +254,8 @@ v2.2.4 bridge first.
 ## Virtualization settings (v2.7.0)
 
 **k4all > Virtualization** (`/k4all/settings/virtualization`; Hangar links
-to it):
+to it). What k4all does for VMs, and what an upgrade does to them, is in
+[virtualization.md](virtualization.md).
 
 - **Feature gates** (`#feature-gates`): the gates of the KubeVirt version
   the cluster runs, with their maturity (GA, Beta, Alpha), whether they are
@@ -379,8 +380,8 @@ More in [rook.md](rook.md).
 
 **NFS storage** installs csi-driver-nfs. Each entry of **NFS servers**
 (`#nfs`) becomes a StorageClass named after it, on one export of one
-server: shared (ReadWriteMany) filesystem volumes, on which VMs
-live-migrate; Hangar offers them as shared datastores. Without
+server: shared (ReadWriteMany) filesystem volumes, on which VMs can
+move live; Hangar offers them as shared datastores. Without
 Virtualization or Rook, turning NFS on also installs the snapshot
 controller.
 
@@ -905,3 +906,32 @@ The plugin is part of the k4all release, like every component: a release
 that brings a new version updates Headlamp during the release sync. Reload
 the page afterwards. Developer notes: `headlamp-plugin/DESIGN.md` and
 `headlamp-plugin/DISTRIBUTION.md`.
+
+## The login token
+
+`headlamp/headlamp-admin-token` has the token of the admin. A control plane shows it at each login of root, with the
+addresses of the dashboard. To read it, or to make one that ends by itself:
+
+```bash
+kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d
+kubectl -n headlamp create token headlamp-admin
+```
+
+The login message is `/usr/local/bin/k4all-login-info`. The block `K4ALL HELPER` in `/root/.bash_profile` calls it.
+`k4all-login-info.service` puts a changed block back at each boot. A block that you delete stays away.
+
+## A Headlamp from 1.x
+
+A cluster restored from 1.x keeps its Headlamp, `Unmanaged` like the other components that the restore found. So it has
+no k4all section, and its token is in `headlamp/admin-user`. Headlamp keeps no state of its own, so k4all can take it
+over:
+
+```bash
+kubectl patch releasemanifest k4all --type merge \
+  -p '{"spec":{"components":{"headlamp":{"management":"Managed"}}}}'
+```
+
+The operator upgrades the same Helm release, with the k4all addon. NodePort 32323 and the Secret `headlamp/admin-user`
+stay, and `headlamp/headlamp-admin-token` comes next to it. When the component is Failed with `not taking over: …`,
+carry or accept the values that it lists: see [To hand Cilium to
+k4all](networking.md#to-hand-cilium-to-k4all-from-v271), step 4.
