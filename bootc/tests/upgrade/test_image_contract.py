@@ -130,7 +130,6 @@ def systemd_step():
 
 @pytest.mark.parametrize("before, after, upgrades, right", [
     ("262.2", "262.3", True, True),
-    ("262.2", "262.10", True, True),
     ("262.3", None, False, True),
     ("262.10", None, False, True),
     ("263", None, False, True),
@@ -149,7 +148,7 @@ def test_the_image_has_the_repaired_systemd(tmp_path, before, after, upgrades, r
                           env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
     calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
     assert (done.returncode == 0) == right, done.stderr
-    assert (calls[:1] == ["upgrade -y --enable-repo=updates-testing systemd*-262.*"]) == upgrades
+    assert (calls[:1] == ["upgrade -y --enable-repo=updates-testing systemd*-262.3-*"]) == upgrades
     assert right or "no systemd 262.3 or later" in done.stderr
 
 
