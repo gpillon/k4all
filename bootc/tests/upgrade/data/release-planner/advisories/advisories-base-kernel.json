@@ -1,0 +1,4 @@
+{
+ "image": "quay.io/fedora/fedora-bootc:45",
+ "kernel": "7.3.10-300.fc45.x86_64"
+}

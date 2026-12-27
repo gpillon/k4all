@@ -8,12 +8,21 @@ version and a link:
 - a **critical** advisory that affects a shipped version;
 - for **crun, runc and CRI-O**, a **high** one too. A container escape is
   usually rated high (CVE-2024-21626, "Leaky Vessels", was 8.6), and on
-  2026-12-22 neither runc nor crun had ever published a critical advisory.
+  2026-12-22 neither runc nor crun had ever published a critical advisory;
+- for the **kernel** and for the **QEMU of KubeVirt**, one that
+  [crosses a security border](#what-crosses-a-security-border), as soon as k4all
+  can take its repair.
 
 The others that affect a shipped version are only listed in the run's summary,
-and so is one that has an [acknowledgement](#acknowledgements).
+and so is one that has an [acknowledgement](#acknowledgements). Of the holes that cross a
+security border and have no repair, the summary only says
+[how many there are](#holes-without-a-repair).
 
-The watch only reports. Someone decides whether to cut a node patch.
+The watch only reports. Someone decides whether to cut a release for it. A red
+watch never holds a release that is on its way: a patch is not worse because the
+kernel that users have has a hole, and the repair is a release itself. The cluster
+track only asks whether the watch ran, and the merge, the cut and the promotion do
+not look at it.
 
 ## What is shipped
 
@@ -27,12 +36,19 @@ the Latest release does not count: the nodes do not have it.
 crun is checked next to runc because it is the one CRI-O runs containers with.
 runc is in the image too, but CRI-O uses it only if an admin configures it.
 
+The node image has no QEMU for virtual machines. KubeVirt starts each one with the
+QEMU in its own image, `virt-launcher`, on the kernel of the node. That image has no
+list of its packages, so the watch starts its `qemu-kvm --version`, for the KubeVirt
+that the release manifest of the Latest release names.
+
 ## The feeds, and what is red
 
 | What | Feed | Red |
 |---|---|---|
 | Kernel | [CISA's known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) of Linux, from CISA's [mirror on GitHub](https://github.com/cisagov/kev-data). The [CVE record](https://www.cve.org/) has the fixed version of each kernel line | every one that affects the shipped kernel |
 | Kernel | [Bodhi](https://bodhi.fedoraproject.org/), Fedora's security updates of the kernel for the image's Fedora major | severity `urgent`, the highest of Bodhi, and a build newer than the shipped one |
+| Kernel | [OSV](https://osv.dev/), asked for exactly the shipped version. It has the ranges and the scores of the kernel's own CVE team | crosses a security border, with a score of 8.8 or more, and has a repair |
+| QEMU of KubeVirt | [Red Hat's list](https://access.redhat.com/security/security-updates/cve) for `qemu-kvm`, which KubeVirt takes from CentOS Stream. The [changelog of that package](https://gitlab.com/redhat/centos-stream/rpms/qemu-kvm) says which build has which repair | crosses a security border, with a score of 8.2 or more, and has a repair |
 | crun, runc, CRI-O | The security advisories of [containers/crun](https://github.com/containers/crun/security/advisories), [opencontainers/runc](https://github.com/opencontainers/runc/security/advisories) and [cri-o/cri-o](https://github.com/cri-o/cri-o/security/advisories) on GitHub | rated critical or high, or a CVSS score of 7.0 or more, or known to be exploited |
 | Kubernetes | The [official CVE feed](https://kubernetes.io/docs/reference/issues-security/official-cve-feed/). The CVE record has the product, the versions and the score | a CVSS score of 9.0 or more, or known to be exploited |
 
@@ -50,9 +66,73 @@ it is an advisory about that component. In any doubt the entry is listed with it
 title, and a person has to look.
 
 What cannot be told counts as critical: an advisory with no rating, or one
-that is critical and does not say which versions it affects. A feed, or a CVE
-record, that cannot be fetched or read is red with "could not check", and the
-other feeds are still checked.
+that is critical and does not say which versions it affects. Only the holes of the
+kernel and of QEMU without a score do not: most holes of the kernel never get one,
+so the summary says how many there are. A feed, or a CVE record, that cannot be
+fetched or read is red with "could not check", and the other feeds are still
+checked. The same goes for an answer that looks complete and is not: OSV knows nothing about
+a very old kernel, or has a score for none of its holes; Red Hat's list lacks a hole that
+is always in it, or most of its scores; Fedora names no kernel as new as the shipped one.
+
+A source that hangs costs its own answer and not the others. Each script with facts has a
+limit of 15 minutes and all of them together one of 25, inside the 30 of the job: what is
+fetched by then counts, and the report and the issue always come.
+
+## What crosses a security border
+
+A hole that leads from a virtual machine or a container to the node does more harm
+than its rating says: root in one virtual machine is then no longer kept inside it.
+CVSS has a field for it, the scope: "changed" means that the attack ends behind another
+border than the one where it starts.
+
+| | Kernel | QEMU of KubeVirt |
+|---|---|---|
+| Counts from a score of | 8.8 | 8.2 |
+| A repair exists when | the newest stable kernel of the image's Fedora does not have the hole | the QEMU of a newer KubeVirt has it: the newest one of the same minor, or the newest of all |
+| What brings it | a node patch | a cluster patch that moves the pins `kubevirt` and `virtctl`. A new minor of KubeVirt is a decision first |
+| Is a rebuild of the image enough | yes, once the base image `fedora-bootc` has that kernel. The watch says whether it does | no |
+| On the cluster | each node reboots once | no reboot. A virtual machine that can migrate moves to the new QEMU by itself. Another one keeps the old QEMU until it is stopped and started |
+
+The limits differ because the two teams count differently. An attack from inside a
+virtual machine needs root in there. Red Hat usually counts that as "high privileges",
+and 8.2 is then the highest possible score. The kernel's team does not count it.
+Below the limits stay the holes that are hard to use, also when they lead to the node, and
+for the kernel those that give less than full control of the node or need root where the
+attack starts.
+
+A hole of the kernel does not count when its CVE record says that it is only in the code
+of a processor that no image of k4all is for, or in the drivers of Xen or Hyper-V. The
+other side of those drivers is another hypervisor, and nothing in the cluster. The summary
+says how many are left out. What KVM itself offers its guests under those two names counts,
+and so does a hole whose record does not name its files.
+
+**With a repair the hole is red.** The reason names the hole, its title, the version
+with the fix, the class of release that brings it, and whether a rebuild is enough.
+
+### Holes without a repair
+
+A run of the watch is public. So of a hole that nobody can repair yet it says neither the
+name nor the address, only that there is one: "2 holes of the QEMU of KubeVirt that reach
+the limit are open, and there is no repair yet". The log and the files of the run do not
+name it either. A hole of the kernel that is known to be exploited is the exception: it is
+red with its name, also without a repair, because then people must act. Any other one is
+not red, because nobody can do anything about it, and the status page does not show it. The
+watch asks the same sources each week, so the hole turns red by itself, with its name, in
+the first run after the repair is there.
+
+A maintainer sees the names on their own computer, in a clone with the tags of k4all:
+
+```bash
+facts="$(mktemp -d)"
+GH_TOKEN="$(gh auth token)" bash bootc/upgrade/watch-facts/advisories.sh "$facts"
+python3 bootc/upgrade/release-planner.py open-holes --facts "$facts"
+rm -rf "$facts"
+```
+
+This takes some minutes and needs Docker, `skopeo`, `jq` and `gh`. It downloads the node image
+(1.6 GB) and up to three launchers of KubeVirt (0.5 GB each), one at a time, and removes each
+one again. `open-holes` refuses to run in GitHub Actions. What it prints, and the folder with
+the facts, do not belong in a public issue or pull request, nor in the clone.
 
 ## Acknowledgements
 
@@ -74,7 +154,8 @@ to main anyway, the watch is red and no entry counts.
 
 An acknowledged advisory is listed in the summary with its reason, does not
 turn the watch red, and never starts a release. "Could not check" cannot be
-acknowledged.
+acknowledged. The file is public, so a hole that the watch only counts gets no entry
+before it is red.
 
 An entry that matches no advisory affecting the Latest release is reported in
 the summary as stale, and does not turn the watch red: usually a release has
@@ -85,10 +166,18 @@ called stale.
 
 - **Few kernel vulnerabilities get a rating.** Fedora rated no kernel update
   of Fedora 43 and 44 `urgent`, and the NVD has no critical score for recent
-  kernels. The catalog of exploited vulnerabilities is the signal that works,
-  but it comes after the first attacks.
-- Only the node image's own programs are checked: for Kubernetes the control
-  plane, kubelet, kubeadm and kubectl. The components of the release manifest
+  kernels. The catalog of exploited vulnerabilities comes after the first attacks.
+  The scores in OSV come earlier, but only some of the holes have one, and a number
+  comes only after the repair. "Nothing" does not mean that a kernel has no holes.
+- A hole of the kernel that crosses a security border can still be in a part that the
+  nodes do not use. Its title helps to tell, and it gets an acknowledgement.
+- The changelog of `qemu-kvm` names some of its CVEs and not all. When only a repair
+  for Red Hat Enterprise Linux is known, the first build of CentOS Stream since that
+  day counts as the one with the fix, and the watch says that only the dates say so.
+  A hole of a shipped QEMU that is that new is then counted as "in doubt".
+- Of KubeVirt only the QEMU is looked at, not its own programs and not libvirt.
+- Next to that QEMU only the node image's own programs are checked: for Kubernetes
+  the control plane, kubelet, kubeadm and kubectl. The components of the release manifest
   are not, but for the entries of the Kubernetes feed without versions in a CVE
   record: one with a record counts as another project, also when k4all ships it
   (csi-driver-nfs). The Kubernetes feed also names other projects (ingress-nginx,
@@ -107,7 +196,8 @@ called stale.
 - GitHub's reviewed advisory database and the NVD are not used: on 2026-12-22
   the first had none of the CRI-O advisories of 2026.
 
-The rules are in `bootc/upgrade/release_planner/watch_checks/advisories.py`,
+The rules are in `bootc/upgrade/release_planner/watch_checks/advisories.py`, the
+ones for a security border in `bootc/upgrade/release_planner/guest_escapes.py`, and
 the fetches in `bootc/upgrade/watch-facts/advisories.sh`. Each address there
 can be replaced through an environment variable, to see what an unreachable
 feed does.

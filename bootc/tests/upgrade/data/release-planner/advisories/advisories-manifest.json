@@ -25,6 +25,10 @@
    "chart": "csi-driver-nfs",
    "repo": "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts"
   },
+  "kubevirt": {
+   "type": "manifest",
+   "version": "v9.1.0"
+  },
   "headlamp": {
    "type": "helm",
    "version": "0.46.0",
