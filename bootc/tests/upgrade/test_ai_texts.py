@@ -920,10 +920,11 @@ OURS = 796824720        # the number of this repository
 STORES, GOOD_RUNS = "/actions/artifacts?name=ai-texts", "status-page.yaml/runs?"
 
 
-def a_store(number, created="2026-12-26T21:00:00Z", expired=False, branch="main", repository=OURS):
+def a_store(number, created="2026-12-26T21:00:00Z", expired=False, branch="main", repository=OURS, run=None):
     """A row of GitHub's list of the artifacts ai-texts, which has all runs of all workflows."""
     return {"id": number, "name": "ai-texts", "created_at": created, "expired": expired, "workflow_run": {
-        "id": number + 1000, "head_branch": branch, "repository_id": OURS, "head_repository_id": repository}}
+        "id": run or number + 1000, "head_branch": branch, "repository_id": OURS,
+        "head_repository_id": repository}}
 
 
 def good_runs(count):
@@ -1098,7 +1099,7 @@ def asks_nothing(steps, **env):
     steps.ask(**env)
     assert steps.output == "" and not steps.has("kept.json") and not steps.has("asks.json")
     assert steps.texts() == {}
-    return "The count of this month's questions is lost" in steps.summary
+    return "until the count of this month's questions can be read, or until the next month" in steps.summary
 
 
 def test_the_first_run_of_all_only_leaves_a_store(steps):
@@ -1164,7 +1165,7 @@ def test_the_store_is_found_however_many_runs_left_none(steps):
     for at in range(LIMITS["perMonth"]):
         full.ask("x:%d" % at)
     rows = [a_store(1000 - at, "2026-12-26T%02d:%02d:00Z" % (20 - at // 60, 59 - at % 60)) for at in range(130)]
-    rows[99]["created_at"] = "2026-12-26T21:30:00Z"
+    rows[99] = a_store(901, "2026-12-26T21:30:00Z", run=2001)
     steps.answers.update({STORES: {"artifacts": rows}, "/artifacts/%d/zip" % rows[99]["id"]: full.doc()})
     steps.ask()
     assert steps.output == "kept=true\nasks=false\n"
@@ -1187,8 +1188,8 @@ def test_when_nobody_knows_what_is_kept_nothing_is_asked(steps, page, word, answ
 
 
 def test_a_run_that_failed_has_counted_too(steps):
-    # nobody asks how the run ended that left the newest store: this one can be its second attempt
-    steps.answers[STORES] = {"artifacts": [a_store(9), a_store(7, "2026-12-26T21:00:01Z")]}
+    # nobody asks how the run ended that left the newest store
+    steps.answers[STORES] = {"artifacts": [a_store(9), a_store(7, "2026-12-26T21:00:01Z", run=1010)]}
     store = kept()
     for _ in range(LIMITS["tries"]):
         store.ask(LOG_KEY)
@@ -1197,6 +1198,22 @@ def test_a_run_that_failed_has_counted_too(steps):
     steps.ask()
     assert steps.output.endswith("asks=false\n")
     assert not [call for call in steps.calls if GOOD_RUNS in call or "/artifacts/9/" in call]
+
+
+@pytest.mark.parametrize("run,used", [(1003, 5), (1009, 2)])
+def test_a_run_that_a_person_starts_again(steps, run, used):
+    # An old run leaves its old count once more, with a new time: the count of the newest run goes on.
+    # The newest run itself has two stores then, and the later one goes on
+    def store(count):
+        left = kept()
+        for at in range(count):
+            left.ask("x:%d" % at)
+        return left.doc()
+    steps.answers.update({
+        STORES: {"artifacts": [a_store(9), a_store(8, "2026-12-26T21:30:00Z", run=run), a_store(3)]},
+        "/artifacts/8/zip": store(2), "/artifacts/9/zip": store(5)})
+    steps.ask()
+    assert steps.json("kept.json")["months"] == {"2026-12": used + 1}
 
 
 @pytest.mark.parametrize("word", ["/runs/777/jobs", "/jobs/3/logs"])

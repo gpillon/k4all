@@ -515,13 +515,15 @@ class Lost(Exception):
 
 
 def newest_store(rows):
-    """The newest artifact with a store, of GitHub's list, or None. The list is sorted by a
-    number that is not quite in the order of time, and it has the artifacts of every run:
-    also of one for a fork, whose branch can be named main."""
+    """The artifact with the store to go on with, or None: the last one of the newest run. The
+    time alone does not do, because an old run that a person starts again leaves its old count
+    with a new time. GitHub sorts its list by a number that is not quite in the order of time,
+    and it has the artifacts of every run: also of one for a fork, whose branch can be named
+    main."""
     def ours(run):
         return run and run["head_branch"] == "main" and run["head_repository_id"] == run["repository_id"]
-    return max((row for row in rows if ours(row["workflow_run"])), key=lambda row: row["created_at"],
-               default=None)
+    return max((row for row in rows if ours(row["workflow_run"])),
+               key=lambda row: (row["workflow_run"]["id"], row["created_at"]), default=None)
 
 
 def is_store(doc):
