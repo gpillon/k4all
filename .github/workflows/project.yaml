@@ -1,0 +1,56 @@
+name: Project
+
+# Keeps the public GitHub Project of k4all, https://github.com/users/gpillon/projects/7, up to
+# date: new issues and pull requests of the seven repositories come in, and closed ones are
+# "Ready to ship" until their release is Latest, then "Done". The rules are in
+# bootc/upgrade/project_sync.py. A run finds on GitHub what is missing, so one that is left out
+# loses nothing.
+#
+# The key is a classic token of the owner with the scope `project`, because a run's own token
+# cannot write a Project. Only the step that runs the program has it, and that is always the
+# program of main: nothing that a pull request starts comes here. Without the key a run by hand
+# is red, and every other one is green. docs/release-automation.md has more.
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_run:     # what can make a release the Latest one
+    workflows: [Promotion, Approval]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what would happen, and change nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+cache-mode: none
+
+concurrency:
+  # One real run at a time. GitHub keeps one that waits, and the newer one is enough: it reads
+  # all again. A dry run has a group of its own, so it takes the place of no real one.
+  group: project-${{ inputs.dry_run && 'dry-run' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: sync
+    if: ${{ github.repository == 'gpillon/k4all' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Bring the Project up to date
+        env:
+          GH_TOKEN: ${{ secrets.K4ALL_PROJECT_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          set -o pipefail
+          python3 bootc/upgrade/project_sync.py ${DRY_RUN:+"$DRY_RUN"} | tee -a "$GITHUB_STEP_SUMMARY"

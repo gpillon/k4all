@@ -61,7 +61,7 @@ def test_the_page_names_each_environment_and_what_the_bot_needs():
         for job in DOCS[name]["jobs"].values():
             environment = job.get("environment")
             needs.add(environment["name"] if isinstance(environment, dict) else environment)
-    assert len(needs) == 6 and [name for name in needs - {None} if "`%s`" % name not in PAGE] == []
+    assert len(needs) == 7 and [name for name in needs - {None} if "`%s`" % name not in PAGE] == []
 
 
 def test_the_page_has_each_switch():
