@@ -80,6 +80,7 @@ class World:
         self.graph = {"releases": [], "clusterPatches": []}
         self.assets, self.results = {}, {}
         self.graphs = {}        # {tag: its upgrade-graph.json}
+        self.downloaded = None  # what nodes download, when it is not the graph of Latest. "": nobody saw it
         self.records = {}       # {tag: {name: (when it was uploaded, what is in it)}}
         self.manifests = {}     # {tag: its k4all-release.yaml}
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
@@ -220,6 +221,13 @@ class World:
                   if isinstance(entry, dict)}
         return dict({"from": images.get(since, since), "to": tag, "status": "ahead", "files": []}, **changed)
 
+    def nodes_graph(self):
+        """What nodes download, or None when nobody could see it."""
+        latest = [entry["tagName"] for entry in self.releases
+                  if isinstance(entry, dict) and entry.get("isLatest")]
+        return (self.graphs.get(*latest[:1]) if latest else None) if self.downloaded is None \
+            else self.downloaded or None
+
     def write_requests(self):
         shutil.rmtree(self.facts / "approval", ignore_errors=True)
         requests = self.facts / "approval" / "requests"
@@ -237,6 +245,9 @@ class World:
         self.facts.mkdir(exist_ok=True)
         (self.facts / "releases.json").write_text(json.dumps(self.releases))
         (self.facts / "tags.json").write_text(json.dumps(self.tags))
+        (self.facts / "nodes-graph.json").unlink(missing_ok=True)
+        if self.nodes_graph():
+            (self.facts / "nodes-graph.json").write_text(self.nodes_graph())
         self.write_requests()
         for tag in self.assets:
             results = self.facts / tag / "results"
@@ -988,7 +999,7 @@ def test_what_is_red_or_missing_comes_before_the_look(world):
 def test_no_later_thursday_takes_it_either(world):
     from_a_branch(world)
     world.lab.clear()
-    assert "the promotion of the next Thursday takes" not in stays(world, "is waiting for a lab")["red"][0]
+    assert "the first run of the promotion on a Thursday" not in stays(world, "is waiting for a lab")["red"][0]
 
 
 @pytest.mark.parametrize("how", ["a record", "no prerelease"])
@@ -1360,10 +1371,16 @@ def test_the_record_changes_nothing_for_who_reads_a_release(tmp_path):
 
 
 # --- the Latest release is still what was promoted -----------------------------------
+def another_graph(world):
+    """Somebody replaced the graph of v2.8.0. Nodes download the new one."""
+    world.graphs["v2.8.0"] += "\n"
+    world.assets["v2.8.0"][GRAPH] = digest_of(world.graphs["v2.8.0"])
+
+
 def other_latest(world):
     """v2.8.0 was promoted, and has another graph than the one that was tested."""
     world.promoted_before("v2.8.0")
-    world.assets["v2.8.0"][GRAPH] = sha("e")
+    another_graph(world)
 
 
 def test_a_promotion_that_went_wrong_stays_red_when_nothing_waits(world):
@@ -1375,6 +1392,67 @@ def test_a_promotion_that_went_wrong_stays_red_when_nothing_waits(world):
         (reason,) = stays(world, "v2.8.0", candidate=candidate, kind=kind)["red"]
         assert GRAPH in reason and RECORD in reason
         assert "docs/releasing.md" in reason
+
+
+OTHER_GRAPH = "nodes do not download the upgrade graph of the Latest release v2.8.0"
+
+
+@pytest.mark.parametrize("candidate, kind", [("", "schedule"), ("v2.8.0", "dispatch"), ("", "dry-run")])
+@pytest.mark.parametrize("found", ["v2.7.8", "something else"])
+def test_nodes_download_the_graph_of_the_latest_release(world, found, candidate, kind):
+    # a release that a person promoted has no record, and nodes read its graph all the same
+    assert world.ask(candidate, kind=kind)[0] == NOTHING
+    world.downloaded = world.graphs.get(found, found)
+    (reason,) = stays(world, OTHER_GRAPH, candidate=candidate, kind=kind)["red"]
+    assert "sha256sum must print " + world.assets["v2.8.0"][GRAPH].removeprefix("sha256:") in reason
+    says_where_to_look(reason, "Taking a release back")
+    world.promoted_before("v2.8.0")
+    assert stays(world, OTHER_GRAPH, candidate=candidate, kind=kind)["red"] == [reason]
+
+
+def test_a_latest_release_without_a_graph_to_compare_is_red(world):
+    digest = world.assets["v2.8.0"].pop(GRAPH)
+    (reason,) = stays(world, "the Latest release v2.8.0 has no upgrade-graph.json")["red"]
+    # also when nobody could download it: that is what nodes see then
+    world.downloaded = ""
+    assert stays(world, "the Latest release v2.8.0 has no")["red"] == [reason]
+    for broken in (None, "", "md5:x"):
+        world.assets["v2.8.0"][GRAPH] = broken
+        (reason,) = stays(world, "upgrade-graph.json is not uploaded, or has no sha256")["red"]
+        assert reason.startswith("could not check: ")
+    world.assets["v2.8.0"][GRAPH], world.downloaded = digest, None
+    assert world.ask()[0] == NOTHING
+
+
+def unseen(world):
+    return json.loads((world.path / "verdict.json").read_text()).get("unseen")
+
+
+def test_a_graph_that_nobody_could_see_is_neither_red_nor_green(world):
+    assert world.ask()[0] == NOTHING and unseen(world) is None
+    world.downloaded = ""
+    code, decision, report = world.ask()
+    assert code == NOTHING and decision["red"] == []
+    (why,) = unseen(world)
+    assert why == decision["unseen"][0] and "nobody could see which upgrade graph nodes download" in why
+    assert "an open issue stays as it is" in report
+    # another reason is red without it, and the run says both
+    world.cluster("v2.8.1", checks=[])
+    decision = stays(world, "no result of the check vm-sync")
+    assert decision["unseen"] == [why] and not any("nobody could see" in reason for reason in decision["red"])
+
+
+@pytest.mark.parametrize("downloaded", ["", "something else"])
+def test_what_nodes_download_now_does_not_hold_a_candidate_that_is_promoted(world, downloaded):
+    # with it they get the next graph. The decision is the same, byte for byte
+    world.cluster("v2.8.1")
+    said = [world.ask(), (world.path / "decision.json").read_bytes(), (world.path / "verdict.json").read_bytes()]
+    world.downloaded = downloaded
+    assert [world.ask(), (world.path / "decision.json").read_bytes(),
+            (world.path / "verdict.json").read_bytes()] == said and said[0][0] == PROMOTE
+    # one that stays does not hide it
+    world.results.clear()
+    assert any(OTHER_GRAPH in reason for reason in world.ask()[1]["red"]) is bool(downloaded)
 
 
 def two_candidates(world):
@@ -1437,7 +1515,7 @@ def test_the_newest_record_is_the_one_that_counts(world):
     world.promoted_before("v2.8.0", name="promotion-2026-12-28T100000Z.json", day="2026-12-28")
     assert world.ask()[0] == NOTHING
     # a person's record has no sha256: there is nothing to compare
-    world.assets["v2.8.0"][GRAPH] = sha("e")
+    another_graph(world)
     stays(world, GRAPH)
     world.records["v2.8.0"][BY_A_PERSON] = ("2026-12-29T10:00:00Z", {"version": "v2.8.0"})
     assert world.ask()[0] == NOTHING
@@ -1647,8 +1725,10 @@ elif name == "git" and args[0] != "fetch":
 elif name == "git":
     pass
 elif name == "curl":
+    # of the Latest release, and of what a promotion made of it
+    assert args[-1] == "https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json"
     with open(args[args.index("-o") + 1], "w") as fh:
-        fh.write(answer("graph"))
+        fh.write(answer("graph" if world.get("edited") else "nodes graph"))
 elif args[:2] == ["release", "list"]:
     print(json.dumps(answer("releases")))
 elif args[:2] == ["release", "download"]:
@@ -1686,6 +1766,7 @@ elif args[:2] == ["release", "edit"]:
         with open(os.environ["VERDICT_FILE"]) as fh:
             world["said before the edit"] = json.load(fh)["red"]
     if world["edit"] is not None:
+        world["edited"] = True
         seen = world.get("seen after") or [world["after"]]
         seen[-1] = world["after"]
         world["repos/gpillon/k4all/releases/latest"] = seen
@@ -1745,7 +1826,7 @@ class GitHub:
         self.path, self.repo = world.path, world.repo
         world.write()
         api = {"releases": world.releases, "edit": "", "upload": "", "records": [],
-               "issues": [], "bodies": [], "cancel": "",
+               "issues": [], "bodies": [], "cancel": "", "nodes graph": world.nodes_graph(),
                "tags": "".join("%040d\trefs/tags/%s\n" % (1, tag) for tag in world.tags)}
         for number, tag in enumerate(world.tags, 100):
             names = ["check-result-" + check for check in world.results.get(tag, {})]
@@ -1860,9 +1941,10 @@ def test_the_facts_are_the_ones_the_planner_reads(world):
                             "v2.8.1/k4all-release.yaml", "v2.8.1/upgrade-graph.json",
                             "v2.8.1/results/kind-e2e.json", "v2.8.1/results/vm-sync.json",
                             "v2.8.1/lab/runs.json", "v2.8.1/lab/501.json", "v2.8.1/commit.json",
-                            "v2.8.1/on-main.json",
+                            "v2.8.1/on-main.json", "nodes-graph.json",
                             "approval/environment.json", "approval/requests/runs.json"}
     assert fetched["tags.json"] == world.tags
+    assert (out / "nodes-graph.json").read_text() == world.graphs["v2.8.0"]
     world.facts = out
     assert world.ask(write=False)[0] == PROMOTE
 
@@ -2118,6 +2200,20 @@ def test_a_fetch_that_fails_leaves_a_gap_and_the_planner_is_red(world, gone, why
     assert proc.returncode == 1
     world.facts = out
     stays(world, why, write=False)
+
+
+@pytest.mark.parametrize("found", [None, ""])
+def test_a_graph_that_cannot_be_downloaded_is_no_error(world, found):
+    github = GitHub(world)
+    github.api["nodes graph"] = found
+    world.facts = world.path / "fetched"
+    world.facts.mkdir()
+    # of another day: nobody could tell the two apart
+    (world.facts / "nodes-graph.json").write_text("old")
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0 and "could not see which upgrade graph nodes download" in proc.stderr
+    assert not (world.facts / "nodes-graph.json").exists()
+    assert world.ask(write=False)[0] == NOTHING
 
 
 def test_a_record_that_cannot_be_fetched_is_red(world):
@@ -2587,11 +2683,8 @@ def test_real_runs_wait_for_each_other_and_a_dry_run_cancels_none():
 def test_it_starts_on_thursday_and_by_hand_only():
     workflow = yaml.safe_load(WORKFLOW)
     assert triggers(workflow) == {"schedule", "workflow_dispatch"}
-    (schedule,) = workflow[True]["schedule"]
-    minute, hour, *days = schedule["cron"].split()
-    assert days == ["*", "*", "4"]
-    # off the full hour, when GitHub's queue is long
-    assert int(minute) % 15 and 0 <= int(hour) < 24
+    # test_late_schedules.py has its times
+    assert {row["cron"].split(maxsplit=2)[2] for row in workflow[True]["schedule"]} == {"* * 4"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
 
 

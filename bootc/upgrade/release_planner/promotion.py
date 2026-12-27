@@ -19,6 +19,8 @@ prerelease with a final name, LATEST the Latest release:
   TAG/results/CHECK.json   the check results that the build of TAG left; the
                            directory is empty when it left none
   LATEST/records/          the records of its promotions, when it has any
+  nodes-graph.json         the graph that nodes download now, from the address of the Latest
+                           release. It is not there when nobody could download it
   TAG/lab/, and the manifests of TAG and LATEST
                            for the lab test: release_planner/lab_gate.py
   TAG/on-main.json         {"onMain": whether the commit of the tag is on main's own line}
@@ -71,7 +73,9 @@ name does, and leaves another record.
 
 A Latest release has to have the assets of its newest record. If not, a
 promotion went wrong, and it stays red until somebody repairs it, whatever else
-waits or is red.
+waits or is red. The same goes for the graph that nodes download: it is the one of the
+Latest release, or it is red. When nobody could download it, that is neither red nor
+green (`unseen` of verdict.py): an open issue stays, and no new one opens.
 
 The record is on the release because it then lasts as long as the release,
 everybody can see it, and nobody needs another permission: a workflow's artifact
@@ -119,6 +123,7 @@ NEEDED_ASSETS = {
     "node": ("k4all-bridge.sh", "upgrade-graph.json"),
 }
 GRAPH = "upgrade-graph.json"
+NODES_GRAPH = "nodes-graph.json"
 RECORD = re.compile(r"promotion(-[0-9TZ-]+)?\.json")
 RECORD_BY_HAND = "promotion.json"
 PASSED = "passed"
@@ -536,7 +541,8 @@ def _decide(facts, name, kind, now, decision):
     red += results + lab.red
     if kind == SCHEDULE and lab.missing and not (lab.state["needsPerson"] or entries[version].minor or branch):
         # Nobody has to do anything for it, but the next Thursday is a week away.
-        later = " (the promotion of the next Thursday takes %s when all is green. Sooner: %s)" % (version, by_hand)
+        later = " (the first run of the promotion on a Thursday that finds all green takes %s. Sooner: %s)" % (
+            version, by_hand)
         lab.missing[:] = [text + later for text in lab.missing]
         lab.state["why"] += later
     missing += lab.missing
@@ -602,6 +608,37 @@ def _changed_since(facts, latest):
             % (latest, records[-1], ", ".join(other)))
 
 
+def look_at_the_graph(digest):
+    """How a person looks which upgrade graph nodes download."""
+    return ("curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/%s | sha256sum "
+            "must print %s" % (GRAPH, digest.partition(":")[2]))
+
+
+class _Unseen(Exception):
+    """What nobody could see, and is no fault of a release."""
+
+
+def _other_graph(facts, latest):
+    """Why nodes do not read the upgrade graph of the Latest release, or None. FactError,
+    _Unseen."""
+    assets, _ = read_assets(facts, latest)
+    if GRAPH not in assets:
+        return ("the Latest release %s has no %s: no node can see an upgrade. Take the release back "
+                "(docs/releasing.md, \"Taking a release back\")" % (latest, GRAPH))
+    try:
+        with open(os.path.join(facts.directory, NODES_GRAPH), "rb") as fh:
+            found = "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        raise _Unseen("nobody could see which upgrade graph nodes download, see the log of the run: an "
+                      "open issue stays as it is, and this opens none") from None
+    if found == assets[GRAPH]:
+        return None
+    return ("nodes do not download the upgrade graph of the Latest release %s: they get an older one, or "
+            "one that nobody tested. Look again: %s. When it is an older one, GitHub is late: wait. When "
+            "it is any other one, take the release back (docs/releasing.md, \"Taking a release back\")"
+            % (latest, look_at_the_graph(assets[GRAPH])))
+
+
 def decide(facts, name, kind, now):
     """The decision, as `promote` writes it. ``name``: the release that is asked
     for, or empty for the candidate that waits. ``kind``: one of KINDS. ``now``:
@@ -620,12 +657,16 @@ def decide(facts, name, kind, now):
         # A promotion that went wrong and that nobody repaired. A green verdict
         # closes the issue, and a red one replaces its text: neither may lose
         # it. A candidate that is promoted now repairs it.
-        try:
-            why = _changed_since(facts, decision["latest"])
-        except FactError as exc:
-            why = "could not check: %s" % exc
-        if why and why not in red:
-            red.append(why)
+        for look in (_changed_since, _other_graph):
+            try:
+                why = look(facts, decision["latest"])
+            except FactError as exc:
+                why = "could not check: %s" % exc
+            except _Unseen as exc:
+                decision["unseen"], why = [str(exc)], None
+                decision["lines"].append(str(exc))
+            if why and why not in red:
+                red.append(why)
     if not red:
         decision["action"] = "promote" if ready else "nothing"
     if decision["action"] != "promote":

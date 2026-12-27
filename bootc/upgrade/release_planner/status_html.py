@@ -131,6 +131,7 @@ class Words:
             words["behindDo"] = fill(texts["behindDo"][data["why"]], words)
         if item["kind"] in ("candidate-runs", "candidate-lab-waits"):
             words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
+            words["dayNote"] = texts["dayNote"] if data["step"] == "waiting" else None
         if item["kind"] == "run-failed":
             words["noTicket"] = texts["noTicket"] if data["asked"] is False else None
         if item["kind"] == "late":
@@ -765,6 +766,7 @@ def automation(state, texts):
     return _page(state, texts, "automation.html", [
         _table("machines", ("machine", "last", "result", "next"),
                [_machine(machine, words, texts) for machine in state["machines"]], texts),
+        tag("p", texts["clockNote"], class_="quiet"),
         tag("p", fill(texts["otherIssues"], {"count": others}), " ", _link(
             texts["otherTickets"], site.OURS + "/labels/ready-for-human"), class_="quiet")
         if others else None])

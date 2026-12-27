@@ -1351,7 +1351,7 @@ def decides(page, *days):
     """The two workflows for the updates that need a decision run each morning."""
     page.crons.update({"ready-updates": ["41 4 * * *", "41 7 * * *"], "update-answers": "23 5 * * *"})
     for key in ("ready-updates", "update-answers"):
-        page.runs[key] = [a_run(day) for day in days or ("2026-12-25",)]
+        page.runs[key] = [a_run(day) for day in days or ("2026-12-25T08:00:00Z",)]
 
 
 def test_the_jobs_for_the_decisions_are_there_and_green(page):
@@ -1363,6 +1363,7 @@ def test_the_jobs_for_the_decisions_are_there_and_green(page):
         assert (machine["result"], machine["colour"], machine["next"]) == ("fine", "green", "2026-12-26")
     # of two times a day the next one counts, in any order
     page.now = "2026-12-26T06:00:00Z"
+    page.runs["update-answers"].insert(0, a_run("2026-12-26T05:30:00Z"))
     for _ in range(2):
         page.make()
         assert page.machine("ready-updates")["next"] == "2026-12-26"
@@ -1388,8 +1389,8 @@ def test_a_red_job_for_the_decisions_is_told_with_its_ticket(page, key, name):
 
 
 @DECISIONS
-@pytest.mark.parametrize("day, late", [("2026-12-24", False), ("2026-12-23", True)])
-def test_a_job_for_the_decisions_is_late_after_two_days(page, key, name, day, late):
+@pytest.mark.parametrize("day, late", [("2026-12-23", False), ("2026-12-22", True)])
+def test_a_job_for_the_decisions_is_late_after_three_days(page, key, name, day, late):
     decides(page)
     page.runs[key] = [a_run(day)]
     page.make()
@@ -1615,6 +1616,8 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
     ("late", "The promotion did not run for 8 days or more: it never ran"),
     ("changed-files", "the Latest release v2.8.0 does not have the assets that were tested before "
                       "its promotion (promotion-x.json): a. Nodes read it now."),
+    ("other-graph", "nodes do not download the upgrade graph of the Latest release v2.8.0: x"),
+    ("other-graph", "the Latest release v2.8.0 has no upgrade-graph.json: x"),
     ("asked", "something that nobody wrote yet"),
 ])
 def test_what_a_red_reason_is_about(kind, reason):
@@ -1634,7 +1637,12 @@ def test_the_texts_of_these_reasons_are_the_ones_of_the_checks():
 
 @pytest.mark.parametrize("module, words", [
     # of the promotion (k4all#254), and of the test in the lab that starts by itself (k4all#259)
+    ("commands/promoted.py", ("the upgrade graph that nodes download is not the one",
+                              "the upgrade graph that nodes download could not be read",
+                              "nodes still get the upgrade graph of ")),
     ("promotion.py", ("the Latest release %s does not have the assets that were tested before ",
+                      "nodes do not download the upgrade graph of the Latest release ",
+                      "the Latest release %s has no %s: ",
                       "could not check: ", ("is waiting for a lab: it has", "lab_gate"))),
     ("lab_gate.py", ('"state": ', '"needsPerson": ', '"run": '))])
 def test_the_words_of_what_comes_later_are_known(module, words):
@@ -2088,6 +2096,46 @@ def test_a_changed_file_of_the_release_that_users_have_is_red_at_once(page):
     page.promotion = None
     page.make()
     assert page.kinds() == ["changed-files", "not-known"]
+
+
+OTHER_GRAPH = ("nodes do not download the upgrade graph of the Latest release v2.8.0: they get an older "
+               "one, or one that nobody tested. Look again: x")
+# of the last look of a promotion (promoted.py)
+LAST_LOOK = ("the upgrade graph that nodes download is not the one that was tested",
+             "the upgrade graph that nodes download could not be read. Look again: x",
+             "nodes still get the upgrade graph of v2.7.8: they do not know v2.8.0 yet. Look again: x")
+
+
+@pytest.mark.parametrize("reason", [
+    OTHER_GRAPH, "the Latest release v2.8.0 has no upgrade-graph.json: no node can see an upgrade. x"])
+def test_another_graph_than_the_one_of_the_current_release_is_red_at_once(page, reason):
+    page.promotes_on_thursday()
+    page.thursday_will("stay", reason, version=None)
+    page.make()
+    assert page.kinds("red") == page.kinds() == ["other-graph"]
+    assert "Clusters do not receive the upgrade data of the current release" in text_of(page)
+    # the ticket says it with the words of the promotion that ended, or of a later run
+    for said in (reason,) + LAST_LOOK:
+        page.issues = [an_issue("promotion", said, "to go back: x")]
+        page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+        page.make()
+        assert page.item("other-graph")["link"] == WEB + "/issues/289", said
+
+
+def test_the_ticket_of_another_graph_is_answered_only_when_somebody_could_look(page):
+    page.promotes_on_thursday()
+    page.issues = [an_issue("promotion", OTHER_GRAPH)]
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.thursday_will("nothing", version=None)
+    page.make()
+    assert page.kinds() == ["answered"]
+    page.promotion["unseen"] = ["nobody could see it"]
+    page.make()
+    assert page.kinds() == ["other-graph"]
+    # the look at the files does not need it
+    page.issues = [an_issue("promotion", CHANGED)]
+    page.make()
+    assert page.kinds() == ["answered"]
 
 
 def test_a_changed_file_does_not_hide_the_next_release(page):
@@ -4482,6 +4530,7 @@ def test_the_decision_about_the_waiting_release_is_a_fact(tmp_path):
     assert "promotion.json" not in files
     # the options that the script gives to the planner are there (k4all#254)
     assert "{action, version, red, lab}" in facts_script()
+    assert "with_entries(select(.key == \"unseen\"))" in facts_script()      # only when it is there
     assert "{state, run, since}" in facts_script()      # of the request for a minor (k4all#434)
     if os.path.exists(os.path.join(UPGRADE, "promote-facts.sh")):
         offered = run("promote", "--help").stdout

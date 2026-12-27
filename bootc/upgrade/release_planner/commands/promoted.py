@@ -77,8 +77,7 @@ def problems(decision, latest, graph):
             red.append("the Latest release does not have the assets that were tested: %s"
                        % ", ".join(other))
     tested = decision["assets"][promotion.GRAPH]
-    look = ("curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/%s | sha256sum "
-            "must print %s" % (promotion.GRAPH, tested.partition(":")[2]))
+    look = promotion.look_at_the_graph(tested)
     found = "sha256:" + hashlib.sha256(graph).hexdigest() if graph else None
     if found is None:
         red.append("the upgrade graph that nodes download could not be read. Look again: " + look)

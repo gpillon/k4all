@@ -163,7 +163,10 @@ copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
 
    When that run is green, a release that
    [changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) gets a second
-   one, the same with `cni` = `cilium`.
+   one, the same with `cni` = `cilium`. The workflow waits for the end of the run that it started, for
+   5 hours and 40 minutes at most, and looks again as soon as that run is green. After any other end,
+   and after a longer run, the next look by the clock does it. The end of a run that somebody started by
+   hand starts nothing.
 
 2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
    it, and the next look starts another one, for as long as the release waits. The two hops of
@@ -313,8 +316,10 @@ ones, first with Calico and then with Cilium, when, for a cluster on one of
   have on the older release. The rules are those of the operator. The release manifest is left out,
   because its entries are the first point.
 
-Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
-after the first one is green, so three hours later at most: one lab does one job at a time. The
+Nobody has to do anything for it. `lab-candidate.yaml` starts the second run as soon as the first
+one is green: one lab does one job at a time. When the first one took longer than 5 hours and 40
+minutes, or somebody started it by hand, the next look does it. That comes by
+[GitHub's clock](release-automation.md#githubs-clock), so it can be hours later. The
 promotion says why there are two, with the names of the files, five at most, waits for both, and
 names both in "What was tested" of the release. A release that has no change
 about Cilium needs the first test only. If somebody tests it with Cilium all the same and that test

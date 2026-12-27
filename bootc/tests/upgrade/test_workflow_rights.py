@@ -79,6 +79,7 @@ RIGHTS = {
     ("headlamp-plugin.yaml", "image"): "contents: read, packages: write",
     ("history.yaml", "write"): "contents: write",
     ("lab-candidate.yaml", "start"): "contents: read, actions: write",
+    ("lab-candidate.yaml", "next"): "contents: read, actions: write",
     ("promotion.yaml", "promote"): "contents: write, actions: read",
     ("promotion.yaml", "report"): "contents: read, issues: write",
     ("ready-updates.yaml", "report"): "contents: read, issues: write",

@@ -2,8 +2,8 @@ name: Status page
 
 # The status page of the release automation (k4all#394): what it is doing, in
 # plain words, and whether it needs the maintainer. Made after each run of what
-# it shows, and twice a day: GitHub can start a scheduled run hours late, and the
-# page calls itself too old after 26 hours.
+# it shows, and at two times of the day. GitHub starts a scheduled run hours after its
+# time and leaves some out, so the page calls itself too old only after 26 hours.
 #
 # The rules, the sentences and the layout are in the release planner, not here
 # (release-planner.py status-page). The jobs:

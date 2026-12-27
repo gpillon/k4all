@@ -57,14 +57,15 @@ def add_arguments(parser):
 
 
 def _trial(facts):
-    """(the decision, the section of the verdict, its reasons for a person)"""
+    """(the decision, the section of the verdict, its reasons for a person, what nobody
+    could see)"""
     latest = promotion.the_latest(promotion.read_releases(facts)).tag
     why = approval.not_protected(facts)
     if why:
         raise FactError(why)
     request = approval.trial_of(latest, promotion.read_assets(facts, latest)[0])
     return {"ask": True, "candidate": None, "request": request, "close": []}, (
-        "Approval: a trial", [], ["%s is the Latest release: the request can promote nothing" % latest]), []
+        "Approval: a trial", [], ["%s is the Latest release: the request can promote nothing" % latest]), [], []
 
 
 def _candidate(facts, now, again):
@@ -82,23 +83,24 @@ def _candidate(facts, now, again):
             "request": found["request"] if ask else None,
             "close": [one.id for one in approval.requests(facts)
                       if one.state == approval.WAITING and one.answer is None and one.url != stays]}, \
-        promotion.section(decision), decision["person"]
+        promotion.section(decision), decision["person"], decision.get("unseen", [])
 
 
 def run(args):
     facts = Facts(args.facts, args.now.date(), args.repo)
     try:
-        decision, section, person = _trial(facts) if args.trial else _candidate(
+        decision, section, person, unseen = _trial(facts) if args.trial else _candidate(
             facts, args.now, args.again)
         code = ASK if decision["ask"] else NOBODY
     except FactError as exc:
         decision = {"ask": False, "candidate": None, "request": None, "close": []}
-        section, person, code = ("Approval: nobody is asked", [COULD_NOT + str(exc)], []), [], UNREAD
+        section, person, unseen = ("Approval: nobody is asked", [COULD_NOT + str(exc)], []), [], []
+        code = UNREAD
     print(verdict.markdown([section]))
     with open(args.output, "w", encoding="utf-8") as fh:
         json.dump(decision, fh, indent=2)
         fh.write("\n")
-    verdict.write(args.verdict, "promotion", [section], person)
+    verdict.write(args.verdict, "promotion", [section], person, unseen)
     for reason in section[1]:
         if code == UNREAD:
             error(reason)

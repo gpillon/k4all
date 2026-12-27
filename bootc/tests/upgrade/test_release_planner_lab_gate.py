@@ -664,7 +664,7 @@ def test_a_test_with_cilium_from_before_the_files_were_uploaded_is_none(world):
 
 
 def test_the_thursday_that_has_no_result_yet_says_when_the_release_goes_out(world):
-    later = ("the promotion of the next Thursday takes v2.8.1 when all is green. Sooner: gh workflow run "
+    later = ("the first run of the promotion on a Thursday that finds all green takes v2.8.1. Sooner: gh workflow run "
              "promotion.yaml -f version=v2.8.1 -f dry_run=false")
     moving(world, cilium=MOVED)
     assert len(stays(world, "with Cilium since", later)["red"]) == 1
@@ -2081,7 +2081,7 @@ def test_the_script_guesses_no_kind(waiting, kind):
 
 
 CANDIDATE = yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])
-[START] = CANDIDATE["jobs"].values()
+START, WAIT, NEXT = (CANDIDATE["jobs"][name] for name in ("start", "wait", "next"))
 
 
 @pytest.mark.parametrize("facts, kind", [
@@ -2097,9 +2097,9 @@ CANDIDATE = yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])
 def test_only_main_starts_a_lab_run(facts, kind):
     [step] = [step for step in START["steps"] if "run" in step]
     assert value(step["env"]["KIND"], **facts) == kind
-    group = value(CANDIDATE["concurrency"]["group"], **facts)
+    group = value(START["concurrency"]["group"], **facts)
     assert group == ("lab-candidate" if kind == "start" else "lab-candidate-dry-run")
-    assert CANDIDATE["concurrency"]["cancel-in-progress"] is False
+    assert START["concurrency"]["cancel-in-progress"] is False
     assert 'lab-start.sh "$KIND"' in step["run"] and "${{" not in step["run"]
 
 

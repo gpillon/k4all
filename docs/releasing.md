@@ -28,21 +28,27 @@ unless the text says something else.
 
 | When | What happens by itself | Where you see it |
 |---|---|---|
-| Monday 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
+| Monday, from 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
 | after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
-| every 3 hours | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
-| Thursday 07:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
+| several times a day | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
+| Thursday, from 00:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
 | Friday 12:30 to Saturday 16:30 | Clusters with the default settings take it, from 02:30 to 04:30 on Saturday in the time of each node | `k4all-upgrade status` on a node |
-| every day 15:47 | A minor that has every check green is shown to its reviewers | "Review deployments" on the run of "Approval" |
-| every morning | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
-| Sunday 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
-| Sunday 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
-| every day 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All" |
-| twice a day, and after most of the runs above | The history and the status page are written | the status page |
+| every day, from 15:47 | A minor that has every check green is shown to its reviewers | "Review deployments" on the run of "Approval" |
+| every day, from 04:41 | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
+| Sunday, from 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
+| Sunday, from 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
+| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All" |
+| after most of the runs above, and twice a day | The history and the status page are written | the status page |
 
-GitHub sometimes starts a job on a schedule late, by hours. That is no fault. A job that did not run at all
-is found: the watch looks at the cluster track and the promotion, the cluster track looks at the watch, and the
-status page says after 26 hours that it is out of date.
+**"From" is the earliest time.** GitHub starts a job of the clock hours later as a rule, now and then only on the
+next day, and from time to time not at all. That is no fault. So the promotion, the cluster track and the watch
+have more than one time on their day. The first run that finds its work does it. A later one of the promotion or
+the cluster track then has nothing to do, and the watch looks again. What you start by hand begins at once.
+
+**Most jobs that did not run are found**: the watch looks at the cluster track and the promotion, the cluster track
+looks at the watch, and the status page says after 26 hours that it is out of date. Nothing says it of the approval,
+the lab test of a candidate and the history. [GitHub's clock](release-automation.md#githubs-clock) says for each job
+what a run that is left out costs.
 
 **Some of it has a switch**, a line in
 [`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). `report-only` means off: each run then says
@@ -82,34 +88,35 @@ More about the parts:
 ## How to stop it
 
 **The promotion is the only step that clusters see.** A candidate, a pull request and a lab test change
-nothing for anybody. So when you are not sure, stop the promotion first, and then take your time. On a
-Thursday look first whether it runs:
+nothing for anybody. So when you are not sure, stop the promotion first, and then take your time. It has four
+times on a Thursday, so a run that you cancel is not the last one of that day. Turn the workflow off first, and then
+look whether one runs or waits:
 
 ```bash
 gh workflow disable promotion.yaml                 # no new run starts
 gh workflow list --all | grep Promotion            # it worked: disabled_manually
-gh run list --workflow promotion.yaml --limit 3    # does one run? See "A promotion that runs"
+gh run list --workflow promotion.yaml --limit 5    # does one run, or wait? See "A promotion that runs"
 ```
 
 | To stop | Do this | It counts |
 |---|---|---|
-| **Every promotion** | `gh workflow disable promotion.yaml` | at once for new runs. **A run that goes on is not stopped.** A minor can still be approved |
+| **Every promotion** | `gh workflow disable promotion.yaml` | at once for new runs. **A run that goes on, or that waits for it, is not stopped.** A minor can still be approved |
 | **One release** that waits for Thursday | `blocked: true` on its entry in `releases.yaml`, on `main`. Not for a minor | after the merge, so after the required checks. Its content is still on `main`: take it out, or the next release ships it. The cluster track is red until the entry names the next release. Then turn the promotion on again. `gh workflow run promotion.yaml -f version=vX.Y.Z` is only a dry run, and must say "is blocked: it is never promoted" |
 | **A minor** | Do not approve it. Without that it never becomes Latest | always. But as long as it waits it holds every patch: ["Approving a minor"](#approving-a-minor) |
-| **A promotion that runs** | `gh run list --workflow promotion.yaml --limit 3`, for a minor `--workflow approval.yaml`. Then `gh run cancel <the number of the run>`, and look [how far it came](#after-a-promotion-was-cancelled) | only before the change, and that comes about a minute after the start. Later a cancel stops only the look at the result |
+| **A promotion that runs** | First the row "Every promotion": on a Thursday the next run comes some hours later, and promotes what this one did not. Then `gh run list --workflow promotion.yaml --limit 5`, for a minor `--workflow approval.yaml`, and `gh run cancel <the number of the run>`. **First the one that is `pending`: it starts as soon as the other one ends.** Look [how far it came](#after-a-promotion-was-cancelled) | only before the change, and that comes about a minute after the start. Later a cancel stops only the look at the result |
 | **One pull request** that the bot would merge | the label `hold`, or make it a draft, or ask for changes in a review | at once. The bot never takes that back. After two weeks the run of the cluster track is red |
 | **The small updates of one component** | `byHand` for it in `bump-policy.yaml` | after the merge. The track is red as long as such an update waits for a person |
 | **A bigger update of one component** | the answer "Later" or "No" | it never ships by itself, with or without the answer |
 | **What a switch turns on** | `report-only` for that switch in `bump-policy.yaml` | after the merge. The bot reads the switch again before it writes |
-| **The whole cluster track** | cancel its run, and `gh workflow disable cluster-track.yaml` | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
-| **The lab tests** | `gh workflow disable lab-candidate.yaml`, then cancel the run of `lab.yaml`. In the other order the test starts once more. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
+| **The whole cluster track** | `gh workflow disable cluster-track.yaml`, and cancel its runs, the one that waits first | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
+| **The lab tests** | `gh workflow disable lab-candidate.yaml`. Then cancel its run: it waits for the end of the test, and starts the next one. Then cancel the run of `lab.yaml`. In another order one more test can start. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
 
 `gh workflow enable <the same file>` turns a workflow on again. `gh workflow list --all` shows those that
 are off.
 
 While `promotion.yaml` is off:
 
-- **nothing is lost.** A candidate keeps its results and waits. After "enable" the next Thursday
+- **nothing is lost.** A candidate keeps its results and waits. After "enable" the next run on a Thursday
   promotes it, or you do it on any day: `gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false`;
 - **a start by hand does not work either.** GitHub refuses it: "Cannot trigger a 'workflow_dispatch' on a
   disabled workflow". For an urgent release turn it on, start it, and turn it off again;
@@ -134,7 +141,7 @@ gh release view "$V" --repo gpillon/k4all --json isPrerelease,assets \
 | Latest is | The release has a file `promotion-TIME.json` | What that means |
 |---|---|---|
 | this release | yes | Clusters read its graph. [Take it back](#taking-a-release-back), or leave it |
-| the one before | no | Nothing happened. The next Thursday promotes it, and for a minor the next run of "Approval" asks again. To keep it from that, block it, or leave `promotion.yaml` off |
+| the one before | no | Nothing happened. **The next run promotes it, and on a Thursday that is some hours later.** For a minor the next run of "Approval" asks again. To keep it from that, block it, or leave `promotion.yaml` off |
 | the one before | yes | It stopped between the record and the change. No cluster sees it. The schedule never promotes it, and is red each Thursday until a person decides, see below |
 
 In the last case leave the record where it is, and choose:
@@ -149,8 +156,9 @@ the rules of the release planner.
 ## Taking a release back
 
 A release is bad, and it is Latest already. **Step 1 is the one that counts: do it first, and think
-afterwards.** The promotion of a Thursday leaves about 29 hours until the first cluster takes the release by
-itself, on Friday at 12:30.
+afterwards.** The first cluster takes the release by itself on Friday at 12:30. The promotion of a Thursday comes
+at least twelve hours before that, and mostly more than a day. No other run of that Thursday takes the release
+again, because of its record: see step 2.
 
 1. Make the release that was Latest before it Latest again. From then on nodes and operators read an upgrade
    graph that does not list the bad release. The first command shows it: the highest one below the bad
@@ -169,7 +177,8 @@ itself, on Friday at 12:30.
    ```
 
 2. Look whether the bad one has the record of its promotion, a file `promotion.json` or
-   `promotion-TIME.json`. Without it the next Thursday can promote the release again. When there is none,
+   `promotion-TIME.json`. Without it the next run on a Thursday can promote the release again, and that can be
+   some hours later. When there is none,
    leave one:
 
    ```bash
@@ -616,7 +625,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    ```
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
-   the release Latest on Thursday, at 07:37 UTC. A minor waits for a click:
+   the release Latest on Thursday. A minor waits for a click:
    ["Approving a minor"](#approving-a-minor). A release
    that changes something about Cilium, also with a new k4all-operator or image only, gets
    [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by
@@ -856,7 +865,10 @@ request with the required checks, so it takes about half an hour. The bot reads 
 again before each thing that it writes. When there is no time for that, see
 ["Stop the track at once"](#stop-the-track-at-once).
 
-**When a run stops half-way**, start the track again. "Re-run failed jobs" does not help: a
+**When a run stops half-way**, start the track again. On its Monday a later run of the clock
+does that too, when none of that week ended well. It writes the open pull request with the
+small updates new, so the required checks start again, and an auto-merge that a person
+turned on is off. "Re-run failed jobs" does not help: a
 new attempt of an old run writes nothing for the release. The new run asks the same
 question: does `main` have the files of today? If not, it makes them. If a change that ships
 came to `main` in between, it makes them again, with the same version. If `main` has them,
@@ -898,20 +910,23 @@ check `next-release` refuses a release that does not.
 
 ### Stop the track at once
 
-1. Cancel the run. What it did until then stays:
-
-   ```bash
-   gh run list --repo gpillon/k4all --workflow cluster-track.yaml --limit 3
-   gh run cancel <the number of the run> --repo gpillon/k4all
-   ```
-
-2. Turn the workflow off, so that no other run starts. `enable` turns it on again:
+1. Turn the workflow off, so that no other run starts: it has more than one time on a Monday.
+   `enable` turns it on again:
 
    ```bash
    gh workflow disable cluster-track.yaml --repo gpillon/k4all
    ```
 
    The watch says after some time that the cluster track did not run. That is right.
+
+2. Cancel the run that waits (`pending`) first, and then the one that runs: the waiting one
+   starts as soon as the other one ends, also with the workflow off. What a run did until then
+   stays:
+
+   ```bash
+   gh run list --repo gpillon/k4all --workflow cluster-track.yaml --limit 5
+   gh run cancel <the number of the run> --repo gpillon/k4all
+   ```
 
 3. Look how far it came, with `V` as the version of the release pull request:
 
@@ -1142,10 +1157,13 @@ The steps by hand are only for when the workflow cannot do it. They are in step 
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
 summary of the release's run prints them.
 
-**The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
-UTC, about 29 hours before the first default maintenance window opens anywhere.
-It promotes the candidate when all of this holds, and otherwise it says why
-not:
+**The workflow** (`.github/workflows/promotion.yaml`) has four times on a Thursday, from
+00:37 UTC on, and GitHub starts each run
+[hours after its time](release-automation.md#githubs-clock). The first default
+maintenance window anywhere opens on Friday at 12:30 UTC. The first run that finds all
+green promotes the candidate, and the later ones have nothing to do. As long as it is
+red, each run looks again, and only new words get a comment on the issue. A run
+promotes the candidate when all of this holds, and otherwise it says why not:
 
 - it is the only candidate, and no newer final release is published. A newer tag
   without a release does not count: its build stopped
@@ -1194,10 +1212,14 @@ gone, "What was tested" comes at the end. A promotion by hand does not write it.
 
 Then the workflow compares the Latest release, and the graph that nodes download,
 with what was tested. GitHub gets ten minutes to show the new release everywhere. A
-Latest release that does not have the files of its newest record is red every
-Thursday, also when another candidate is red, until somebody takes it back or, when
+Latest release that does not have the files of its newest record is red in every run,
+also when another candidate is red, until somebody takes it back or, when
 the change is right, leaves a new `promotion.json` on it
-(`gh release upload vX.Y.Z promotion.json --clobber`).
+(`gh release upload vX.Y.Z promotion.json --clobber`). And each run that promotes nothing
+downloads the upgrade graph from the address that nodes use. When it is not the one of the
+Latest release, the run is red until it is, so the issue of a promotion that ended red stays
+open. When GitHub gives no graph at all, the run says so and is not red: an open issue stays
+as it is, and no new one opens.
 
 The rules are in `release-planner.py promote`; the format of a result is in
 `bootc/upgrade/release_planner/promotion.py`, and what counts as a lab test in
@@ -1220,7 +1242,7 @@ To take a promotion back: ["Taking a release back"](#taking-a-release-back).
 
 ## Approving a minor
 
-A green minor waits for a yes. `approval.yaml` asks for it every day at 15:47 UTC, once
+A green minor waits for a yes. `approval.yaml` asks for it every day, from 15:47 UTC on, once
 for each candidate, when every check is green and the release is a day old. GitHub tells
 the reviewers, and the status page leads to the run.
 

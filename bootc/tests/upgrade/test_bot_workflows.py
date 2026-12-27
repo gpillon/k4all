@@ -332,10 +332,9 @@ def test_the_verdict_never_takes_the_place_of_a_device(tmp_path):
 
 def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():
     # the planner leaves out the odd ISO weeks (cluster-due)
-    crons = {name: yaml.safe_load(WORKFLOWS[name])[True]["schedule"][0]["cron"].split()
-             for name in ("cluster-track.yaml", "release-watch.yaml")}
-    assert crons["cluster-track.yaml"][2:] == ["*", "*", "1"]
-    assert crons["release-watch.yaml"][2:] == ["*", "*", "0"]
+    days = {name: {row["cron"].split(maxsplit=2)[2] for row in yaml.safe_load(WORKFLOWS[name])[True]["schedule"]}
+            for name in ("cluster-track.yaml", "release-watch.yaml")}
+    assert days == {"cluster-track.yaml": {"* * 1"}, "release-watch.yaml": {"* * 0"}}
 
 
 def test_a_second_run_of_the_cluster_track_waits_for_the_first():
