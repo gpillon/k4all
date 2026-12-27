@@ -92,10 +92,11 @@ installed() {
 }
 
 # The same for a cluster patch, by the sync scenario. It has the time of the two long steps
-# above. Only a red one needs more, for its logs, and then no hop comes after it.
+# above and no more, and collects its logs in the last part of that.
 synced() {
-    START=$IMAGE WORK_DIR=$CLUSTER_DIR SCENARIO_TIMEOUT=$FIRST_STEP LAB_STAYS_ON=true LAB_VIA=operator LAB_FAULT=none \
-        limited $((FIRST_STEP + LOGS_TIMEOUT + 600)) sync "$PATCH" "$SIZE" "$GIVEN" "$OUT/sync" \
+    START=$IMAGE WORK_DIR=$CLUSTER_DIR SCENARIO_TIMEOUT=$((FIRST_STEP - LOGS_TIMEOUT - 600)) \
+        LAB_STAYS_ON=true LAB_VIA=operator LAB_FAULT=none \
+        limited "$FIRST_STEP" sync "$PATCH" "$SIZE" "$GIVEN" "$OUT/sync" \
         || { SYNC_RED=yes; return 1; }
     look_on
     limited 300 cluster-sync serve "$GRAPH"

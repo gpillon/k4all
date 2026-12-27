@@ -1394,7 +1394,9 @@ class Report:
         proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=path, capture_output=True, text=True,
                               check=False, env=dict(os.environ, **dict(
                                   env, PATH="%s:%s" % (path, os.environ["PATH"]), UNTESTED="",
-                                  HOPS=json.dumps([{"name": n, "start": s} for n, s in results]),
+                                  HOPS=json.dumps([dict({"name": n, "start": s}, **(
+                                      {"image": result["image"]} if inputs["scenario"] == "hop" and result
+                                      and "image" in result else {})) for (n, s), result in results.items()]),
                                   FILES=json.dumps(files) if files else "",
                                   GITHUB_OUTPUT=str(path / "out"), GITHUB_STEP_SUMMARY=str(path / "summary"),
                                   GITHUB_REPOSITORY="gpillon/k4all", GITHUB_RUN_ID="501",
@@ -1890,6 +1892,14 @@ def test_a_red_sync_before_the_hop_says_nothing_about_the_candidate(tmp_path):
     results["b", "v2.7.2"] = real_hop(passed=False, checks=[STARTED])
     report = Report(tmp_path / "two", dict(HOP, version="v2.7.8"), results)
     assert (report.code, report.outcome, report.left["result"]) == (1, "outcome=failed", "failed"), report.said
+
+
+@pytest.mark.parametrize("sync,word", [({"version": "v2.7.7", "passed": False}, "no-start"), ({}, "error")])
+def test_a_green_hop_whose_sync_was_not_green_is_no_answer(tmp_path, sync, word):
+    results = {("a", "v2.7.7"): after_a_sync(), ("b", "v2.7.2"): real_hop()}
+    results["a", "v2.7.7"]["sync"] = sync
+    report = Report(tmp_path, dict(HOP, version="v2.7.8"), results)
+    assert (report.code, report.outcome, report.left["result"]) == (1, "outcome=error", word), report.said
 
 
 def test_one_hop_that_failed_is_enough(tmp_path):

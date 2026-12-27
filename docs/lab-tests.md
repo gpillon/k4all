@@ -29,6 +29,7 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 
 - arm64. Its images are built, and never started;
 - the hop of a cluster on an older cluster patch than the newest one before the release;
+- the sync of a cluster patch on a cluster that is on an older one: every sync starts from the image release;
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
 - the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;

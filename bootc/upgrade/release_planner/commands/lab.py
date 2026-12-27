@@ -61,9 +61,11 @@ MUST_BE_RED = {
 def add_arguments(parser):
     parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
     parser.add_argument("--job", required=True, metavar="NAME", action="append",
-                        help="a lab job's name; with its --start and --result, once per hop")
+                        help="a lab job's name; with its --start, --image and --result, once per hop")
     parser.add_argument("--start", required=True, action="append",
                         help="that job's start release, or empty without a hop or a sync")
+    parser.add_argument("--image", required=True, action="append",
+                        help="the image release of a cluster patch that the hop starts from, else empty")
     parser.add_argument("--result", required=True, metavar="FILE", action="append",
                         help="the result.json of that job")
     parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
@@ -249,6 +251,9 @@ def decide(jobs, name, result, asked):
             return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
+        if asked.get("image") and (result.get("sync") or {}).get("passed") is not True:
+            return "error", ["The hop passed, and the result does not say that the sync to %s, which "
+                             "comes before it, did" % result["start"]], lines
         if asked["fault"] != "none":        # lab-result.py makes the job red
             return "failed", ["The fault %s broke nothing" % asked["fault"]], lines
         return "passed", [], ["The test passed"] + lines
@@ -306,18 +311,20 @@ def check_result(args, files, outcome, results):
 
 
 def run(args):
-    if not len(args.job) == len(args.result) == len(args.start):
-        print("release-planner: one --start and one --result for each --job", file=sys.stderr)
+    if not len(args.job) == len(args.result) == len(args.start) == len(args.image):
+        print("release-planner: one --start, one --image and one --result for each --job", file=sys.stderr)
         return 2
     sections, outcomes, results = [], set(), []
     files = json.loads(args.files) if args.files else {}
-    for name, start, path in zip(args.job, args.start, args.result):
+    for name, start, image, path in zip(args.job, args.start, args.image, args.result):
         asked = {"scenario": args.scenario, "version": args.version, "start": start,
                  "fault": args.fault,
                  "size": "" if args.scenario == "smoke" else args.size,
                  "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
         # A result with Calico does not say it.
         asked["cni"] = "" if args.cni == "calico" else args.cni
+        if args.scenario == "hop":
+            asked["image"] = image
         if args.scenario == "sync":
             asked["via"] = args.via
         if files and args.fault == "none":

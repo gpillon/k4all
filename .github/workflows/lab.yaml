@@ -369,9 +369,9 @@ jobs:
                 --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA" --cni "$CNI" --files "$FILES"
                 --asked-start "$START" --run run.json --check-result lab.json)
           [ -z "$UNTESTED" ] || ARGS+=(--untested "$UNTESTED")
-          while read -r name start; do
-            ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
-          done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")
+          while read -r name start image; do
+            ARGS+=(--job "$name" --start "$start" --image "$image" --result "result/lab-$name/result.json")
+          done < <(jq -r '.[] | "\(.name) \(.start) \(.image // "")"' <<<"$HOPS" | grep . || echo "$SCENARIO")
           python3 bootc/upgrade/release-planner.py lab --jobs jobs.json "${ARGS[@]}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the result for the promotion
