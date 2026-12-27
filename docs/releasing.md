@@ -1641,6 +1641,57 @@ leftovers: the branch `test/v2.9.0`, its runs, and the image tags `v2.9.0`,
 `v2.9.0-amd64` and `v2.9.0-arm64`, which the real build of v2.9.0 writes
 over.
 
+### A rehearsal with a test build
+
+A rehearsal can pin a test build of a component, for example k4all-operator `v0.8.3-alpha.1`. The lab
+then shows that it works with the new k4all before the component is released. The version of a test build
+ends with `-alpha.N`, `-beta.N` or `-rc.N`, and its files and images have to be published under it.
+
+The tests refuse a pin that is not final. A file on the branch of the rehearsal names the one that is meant,
+`bootc/upgrade/test-pins.yaml`:
+
+```yaml
+test-pins:
+  - component: k4all-operator
+    version: v0.8.3-alpha.1
+    reason: the lab tries the wait for Rook before a drain
+```
+
+`component` is the name of the entry in `bootc/upgrade/bump-policy.yaml`. The k4all plugin of the console is
+`k4all-addon` there. `version` is the version that the release manifest pins. All three fields are required.
+
+1. On the branch `test/vX.Y.Z`, move each pin of the component in
+   `bootc/overlay/usr/local/share/k4all-release.yaml`. The field `pins` of its entry names them: k4all-operator
+   has two, its own and the one of `k4all-metadata`.
+2. For k4all-operator, copy the ClusterConfig CRD of the test build to
+   `k4all-anaconda-addon/tests/fixtures/k4all.magesgate.com_clusterconfigs.yaml`. The top of that file says
+   how. The installer is tested against it.
+3. Add `test-pins.yaml`, and ask whether it is right. The build asks the same:
+
+   ```bash
+   python3 bootc/upgrade/release-planner.py rehearsal-pins \
+     --event workflow_dispatch --ref "refs/heads/$(git branch --show-current)"
+   ```
+
+4. Push the branch and start the rehearsal build, as above.
+
+No test changes for this, and none is left out: `v0.8.3-alpha.1` counts as `v0.8.3` in them. A pin that is
+not final and that the file does not name is refused, and so is a file that names another version than the
+manifest. Two things can wait for the release, which pins the published version: the images that the
+operator starts by itself (`moreImages` in `bump-policy.yaml`), because they can still change, and the name of
+the new operator in the notes of `releases.yaml`.
+
+Only a rehearsal can have the file: a build of a branch `test/...`. With it these are red, and say why:
+
+- `lint-and-test` of a pull request, whatever branch it comes from and goes to;
+- the first job of the build of a tag, before anything is built. That includes the tag of a rehearsal
+  (`v2.9.1-rc.1`): a cluster patch with a test build is rehearsed without a release, up to step 3 of the list
+  above;
+- the first job of the build of `main`.
+
+A pull request for the release can start from that branch when the file is deleted and the published version is
+pinned.
+
 ## When the upload of a release stalls
 
 The step that uploads the assets of a release can stall in the middle. The steps that

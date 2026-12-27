@@ -12,6 +12,7 @@ name: Checks
 # protection names one job: "lint-and-test". It is the last one, and green only
 # when every other job is and the parts together ran every test and skipped
 # none. Renaming it needs the same change in the protection rule of main.
+# It is also red when anything but a rehearsal has bootc/upgrade/test-pins.yaml.
 
 on:
   pull_request:
@@ -113,6 +114,16 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Only a rehearsal pins a test build
+        # bootc/upgrade/test-pins.yaml makes the tests take a pin that is not final
+        # (k4all#514). GitHub says which run this is, and not the pull request: its
+        # branches can have any name. release-planner.py rehearsal-pins --help
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-planner.py rehearsal-pins \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF"
 
       - name: Every job is green, and the parts ran every test
         env:

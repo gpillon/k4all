@@ -22,6 +22,7 @@ repository, and for who changes a workflow. How to work with releases is in
   | `acceptances.yaml`, `acknowledgements.yaml` | the CRD changes accepted for a minor; the advisories that somebody looked at |
   | `change-areas.yaml` | which files belong to what: what a change needs to be tested on, and in which kind of release it ships |
   | `ai-texts.yaml` | the model, the limits and the switch of the AI texts |
+  | `test-pins.yaml` | the test build of a component that a rehearsal pins. Only [the branch of a rehearsal](releasing.md#a-rehearsal-with-a-test-build) has it |
 
 There is no database, and no server of our own. What was tested and promoted is on the release itself, as a file, and
 in [the history](release-history.md). The results of the checks are files of their runs, and GitHub deletes them after
@@ -36,7 +37,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 
 | Workflow | It checks | `main` requires it |
 |---|---|---|
-| `checks.yaml` | the unit tests and the linters. The job is `lint-and-test` | yes |
+| `checks.yaml` | the unit tests and the linters, and that no test build of a rehearsal comes in. The job is `lint-and-test` | yes |
 | `kind-e2e.yaml` | the operator's end-to-end test with the changed release manifest | yes |
 | `chart-pins.yaml` | what a new chart changes in CRDs, values and images | yes |
 | `coupled-pins.yaml` | that versions which belong together move together | yes |

@@ -71,6 +71,16 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
+      - name: Only a rehearsal pins a test build
+        # A tag, or main, with bootc/upgrade/test-pins.yaml stops here, before anything
+        # is built (k4all#514). The build of a branch test/... goes on, and names what
+        # it tests. release-planner.py rehearsal-pins --help
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-planner.py rehearsal-pins \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF"
+
       - name: Extract version
         id: version
         env:
@@ -174,8 +184,8 @@ jobs:
   # k4all-release.yaml pins exists (each image for amd64 and arm64), and
   # none is a prerelease, a moving tag or a local image (--final). A bad pin
   # stops the release here, in minutes, not after the ISOs. Any other build
-  # only passes through: test/* branches and rc tags pin rc builds on
-  # purpose, and dispatches, schedules and main pushes publish no release.
+  # only passes through: test/* branches pin test builds on purpose
+  # (test-pins.yaml), and dispatches, schedules and main pushes publish no release.
   # The step is skipped, not the job: build-iso and release need it, and a
   # skipped job would skip them on every other build. Pull requests get the
   # same check as a report (release-pins.yaml). If the tag was pushed before
