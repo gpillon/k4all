@@ -83,10 +83,15 @@ the next of all these runs ends.
 A part that needs a person opens one issue with the label `ready-for-human`, and its next good run closes it.
 These are the promotion with the approval, the cluster track, the ready updates, the answers and the watch.
 
+The build of `main` opens no issue. The status page shows it: it is red while the newest build that passed or failed
+is one that failed, and names the jobs that failed. A build that still runs or was cancelled does not count: each push
+to `main` cancels the build before it. Neither does the build of a tag or of another branch. When no build passed or
+failed for three days, the page says that in red. The history has nothing of these builds.
+
 A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
 cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready
-updates and the answers. Nothing says it of `approval.yaml`, `lab-candidate.yaml` and `history.yaml`. The status page
-says of itself, after 26 hours, that it is out of date.
+updates, the answers and the build of `main`. Nothing says it of `approval.yaml`, `lab-candidate.yaml` and
+`history.yaml`. The status page says of itself, after 26 hours, that it is out of date.
 
 ## GitHub's clock
 
