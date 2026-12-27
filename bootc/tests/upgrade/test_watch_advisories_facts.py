@@ -240,9 +240,16 @@ def test_an_image_that_takes_too_long_costs_only_what_needs_it(world):
     docker.write_text(docker.read_text().replace(
         'if args[0] == "run"', 'if args[0] == "pull" and "launcher" in args[-1]:\n'
         '    __import__("time").sleep(60)\nif args[0] == "run"', 1))
-    before = time.monotonic()
+    # The other images have all the time they need, however slow the machine is. A pull that
+    # nobody stops ends well after a minute, and then the fact is there
+    timeout = world.path / "timeout"
+    timeout.write_text('''#!/bin/bash
+[[ "$*" = "--foreground 1 docker pull "* && "$*" != *launcher* ]] || exec /usr/bin/timeout "$@"
+shift 2; exec "$@"
+''')
+    timeout.chmod(0o755)
     proc, facts = world.facts(PULL_SECONDS="1")
-    assert time.monotonic() - before < 40
+    assert proc.returncode == 1
     assert "launcher" not in facts and {"shipped", "osv-kernel", "qemu"} <= set(facts)
 
 

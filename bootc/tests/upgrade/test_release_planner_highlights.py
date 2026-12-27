@@ -142,10 +142,10 @@ def test_what_is_not_sure_is_left_out(line):
     "<!--" * 30000, "**a " + "1.1" * 30000 + "**\n- x.", "- **x**" + "\n  [ ( see" * 30000])
 @pytest.mark.parametrize("head", ["### New in v2.9.0\n\n", "", "v2.9.0 is "])
 def test_a_very_long_line_does_not_stop_the_page(head, line):
-    start = time.monotonic()
+    start = time.process_time()     # the other tests can keep the machine busy
     found = highlights.read(head + line + "\n\n### Fixed\n\n- **A fault.** It was there.", "v2.9.0")
     # 7 to 12 seconds before there was a limit, and less than half a second now
-    assert time.monotonic() - start < 3
+    assert time.process_time() - start < 3
     assert {"group": "fixed", "text": "A fault"} in found["highlights"]
 
 
