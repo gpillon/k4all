@@ -632,6 +632,7 @@ and when, and it stays a PASS. What else can happen to the two clocks:
 |---|---|
 | the guest is paused, or its disk hangs, for more than 45 s | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
 | one after the other, for more than 45 s together | red, when the uptime stops or goes on. When it makes up for it later, it can be a PASS that tells of late lines |
+| the log comes back, and only the first of the late lines are there yet | no verdict: the lab looks again. A silence counts when the line that ended it is more than 60 seconds old. This holds for a sync too |
 | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
 | from some line on, the log is behind until the end | red: it looks like a pause |
 | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
