@@ -15,14 +15,15 @@ name: History
 #            alone, and not before the branch is there, and history-write.sh can only
 #            add files
 #
-# Never for a pull request, and nothing is read from what started the run: neither its
-# branch nor a title.
+# Never for a pull request, and nothing is read from what started the run, neither its
+# branch nor a title, but whether it was skipped.
 
 on:
   workflow_run:
-    # the same as in status-page.yaml, which runs again after this one
+    # the same as in status-page.yaml, which runs again after this one. GitHub goes on like this
+    # three times at most: after a build comes its lab test, then this, then the page
     workflows: [Watch, Cluster track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
-                Build K4All]
+                Lab test of the candidate, Build K4All]
     types: [completed]
   schedule:   # half an hour before the status page
     - cron: "53 3 * * *"
@@ -33,14 +34,16 @@ permissions:
   contents: read
 cache-mode: none
 
-# To save work only: two of them at the same time lose nothing.
+# To save work only: two of them at the same time lose nothing. One that is there for a run that
+# was skipped has a group of its own, as in status-page.yaml.
 concurrency:
-  group: history-${{ github.ref }}
+  group: history-${{ github.event.workflow_run.conclusion == 'skipped' && github.run_id || github.ref }}
   cancel-in-progress: false
 
 jobs:
   events:
     name: events
+    if: ${{ github.event.workflow_run.conclusion != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

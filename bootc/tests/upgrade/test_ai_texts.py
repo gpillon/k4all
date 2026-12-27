@@ -1289,10 +1289,22 @@ def test_a_slow_answer_ends_the_step_and_not_the_job():
     assert questions * (LIMITS["seconds"] + 30) <= step["timeout-minutes"] * 60
 
 
+def test_a_page_run_that_was_skipped_is_none_of_the_last_ones(steps):
+    # each push to main brings some: they would hide the store, and with it the count of the month
+    skipped = [{"id": number, "event": "workflow_run", "status": "completed", "conclusion": "skipped"}
+               for number in range(1000, 1040)]
+    steps.answers["status-page.yaml/runs?branch=main&per_page"] = {
+        "workflow_runs": skipped + RUNS["workflow_runs"]}
+    steps.ask()
+    assert "There was no store" not in steps.summary
+    assert not any("/runs/10" in call for call in steps.calls)
+
+
 def test_the_runs_of_the_page_never_overlap():
-    # two at once would read the same store, and count one question for both
-    assert WORKFLOW["concurrency"] == {
-        "group": "status-page-${{ github.ref }}", "cancel-in-progress": False}
+    # two at once would read the same store, and count one question for both. One that does
+    # nothing has a group of its own (test_after_other_workflows.py)
+    assert WORKFLOW["concurrency"]["cancel-in-progress"] is False
+    assert WORKFLOW["concurrency"]["group"].endswith("|| github.ref }}")
     assert not any("concurrency" in job for job in JOBS.values())
 
 

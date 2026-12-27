@@ -35,8 +35,11 @@ on:
     # their names; bootc/tests/upgrade/test_release_planner_status_page.py checks them.
     # "Promotion" comes with k4all#254. Not "Update answers": every new issue, of anybody, starts
     # one. An answer that it merges changes holds.yaml, and that starts "Ready updates".
+    # "Lab" is for the runs that a person starts. GitHub starts nothing at the end of a run that
+    # a workflow started with its own token, as "Lab test of the candidate" does. That one waits
+    # for the end of the test, so its own end counts.
     workflows: [Watch, Cluster track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
-                Build K4All, History]
+                Lab test of the candidate, Build K4All, History]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -52,14 +55,18 @@ permissions:
   contents: read
 cache-mode: none
 
-# The next one waits for the one that runs: a deployment is not cut in the middle.
+# The next one waits for the one that runs: a deployment is not cut in the middle. GitHub keeps
+# one that waits, and cancels it for a newer one, which reads all again. A run that was skipped,
+# as "Lab test of the candidate" is after each build of main, did nothing: the job `page` leaves
+# it out, and it has a group of its own, or it would cancel a page that waits.
 concurrency:
-  group: status-page-${{ github.ref }}
+  group: status-page-${{ github.event.workflow_run.conclusion == 'skipped' && github.run_id || github.ref }}
   cancel-in-progress: false
 
 jobs:
   page:
     name: page
+    if: ${{ github.event.workflow_run.conclusion != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

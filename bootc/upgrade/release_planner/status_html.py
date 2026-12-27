@@ -120,7 +120,9 @@ class Words:
         if "with" in data:
             words["with"] = listed(texts, [self.component(name)[0] for name in data["with"]])
         if "facts" in data:
-            words["missing"] = listed(texts, [texts["facts"][name] for name in data["facts"]])
+            # a fact that nobody gave a name must not stop the page: it says that something is missing
+            names = [texts["facts"].get(name, texts["facts"]["other"]) for name in data["facts"]]
+            words["missing"] = listed(texts, list(dict.fromkeys(names)))
         if item["kind"] == "stopped":
             for key, text in zip(("stoppedTitle", "stoppedWhy", "stoppedDo"),
                                  texts["stopped"][data["why"]]):
