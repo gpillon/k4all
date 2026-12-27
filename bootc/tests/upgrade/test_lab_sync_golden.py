@@ -116,17 +116,20 @@ def test_a_hop_of_golden_disks_with_ceph_waits_for_ceph_before_and_after(golden,
 
 
 @pytest.mark.parametrize("looks,failures,settled", [
-    (3, [], "PASS"), (0, ["hop: control", "hop: worker1", "hop: worker2"], "WARN")])
+    (3, [], "PASS"), (0, ["hop: control", "hop: worker1", "hop: worker2", "cluster"], "WARN")])
 def test_the_node_checks_of_that_hop_wait_until_rook_has_moved_every_daemon(golden, world, looks, failures, settled):  # noqa: F811
     sick.ceph_world(world, sick.SAME)
     golden(START + "/lab-3node/ceph-vm")
     hop.rook_is_late(world, looks, ssh="vm-ssh.inner")
     proc = sick.ceph_sync(world, START, ROLLOUT_TIMEOUT="20" if looks else "2")
     got = cluster.result(world)
-    assert [f.rsplit(": FAIL pods", 1)[0] for f in got["failures"]] == failures, got["failures"]
+    # a daemon that Rook leaves behind is red for the sync, not for the hop before it
+    assert [f.split(": FAIL ", 1)[0] for f in got["failures"]] == failures, got["failures"]
+    assert all(": FAIL ceph-rollout " in f and " the end of the sync" in f for f in got["failures"][3:])
     assert proc.returncode == bool(failures) and got["sync_seconds"] is not None
-    [row] = [c for c in got["hop"]["checks"] if c["name"] == "ceph-settled"]
-    assert row["result"] == settled and " the end of the hop" in row["text"]
+    for name in ("ceph-rollout", "ceph-settled"):
+        [row] = [c for c in got["hop"]["checks"] if c["name"] == name]
+        assert row["result"] == settled and " the end of the hop" in row["text"], row
 
 
 def test_a_ceph_of_golden_disks_that_does_not_come_back_ends_before_the_hop(golden, world):  # noqa: F811

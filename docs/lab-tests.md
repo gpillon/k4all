@@ -255,7 +255,7 @@ starts by itself.
 
 | WARN | Stops a release | Why |
 |---|---|---|
-| `ceph-rollout`: a daemon without the new Rook or Ceph after 30 minutes | yes | the update did not finish, and Ceph can be healthy all the same |
+| `ceph-rollout`, in the hop that a sync makes first | no | that hop is not what is tested, and the sync looks at every daemon again. Everywhere else the line is red |
 | `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
 | `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for. In a hop, a migration for a drain that a node refused is not one of these: see `pods` below |
 | `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well |
@@ -273,6 +273,7 @@ starts by itself.
 | `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then. Else a release that restarts no agent is a good one |
 | `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
+| `ceph-cordon`: a node was cordoned while Rook was at work, or nobody knows it | no | it only says why Ceph or the guest may have stood still. `ceph-hop` and `guest` measure that, and `ceph-rollout` says whether Rook got done |
 | `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
 | `ceph`: a crash or a slow operation in its history | no | the operator lets an upgrade go with the same ones. The crash has its own line, `ceph-crash`. The slow operation says that a disk of the lab was slow |
 | `ceph-hop`: Ceph was slow, CephFS was degraded for more than 60 s, or Rook replaced a mon | no | each has a limit after which it is red, or heals by itself, and `ceph` looks at the end |
@@ -504,22 +505,34 @@ Rook/Ceph and a guest.
 
 Rook/Ceph is turned on in the ClusterConfig, on a blank second disk of each node. During the hop its
 status is read every 10 to 15 seconds from the mons on the nodes, also while the API server is away.
+The same look asks the API server what Rook does, which nodes are cordoned, and what the upgrade waits for.
 
 | Check | Red | WARN |
 |---|---|---|
 | `ceph-hop` | during the hop Ceph was in a state that the reboot of one node does not explain, or in a passing one for too long: see below | Ceph was slow for a while, CephFS was degraded for more than 60 seconds, or Rook replaced a mon |
-| `ceph-rollout` | never | after 30 minutes a daemon still has not the versions of the release |
+| `ceph-rollout` | after 30 minutes Rook is not done: a daemon has not the versions of the release, does not run or, for a mgr, is not there; Ceph counts another version, or its count could not be read; or the CephCluster is not `Ready` in its last change. The line names the daemon, and what Rook's log says of it since Rook began again the last time | never |
 | `ceph-settled` | never | Ceph did not get there in time. Else it says how long after the end of the hop, at most, every daemon had its version and Ceph was healthy |
+| `ceph-cordon` | never | a node was cordoned while a CephCluster was `Progressing`: which node, what Rook did, and for how long both were so. Or the API server never said it |
 | `ceph` | after the hop Ceph is not healthy, by a look of Rook's that is newer than the last reboot, or a node has no OSD | a crash or a slow operation in its history |
 | `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, also when it is back and all is well; or a node did not list its crashes |
 
 **When the hop ends**, Rook may still have daemons of the old Ceph to replace, one at a time, and a
-node check would find one that is not ready. So the node checks start only when every daemon has the
-versions of the release, and Ceph is healthy after that. Ceph has 10 minutes for it, from the last
+node check would find one that is not ready. So the node checks start only when Rook is done, and Ceph
+is healthy after that. Rook has 30 minutes: it needs up to 10 when it replaces every daemon, and waits
+up to 10 more for one mon that is away or one OSD that may not stop yet. A daemon that it leaves behind makes
+`ceph-rollout` red, and Ceph can be healthy all the same. Ceph has 10 minutes, from the last
 daemon's move, or from the end of the 30. One that is not healthy then makes `ceph` red, also when it
 recovers during the node checks. One that was healthy is looked at again after them. When the scenario
 has no more time for the wait, `ceph-settled` is a WARN that says so, and Ceph has its 10 minutes after
 the node checks. A hop that did not end has no such wait.
+
+**`ceph-cordon`** compares two things that the looks saw: a node with a cordon, and a CephCluster that is
+`Progressing`. It is a WARN when Rook was at work before the cordon came. When k4all's operator had waited
+for Rook before that cordon, the line has for how long, and what the operator said last: so a wait that
+came to its end is told from one that was not there. The drain also moves Rook's
+operator, which then looks at every daemon once: work that begins after the cordon is in the line, and
+the line is a PASS. The phase stays `Progressing` until Rook is done, also while its operator is away in
+a drain. A CephCluster that has no phase gives no line.
 
 **What `ceph-hop` lets pass:**
 
@@ -601,7 +614,9 @@ A guest that booted again has no such line: `guest` says that it did.
 
 Every hop tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
-sample, also of the free disk and of that `cpu.stat` (`log_cpu`), and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+sample, also of the free disk, of that `cpu.stat` (`log_cpu`), and of Rook (`rook`: the nodes that are
+cordoned, of each CephCluster the phase and how many daemons run which version of Ceph, and what the
+ClusterUpgrade says it waits for; `null` when the API server did not answer), and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
 `rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
 on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of
@@ -741,7 +756,7 @@ wrong is red. For a release that is not enough: see
 | `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | a crash or a slow operation in its history |
 | `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, Ceph counts more crashes than there are dumps from before that, or a node did not list its dumps or is not in the list |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update; five migrations that ended, so an older one may be gone |
-| `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
+| `ceph-rollout` | as in a hop: Rook is not done after 30 minutes. `component` is then red too, for the image of the daemon | never |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
 | `ceph-sync` | what `ceph-hop` makes red, but for `FS_DEGRADED` | Ceph was slow for a while; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
