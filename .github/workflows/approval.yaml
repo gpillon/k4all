@@ -41,8 +41,9 @@ run-name: ${{ inputs.trial == true && 'A trial of the approval, nothing is publi
 
 on:
   schedule:
-    # In the afternoon in Europe, and before the status page of 16:23 UTC. Not on the
-    # full hour, when GitHub starts scheduled runs late.
+    # UTC. GitHub starts a run at its time at the earliest, as a rule hours later, so the
+    # request comes in the evening in Europe. When a run is left out, the one of the next
+    # day asks. The status page is made again after each run.
     - cron: "47 15 * * *"
   workflow_dispatch:
     inputs:

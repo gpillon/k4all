@@ -1422,3 +1422,13 @@ def test_the_request_is_kept_longer_than_somebody_can_answer_it():
     # the page and the docs say how long a rejection counts
     assert keep["retention-days"] == approval.REMEMBERED
     assert "counts for %d days" % approval.REMEMBERED in part_of_the_docs()
+
+
+def test_a_request_that_could_not_see_the_graph_of_the_nodes_closes_no_issue(world):
+    world.downloaded = ""
+    ask(world)
+    (why,) = json.loads((world.path / "verdict.json").read_text())["unseen"]
+    assert "nobody could see which upgrade graph nodes download" in why
+    world.downloaded = None
+    ask(world)
+    assert "unseen" not in json.loads((world.path / "verdict.json").read_text())

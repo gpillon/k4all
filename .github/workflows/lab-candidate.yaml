@@ -12,8 +12,8 @@ name: Lab test of the candidate
 # answer. It never starts one after a test that failed: a human looks first.
 #
 # It runs when the build of a tag has ended, green or not, because then a candidate
-# may be there. And it runs every three hours, so a candidate whose lab was off gets
-# its test when a lab is back. It is red only when it could not look or could
+# may be there. And it runs by the clock, so a candidate whose lab was off gets its test
+# when a lab is back. It is red only when it could not look or could
 # not start: a red lab test is the red run of lab.yaml, and of the promotion.
 #
 # Never for a pull request, and with no code of the candidate: this job has the
@@ -26,7 +26,9 @@ on:
     workflows: [Build K4All]
     types: [completed]
   schedule:
-    # Not on the full hour, when GitHub starts scheduled runs late.
+    # Every three hours, and off the full hour, when GitHub's queue is longest. GitHub starts
+    # a run hours after its time as a rule, and leaves some out. The run after a build does
+    # not wait for that.
     - cron: "23 */3 * * *"
   workflow_dispatch:
     inputs:

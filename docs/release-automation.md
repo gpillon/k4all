@@ -29,7 +29,7 @@ in [the history](release-history.md). The results of the checks are files of the
 
 ## The workflows
 
-Times are UTC. A switch that says `report-only` means off: the workflow then says what it would do, and leaves that
+Times are UTC, and each is the earliest one: [GitHub's clock](#githubs-clock) is hours late. A switch that says `report-only` means off: the workflow then says what it would do, and leaves that
 step to a person. A dry run changes nothing either. It is what a start by hand gives where the table says so.
 
 **On a pull request**
@@ -52,14 +52,14 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | `vm-test.yaml` | installs and upgrades one node in a VM | called by `build.yaml` and by the weekly test, or by hand |
 | `lab-candidate.yaml` | starts the lab test of a candidate that needs one | after each build of a tag, and every 3 hours at :23. By hand: a dry run |
 | `lab.yaml` | tests on a cluster in [the lab](lab-runner.md) | started by the one above, or by hand |
-| `promotion.yaml` | makes a patch with every check green the Latest release | Thursday 07:37. By hand: a dry run |
+| `promotion.yaml` | makes a patch with every check green the Latest release | Thursday 00:37, 04:37, 08:37 and 12:37. By hand: a dry run |
 | `approval.yaml` | shows a minor with every check green to its reviewers, and promotes it after their yes | every day 15:47, or by hand |
 
 **For the versions of the components**
 
 | Workflow | It does | When | Switch in `bump-policy.yaml` |
 |---|---|---|---|
-| `cluster-track.yaml` | moves the versions with a small update, in one pull request, and merges it. Then it cuts a cluster patch | Monday 06:17, in even ISO weeks. By hand: a dry run | `autoMerge` for the merge, `autoCut` for the cut |
+| `cluster-track.yaml` | moves the versions with a small update, in one pull request, and merges it. Then it cuts a cluster patch | Monday 06:17, 12:17 and 18:17, in even ISO weeks. By hand: a dry run | `autoMerge` for the merge, `autoCut` for the cut |
 | `ready-updates.yaml` | keeps a pull request for each bigger update, and never merges one | every day 04:41 and 07:41, and when `main` changes a hold, a pin or the policy. By hand: a dry run | `readyUpdates` |
 | `update-answers.yaml` | writes the answers "Later" and "No" into `holds.yaml` | when somebody answers, and every day 05:23. By hand: a dry run | `updateAnswers` |
 
@@ -67,7 +67,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 
 | Workflow | It does | When |
 |---|---|---|
-| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run | Sunday 05:43, or by hand |
+| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run | Sunday 05:43 and 17:43, or by hand |
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
 | `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/) | after the runs of the others, and every day 04:23 and 16:23 |
@@ -81,6 +81,25 @@ A job cannot tell that it did not run. So the watch says it of the cluster track
 cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready
 updates and the answers. Nothing says it of `approval.yaml`, `lab-candidate.yaml` and `history.yaml`. The status page
 says of itself, after 26 hours, that it is out of date.
+
+## GitHub's clock
+
+A time in a workflow is the earliest one. GitHub starts the run hours later as a rule, now and then on the next day,
+and from time to time not at all. So nothing here depends on the hour, and a run looks at the day on which it starts,
+in UTC. What would cost a week or more has more than one time on its day, and a run that finds the work done does
+nothing ([ADR-0026](adr/0026-github-has-the-only-clock-and-a-weekly-job-has-more-than-one-time.md)).
+
+| Workflow | When a run is left out | When it runs twice |
+|---|---|---|
+| `promotion.yaml` | The next time of the same Thursday does it. Without any, a green release waits for a week. A run that starts on Friday promotes nothing, and is red when a green release waits | The later run has nothing to do: the release is Latest. It takes none that a person took back, because of the record on it. While the candidate is red, the one issue gets a comment only for new words. When nodes do not download the graph of the Latest release, the issue stays open |
+| `cluster-track.yaml` | The next time of the same Monday does it. Without any, the updates and the cluster patch wait for two weeks | The later run does nothing when one of the same week ended well. After a red one, or when nobody can tell, it works again. That makes no second pull request and no second tag. But it writes the open pull request with the small updates new: its checks start again, and an auto-merge that a person turned on is off |
+| `release-watch.yaml` | The second time of the same Sunday does it. Without any, a security advisory is told a week later | It looks again |
+| `vm-test-weekly.yaml` | A week without this test. It has one time only, because it takes several runners for half an hour | It tests again |
+| `lab-candidate.yaml` | The next time of the same day does it. The first test of a candidate does not wait for the clock: the end of the build starts it. The second one, with Cilium, does | It finds the test that is there |
+| `approval.yaml` | A minor is asked for on the next day | It asks once for the same files |
+| `ready-updates.yaml`, `update-answers.yaml` | The next run does it. A change on `main`, or an answer, starts one too | It finds its pull request |
+| `build.yaml` | A day without the build of `main`. Each push has one | It builds again |
+| `history.yaml`, `status-page.yaml` | The run after any other job does it | It adds only what is not there yet; it makes the page again |
 
 ## Who may write
 

@@ -18,7 +18,8 @@ import os
 import re
 import urllib.parse
 
-# A new page comes every 12 hours, and GitHub can start a run hours late.
+# A new page comes after the runs of the other jobs, and at two times of the day. GitHub
+# starts all of them hours late, and leaves some out: a day without any means that it stopped.
 OLD_AFTER_HOURS = 26
 
 NAME = "k4all"

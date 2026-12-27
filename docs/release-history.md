@@ -66,7 +66,7 @@ newer format never makes an older page fail, and never disappears from it.
 ## Who writes it
 
 [`.github/workflows/history.yaml`](../.github/workflows/history.yaml), and nothing else. It runs on
-main after the workflows of the release automation and twice a day:
+main after the workflows of the release automation, and by the clock twice a day:
 
 1. `history-facts.sh` reads GitHub: the releases and their records of promotion, the builds of the
    tags, the runs on main, the tickets of the tracks, and the merges that changed the pins,

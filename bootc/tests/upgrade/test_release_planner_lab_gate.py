@@ -664,7 +664,7 @@ def test_a_test_with_cilium_from_before_the_files_were_uploaded_is_none(world):
 
 
 def test_the_thursday_that_has_no_result_yet_says_when_the_release_goes_out(world):
-    later = ("the promotion of the next Thursday takes v2.8.1 when all is green. Sooner: gh workflow run "
+    later = ("the first run of the promotion on a Thursday that finds all green takes v2.8.1. Sooner: gh workflow run "
              "promotion.yaml -f version=v2.8.1 -f dry_run=false")
     moving(world, cilium=MOVED)
     assert len(stays(world, "with Cilium since", later)["red"]) == 1

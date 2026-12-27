@@ -21,8 +21,8 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != fals
 # run, a run only says what it would write. A dispatch is a dry run unless dry_run is
 # turned off, and on another branch than main it always is.
 #
-# Each run looks at all open answers, so a run that failed loses none: the next one, at the
-# latest the one of the next morning, goes on.
+# Each run looks at all open answers, so a run that failed loses none: the next one goes on,
+# at the latest the one of the next day. GitHub starts that one hours after its time.
 #
 # The rules are in the release planner (release-planner.py answers), not here:
 #   read          whether there is something to write or to say. No secret.

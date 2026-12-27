@@ -12,10 +12,11 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow
 # writes nothing. A dispatch is a dry run unless dry_run is turned off, and on another
 # branch than main it always is.
 #
-# It runs early in the morning, and three hours later again: by then the checks of what the
-# first run wrote have ended, and the second one writes their results into the text. And
-# when a hold, a pin or the policy changes on main, so that a pull request that was
-# answered closes at once.
+# It has two times a day, three hours apart: by the second one the checks of what the first
+# run wrote have ended, and it writes their results into the text. GitHub starts a run hours
+# after its time as a rule, and what a run misses is done by the next one. And it runs when
+# a hold, a pin or the policy changes on main, so that a pull request that was answered
+# closes at once.
 #
 # The rules are in the release planner (release-planner.py ready-updates), not here. The
 # jobs, so that the App's key and upstream's charts never meet:

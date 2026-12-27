@@ -50,6 +50,7 @@ KINDS = {
     "off": "red",
     "published-files": "red",
     "changed-files": "red",         # users read files that nobody tested
+    "other-graph": "red",           # nodes download another upgrade graph than Latest has, or none
     "end-of-life-over": "red",
     "pull-failed": "red",           # the bot's pull request fails a check
     "own-work": "red",              # somebody works in the bot's pull request
@@ -139,6 +140,9 @@ MERGE_HOURS = 2         # until the bot merges it, while its run lasts
 LAB_WAITS = 24          # for a test in the lab that starts by itself
 LAB_WAITS_LONG = 72
 PROMOTION_AGE = 24      # the promotion takes no release that is younger (promotion.py)
+# GitHub starts a run of the clock hours after its time, and leaves some out. So long
+# after it, a time that is over counts as still to come when no run started since.
+START_HOURS = 24
 
 # What runs by itself: (its key, its workflow). One that is not in the
 # repository is not built yet.
@@ -146,9 +150,10 @@ MACHINES = (("watch", "release-watch.yaml"), ("cluster", "cluster-track.yaml"),
             ("ready-updates", "ready-updates.yaml"), ("update-answers", "update-answers.yaml"),
             ("node", "node-track.yaml"), ("promotion", "promotion.yaml"),
             ("vm-weekly", "vm-test-weekly.yaml"), ("lab", "lab.yaml"))
-# A last run this many days ago is too old. last_runs.py has the watch and the
-# cluster track.
-LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 2, "update-answers": 2}
+# A last run this many days ago is too old: one day more than the time between two, as
+# GitHub leaves a run out now and then, and for the daily ones another day, because the run
+# of today can come in the evening. last_runs.py has the watch and the cluster track.
+LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 3, "update-answers": 3}
 # Starts the test in the lab of a release by itself (k4all#259).
 LAB_STARTER = "lab-candidate.yaml"
 # What starts a run that counts, and how one ends that has a result. A fork's
@@ -171,6 +176,9 @@ REASONS = (
     ("refused", r".* is left to a human, it does not pass the chart pin check: "),
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
+    ("other-graph", r"nodes do not download the upgrade graph of the Latest release |"
+                    r"the Latest release \S+ has no upgrade-graph\.json: |"
+                    r"the upgrade graph that nodes download |nodes still get the upgrade graph of "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come) from a branch, and a person looks at it before )"),
@@ -180,6 +188,8 @@ REASONS = (
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
 )
+# What the promotion looks at in the Latest release whenever it promotes nothing.
+USERS_READ = ("changed-files", "other-graph")
 # What the promotion says of the test in the lab of the release that waits
 # (decision["lab"], k4all#259): it knows which run of the lab counts.
 LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green": "passed",
@@ -270,7 +280,7 @@ BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexErr
 # a run of the lab tested, or None.
 Run = collections.namedtuple("Run", "time good number test")
 # What the promotion decided. version: None for no release. red: why not, lab:
-# decision["lab"], or None. changed: whether somebody changed the files of Latest.
+# decision["lab"], or None. changed: the kinds of USERS_READ that are red.
 # approval: decision["approval"], or {}. look: decision["look"], or None.
 Decision = collections.namedtuple("Decision", "action version red lab changed approval look")
 # What it says of the test in the lab. result: a value of LAB_STATES, or stuck: it
@@ -303,6 +313,11 @@ def next_run(cron, now, due=lambda day: True):
         if match.group(3) in ("*", str(day.isoweekday()), str(day.isoweekday() % 7)) and due(day):
             return time
     return None
+
+
+def _first_time(crons, after, due=lambda day: True):
+    """The first time of any of ``crons`` after ``after``, or None."""
+    return min(filter(None, (next_run(cron, after, due) for cron in crons)), default=None)
 
 
 def reason_kind(reason):
@@ -391,7 +406,7 @@ class State:
         # by themselves. GitHub lists a workflow that only a branch has, too
         self.lab_starts = self.workflows.get(LAB_STARTER) is True and os.path.exists(
             facts.repo_path(".github/workflows/" + LAB_STARTER))
-        self.next_promotion = None      # when it is
+        self.promotion_times = []       # its crons
         self.machines = [self._machine(key, file) for key, file in MACHINES]
         self.waiting = self._waits_for_a_release()
         self._updates()
@@ -588,6 +603,32 @@ class State:
         on = workflow[True] if True in workflow else workflow["on"]     # YAML 1.1 reads on as true
         return [each["cron"] for each in on["schedule"]] if "schedule" in on else []
 
+    def _last_start(self, key):
+        """When the clock started the last run of a machine, or since when it is on main."""
+        doc = self.facts.json("runs-%s.json" % key)
+        return max([read_time(doc["since"])] + [
+            read_time(run["created_at"]) for run in doc["runs"] if run["event"] == "schedule"])
+
+    def _worked_in(self, key):
+        """The ISO weeks in which a machine did its work, so that its later runs of the
+        same week do nothing. Only the cluster track has such weeks (last_runs.py)."""
+        if key != "cluster":
+            return set()
+        runs, _, _ = self._runs(key)
+        return {run.time.isocalendar()[:2] for run in runs if run.good}
+
+    def _next_start(self, key, crons):
+        """The next time of a machine, or None when it is not known. One that is over
+        counts until its run started: GitHub starts it hours later."""
+        started = self._optional(self._last_start, key)
+        after = self.now if started is None else max(
+            started, self.now - datetime.timedelta(hours=START_HOURS))
+        if key == "promotion":      # what starts after its day promotes nothing
+            after = max(after, self.now.replace(hour=0, minute=0, second=0, microsecond=0))
+        worked = self._optional(self._worked_in, key) or set()
+        return _first_time(crons, after, lambda day: key != "cluster" or (
+            last_runs.cluster_track_is_due("schedule", day) and day.isocalendar()[:2] not in worked))
+
     def _is_late(self, key, last):
         if key in last_runs.LIMITS:
             return self.today >= last_runs.red_from(key, last)
@@ -609,12 +650,10 @@ class State:
         except BROKEN:
             crons = []          # the page says that the next run is not known
         if crons:
-            time = min(filter(None, (next_run(cron, self.now, lambda day: (
-                key != "cluster" or last_runs.cluster_track_is_due("schedule", day)))
-                for cron in crons)), default=None)
-            machine["next"] = _iso(time and time.date())
+            time = self._next_start(key, crons)
+            machine["next"] = _iso(time and max(time, self.now).date())
             if key == "promotion":
-                self.next_promotion = time
+                self.promotion_times = crons
         found = self._read("runs-" + key, self._runs, key)
         if self.workflows.get(file) is False:
             machine.update(result="off", colour="red", next=None)
@@ -1195,11 +1234,10 @@ class State:
                        tests=tests, version=version, step="lab-waits" if step == "lab"
                        and lab != "running" else step, since=self._published(version), stuck=stuck,
                        untested=untested,
-                       next=self._machine_of("promotion")["next"] if by_itself else None)
+                       next=self._promoted_on(version) if by_itself else None)
         elif item == "candidate-early":
-            later = self.next_promotion + datetime.timedelta(days=7)
             self._item(item, name, "%s/releases/tag/%s" % (site.OURS, version), tests=tests,
-                       later=_iso(later.date()), **data)
+                       later=self._promoted_on(version), **data)
         elif item == "candidate-lab":
             # somebody may have tested it, with a run that this page cannot read
             self._item(item, name, LAB_RUNS, tests=tests, steps=self.links.safe(steps), **data)
@@ -1245,12 +1283,19 @@ class State:
         return "candidate-lab-waits" if hours >= LAB_WAITS \
             or (self.lab_said and self.lab_said.untested) else "candidate-runs"
 
+    def _promoted_on(self, version):
+        """The first day of the promotion with a time at which ``version`` is a day old,
+        or None."""
+        following = self._machine_of("promotion")["next"]
+        time = next((each["time"] for each in self.releases if each["tag"] == version), None)
+        old_enough = time and _first_time(self.promotion_times, time + datetime.timedelta(
+            hours=PROMOTION_AGE, microseconds=-1))
+        return max(following, _iso(old_enough.date())) if following and old_enough else following
+
     def _is_early(self, version):
         """Whether the promotion of the next Thursday does not take it because it
         is not a day old then."""
-        time = next((each["time"] for each in self.releases if each["tag"] == version), None)
-        return bool(time and self.next_promotion) \
-            and self.next_promotion < time + datetime.timedelta(hours=PROMOTION_AGE)
+        return self._promoted_on(version) != self._machine_of("promotion")["next"]
 
     def _after_its_tests(self, version, kind, lab, works, given):
         """(step, stopped, kind of item) of a release whose build is green. It is
@@ -1333,31 +1378,35 @@ class State:
                     said in ("waits", "running") and not others and bool(AGAIN.match(why)))
 
     def _promotion(self):
-        """The Decision of promotion.json; red is without the reason for
+        """The Decision of promotion.json; red is without the reasons for
         ``changed``."""
         doc = self.facts.json("promotion.json")
         if doc["action"] not in ("promote", "stay", "nothing") or not isinstance(doc["red"], list):
             raise FactError("no decision")
-        red = [reason for reason in doc["red"] if reason_kind(reason)[0] != "changed-files"]
+        red = [reason for reason in doc["red"] if reason_kind(reason)[0] not in USERS_READ]
+        changed = {reason_kind(reason)[0] for reason in doc["red"]}.intersection(USERS_READ)
         return Decision(doc["action"], doc["version"], red, doc.get("lab"),
-                        len(red) < len(doc["red"]), doc.get("approval") or {}, doc.get("look"))
+                        changed, doc.get("approval") or {}, doc.get("look"))
 
     def _users_files(self):
-        """Whether the files that users read are the ones that were tested: the
-        promotion compares them whenever it promotes nothing (k4all#254)."""
-        self.files_known = False
+        """Whether the files that users read are the ones that were tested, and their graph is
+        the one of the Latest release: the promotion compares them whenever it promotes
+        nothing (k4all#254). read_known: the kinds of USERS_READ that it could look at."""
+        self.read_known = ()
         if self._machine_of("promotion")["result"] in ("not-built", "off"):
             return
         found = self._optional(self._promotion)
-        self.files_known = found is not None
+        if found is not None:
+            blind = self.facts.json("promotion.json").get("unseen")
+            self.read_known = USERS_READ[:1] if blind else USERS_READ
         # one of these says so
         told = self._of("stopped", "candidate-not-known", "candidate-lab", "candidate-ready",
                         "candidate-person", "candidate-look", "candidate-big", "candidate-rejected",
                         "candidate-no-review")
         if not told and (found is None or _not_of_the_lab(found.red)):
             self.missing.append("promotion")
-        if found and found.changed:
-            self._item("changed-files", "changed-files", STEPS_OF_PROMOTION)
+        for kind in sorted(found.changed) if found else ():
+            self._item(kind, kind, STEPS_OF_PROMOTION)
 
     def _given_candidate(self):
         """candidate.json, checked."""
@@ -1501,11 +1550,11 @@ class State:
     def _still(self, kind, found, names, link, key):
         """The items that a reason of an issue is about; [] when it is done, and
         None when nothing here can tell."""
-        if kind == "changed-files":
+        if kind in USERS_READ:
             items = self._of(kind)
             for item in items:
                 item["link"] = link
-            return items if items or self.files_known else None
+            return items if items or kind in self.read_known else None
         if key == "promotion":
             if self.decision == "promote":
                 return []

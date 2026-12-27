@@ -46,6 +46,8 @@ writes one JSON object:
            patch with `look`, and each point to look at. It opens the issue of the promotion,
            as a red reason does
   lines    what else there is to say
+  unseen   what nobody could see now, and is no fault of a release: which upgrade graph nodes
+           download. Only there when it is so. The issue stays as it is then
 
 It is promoted when all of this holds: it is the only candidate and no newer final
 release is published, releases.yaml on main lists it, does not block it, and says
@@ -53,7 +55,8 @@ what became of the ones before it (release_planner/candidates.py), its own upgra
 graph has every block of main, and every check of its class is green on the assets
 that are published now (release_planner/promotion.py has the checks and the format
 of a result). With nothing to promote, the Latest release is compared with the
-record of its promotion.
+record of its promotion, and the graph that nodes download with the one of the
+Latest release.
 --candidate asks for one release by its tag. What is no candidate is then
 refused, and is not passed over in silence.
 
@@ -116,7 +119,8 @@ def run(args):
             json.dump(decision, fh, indent=2)
             fh.write("\n")
     if args.verdict:
-        verdict.write(args.verdict, "promotion", sections, decision["person"])
+        verdict.write(args.verdict, "promotion", sections, decision["person"],
+                      decision.get("unseen", ()))
     for reason in decision["red"]:
         error(reason)
     return EXIT[decision["action"]]
