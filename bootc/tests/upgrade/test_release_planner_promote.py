@@ -89,7 +89,7 @@ class World:
         self.compared, self.changed = {}, {}
         self.commits = {}       # {tag: its commit, when it is not COMMIT}
         self.branches = {}      # {tag: where its commits come from, of branch-facts.py}
-        self.on_main = {}       # {tag: whether main has its commit, or None: nobody could read it}
+        self.on_main = {}       # {tag: whether it is on main's own line, or None: nobody could read it}
         self.environment = PROTECTED        # None: GitHub does not have it
         self.requests = []      # [(a run of approval.yaml, what it asked for, its reviews)]
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
@@ -849,8 +849,8 @@ CLOCK = [("schedule", ""), ("schedule", "v2.8.1"), ("dry-run", ""), ("approved",
 @pytest.mark.parametrize("listed, on_main", [(True, True), (True, False), (True, None), (False, False),
                                              (False, None), (False, "yes")])
 def test_the_clock_promotes_no_patch_of_an_older_stream(world, monkeypatch, kind, name, listed, on_main):
-    """Whatever the report says of it. listed: whether main gives v2.9.0 up. on_main: whether main
-    has the commit of v2.8.1, as far as GitHub said it."""
+    """Whatever the report says of it. listed: whether main gives v2.9.0 up. on_main: whether the
+    commit of v2.8.1 is on main's own line, as far as git said it."""
     if listed:
         from_a_branch(world)
     else:       # somebody took the entry of v2.9.0 out, and its release and its tag are gone
@@ -879,33 +879,88 @@ def test_what_the_yes_means_is_said(world):
     assert [status.reason_kind(reason) for reason in (why, *points)] == [("look", {"version": "v2.8.1"})] * 2
 
 
-def test_a_release_branch_that_nobody_merged_waits_until_somebody_does(world):
+def test_a_release_from_a_branch_waits_for_the_command_and_for_no_merge(world):
     world.node("v2.8.1", checks=NODE)
     world.on_main["v2.8.1"] = False
     (why,) = world.ask()[1]["person"]
-    assert "main does not have the commit of its tag. When nobody merged its release branch yet, merge it with a " \
-        "merge commit, and the promotion of the next Thursday takes v2.8.1" in why
+    assert "the commit of its tag is not on main's own line, and a merge of its branch does not change that" in why
+    assert "Thursday" not in why and why.endswith(YES)
     assert "`givenUp`" in why
     says_where_to_look(why, "Giving up a minor")
-    world.on_main["v2.8.1"] = True
-    code, decision, _ = world.ask()
-    assert (code, decision["person"], decision["look"]) == (PROMOTE, [], None)
 
 
-@pytest.mark.parametrize("state, more", [("ahead", {}), ("identical", {}), ("diverged", None), ("behind", None),
-                                         (None, None)])
-def test_github_says_whether_main_has_the_commit(world, state, more):
+def merge_the_branch(repo):
+    """As a pull request of the release branch into main. Its merge."""
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "-s", "ours", "-m", "Merge pull request #1 from " + repo.branch, repo.branch)
+    repo.push("main")
+    return repo.head()
+
+
+def tag_main(repo, commit):
+    repo.git("tag", "-f", repo.patch, commit)
+    repo.push(repo.patch)
+
+
+def no_origin(repo):
+    repo.origin.rename(repo.origin.with_name("gone.git"))
+
+
+def cut_short(repo):
+    """`origin` lost what is older than the tip of main: the checkout stays shallow."""
+    merge_the_branch(repo)
+    whole = repo.origin.with_name("whole.git")
+    repo.origin.rename(whole)
+    subprocess.run(["git", "clone", "-q", "--bare", "--depth=1", "file://%s" % whole, str(repo.origin)], check=True)
+
+
+NOT_ON_MAIN, NOBODY_KNOWS = "v2.8.1 comes from a branch, ", "v2.8.1 may come from a branch, "
+
+
+@pytest.mark.parametrize("then, why", [
+    (lambda repo: None, NOT_ON_MAIN),
+    (merge_the_branch, NOT_ON_MAIN),
+    (lambda repo: tag_main(repo, repo.fix), None),
+    (lambda repo: tag_main(repo, merge_the_branch(repo)), None),        # how a release pull request is tagged
+    (no_origin, NOBODY_KNOWS), (cut_short, NOBODY_KNOWS)],
+    ids=["branch", "merged", "main", "merge", "no-origin", "shallow"])
+def test_git_says_whether_the_tag_is_on_the_line_of_main(world, tmp_path, then, why):
+    """The real promote-facts.sh and the real git, and main's list does not have the given-up minor."""
+    (tmp_path / "git").mkdir()
+    repo = Repository(tmp_path / "git", "v2.8.0", "v2.8.1")
+    repo.start().pick(repo.fix).release()
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "main")
+    then(repo)
     world.node("v2.8.1", checks=NODE)
-    world.commits["v2.8.1"] = "d" * 40
-    github, out = GitHub(world), world.path / "fetched"
-    github.api[API + "compare/%s...main" % ("d" * 40)] = state and {"status": state, "commits": []}
-    proc, _ = github.script("promote-facts.sh", out)
-    assert (proc.returncode == 0) is bool(state)
+    world.commits["v2.8.1"] = repo.git("rev-parse", "v2.8.1^{commit}")
+    out = tmp_path / "fetched"
+    proc, _ = GitHub(world).script("promote-facts.sh", out, cwd=tree, REAL_GIT=shutil.which("git"))
+    assert proc.returncode == (why == NOBODY_KNOWS), proc.stderr
     world.facts = out
     code, decision, _ = world.ask(write=False)
-    assert code == (PROMOTE if more == {} else NOTHING)
-    assert bool(decision["person"]) == (more is None)
-    assert state or "v2.8.1 may come from a branch" in decision["person"][0]
+    assert code == (NOTHING if why else PROMOTE)
+    assert [text.startswith(why) for text in decision["person"]] == [True] * bool(why)
+
+
+def test_a_main_that_was_fetched_before_says_nothing(world, tmp_path):
+    (tmp_path / "git").mkdir()
+    repo = Repository(tmp_path / "git", "v2.8.0", "v2.8.1")
+    tag_main(repo, repo.fix)
+    no_origin(repo)
+    assert repo.git("rev-parse", "origin/main") == repo.fix
+    world.node("v2.8.1", checks=NODE)
+    world.commits["v2.8.1"] = repo.fix
+    proc, _ = GitHub(world).script("promote-facts.sh", tmp_path / "fetched", cwd=repo.path,
+                                   REAL_GIT=shutil.which("git"))
+    assert proc.returncode == 1 and not (tmp_path / "fetched" / "v2.8.1" / "on-main.json").exists()
+
+
+def test_an_empty_line_of_main_says_nothing(world):
+    world.node("v2.8.1", checks=NODE)
+    github, out = GitHub(world), world.path / "fetched"
+    github.api["line of main"] = ""
+    assert github.script("promote-facts.sh", out)[0].returncode == 1
+    assert not (out / "v2.8.1" / "on-main.json").exists()
 
 
 @pytest.mark.parametrize("complete", [True, False])
@@ -923,6 +978,11 @@ def test_what_is_red_or_missing_comes_before_the_look(world):
     world.results["v2.8.1"].popitem()
     decision = stays(world)
     assert decision["look"] is None and decision["person"] == []
+    # that a person is needed then is said already, once, and without the command
+    (line,) = [line for line in decision["lines"] if "a person looks at it" in line]
+    assert line.endswith(". The command for that comes when no result is missing") and YES not in line
+    next(iter(world.results["v2.8.1"].values()))["result"] = "failed"       # and not of a release that is red
+    assert not [line for line in stays(world)["lines"] if "a person looks at it" in line]
 
 
 def test_no_later_thursday_takes_it_either(world):
@@ -1576,10 +1636,14 @@ def option(name):
 if name == "date":
     assert args == ["-u", "+%FT%TZ"], args
     print(os.environ["NOW"])
-elif name == "git" and args[0] != "ls-remote":
-    os.execv(os.environ["REAL_GIT"], ["git"] + args)
-elif name == "git":
+elif name == "git" and args[0] == "ls-remote":
     sys.stdout.write(answer("tags"))
+elif name == "git" and "REAL_GIT" in os.environ:
+    os.execv(os.environ["REAL_GIT"], ["git"] + args)
+elif name == "git" and args[0] != "fetch":
+    print({"rev-parse": lambda: "false", "rev-list": lambda: answer("line of main")}[args[0]]())
+elif name == "git":
+    pass
 elif name == "curl":
     with open(args[args.index("-o") + 1], "w") as fh:
         fh.write(answer("graph"))
@@ -1718,7 +1782,7 @@ class GitHub:
         for tag in world.assets:
             api[API + "commits/refs/tags/" + tag] = {
                 "sha": world.commits.get(tag, COMMIT), "commit": {"message": "m"}}
-            api[API + "compare/%s...main" % world.commits.get(tag, COMMIT)] = {"status": "ahead", "files": []}
+        api["line of main"] = "\n".join([COMMIT, *world.commits.values()])
         for entry in world.releases:
             if entry["isLatest"]:
                 api[OLDER_STREAM % entry["tagName"]] = {"sha": "0"}

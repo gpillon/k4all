@@ -23,7 +23,9 @@ before a node takes it.
 
 **A patch that does not come from main waits for a person,** such as one of the stream
 before a given-up minor
-([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
+([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)). It comes
+from main when the commit of its tag is on main's own line. A merge of a release branch into
+main does not count.
 
 **A minor waits for a person.** No path skips a minor
 ([ADR-0001](0001-minor-releases-are-mandatory-stops.md)), so a bad one cannot be blocked
