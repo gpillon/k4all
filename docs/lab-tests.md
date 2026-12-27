@@ -990,10 +990,13 @@ It starts from the newest release with an image before the one in `version`. A s
 with `lab-3node`. `cni` = `cilium` works too. The run's name has ", on three control planes".
 
 The lab installs it as an admin does: the first node with the kickstart of the bootstrap ISO, in which
-`--ha=none` says `--ha=kubevip --api-control-endpoint=10.213.77.10` and `"ha": {"type": "none"}` says
-`kubevip`. The other two have the ISO for control planes, as it is published, and join one after the
+`--ha=none` says `--ha=kubevip --api-control-endpoint=10.213.77.10 --api-control-endpoint-subnet=24` and
+`"ha": {"type": "none"}` says `kubevip`. The other two have the ISO for control planes, as it is published, and join one after the
 other with `generate_join.sh control` and `join_cluster.sh`. If the kickstart of a release does not have
 these two words exactly once, the run is red and installs nothing.
+
+When an installer gives up, the job's log has the end of Anaconda's log, and `nodes/<name>/installer.log` of
+the evidence has all of it. An install that is well leaves none.
 
 k4all lets pods run on its control planes, so Ceph, KubeVirt and the guest are on them. It needs
 [the machine of `lab-3node`](lab-runner.md#minimum-size). There are no golden disks of it: they would serve

@@ -3,9 +3,9 @@
 """What only a cluster with three control planes has in the lab (the size lab-3control),
 read from what lab-control.sh saved in DIR.
 
-    lab-control-checks.py kickstart ADDRESS < KICKSTART
+    lab-control-checks.py kickstart ADDRESS/BITS < KICKSTART
                                                 the same one, with kube-vip and ADDRESS for
-                                                the API
+                                                the API, in a network of that size
     lab-control-checks.py cluster DIR --api ADDRESS [--name CHECK]
                                                 three control planes behind kube-vip, and an
                                                 etcd with three healthy members?
@@ -15,9 +15,11 @@ read from what lab-control.sh saved in DIR.
                                                 were asked for
 
 kickstart: the bootstrap ISO's own (/osbuild.ks), with the other words where an admin writes
-them: --ha and --api-control-endpoint of the %addon line, and cluster.ha.type below it. Exit 1
-when the place is not there exactly once: a cluster without kube-vip must not come out of it
-in silence.
+them: --ha, --api-control-endpoint and --api-control-endpoint-subnet of the %addon line, and
+cluster.ha.type below it. The installer installs nothing when one of the two about the address is
+missing. Exit 1 when the place is not there exactly once: a cluster without kube-vip must not come
+out of it in silence. And one more section: an installer that gives up writes the end of its log to
+the serial console.
 
 cluster: the check `controls`, or `controls-first` right after the install. By
 control-nodes.json, control-pods.json, control-config.json, control-manifest.json, and what
@@ -84,19 +86,33 @@ INGRESS_LIMIT, MOVED_LIMIT = 30, 300
 TWO_LIMIT = 60
 HOP_OFF = 600           # a node reboots in 2 to 4 minutes in this lab
 ROW_RE = re.compile(r"^(\S+Z) (\S+) (\w+) (ok|no)$", re.M)
-KS_WORDS = ((r"^(%addon com_k4all_installer .*)--ha=none\b", r"\1--ha=kubevip --api-control-endpoint=@API@",
-             "--ha=none of the %addon line"),
+KS_WORDS = ((r"^(%addon com_k4all_installer .*)--ha=none\b",
+             r"\1--ha=kubevip --api-control-endpoint=@API@ --api-control-endpoint-subnet=@BITS@", "--ha=none of the %addon line"),
             (r'^(\s*"ha": *\{ *"type": *)"none"', r'\1"kubevip"', "cluster.ha.type"))
+# An installer that gives up says why on its own screen, waits 180 s and restarts.
+KS_ONERROR = """
+%onerror
+{
+    echo "k4all-lab: the installer gives up"
+    tail -n 120 /tmp/anaconda.log
+    echo "k4all-lab: that is all it says"
+} >/dev/ttyS0 2>&1
+%end
+"""
 
 
 def cmd_kickstart(args):
+    address, _, bits = args.address.partition("/")
+    if not bits:
+        print("the address needs the size of its network: %s/24" % address, file=sys.stderr)
+        return 2
     text = sys.stdin.read()
     for pattern, new, what in KS_WORDS:
-        text, count = re.subn(pattern, new.replace("@API@", args.address), text, flags=re.M)
+        text, count = re.subn(pattern, new.replace("@API@", address).replace("@BITS@", bits), text, flags=re.M)
         if count != 1:
             print("the kickstart of the ISO has %s %d times, not once" % (what, count), file=sys.stderr)
             return 1
-    sys.stdout.write(text)
+    sys.stdout.write(text.rstrip("\n") + "\n" + KS_ONERROR)
     return 0
 
 

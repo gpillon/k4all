@@ -51,11 +51,15 @@ def checks(*args, stdin="", limits=None):
 # ---------------------------------------------------------------------------
 def test_the_kickstart_of_the_bootstrap_iso_asks_for_kube_vip_and_for_nothing_else():
     ours = bootstrap_kickstart()
-    proc = checks("kickstart", API, stdin=ours)
+    proc = checks("kickstart", API + "/24", stdin=ours)
     assert proc.returncode == 0, proc.stderr
-    changed = [(old, new) for old, new in zip(ours.splitlines(), proc.stdout.splitlines()) if old != new]
-    assert len(changed) == 2 and len(ours.splitlines()) == len(proc.stdout.splitlines())
-    assert changed[0][1] == changed[0][0].replace("--ha=none", "--ha=kubevip --api-control-endpoint=" + API)
+    new, onerror = proc.stdout.split("\n\n%onerror\n")
+    changed = [(old, new) for old, new in zip(ours.rstrip().splitlines(), new.splitlines()) if old != new]
+    assert len(changed) == 2 and len(ours.rstrip().splitlines()) == len(new.splitlines())
+    # both: the installer installs nothing with one alone (k4all-anaconda-addon/tests/test_iso_kickstarts.py)
+    assert changed[0][1] == changed[0][0].replace(
+        "--ha=none", "--ha=kubevip --api-control-endpoint=%s --api-control-endpoint-subnet=24" % API)
+    assert "/tmp/anaconda.log" in onerror and "} >/dev/ttyS0 2>&1\n%end\n" in onerror
     assert changed[1][1] == changed[1][0].replace('"none"', '"kubevip"') and '"ha"' in changed[1][0]
     body = re.search(r"%addon com_k4all_installer [^\n]*\n(.*?)\n%end", proc.stdout, re.S)[1]
     assert json.loads(body)["cluster"]["ha"] == {"type": "kubevip"}
@@ -63,15 +67,20 @@ def test_the_kickstart_of_the_bootstrap_iso_asks_for_kube_vip_and_for_nothing_el
 
 def test_the_two_choices_go_together():
     first = cilium.checks("kickstart", stdin=bootstrap_kickstart()).stdout
-    proc = checks("kickstart", API, stdin=first)
-    assert proc.returncode == 0 and "--cni=cilium --ha=kubevip --api-control-endpoint=%s" % API in proc.stdout
+    proc = checks("kickstart", API + "/24", stdin=first)
+    assert proc.returncode == 0 and "--cni=cilium --ha=kubevip --api-control-endpoint=%s " % API in proc.stdout
+
+
+def test_an_address_without_its_network_gives_no_kickstart():
+    proc = checks("kickstart", API, stdin=bootstrap_kickstart())
+    assert proc.returncode == 2 and proc.stdout == "" and "%s/24" % API in proc.stderr
 
 
 @pytest.mark.parametrize("change", [
     lambda text: text.replace("--ha=none", ""), lambda text: text.replace("--ha=none", "--ha=kubevip"),
     lambda text: text.replace('"ha": { "type": "none" }', '"ha": {}'), lambda text: text + text, lambda text: ""])
 def test_a_kickstart_that_is_another_one_gives_no_cluster_without_kube_vip_in_silence(change):
-    proc = checks("kickstart", API, stdin=change(bootstrap_kickstart()))
+    proc = checks("kickstart", API + "/24", stdin=change(bootstrap_kickstart()))
     assert proc.returncode == 1 and proc.stdout == "" and "not once" in proc.stderr
 
 
@@ -709,7 +718,7 @@ def test_three_control_planes_are_installed_and_joined_as_an_admin_does_it(lab):
     given = {line.split()[0]: line.split()[1:] for line in cluster.calls(lab, "ks")}
     assert given[AT["control"]][0].endswith("/kube-vip.ks") and given[AT["control"]][1] == "8098"
     assert given[AT["control2"]] == given[AT["control3"]] == ["its", "own", "any"]
-    assert (lab / ("ks-" + AT["control"])).read_text() == checks("kickstart", API, stdin=bootstrap_kickstart()).stdout
+    assert (lab / ("ks-" + AT["control"])).read_text() == checks("kickstart", API + "/24", stdin=bootstrap_kickstart()).stdout
     # one after the other, with the code of a control plane, and none is called a worker
     assert (lab / "joined").read_text().split() == [AT["control2"], AT["control3"]]
     asked = [line for line in cluster.calls(lab, "ssh") if "generate_join.sh" in line]
@@ -722,6 +731,42 @@ def test_three_control_planes_are_installed_and_joined_as_an_admin_does_it(lab):
     assert ("cluster", "api-address") in {(check["node"], check["name"]) for check in got["checks"]}
     # and no VM and nobody who looks stays behind
     assert cluster.alive(lab) == [] and not os.path.exists("/proc/%s/exe" % (lab / "control-watch").read_text().strip())
+
+
+def test_an_installer_that_gives_up_says_why_in_the_log_of_the_job(lab):  # noqa: F811
+    # what the section %onerror of the kickstart writes, between what the console says besides
+    [script] = re.findall(r"^%onerror\n(.*?)^%end$", checks("kickstart", API + "/24", stdin=bootstrap_kickstart()).stdout, re.S | re.M)
+    (lab / "anaconda.log").write_text("early\n" * 200 + "ERR ui: CmdlineError: The following mandatory spokes are not completed:\nK4All\n")
+    script = script.replace("/tmp/anaconda.log", str(lab / "anaconda.log")).replace("/dev/ttyS0", str(lab / "tty"))
+    subprocess.run(["sh"], input=script, text=True, check=True, timeout=HANG)
+    ours(lab)
+    (lab / ("console-" + AT["control"])).write_bytes(
+        b"Starting Switch Root...\r\n" + (lab / "tty").read_bytes().replace(b"\n", b"\r\n") + b"reboot: Restarting system\r\n")
+    (lab / ("install-fails-" + AT["control"])).touch()
+    proc = cluster.install(lab, SIZE)
+    assert proc.returncode == 1 and cluster.result(lab)["failures"] == ["control: the install or the first boot failed"]
+    assert "    [control] ERR ui: CmdlineError: The following mandatory spokes are not completed:\n    [control] K4All\n" in proc.stdout
+    assert "[control] k4all-lab: that is all it says\n" in proc.stdout and "Restarting system" not in proc.stdout
+    assert 100 < proc.stdout.count("] early\n") < 120
+
+
+@pytest.mark.parametrize("size, kept", [(SIZE, True), ("lab-2node", False)])
+def test_the_whole_log_of_an_installer_is_kept_when_it_fails(lab, size, kept):  # noqa: F811
+    path = ours(lab) / "tests" / "test-iso-install.sh"
+    text = path.read_text()
+    path.write_text(text.replace("\n", '\n[ -z "${INSTALLER_LOG:-}" ] || { echo "$SSH_HOST" >"$INSTALLER_LOG"; echo 1 >>"$C/asked"; }\n', 1))
+    last = AT["control3"] if kept else cluster.WORKER1
+    (lab / ("install-fails-" + last)).touch()
+    assert cluster.install(lab, size).returncode == 1
+    assert (lab / "asked").exists() is kept
+    found = sorted(path.parent.name for path in (lab / "out" / "nodes").glob("*/installer.log"))
+    assert ("control3" in found) is kept
+    if kept:
+        (lab / ("install-fails-" + last)).unlink()
+        shutil.rmtree(lab / "out")
+        shutil.rmtree(lab / "out.work")
+        assert cluster.install(lab, size).returncode == 0
+        assert not list((lab / "out" / "nodes").glob("*/installer.log"))
 
 
 def test_the_key_of_the_certificates_is_in_no_log(lab):  # noqa: F811

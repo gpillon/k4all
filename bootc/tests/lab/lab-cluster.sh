@@ -121,6 +121,7 @@ start_install() { # NAME
     kind=$(kind_of "$1")
     [ "$kind $CNI" != "bootstrap cilium" ] || env=("KS_FILE=$CLUSTER_DIR/cilium.ks" "HTTP_PORT=$KS_PORT")
     if [ "$kind" = bootstrap ] && three_controls; then env=("KS_FILE=$CLUSTER_DIR/kube-vip.ks" "HTTP_PORT=$KS_PORT"); fi
+    ! three_controls || env+=("INSTALLER_LOG=$CLUSTER_DIR/$1/installer.log")
     # With a monitor, for nudge. Without one the install is the same.
     ! qemu=$(command -v qemu-system-x86_64) || env+=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
     if [ "$WORKLOADS" != none ]; then
@@ -142,7 +143,7 @@ cilium_kickstart() { # CLUSTER_DIR/cilium.ks
 kube_vip_kickstart() { # CLUSTER_DIR/kube-vip.ks, with Cilium when the cluster has it
     local from="$CLUSTER_DIR/cilium.ks"
     if [ "$CNI" = calico ]; then iso_kickstart && from="$CLUSTER_DIR/iso.ks" || return 1; fi
-    "$HERE/lab-control-checks.py" kickstart "$LAB_API_IP" <"$from" >"$CLUSTER_DIR/kube-vip.ks"
+    "$HERE/lab-control-checks.py" kickstart "$LAB_API_IP/${LAB_SUBNET#*/}" <"$from" >"$CLUSTER_DIR/kube-vip.ks"
 }
 
 boots() { # NAME BOOT_ID BOOT_TIME of each node
@@ -262,6 +263,12 @@ install_again() { # NAME: exit 1, with the failure, when it cannot be
     unset "SINCE[$1]" "NUDGED[$1]"
 }
 
+# Why an installer gave up, when its kickstart lets it tell (lab-control-checks.py).
+installer_says() { # NAME
+    sed -n '/k4all-lab: the installer gives up/,/k4all-lab: that is all/p' "$CLUSTER_DIR/$1/install-serial.log" 2>/dev/null \
+        | tr -d '\r' | sed "s/^/    [$1] /" || true
+}
+
 wait_installed() {
     local name waiting bad=0
     local -A SINCE=() NUDGED=()
@@ -269,10 +276,12 @@ wait_installed() {
     while [ -n "$waiting" ]; do
         for name in $waiting; do
             if [ -s "$CLUSTER_DIR/$name/up" ]; then
+                rm -f "$CLUSTER_DIR/$name/installer.log"
                 if [ "$(cat "$CLUSTER_DIR/$name/up")" = 0 ]; then say "$name: is on"
                 else failure "$name: its checks after the install failed"; bad=1; fi
             elif ! alive "$name"; then
                 failure "$name: the install or the first boot failed"; bad=1
+                installer_says "$name"
             elif stalled "$name"; then
                 ! install_again "$name" || continue
                 bad=1

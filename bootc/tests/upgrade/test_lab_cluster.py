@@ -735,6 +735,21 @@ def test_only_the_installer_s_vm_gets_a_monitor(tmp_path, name, directory, monit
         ["-monitor", "unix:%s/monitor.sock,server=on,wait=off" % work] if monitor else [])
 
 
+def test_the_installer_s_vm_gets_a_port_for_its_log_when_somebody_asks(tmp_path):
+    real = tmp_path / "real"
+    real.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+    real.chmod(0o755)
+    for name, wanted in (("k4all-install", True), ("k4all-boot", False)):
+        proc = subprocess.run([os.path.join(TESTS, "lab", "qemu", "qemu-system-x86_64"), "-name", name, "-x"],
+                              capture_output=True, text=True, check=True,
+                              env=dict(os.environ, LAB_QEMU=str(real), WORK_DIR="/w", INSTALLER_LOG="/w/installer.log"))
+        # the last of all: QEMU gives the places in order, and the network card is named after its own
+        assert proc.stdout.splitlines()[-6:] == [
+            "-device", "virtio-serial-pci", "-chardev", "file,id=installer,path=/w/installer.log",
+            "-device", "virtserialport,chardev=installer,name=org.fedoraproject.anaconda.log.0"] if wanted else (
+                proc.stdout.splitlines() == ["-name", name, "-x"])
+
+
 def test_a_red_node_does_not_hide_the_others(lab):
     (lab / ("red-" + CONTROL)).touch()
     install(lab)
