@@ -70,9 +70,13 @@ that is critical and does not say which versions it affects. Only the holes of t
 kernel and of QEMU without a score do not: most holes of the kernel never get one,
 so the summary says how many there are. A feed, or a CVE record, that cannot be
 fetched or read is red with "could not check", and the other feeds are still
-checked. The same goes for an answer that looks complete and is not: OSV knows nothing about
-a very old kernel, or has a score for none of its holes; Red Hat's list lacks a hole that
-is always in it, or most of its scores; Fedora names no kernel as new as the shipped one.
+checked. The same goes for an answer that looks complete and is not:
+
+- OSV knows nothing about a very old kernel, or has a score for none of its holes;
+- OSV has a hundred holes or more of the shipped kernel that are older than three days, and
+  no score. The kernel's team gives a score a day or more after it publishes a hole;
+- Red Hat's list lacks a hole that is always in it, or most of its scores;
+- Fedora names no kernel as new as the shipped one.
 
 A source that hangs costs its own answer and not the others. Each script with facts has a
 limit of 15 minutes and all of them together one of 25, inside the 30 of the job: what is
