@@ -3,8 +3,11 @@
 Kubernetes against the versions the Latest release ships. The Kubernetes feed can
 be about a component of the release manifest too (release_planner/feed_text.py).
 
-Red for a critical advisory that affects one of them, and for a high one of
-crun, runc or CRI-O; the others that affect one are only listed.
+Red for a critical advisory that affects one of them, for a high one of crun,
+runc or CRI-O, and for a hole of the kernel, or of the QEMU in KubeVirt's
+launcher, that crosses a security border and has a repair
+(release_planner/guest_escapes.py); the others that affect one are only listed, and
+without a repair only the number of those holes: a run is public.
 docs/security-advisories.md says which feeds these are and what "critical"
 and "high" mean for each. An acknowledged one (release_planner/acknowledgements.py)
 is never red. Facts: the advisories-*.json files of
@@ -15,7 +18,7 @@ gap in a feed never looks like "nothing to report".
 import functools
 import re
 
-from release_planner import feed_text, one_line
+from release_planner import feed_text, guest_escapes, one_line
 from release_planner.acknowledgements import ACKNOWLEDGEMENTS, load_acknowledgements
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -58,10 +61,12 @@ class Advisory:
     human. note: why it is not sure that it affects it, if it is not. ids:
     its identifiers, the first one for an acknowledgement (default: name).
     component: (name, version, release) of a component of the release manifest,
-    when it affects that one and not what was asked for."""
+    when it affects that one and not what was asked for. how: what brings the
+    fix. title: what feed_title() makes of it. counted: "" or why only the number
+    of these is shown, one of the texts of COUNTED."""
 
     def __init__(self, name, rating, link, red=False, fixed=None, note=None, ids=None,
-                 component=None):
+                 component=None, how=None, title="", counted=""):
         self.name = name
         self.ids = ids or (name,)
         self.rating = rating
@@ -70,6 +75,9 @@ class Advisory:
         self.fixed = fixed
         self.note = note
         self.component = component
+        self.how = how
+        self.title = title
+        self.counted = counted
 
 
 def version_key(text):
@@ -246,10 +254,11 @@ def feed_rating(text):
     return near.group(1) if at >= 0 and near else None
 
 
-def feed_title(item):
+def feed_title(text):
     """", its title is `...`", in backticks, where GitHub reads nothing in it; or
     "". An entry that names no version can be about another project."""
-    title = one_line(str(item.get("summary") or "")).replace("`", "'").strip()
+    title = one_line(str(text or "")).replace("`", "'").strip()
+    title = "".join(letter for letter in title if letter.isprintable())
     if len(title) > TITLE_LIMIT:
         title = title[:TITLE_LIMIT - 1].rstrip() + "…"
     return ", its title is `%s`" % title if title else ""
@@ -309,7 +318,7 @@ def kubernetes_advisories(facts, shipped, packages, exploited):
             if by_its_text(item, cve, rating, red, ()):
                 continue
             found.append(Advisory(cve, rating, feed_link(item, cve), red,
-                                  note="no CVE record says which versions" + feed_title(item)))
+                                  note="no CVE record says which versions" + feed_title(item.get("summary"))))
             continue
         if record["cveMetadata"]["state"] == "REJECTED":
             continue
@@ -325,7 +334,7 @@ def kubernetes_advisories(facts, shipped, packages, exploited):
         affected, fixed = record_fix(record, KUBERNETES, shipped)
         if affected is not False:
             found.append(Advisory(cve, rating, record_link(cve), red, fixed,
-                                  "its record names no version" + feed_title(item)
+                                  "its record names no version" + feed_title(item.get("summary"))
                                   if affected is None else None))
     # only its text says so, so it is listed with any rating
     for what, which in (("without versions in a CVE record", not_ours),
@@ -389,7 +398,51 @@ def fedora_kernel(facts, shipped):
     return urgent + [advisory for _, advisory in sorted(newest, key=lambda each: each[0])]
 
 
+# What crosses a security border
+
+
+# Without a repair, and when nobody can tell whether the shipped version has it.
+COUNTED = OPEN, MAYBE = (
+    "open, and there is no repair yet",
+    "in doubt: only the dates say that the shipped version has the repair")
+
+
+def border_advisories(holes, link):
+    """The Hole tuples of guest_escapes.py as advisories. Red once k4all can take
+    the repair: before that a red reason would ask for what nobody can do, and a name
+    would only help who wants to use the hole."""
+    return [Advisory(
+        hole.cve, "%s, %.1f, crosses a security border" % (
+            next(name for name, lowest in RATINGS if hole.score >= lowest), hole.score),
+        link(hole.cve), hole.repaired, hole.fixed, hole.note, title=feed_title(hole.title),
+        how=hole.how, counted="" if hole.repaired else OPEN if hole.how else MAYBE)
+        for hole in holes]
+
+
+def counted_lines(name, advisories, acknowledged):
+    """How many advisories without a repair there are, and none of their names."""
+    lines = []
+    for why in COUNTED:
+        those = [advisory for advisory in advisories if advisory.counted == why]
+        known = sum(1 for advisory in those if set(advisory.ids) & set(acknowledged))
+        if those:
+            one = len(those) == 1
+            lines.append("%d hole%s of %s that reach%s the limit %s %s%s. A run is public, so it does not say which: "
+                         "docs/security-advisories.md says how a maintainer sees them" % (
+                             len(those), "" if one else "s", name, "es" if one else "",
+                             "is" if one else "are", why,
+                             " (acknowledged: %d)" % known if known else ""))
+    return lines
+
+
+def red_hat_link(cve):
+    return "https://access.redhat.com/security/cve/" + cve
+
+
 # The check
+
+
+KERNEL_PACKAGE = r"kernel-core"
 
 
 def package(packages, pattern):
@@ -411,12 +464,20 @@ def check(facts):
     except EntryError as exc:
         red.append("could not check the acknowledgements: %s" % exc)
     unread = []     # what could not be checked
+    told = set()    # (what, advisory) of the red reasons: two feeds can have one
 
-    def report(name, pattern, feed, advisories, verb="is affected by"):
-        """Adds what ``advisories(version-release)`` finds, or that it could
-        not look."""
-        try:
+    def in_image(pattern):
+        """What ``report`` asks for a package of the image: (the version to show,
+        the release that has it, what the advisories are asked about)."""
+        def shipped_build():
             build = package(packages, pattern)
+            return build.split("-")[0], release, build
+        return shipped_build
+
+    def report(name, shipped_build, feed, advisories, verb="is affected by"):
+        """Adds what ``advisories`` finds, or that it could not look."""
+        try:
+            version, ships_it, build = shipped_build()
             found = advisories(build)
         except FactError as exc:
             unread.append(name)
@@ -427,27 +488,35 @@ def check(facts):
             red.append("could not check %s against %s: it is not in the known format"
                        % (name, feed))
             return
-        asked = (name, build.split("-")[0], release)
+        asked = (name, version, ships_it)
+        lines.extend(counted_lines(name, found, acknowledged))
         for advisory in found:
+            if advisory.counted:
+                used.update(key for key in advisory.ids if key in acknowledged)
+                continue
             text = "%s %s (%s) " % (advisory.component or asked)
             text += "%s %s (%s)" % ("may be affected by" if advisory.note else verb,
                                     advisory.name, advisory.rating)
+            text += advisory.title
             if advisory.note:
                 text += ", " + advisory.note
             if advisory.fixed:
                 text += ", fixed in " + advisory.fixed
             text += ": " + advisory.link
+            if advisory.how:
+                text += ". " + advisory.how
             matches = [acknowledged[key] for key in advisory.ids if key in acknowledged]
             used.update(entry.advisory for entry in matches)
             if matches:
                 lines.append("%s. Acknowledged by %s: %s" % (
                     text, matches[0].decided_by, matches[0].reason))
-            elif advisory.red:
+            elif advisory.red and (name, advisory.name) not in told:
+                told.add((name, advisory.name))
                 # the issue shows it alone, so it says what to do too
                 red.append("%s. Ship the fix, or, if it does not matter for k4all, acknowledge "
                            "it in `%s`: `{advisory: %s, reason: ..., decidedBy: ...}`" % (
                                text, ACKNOWLEDGEMENTS, advisory.ids[0]))
-            else:
+            elif not advisory.red:
                 lines.append(text)
         if all(advisory.component for advisory in found):
             lines.append("%s %s (%s): nothing in %s" % (*asked, feed))
@@ -457,12 +526,30 @@ def check(facts):
     except (FactError, KeyError, TypeError):
         exploited = set()       # red already: the kernel is checked against it
 
-    report("the kernel", r"kernel-core", "the known exploited vulnerabilities",
+    report("the kernel", in_image(KERNEL_PACKAGE), "the known exploited vulnerabilities",
            lambda build: exploited_kernel(facts, version_key(build.split("-")[0])))
-    report("the kernel", r"kernel-core", "Fedora's security updates",
+    report("the kernel", in_image(KERNEL_PACKAGE), "Fedora's security updates",
            lambda build: fedora_kernel(facts, build), verb="is older than")
+
+    def kernel(build):
+        found, others = guest_escapes.kernel(facts, build, FIRST_YEAR)
+        lines.extend(others)
+        return border_advisories(found, record_link)
+    report("the kernel", in_image(KERNEL_PACKAGE),
+           "the vulnerabilities in OSV that cross a security border", kernel)
+
+    def launcher():
+        version, build, ships_it = guest_escapes.launcher(facts, feed_text.MANIFEST)
+        return version, "%s, %s" % (build, ships_it), version
+
+    def qemu(version):
+        found, others = guest_escapes.qemu(facts, version, FIRST_YEAR)
+        lines.extend(others)
+        return border_advisories(found, red_hat_link)
+    report("the QEMU of KubeVirt", launcher,
+           "the vulnerabilities in Red Hat's list that cross a security border", qemu)
     for name, repository, pattern in GITHUB:
-        report(name, pattern, "the advisories of " + repository,
+        report(name, in_image(pattern), "the advisories of " + repository,
                lambda build, repository=repository: github_advisories(
                    facts, repository, version_key(build.split("-")[0]), exploited))
 
@@ -471,7 +558,7 @@ def check(facts):
             facts, version_key(build.split("-")[0]), packages, exploited)
         lines.extend(others)
         return found
-    report("Kubernetes", r"kubelet", "the Kubernetes CVE feed", kubernetes)
+    report("Kubernetes", in_image(r"kubelet"), "the Kubernetes CVE feed", kubernetes)
 
     if not unread:      # else its advisory may be in what was not read
         lines += ["The acknowledgement of %s is stale: no such advisory affects %s. Remove it from `%s`"
