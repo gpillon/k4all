@@ -46,6 +46,7 @@ class Main:
         self.latest, self.records = "v2.8.1", []
         self.older_stream = True        # Latest has the rules for a patch of an older stream
         self.operator = "v0.8.1"        # what the release manifest pins
+        self.shipped = {}       # {pull request: the class in its fragment} since the last image
 
     def cluster(self, version, image="v2.8.0", **fields):
         """A cluster patch in releases.yaml, with no tag yet."""
@@ -97,6 +98,9 @@ class Main:
         (facts / "tags.json").write_text(json.dumps(self.tags))
         (facts / "older-stream.json").write_text(json.dumps(
             {"latest": self.latest, "olderStream": self.older_stream}))
+        (facts / "fragments.json").write_text(json.dumps({"latest": self.latest, "fragments": [
+            {"path": "bootc/upgrade/changes/%d.yaml" % number, "text": "class: %s\npreReboot: false\n" % its_class}
+            for number, its_class in self.shipped.items()]}))
         (facts / "releases.json").write_text(json.dumps([
             {"tagName": tag, "isDraft": draft, "isPrerelease": prerelease,
              "isLatest": tag == self.latest, "publishedAt": "2026-12-29T10:00:00Z"}
@@ -679,6 +683,96 @@ def test_a_minor_is_followed_by_the_next_minor_and_is_given_up(main, new, minor)
     if minor:
         path = ku.plan_path(ku.load_graph(yaml.safe_load(main.text)), "v2.8.0")
         assert [release.version for release in path] == ["v2.10.0"]
+
+
+@pytest.mark.parametrize("kind", ["patch", "minor"])
+@pytest.mark.parametrize("version, first", [("v2.9.1", "v2.9.0"), ("v2.10.3", "v2.10.0"), ("v3.0.1", "v3.0.0")])
+def test_a_stream_begins_with_the_number_0(main, version, first, kind):
+    """The build of v2.9.0 failed, and its tag and its entry are gone, as docs/releasing.md says."""
+    main.node(version, kind)
+    main.operator = "v0.8.9"        # its notes do not name it: a question for the right number
+    why = ("%s would be the first release of its stream, and a stream begins with a minor: %%s"
+           "give this release the number %s, with `kind: minor`" % (version, first))
+    green, said = main.pull()
+    assert not green and why % "in this pull request " in said
+    goes_on, said = tagged(main, version)
+    assert not goes_on and said.count("error: ") == 1
+    assert why.replace(": %s", ". Nothing is built. On main, ") in said
+    main.tags.remove(version)
+    main.operator = "v0.8.1"
+    main.text = main.text.replace("version: %s\n    kind: %s" % (version, kind),
+                                  "version: %s\n    kind: minor" % first)
+    assert main.pull() == (True, "%s may be built\n" % first) and tagged(main, first)[0]
+
+
+@pytest.mark.parametrize("given_up, answer", [
+    (False, "v2.9.0 is listed before v2.9.1 and has no tag"), (True, "v2.9.0 is in `givenUp` and has no tag")])
+def test_where_the_first_release_has_an_entry_the_answer_is_about_that_one(main, given_up, answer):
+    main.minor("v2.9.0").node("v2.9.1")
+    if given_up:
+        main.give_up("v2.9.0")
+    goes_on, said = tagged(main, "v2.9.1")
+    assert not goes_on and answer in said and "a stream begins with a minor" not in said
+
+
+@pytest.mark.parametrize("kind", ["patch", "minor"])
+def test_a_patch_that_ships_a_change_of_class_minor_is_not_built(main, kind):
+    """v2.9.0 failed, and somebody cuts the next patch from main, which has its content."""
+    main.node("v2.8.2", kind)
+    main.shipped = {450: "minor", 451: "node", 460: "minor"}
+    why = "v2.8.2 is no patch: it ships changes of `class: minor` (#450, #460), which no node may skip"
+    ways = ("make it the next minor, v2.9.0, with `kind: minor`. An urgent patch without them comes from a branch "
+            "that starts at the tag v2.8.1: revert there what that tag has of them. After a revert put the fragment "
+            "back with `class: node`, and when a class is wrong with the right one")
+    green, said = main.pull()
+    assert not green and "%s: in this pull request %s" % (why, ways) in said
+    goes_on, said = tagged(main, "v2.8.2")
+    assert not goes_on and "%s. Nothing is built. On main, %s" % (why, ways) in said
+    # a patch from a branch has its tag before main lists it
+    assert main.pull()[0]
+    main.shipped.update({450: "node", 460: "cluster"})
+    assert main.build("v2.8.2")[0]
+
+
+@pytest.mark.parametrize("make, answer", [
+    (lambda main: main.tag("v2.9.0", published=False), "v2.9.0 is tagged already, is higher than v2.8.2"),
+    (lambda main: main.minor("v2.9.0"), "releases.yaml lists v2.9.0, which is newer than v2.8.2")])
+def test_while_the_minor_itself_is_there_the_answer_is_about_that_one(main, make, answer):
+    main.shipped = {450: "minor"}
+    make(main.node("v2.8.2"))
+    goes_on, said = tagged(main, "v2.8.2")
+    assert not goes_on and answer in said and "is no patch" not in said
+
+
+@pytest.mark.parametrize("make, version", [
+    (lambda main: main.minor("v2.9.0"), "v2.9.0"),
+    (lambda main: main.cluster("v2.8.2"), "v2.8.2")])       # classify --track cluster answers for it
+def test_a_minor_ships_them_and_a_cluster_patch_has_its_own_question(main, make, version):
+    main.shipped = {450: "minor"}
+    make(main)
+    assert main.pull()[0] and tagged(main, version)[0]
+
+
+@pytest.mark.parametrize("text", [
+    None, "[]", "{}", '{"latest": "v2.8.0", "fragments": []}', '{"latest": "v2.8.1"}',
+    '{"latest": "v2.8.1", "fragments": [{"path": "bootc/upgrade/changes/450.yaml", "text": "class: big"}]}',
+    '{"latest": "v2.8.1", "fragments": [{"path": "bootc/upgrade/changes/450.yaml", "text": null}]}',
+    '{"latest": "v2.8.1", "fragments": [{"path": "bootc/upgrade/changes/450.yaml"}]}'])
+def test_a_class_that_nobody_can_read_is_not_the_one_of_a_patch(main, text):
+    main.node("v2.8.2").tag("v2.8.2", published=False).write()
+    path = main.path / "facts" / "fragments.json"
+    path.unlink() if text is None else path.write_text(text)
+    goes_on, said = main.build("v2.8.2", write=False)
+    assert not goes_on and "could not check" in said
+    # the release itself can have deleted it
+    assert ("450.yaml` must have the keys `class` and `preReboot`, and no other. Put that file back with a class"
+            in said) is ("class: big" in str(text))
+
+
+def test_after_its_first_release_a_stream_has_patches(main):
+    main.minor("v2.9.0").tag("v2.9.0").node("v2.9.1", min_from="v2.9.0")
+    main.latest = "v2.9.0"
+    assert main.pull()[0] and tagged(main, "v2.9.1")[0]
 
 
 def test_an_entry_that_is_only_taken_out_gives_nothing_up(main):

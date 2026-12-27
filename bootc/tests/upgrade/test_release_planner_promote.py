@@ -1640,6 +1640,8 @@ elif name == "git" and args[0] == "ls-remote":
     sys.stdout.write(answer("tags"))
 elif name == "git" and "REAL_GIT" in os.environ:
     os.execv(os.environ["REAL_GIT"], ["git"] + args)
+elif name == "git" and args[0] == "-C":        # branch-facts.py --fragments
+    print({"show": '{"clusterPatches": []}', "rev-parse": "false"}.get(args[2], ""))
 elif name == "git" and args[0] != "fetch":
     print({"rev-parse": lambda: "false", "rev-list": lambda: answer("line of main")}[args[0]]())
 elif name == "git":
@@ -1873,7 +1875,9 @@ def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
     github, out = GitHub(world), world.path / "fetched"
     proc, calls = github.script("promote-facts.sh", out, "next")
     assert proc.returncode == 0, proc.stderr
-    assert set(tree(out)) == {"releases.json", "tags.json", "older-stream.json", "v2.8.1/release.json"}
+    assert set(tree(out)) == {"releases.json", "tags.json", "older-stream.json", "fragments.json",
+                              "v2.8.1/release.json"}
+    assert tree(out)["fragments.json"] == {"latest": "v2.8.0", "fragments": []}
     assert tree(out)["older-stream.json"] == {"latest": "v2.8.0", "olderStream": True}
     assert not writes_of(calls) and not any(call[2:3] == ["download"] for call in calls)
     for gone, name in (("releases", "releases.json"), ("tags", "tags.json"),

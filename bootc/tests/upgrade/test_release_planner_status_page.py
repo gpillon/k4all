@@ -1621,6 +1621,14 @@ def test_a_request_that_waits_is_where_the_page_leads_to(page):
     assert "Approval or rejection of the request on GitHub." in text
 
 
+def test_a_release_of_a_newer_stream_waits_for_its_approval_whatever_its_entry_says(page):
+    a_minor(page, "due")
+    page.tags[-1] = page.candidate["version"] = page.promotion["version"] = "v2.9.1"
+    page.graph["releases"][-1] = {"version": "v2.9.1", "kind": "patch"}
+    page.make()
+    assert page.kinds() == ["candidate-big"]
+
+
 def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
     a_minor(page, "due")
     page.make()

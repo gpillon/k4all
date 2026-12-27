@@ -1076,10 +1076,19 @@ gh release view "$V" --repo gpillon/k4all --json isDraft,isPrerelease,url
   a blocked release, and the build stops at its end with "no digest for vX.Y.Z". A minor is never blocked.
 - **An urgent patch for v2.8 cannot wait for the repair of v2.9.0.** Delete the tag v2.9.0, and take its
   entry out of `releases.yaml`. Main has the changes of v2.9.0 by then, so v2.8.4 comes from a branch that
-  starts at the tag of v2.8.3, as an exit patch does (["An exit patch"](#an-exit-patch)). List it on main
-  too, in a pull request of its own and not with a merge of that branch: the promotion reads `releases.yaml`
-  there. v2.8.4 waits for a person, like every release whose tag is not on main's own line. No check says
-  what to look at: that needs a given-up minor.
+  starts at the tag of v2.8.3, as an exit patch does (["An exit patch"](#an-exit-patch)). When v2.8.3 is a
+  cluster patch, that tag can have a change of `class: minor` too, which no image has: revert it on the
+  branch, and put its fragment back with `class: node`. After the tag, list v2.8.4 on main too, in a pull
+  request of its own and not with a merge of that branch: the promotion reads `releases.yaml` there. Before
+  the tag, the check `next-release` refuses that pull request. v2.8.4 waits for a person, like every release
+  whose tag is not on main's own line. No check says what to look at: that needs a given-up minor. A build
+  asks with the code of its own commit. A branch that started before v2.8.3 does not ask for `class: minor`,
+  so look for such changes yourself.
+
+**A patch from main never has the content of a minor.** Nodes that allow only patches would take it. So the
+check `next-release` and the build of the tag refuse a patch that ships a change of `class: minor`, also when
+the release commit of v2.9.0 deleted its fragment. When a class is wrong, put the fragment back with the right
+one, and after a revert with `class: node` ([CONTRIBUTING.md](../CONTRIBUTING.md#change-fragments)).
 
 **Delete a draft in each case but the flake**, also when the tag stays: then only with the first command
 below. A draft that nobody deletes holds the cluster track for good, and no run is red for that.
@@ -1164,7 +1173,8 @@ not:
   (["Giving up a minor"](#giving-up-a-minor)), and so does every other patch whose tag is not on
   main's own line, `git log --first-parent main`, or when git cannot tell. The run is not red for
   that. So tag the merge of a release pull request, and not a commit of its branch: that one stays
-  off the line, also after the merge;
+  off the line, also after the merge. Not for a patch of an older stream: main has the changes of
+  the minor, so its tag stays on its branch, and a person promotes it;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -1213,6 +1223,12 @@ To take a promotion back: ["Taking a release back"](#taking-a-release-back).
 A green minor waits for a yes. `approval.yaml` asks for it every day at 15:47 UTC, once
 for each candidate, when every check is green and the release is a day old. GitHub tells
 the reviewers, and the status page leads to the run.
+
+The numbers decide what a minor is, as they do for the nodes: each release of a newer stream
+than the one of the Latest release waits here, also when `kind` in `releases.yaml` says
+`patch`. A stream begins with vX.Y.0: without a v2.9.0, the check of the pull request and the
+build of the tag refuse v2.9.1. When the build of v2.9.0 failed, and its tag and its entry are
+gone, the next try is v2.9.0 again.
 
 The page of the run shows what the release is, what was tested and in which run, what was
 not tested, the text of the release, and its files with their sha256. Then: **Review

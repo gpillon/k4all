@@ -104,6 +104,16 @@ def minor_after(version):
     return "v%d.%d.0" % (versions.release_key(version)[0], versions.release_key(version)[1] + 1)
 
 
+def is_newer_stream(version, latest):
+    return versions.release_key(version)[:2] > versions.release_key(latest)[:2]
+
+
+def is_minor_after(version, latest, listed):
+    """Whether the nodes of ``latest``, the Latest release, get ``version`` as a minor. They
+    count the numbers, and `kind` is what somebody wrote. listed: {version: Entry}."""
+    return listed[version].minor or is_newer_stream(version, latest)
+
+
 def on_its_way(latest, known, listed):
     """Those of the versions ``known`` that are on their way to become Latest, the
     oldest first: a final one, newer than ``latest``, that nobody blocked or gave up.
@@ -311,6 +321,26 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
         else:
             found.append(_not_blocked(old, version, listed, was_latest, state))
     return [problem for problem in found if problem]
+
+
+def is_no_patch(version, latest, tags, listed, minors):
+    """[Problem]: ``version`` is a minor, and its number is the one of a patch. minors: the pull
+    requests of `class: minor` that it ships. Where the minor itself has a tag or an entry,
+    problems() says what to do with it."""
+    newer = is_newer_stream(version, latest)
+    minor = given_up.minor_of(version) if newer else minor_after(latest)
+    if version == minor or minor in listed or minor in tags or not (newer or minors):
+        return []
+    if newer:
+        return [Problem("%s would be the first release of its stream, and a stream begins with a minor"
+                        % version, "give this release the number %s, with `kind: minor`" % minor)]
+    # The nodes that allow only patches would take it, also after a yes of the maintainer.
+    return [Problem("%s is no patch: it ships changes of `class: minor` (%s), which no node may skip"
+                    % (version, ", ".join("#%d" % number for number in minors)),
+                    "make it the next minor, %s, with `kind: minor`. An urgent patch without them comes from a "
+                    "branch that starts at the tag %s: revert there what that tag has of them. After a revert "
+                    "put the fragment back with `class: node`, and when a class is wrong with the right one"
+                    % (minor, latest))]
 
 
 def wrongly_given_up(latest, listed, was_latest):
