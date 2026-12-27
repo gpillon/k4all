@@ -26,7 +26,7 @@ from release_planner import cluster_patches, given_up, versions
 from release_planner.given_up import is_minor
 
 TAKEN_OVER, REPAIRED = "takenOverBy", "fixedBy"
-DOCS = "One candidate at a time"        # the part of docs/upgrades.md
+DOCS = "One candidate at a time"        # the part of docs/releasing.md
 
 # An entry of releases.yaml. kind: cluster or node. syncs: whether a cluster gets
 # its release manifest. why: why no cluster may take it, or None. next: the release
@@ -102,6 +102,16 @@ def failed(doc):
 # --- what is on its way --------------------------------------------------------------
 def minor_after(version):
     return "v%d.%d.0" % (versions.release_key(version)[0], versions.release_key(version)[1] + 1)
+
+
+def is_newer_stream(version, latest):
+    return versions.release_key(version)[:2] > versions.release_key(latest)[:2]
+
+
+def is_minor_after(version, latest, listed):
+    """Whether the nodes of ``latest``, the Latest release, get ``version`` as a minor. They
+    count the numbers, and `kind` is what somebody wrote. listed: {version: Entry}."""
+    return listed[version].minor or is_newer_stream(version, latest)
 
 
 def on_its_way(latest, known, listed):
@@ -313,6 +323,26 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
     return [problem for problem in found if problem]
 
 
+def is_no_patch(version, latest, tags, listed, minors):
+    """[Problem]: ``version`` is a minor, and its number is the one of a patch. minors: the pull
+    requests of `class: minor` that it ships. Where the minor itself has a tag or an entry,
+    problems() says what to do with it."""
+    newer = is_newer_stream(version, latest)
+    minor = given_up.minor_of(version) if newer else minor_after(latest)
+    if version == minor or minor in listed or minor in tags or not (newer or minors):
+        return []
+    if newer:
+        return [Problem("%s would be the first release of its stream, and a stream begins with a minor"
+                        % version, "give this release the number %s, with `kind: minor`" % minor)]
+    # The nodes that allow only patches would take it, also after a yes of the maintainer.
+    return [Problem("%s is no patch: it ships changes of `class: minor` (%s), which no node may skip"
+                    % (version, ", ".join("#%d" % number for number in minors)),
+                    "make it the next minor, %s, with `kind: minor`. An urgent patch without them comes from a "
+                    "branch that starts at the tag %s: revert there what that tag has of them. After a revert "
+                    "put the fragment back with `class: node`, and when a class is wrong with the right one"
+                    % (minor, latest))]
+
+
 def wrongly_given_up(latest, listed, was_latest):
     """[Problem]: the given-up releases of which GitHub knows better than the person who gave
     them up. was_latest: as in problems(). Nodes can have a saved plan that names a release
@@ -321,7 +351,7 @@ def wrongly_given_up(latest, listed, was_latest):
     if listed.get(latest) and listed[latest].given_up:
         found.append(Problem("%s was given up, and it is the Latest release: clusters take it now"
                              % latest, "leave it in `releases` until its promotion is taken back "
-                             "(docs/upgrades.md, \"To take a promotion back\")"))
+                             "(docs/releasing.md, \"Taking a release back\")"))
     for version in sorted(was_latest, key=versions.release_key):
         gone = version in listed and listed[version].given_up
         if gone and not gone.was_latest:
@@ -422,7 +452,7 @@ def advice(version, problem, tagged):
         where = "On its branch:" if branch else "On main,"
         text += " %s %s. Then delete the tag %s, which published nothing, and tag again." % (
             "If %s cannot wait: on main," % version if wait else where, edit, version)
-    return text + " See docs/upgrades.md, \"%s\"" % DOCS
+    return text + " See docs/releasing.md, \"%s\"" % DOCS
 
 
 # --- the operator that it brings --------------------------------------------------------

@@ -59,7 +59,7 @@ def needs_a_person(facts, version, listed):
     return ("%s comes from a branch, and a person looks at it before it is Latest: the commit of its tag is not on "
             "main's own line, and a merge of its branch does not change that. When it is a patch of an older "
             "stream, put the given-up minor into `givenUp` on main, and the next run says what to look at "
-            "(docs/upgrades.md, \"Giving up a minor\")" % version)
+            "(docs/releasing.md, \"Giving up a minor\")" % version)
 
 
 def too_early(minor, latest, has_rules):

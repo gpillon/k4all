@@ -250,7 +250,7 @@ AT = {"building": 0, "testing": 1, "lab": 2, "waiting": 3}
 STOPPED = ("build", "tests", "lab", "no-lab", "publish")
 
 # The steps of a release that a person makes.
-DOCS = site.OURS + "/blob/main/docs/upgrades.md"
+DOCS = site.OURS + "/blob/main/docs/releasing.md"
 STEPS_OF = {"cluster": DOCS + "#cutting-a-cluster-patch"}
 STEPS_OF_ANY = DOCS + "#how-releases-are-cut"
 ACKNOWLEDGE = site.OURS + "/blob/main/docs/security-advisories.md#acknowledgements"
@@ -1127,6 +1127,9 @@ class State:
             return found
         version, step, stopped = found["version"], found["step"], found["stopped"]
         name, kind = "candidate:" + version, self.graph.get(version, (None,))[0]
+        if version in self.listed and self._latest() \
+                and candidates.is_minor_after(version, self._latest()["tag"], self.listed):
+            kind = "minor"
         works = self._machine_of("promotion")["result"] not in ("not-built", "off")
         run, item, said = found["run"], "candidate-runs", None
         lab = _lab_result(step, stopped, found["lab"])

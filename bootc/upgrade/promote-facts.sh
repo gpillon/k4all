@@ -22,9 +22,9 @@
 #
 # With "next" only what says which release is on its way: the releases, the tags
 # and the assets of each of those prereleases; whether the Latest release has the rules
-# for a patch of an older stream; and branch-facts.py of this checkout, when its
-# releases.yaml prepares such a patch. For "release-planner.py next-release" and
-# "take-over" (k4all#255).
+# for a patch of an older stream; the change fragments of what this checkout ships and no
+# image has; and branch-facts.py of this checkout, when its releases.yaml prepares such a
+# patch. For "release-planner.py next-release" and "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, python3 and jq.
@@ -42,7 +42,7 @@ status=0
 
 # A fact of an earlier run is no answer of today, and nobody could tell the two apart. Only
 # what this script writes: a person names the directory.
-rm -rf "$OUT"/{releases,tags,older-stream,branch}.json "$OUT/approval" \
+rm -rf "$OUT"/{releases,tags,older-stream,fragments,branch}.json "$OUT/approval" \
   "$OUT"/v*/{release,commit,on-main,branch,upgrade-graph}.json "$OUT"/v*/k4all-release.yaml \
   "$OUT"/v*/{records,since,results,lab} || exit 1
 
@@ -284,6 +284,7 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
       keep "$tag/release.json" assets "$tag"
     done
     keep older-stream.json older_stream_after "$(final .isLatest)"
+    keep fragments.json python3 "$UPGRADE/branch-facts.py" --fragments "$(final .isLatest)" HEAD
     older_stream --unpublished
     [ ! -s "$WORK/older" ] ||
       keep branch.json python3 "$UPGRADE/branch-facts.py" "$(final .isLatest)" HEAD

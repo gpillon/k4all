@@ -22,6 +22,7 @@ from test_graph import missing_tag, rp
 from test_release_planner_candidates import RECORD, RELEASES
 from test_release_planner_classify import AREAS, BOT, change, fragment
 from test_release_planner_cluster_track import on_github
+from test_release_planner_promote import says_where_to_look
 
 LADDER, NOTES = "docs/upgrades.md", "docs/release-notes/v2.8.2.md"
 NOW, LATER = "2027-01-04T07:00:00Z", "2027-01-04T07:10:00Z"
@@ -808,7 +809,7 @@ def test_after_a_release_that_was_taken_back_a_person_makes_the_next_one(world, 
     assert why.startswith(BACK % "v2.8.2") and "The next release:" not in said
     # what is missing, and where it says how
     assert "a person makes the next release, with the repair" in why
-    assert "To take a promotion back" in why
+    says_where_to_look(why, "Taking a release back")
     # the same words in each run
     assert world.plan(now="2027-01-18T07:00:00Z")[2] == [why]
 

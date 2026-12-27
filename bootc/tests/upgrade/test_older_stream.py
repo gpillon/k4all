@@ -5,8 +5,10 @@ test_release_planner_promote.py."""
 
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -965,7 +967,204 @@ def test_the_latest_release_cannot_be_given_up(main):
     assert not good and "it is the Latest release: clusters take it now" in said
 
 
-# --- when the facts are fetched -------------------------------------------------------------------------
+# --- the classes of what a patch from main ships ------------------------------------------------------
+def shipped(tree, commit="HEAD", latest="v2.8.3"):
+    """{the number of the fragment: its class}"""
+    proc = subprocess.run([sys.executable, os.path.join(UPGRADE, "branch-facts.py"), "--fragments", latest, commit],
+                          env=dict(os.environ, BRANCH_FACTS_REPO=str(tree)),
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    found = json.loads(proc.stdout)
+    assert found["latest"] == latest
+    return {int(re.search(r"(\d+)\.yaml$", each["path"])[1]): re.match(r"class: (\w+)\n", each["text"])[1]
+            for each in found["fragments"]}
+
+
+def without(repo, *numbers):
+    """The commit of a release: it deletes the fragments of what it ships."""
+    repo.git("rm", "-q", *("bootc/upgrade/changes/%d.yaml" % number for number in numbers))
+    return repo.commit("release: a number that failed", {})
+
+
+def test_a_fragment_that_a_release_deleted_still_says_what_is_in_the_next_one(repo):
+    repo.git("checkout", "-q", "main")
+    assert shipped(repo.path) == {}
+    repo.pull("big", "feat(host)!: big", dict(fragment(460, "minor"), **{HOST: "x\n"}))
+    repo.pull("small", "feat(host): small", dict(fragment(461, "node"), other="2\n"))
+    assert shipped(repo.path) == {460: "minor", 461: "node"}
+    without(repo, 460, 461)
+    assert shipped(repo.path) == {460: "minor", 461: "node"}
+    # the last class counts, also when that one is deleted too
+    repo.commit("chore: the right class of #460", fragment(460, "node"))
+    assert shipped(repo.path) == {460: "node", 461: "node"}
+    without(repo, 460)
+    assert shipped(repo.path) == {460: "node", 461: "node"}
+
+
+def a_minor_that_failed(repo):
+    """The release pull request collects #460, and its release commit deletes the fragment: no
+    commit on main's own line ever had it."""
+    repo.git("checkout", "-q", "-b", "release/v2.9.0", "main")
+    repo.pull("big", "feat(host)!: big", dict(fragment(460, "minor"), **{HOST: "x\n"}), into="release/v2.9.0")
+    without(repo, 460)
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #462 from release/v2.9.0", "release/v2.9.0")
+    repo.push("main")
+
+
+@pytest.mark.parametrize("depth", [1, 2])       # of the build of a tag, and of a pull request
+def test_a_release_that_collects_others_hides_none(repo, tmp_path, depth):
+    a_minor_that_failed(repo)
+    assert shipped(repo.path) == {460: "minor"}
+    assert shipped(repo.as_the_runner_has_it(tmp_path / "runner", "main", depth)) == {460: "minor"}
+    assert shipped(repo.path, "v2.8.3") == {}
+
+
+def test_after_a_cluster_patch_it_is_all_that_no_image_has(tmp_path):
+    repo = Repository(tmp_path, image="v2.8.2")
+    assert shipped(repo.path, "main") == {440: "minor", 441: "node"}
+
+
+def the_image_has(repo, *fragments_of_it):
+    """The Latest release, with an image of its own, did not delete these fragments."""
+    repo.git("checkout", "-q", "main")
+    repo.commit("release: v2.9.0", {name: text for each in fragments_of_it for name, text in each.items()})
+    repo.git("tag", "-f", "v2.9.0")
+    repo.push("main", "v2.9.0")
+
+
+def test_what_the_last_image_has_is_not_shipped_again(repo):
+    the_image_has(repo, fragment(460, "minor"), fragment(461, "node"))
+    assert shipped(repo.path, latest="v2.9.0") == {}
+    # the next release deletes them, as CONTRIBUTING.md asks
+    without(repo, 460, 461)
+    assert shipped(repo.path, latest="v2.9.0") == {}
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_but_a_class_that_somebody_corrects_after_it_counts(repo, deleted):
+    the_image_has(repo, fragment(460, "node"), fragment(461, "minor"))
+    repo.commit("chore: the right classes", dict(fragment(460, "minor"), **fragment(461, "node")))
+    if deleted:
+        without(repo, 460, 461)
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor", 461: "node"}
+
+
+@pytest.mark.parametrize("before", [None, "node"])
+def test_a_class_that_a_merge_writes_by_hand_counts(repo, before):
+    repo.git("checkout", "-q", "-b", "side", "main")
+    repo.commit("feat(host): a part", {HOST + "-part": "x\n"})
+    repo.git("checkout", "-q", "main")
+    if before:
+        repo.commit("feat(host): the other part", fragment(460, before))
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    repo.commit("Merge branch 'side'", fragment(460, "minor"))
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+    without(repo, 460)
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_merge_after_the_release_does_not_hide_a_class(repo, by_hand):
+    """The merge does not have the fragment, and its second parent does. A number that failed
+    had deleted it before, with another class."""
+    repo.git("checkout", "-q", "main")
+    repo.commit("feat(host)!: a contract", fragment(460, "node"))
+    without(repo, 460)
+    repo.commit("chore: the right class", fragment(460, "minor"))
+    repo.git("checkout", "-q", "-b", "side")
+    repo.commit("feat(host): a part", {HOST + "-part": "x\n"})
+    repo.git("checkout", "-q", "main")
+    if by_hand:
+        repo.commit("docs: a page", {"docs/page": "x\n"})
+    else:
+        without(repo, 460)
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    if by_hand:
+        repo.git("rm", "-q", "bootc/upgrade/changes/460.yaml")
+    repo.commit("Merge branch 'side'", {})
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+def test_a_fragment_that_a_merge_never_takes_in_counts(repo):
+    """The merge has the change, and no commit deletes the fragment."""
+    repo.git("checkout", "-q", "-b", "side", "main")
+    repo.commit("feat(host)!: a contract", dict(fragment(460, "minor"), **{HOST + "-part": "x\n"}))
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    repo.git("rm", "-q", "-f", "bootc/upgrade/changes/460.yaml")
+    repo.commit("Merge branch 'side'", {})
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """at(MINUTE): the time of the commits that follow."""
+    now = int(time.time())
+    return lambda minute: monkeypatch.setenv("GIT_COMMITTER_DATE", "%d +0000" % (now + 60 * minute))
+
+
+@pytest.mark.parametrize("before", [None, "cluster"])
+def test_a_merge_that_takes_one_side_says_the_class(repo, at, before):
+    """The commit of the other side is the newer one."""
+    repo.git("checkout", "-q", "main")
+    at(1)
+    if before:
+        repo.commit("feat(host)!: a contract", fragment(460, before))
+    repo.git("checkout", "-q", "-b", "side")
+    at(2)
+    repo.commit("chore: this class", fragment(460, "minor"))
+    repo.git("checkout", "-q", "main")
+    at(3)
+    repo.commit("chore: that class", fragment(460, "node"))
+    at(4)
+    repo.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "Merge branch 'side'", "side")
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+    at(5)
+    without(repo, 460)
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+@pytest.mark.parametrize("before, then", [("minor", "node"), ("node", "minor")])
+def test_a_class_that_a_release_puts_back_and_deletes_counts(repo, at, before, then):
+    """The number before that failed had deleted the fragment."""
+    repo.git("checkout", "-q", "main")
+    at(1)
+    repo.commit("feat(host)!: a contract", fragment(460, before))
+    at(2)
+    without(repo, 460)
+    repo.git("checkout", "-q", "-b", "release")
+    at(3)
+    repo.commit("chore: the right class", fragment(460, then))
+    at(4)
+    without(repo, 460)
+    repo.git("checkout", "-q", "main")
+    at(5)
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge branch 'release'", "release")
+    assert shipped(repo.path, latest="v2.9.0") == {460: then}
+
+
+def test_a_revert_on_the_branch_needs_its_fragment_back(tmp_path):
+    """The tag of a cluster patch has a change of the host that no image has."""
+    repo = Repository(tmp_path, image="v2.8.2")
+    repo.start().revert(repo.big)
+    assert shipped(repo.path) == {440: "minor", 441: "node"}
+    repo.commit("chore: #440 is taken back", fragment(440, "node"))
+    assert shipped(repo.path) == {440: "node", 441: "node"}
+
+
+def test_a_history_with_an_end_says_nothing(repo, tmp_path):
+    a_minor_that_failed(repo)
+    whole = repo.origin.with_name("whole.git")
+    repo.origin.rename(whole)
+    subprocess.run(["git", "clone", "-q", "--bare", "--depth=1", "--no-single-branch", "file://%s" % whole,
+                    str(repo.origin)], check=True)
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "main")
+    proc = subprocess.run([sys.executable, os.path.join(UPGRADE, "branch-facts.py"), "--fragments", "v2.8.3", "HEAD"],
+                          env=dict(os.environ, BRANCH_FACTS_REPO=str(tree)), capture_output=True, text=True, check=False)
+    assert (proc.returncode, proc.stdout) == (1, "") and "shallow" in proc.stderr
+
+
 @pytest.mark.parametrize("prepares, fetched", [("v2.8.2", True), ("v2.10.0", False), (None, False)])
 def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares, fetched):
     if prepares:
@@ -973,7 +1172,28 @@ def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares,
     os.makedirs(tmp_path / "git")
     repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
     repo.start().pick(repo.fix).release()
-    tree = repo.as_the_runner_has_it(tmp_path / "runner", "refs/tags/v2.8.2")
+    out = fetched_next(main, tmp_path, repo, "refs/tags/v2.8.2")
+    assert (out / "branch.json").exists() is fetched
+    assert json.loads((out / "older-stream.json").read_text()) == {"latest": "v2.8.1", "olderStream": False}
+    if fetched:
+        assert json.loads((out / "branch.json").read_text()) == facts_of(repo.path, latest="v2.8.1")
+
+
+def test_a_patch_from_main_after_a_minor_that_failed_is_not_built(tmp_path):
+    """The tag of v2.9.0 and its entry are gone. The real promote-facts.sh, git and next-release."""
+    main = Main(tmp_path / "main").node("v2.8.2").tag("v2.8.2", published=False)
+    os.makedirs(tmp_path / "git")
+    repo = Repository(tmp_path / "git", "v2.8.1", "v2.8.2")
+    a_minor_that_failed(repo)
+    repo.git("push", "-q", "origin", ":refs/tags/v2.9.0")
+    out = fetched_next(main, tmp_path, repo, "main")
+    proc = run("next-release", "--facts", out, "--repo", main.path / "repo", "--tag", "v2.8.2")
+    assert proc.returncode == 1 and "v2.8.2 is no patch: it ships changes of `class: minor` (#460)" in proc.stderr
+
+
+def fetched_next(main, tmp_path, repo, ref):
+    """What promote-facts.sh finds in the mode `next` in a checkout of ``ref``."""
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", ref)
     facts, listed = main.write()
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
@@ -987,7 +1207,4 @@ def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares,
         env=dict(os.environ, PATH="%s:%s" % (gh.parent, os.environ["PATH"]), K4ALL_REPO=str(listed),
                  BRANCH_FACTS_REPO=str(tree)), capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
-    assert (out / "branch.json").exists() is fetched
-    assert json.loads((out / "older-stream.json").read_text()) == {"latest": "v2.8.1", "olderStream": False}
-    if fetched:
-        assert json.loads((out / "branch.json").read_text()) == facts_of(repo.path, latest="v2.8.1")
+    return out

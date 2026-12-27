@@ -56,7 +56,7 @@ NOTHING, WAIT, STOP, WRITE, TAG = "nothing", "wait", "stop", "write", "tag"
 # What the job with the bot's key has in the place of the notes on the versions and the
 # images: it never renders upstream's charts. No text has this character.
 NOT_KNOWN = "\0"
-TAKING_BACK = "docs/upgrades.md, \"To take a promotion back\""
+TAKING_BACK = "docs/releasing.md, \"Taking a release back\""
 OTHER = 3       # exit code: nothing is red, and nothing may be cut
 
 # GitHub and main, read once. holds: [in_flight.Hold]. mine: the version whose entry
@@ -367,7 +367,7 @@ def wrong_merge(entries, merged, files):
 
 
 # --- the texts -----------------------------------------------------------------------------------
-DOCS = "https://github.com/gpillon/k4all/blob/main/docs/upgrades.md" \
+DOCS = "https://github.com/gpillon/k4all/blob/main/docs/releasing.md" \
     "#the-cluster-track-cuts-a-cluster-patch"
 
 

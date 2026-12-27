@@ -65,7 +65,7 @@ For whoever cuts the releases:
   that its release commit deleted, because those changes wait again. Not when the
   same pull request adds the node patch or the minor that takes it over: that
   release ships them. The pull request that gives a release up does the same
-  ([docs/upgrades.md](docs/upgrades.md#giving-up-a-minor)).
+  ([docs/releasing.md](docs/releasing.md#giving-up-a-minor)).
 - A patch of the stream before a minor that was given up comes from a branch. The
   pull request that lists it on `main` deletes no fragments, because the content
   of `main` waits for the next minor.
@@ -73,8 +73,8 @@ For whoever cuts the releases:
   the file of `--verdict`: that looks green when the track only waits.
 
 The `change-fragment` check says what is missing or does not match the diff:
-`class: cluster` with a host change, or `preReboot: true` without one. For now
-it only warns.
+`class: cluster` with a host change, or `preReboot: true` without one. It
+only warns.
 
 If a pull request was merged without a fragment, or with a wrong one, add or
 fix the file with its number in a new pull request.
@@ -82,6 +82,70 @@ fix the file with its number in a new pull request.
 Do not delete fragments. The release commit of a node patch or a minor release
 deletes those of the changes it ships; a cluster patch keeps them, because the
 next node patch still reads them.
+
+## Run the tests on your machine
+
+You need Linux, `git`, Python 3 and [uv](https://docs.astral.sh/uv/). The tests
+build no image and start no cluster. Your clone needs the tags, because some
+tests read the tools of older releases:
+
+```bash
+git fetch --tags
+uvx --with pyyaml --with jsonschema --with pytest-xdist \
+  --with-requirements bootc/upgrade/ai-requirements.txt \
+  pytest -q -n auto bootc/tests/upgrade
+```
+
+That is the whole suite, and it takes long: GitHub splits it over four machines.
+For one part of it name a file, for example `bootc/tests/upgrade/test_drain.py`.
+To run it with the Python packages that you have installed:
+`make -C bootc test-upgrade`.
+
+Some tests need `yq` of mikefarah, version 4, in `PATH` or named by
+`K4ALL_TEST_YQ`. Without it they are skipped. GitHub skips none: a skipped test
+makes the checks red there.
+
+The linters, the installer and the k4all addon:
+
+```bash
+uvx pre-commit run --all-files
+(cd k4all-anaconda-addon && uvx --with pyyaml --from pytest python -m pytest -q tests)
+(cd headlamp-plugin/plugin && npm ci && npm run lint && npm run tsc && npm test)
+```
+
+On GitHub a pull request also gets a cluster in containers, and the checks of
+the versions, the charts and the change fragment. No image and no ISO is built
+for it. `main` asks for four of these checks: they are in
+[release-automation.md](docs/release-automation.md).
+
+## Add a component
+
+A component is something that the k4all-operator installs in the cluster, such
+as Velero. Its version is written in one place, the release manifest, and a few
+files say what the automation does with it.
+
+1. **The release manifest**, `bootc/overlay/usr/local/share/k4all-release.yaml`:
+   an entry with its `type`, `version`, `namespace`, and `dependsOn` when it
+   needs another one first. Pin the versions of its images as well.
+2. **Is it optional?** Then give it a `featureGate`. The k4all-operator has to
+   know that gate: an operator that does not know it installs nothing. So the
+   gate comes first, in a release of
+   [k4all-operator](https://github.com/gpillon/k4all-operator), and with it the
+   field in the ClusterConfig. The installer has a list of these fields of its
+   own, `k4all-anaconda-addon/com_k4all_installer/constants.py`, and checks a
+   kickstart with it. Its tests are red when the new ClusterConfig, in
+   `k4all-anaconda-addon/tests/fixtures/`, has a field that the list has not.
+3. **Where its updates come from**: an entry in
+   [`bump-policy.yaml`](bootc/upgrade/bump-policy.yaml). The top of that file
+   explains each field. A version for which nobody should look for updates goes
+   under `notBumped`, with the reason.
+4. **Its name on the status page**: a line in
+   `bootc/upgrade/release_planner/status_texts.py`.
+5. **A change fragment**: see [above](#change-fragments).
+6. **A page in `docs/`**, when there is something to choose or to know, and a
+   line in [docs/README.md](docs/README.md).
+
+A test is red when 3 or 4 is missing, and it says what to add.
 
 ## CRD changes in a minor
 
@@ -262,7 +326,7 @@ merges when all of this is true:
   `releases.yaml` after the branch was made;
 - no release is on its way: no version tag is newer than the Latest release,
   except one that is blocked or was given up in `releases.yaml`
-  ([docs/upgrades.md](docs/upgrades.md#one-candidate-at-a-time));
+  ([docs/releasing.md](docs/releasing.md#one-candidate-at-a-time));
 - nobody stopped it, and the switch is on.
 
 It looks at all but upstream's versions once more right before the merge, and
@@ -301,7 +365,7 @@ moment of the merge counts.
 After the merge the same run can cut a cluster patch, with a second pull request of
 the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
 the same ways to stop it:
-[docs/upgrades.md](docs/upgrades.md#the-cluster-track-cuts-a-cluster-patch).
+[docs/releasing.md](docs/releasing.md#the-cluster-track-cuts-a-cluster-patch).
 
 The bot has two more kinds of pull requests:
 
@@ -311,7 +375,7 @@ The bot has two more kinds of pull requests:
   bot merges it when it is, byte for byte, what the answers say.
 
 Both kinds have a switch of their own. How to answer, and how to stop them:
-[docs/upgrades.md](docs/upgrades.md#updates-that-need-the-maintainer).
+[docs/releasing.md](docs/releasing.md#updates-that-need-the-maintainer).
 
 ### Your commit on a branch of the bot
 

@@ -56,9 +56,10 @@ use it for a better message.
 ## The older stream opens again
 
 A minor closes the stream before it as soon as it has its tag, because only one
-release at a time waits for its promotion. It does not close the stream when it is
-given up, or blocked after its promotion was taken back: then a v2.8.4 can follow
-the tag v2.9.0.
+release at a time waits for its promotion. When it is given up, the stream is open
+again: a v2.8.4 can follow the tag v2.9.0. A minor that was Latest and was taken back
+keeps the stream closed until its replacement: some clusters have it already, and it
+stays listed.
 
 v2.8.4 is then built from a branch, like an exit patch (ADR-0010). The branch starts
 at the tag of the Latest release and has the fix picked from main. Four rules hold for
@@ -70,7 +71,7 @@ it:
   they must not go down. The operator has one line of releases of its own: if
   v2.8.4 needs a new one, it takes one of that line, which must then also support
   the Kubernetes minor of the 2.8 stream.
-- **Its own `releases.yaml` has the minor in `givenUp`, or blocked,** as main has
+- **Its own `releases.yaml` has the minor in `givenUp`,** as main has
   it. A release publishes the graph of its own commit. Main lists v2.8.4 before
   the replacement is tagged.
 - **It ships no change of `class: minor`.** Nobody can pick one from main, whether
@@ -169,7 +170,7 @@ where the table says it:
 | v2.9.0 given up | nothing to do | nothing to do |
 | then v2.8.4 | goes to v2.8.4, also by itself | nothing to do |
 | then v2.10.0 with `minFrom: v2.8.4` | v2.8.4, then v2.10.0 | goes to v2.10.0 |
-| v2.9.0 blocked and still listed, and v2.8.4 | goes to v2.8.4, also by itself | nothing to do |
+| v2.9.0 blocked and still listed, and v2.8.4 (the tools could do it, the release planner does not build it) | goes to v2.8.4, also by itself | nothing to do |
 | the same, and v2.10.0 | the tools refuse the graph, the readers find no path | the tools refuse the graph, the readers go to v2.10.0 |
 | v2.9.0 given up, then v2.9.1 | the tools refuse the graph, the readers go to v2.9.1 | the same |
 | v2.9.0 given up, then v2.8.4, v2.10.0 with 1.36 and v2.11.0 with 1.37 (the tools only) | v2.8.4, then v2.10.0, then v2.11.0 | goes to v2.10.0, which has the older Kubernetes, then to v2.11.0 |
@@ -231,8 +232,7 @@ branch.
 - The pull request check that compares pins asks for the pins of a given-up
   release only with `wasLatest: true`, and always for the operator's.
 - The rules "no release below the highest tag" and "Latest goes to the highest
-  tag" do not count the tags of given-up releases. The first does not count a
-  minor that is blocked after its promotion was taken back, either.
+  tag" do not count the tags of given-up releases.
 - A given-up minor costs a number. It costs the nodes no extra reboot.
 - Entering a stream at its latest patch, without the stop at X.Y.0
   ([#47](https://github.com/gpillon/k4all/issues/47)), is not part of this. It
