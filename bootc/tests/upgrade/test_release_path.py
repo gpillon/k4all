@@ -1858,8 +1858,14 @@ def test_only_a_final_release_says_that_it_is_in_test(tmp_path, name, prerelease
 def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     text = " ".join(rp.make_latest_steps(ku, "v2.8.1", "gpillon/k4all").replace(
         "\\\n", " ").split())
+    # The docs name no real release in a command: whoever copies it would change that one.
     with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
         docs = " ".join(fh.read().replace("\\\n", " ").split())
+    docs = docs.replace("V=vX.Y.Z ", "").replace('"$V"', "v2.8.1").replace(
+        """echo '{"run": "by hand"}' > promotion.json && gh release upload v2.8.1 promotion.json --repo""",
+        """echo '{"version": "v2.8.1", "run": "by hand"}' > promotion.json """
+        "&& gh release upload v2.8.1 promotion.json --repo")
+    steps = docs.partition(" ## Cutting a cluster patch ")[2].partition(" ## ")[0]
     # the lab run, the highest tag, the file that the lab used, Latest, the proof
     commands = [
         "gh workflow run lab.yaml --repo gpillon/k4all --ref main -f scenario=sync -f size=lab-3node "
@@ -1883,7 +1889,7 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         "gh api repos/gpillon/k4all/releases/latest --jq .tag_name",
         "curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/"
         "upgrade-graph.json | sha256sum"]
-    for where in (text, docs):
+    for where in (text, steps):
         assert [where.count(command) for command in commands] == [1] * len(commands)
         assert sorted(commands, key=where.index) == commands
         assert "must print `true`: ```bash git ls-remote" in where
@@ -1945,7 +1951,8 @@ def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does()
                  and "lab.yaml" not in line] for text in (image, patch)]
     assert commands[0] == commands[1] and len(commands[0]) == 9
     with open(os.path.join(REPO, "docs", "releasing.md"), encoding="utf-8") as fh:
-        assert lab % asked["node"] in " ".join(fh.read().replace("\\\n", " ").split())
+        assert lab % asked["node"].replace("v2.8.2", '"$V"') in " ".join(
+            fh.read().replace("\\\n", " ").split())
 
 
 @pytest.mark.parametrize("version, lab", [
