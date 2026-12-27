@@ -401,8 +401,9 @@ pull request of v2.11.0 gives it up.
 ### The next minor
 
 v2.10.0 has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0 gets
-`replacedBy: v2.10.0` in the same pull request. It may have an older version of a component than
-v2.9.0 had, which can be the repair. Two things are different:
+`replacedBy: v2.10.0` in the same pull request. When v2.9.0 was Latest, nothing in v2.10.0 may be older
+than in v2.9.0. When it never was, v2.10.0 may have an older version of a component, which can be the
+repair. Two things are different:
 
 - **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
 - **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
