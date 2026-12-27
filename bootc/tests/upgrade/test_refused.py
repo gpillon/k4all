@@ -453,4 +453,4 @@ def test_a_download_that_does_not_end_its_step_leaves_nothing():
              for line in s.get("run", "").splitlines()
              if re.search("download\\.sh|DOWNLOAD_FAILED|\\|\\| TAGGED=", line)]
     assert [line.strip() for line in lines if re.search("DOWNLOAD_FAILED=|TAGGED=", line)] == \
-        ['TAGGED=$(DOWNLOAD_FAILED= tagged) || TAGGED=""']
+        ['TAGGED=$(DOWNLOAD_FAILED= tagged_or_rehearsed) || TAGGED=""']

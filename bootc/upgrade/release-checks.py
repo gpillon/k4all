@@ -4,7 +4,9 @@
 
     release-checks.py new-version VERSION < tags
     release-checks.py published VERSION < releases
+    release-checks.py image IMAGE VERSION [--rehearsal]
     release-checks.py graph upgrade-graph.json [--manifest VERSION=FILE]
+                            [--rehearsal VERSION]
     release-checks.py latest VERSION [--releases FILE] < tags
     release-checks.py body VERSION --repository OWNER/REPO [--notes-dir DIR]
     release-checks.py cephcsi [RELEASE_MANIFEST]
@@ -18,6 +20,10 @@ published    Prints true when the GitHub release of VERSION is published
              (not a draft), false otherwise. The build of a published
              release changes no file of it: built again, the graph would
              carry what the registry and the code say today.
+image        Prints the digest of IMAGE:VERSION, the multi-arch index that nodes
+             of the release VERSION get. With --rehearsal VERSION may be no
+             release yet: while the registry has no such tag, the digest of
+             IMAGE:rehearsal-VERSION, which its rehearsal pushed.
 graph        Fails when an entry of the upgrade graph has `digest`, or has
              an indexDigest that is not the digest of the release's
              multi-arch index in the registry (docker buildx imagetools,
@@ -34,6 +40,8 @@ graph        Fails when an entry of the upgrade graph has `digest`, or has
              from the graph before, so this is where a manifest that
              changed after it was published shows. A blocked one may have
              no manifest, and its asset is not read.
+             --rehearsal VERSION: this one release may have the image of its
+             rehearsal, as for the command image.
 latest       Prints true when VERSION is a release (not a prerelease) and
              no release tag is higher, false otherwise. Fails when VERSION
              is not one of the tags: the list is empty or not this
@@ -209,6 +217,32 @@ def registry_index(image, version):
     if not isinstance(manifest, dict):
         raise LookupError("unexpected output: %s" % proc.stdout.strip())
     return manifest
+
+
+# The version job of build.yaml puts this before the version in the name of an
+# image that no tag's build pushes.
+REHEARSAL = "rehearsal-"
+
+
+def rehearsal_index(image, version):
+    """registry_index(), and for a version without an image, so one that is no
+    release yet, the one of its rehearsal."""
+    try:
+        return registry_index(image, version)
+    except LookupError as exc:
+        # Any other failure says nothing about whether the release has one.
+        if "not found" not in str(exc):
+            raise
+        missing = exc
+    try:
+        found = registry_index(image, REHEARSAL + version)
+    except LookupError as exc:
+        if "not found" not in str(exc):
+            raise
+        raise LookupError("%s; %s" % (missing, exc)) from exc
+    print("%s:%s is not there: %s has the image of its rehearsal"
+          % (image, version, REHEARSAL + version), file=sys.stderr)
+    return found
 
 
 def is_index(manifest):
@@ -1101,6 +1135,11 @@ def main(argv=None, lookup=None):
     published = sub.add_parser("published",
                                help="print whether VERSION is a published release")
     published.add_argument("version")
+    image = sub.add_parser("image", help="print the digest of the image of VERSION")
+    image.add_argument("image")
+    image.add_argument("version")
+    image.add_argument("--rehearsal", action="store_true",
+                       help="when it is not there: the one of its rehearsal")
     graph = sub.add_parser("graph",
                            help="check upgrade-graph.json against the registry")
     graph.add_argument("path")
@@ -1108,6 +1147,8 @@ def main(argv=None, lookup=None):
                        metavar="VERSION=FILE",
                        help="the manifest of the cluster patch being built, "
                             "which is not uploaded yet")
+    graph.add_argument("--rehearsal", metavar="VERSION",
+                       help="this release may have the image of its rehearsal")
     latest = sub.add_parser("latest",
                             help="print whether VERSION is the highest release")
     latest.add_argument("version")
@@ -1158,6 +1199,15 @@ def main(argv=None, lookup=None):
             error("the release list is not a JSON array")
             return 1
         print("true" if is_published(args.version, releases) else "false")
+    elif args.command == "image":
+        try:
+            found = (rehearsal_index if args.rehearsal else registry_index)(args.image, args.version)
+            if not str(found.get("digest", "")).startswith("sha256:"):
+                raise LookupError("the registry gives it no digest: %s" % found)
+        except LookupError as exc:
+            error("%s:%s: %s" % (args.image, args.version, exc))
+            return 1
+        print(found["digest"])
     elif args.command == "graph":
         try:
             with open(args.path, encoding="utf-8") as fh:
@@ -1165,7 +1215,8 @@ def main(argv=None, lookup=None):
         except (OSError, ValueError) as exc:
             error("cannot read %s: %s" % (args.path, exc))
             return 1
-        problems = graph_errors(doc)
+        problems = graph_errors(doc, lambda image, version: (
+            rehearsal_index if version == args.rehearsal else registry_index)(image, version))
         if not problems:
             tool = load_tool()
             try:

@@ -497,12 +497,13 @@ A cluster with two nodes has one such node, for about 10 minutes. The hop that a
 the same checks, in `hop/`. The looks are in `evidence/cluster/old-image.jsonl`, and the cluster's
 warnings at the end in `old-image-events.json`.
 
-**A candidate that is not a release yet** needs its image, under its version as
-the tag, and a graph with the image's digest:
+**A candidate that is not a release yet** needs its image and a graph with the
+image's digest. The image has its version as the tag. While the registry has no such
+tag, the lab takes the image of its rehearsal, `rehearsal-vX.Y.Z`:
 
 - `graph` empty: the published graph, plus the candidate's entry in
   `releases.yaml` of the branch you start the workflow from, plus the digest
-  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  that this image has now. Start it from the candidate's branch (`--ref`). A
   download of the release's own graph that fails is treated as "no release" too:
   the log of the job Release says which graph it took;
 - `graph` = the https URL of a graph that has the candidate, for example the

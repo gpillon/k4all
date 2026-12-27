@@ -284,10 +284,14 @@ jobs:
             bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
               --format '{{json .Manifest}}' | jq -r .digest
           }
+          tagged_or_rehearsed() {   # it may be no release yet
+            bootc/tests/download.sh python3 bootc/upgrade/release-checks.py image \
+              "$IMAGE" "$CANDIDATE" --rehearsal
+          }
           if [ "$GRAPH_SOURCE" = release ]; then
             TAGGED=$(tagged)    # compared below: without it the test ends here
           else
-            TAGGED=$(DOWNLOAD_FAILED= tagged) || TAGGED=""
+            TAGGED=$(DOWNLOAD_FAILED= tagged_or_rehearsed) || TAGGED=""
           fi
           echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
           case "$GRAPH_SOURCE" in

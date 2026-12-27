@@ -176,9 +176,8 @@ jobs:
             echo "the graph of the release ${VERSION}"
           elif [ "$SCENARIO" = hop ]; then
             # As in vm-test.yaml: the entry of this branch's releases.yaml.
-            echo "${VERSION} is no release: the published graph, and the image with its tag"
-            DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" \
-              --format '{{json .Manifest}}' | jq -r .digest)"
+            echo "${VERSION} is no release: the published graph, and its image or its rehearsal's"
+            DIGEST="$(python3 bootc/upgrade/release-checks.py image "$IMAGE" "$VERSION" --rehearsal)"
             get "${RELEASES}/latest/download/upgrade-graph.json"
             mv graph/found.json graph/published.json
             python3 bootc/tests/vm/vm-graph.py graph graph/published.json \
