@@ -45,7 +45,7 @@ export function NodeSettingsPage() {
 
 function NodeSettingsEditor({ data }: { data: K4allData }) {
   const kubeletPrior = useKubeletPrior();
-  const editor = useSettingsEditor(data, { kubeletPrior });
+  const editor = useSettingsEditor(data, { kubeletPrior, singleNode: data.nodes?.length === 1 });
   const operatorNode = useOperatorNode();
   // Only with Virtualization on: no KubeVirt CR to read otherwise.
   const kv = useKubeVirt(data.cc?.spec?.features?.virt?.enabled === true);

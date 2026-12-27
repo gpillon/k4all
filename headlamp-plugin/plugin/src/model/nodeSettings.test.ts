@@ -1,6 +1,7 @@
 import { clusterConfigV270, nodeWithCapacity } from './fixtures';
 import {
   actionFor,
+  actionLabel,
   changedNodeFields,
   clearedKubeletValue,
   hugepageMath,
@@ -140,9 +141,27 @@ describe('rolloutPlan', () => {
       ['cp-1', 'none', 'kubelet'],
     ]);
     expect(plan.summary).toMatch(/without a drain/);
+    expect(plan.downtime).toMatch(/kubelet stops the pods above it/);
   });
 
-  it('on a single node only cordons, and the workloads stop', () => {
+  it('speaks of a drain only where there is one', () => {
+    const drafts: ClusterConfigSpec[] = [
+      { nodes: { kubelet: { maxPods: 250 } } },
+      { nodes: { kubelet: { cpuManagerPolicy: 'static', reservedSystemCPUs: '0-1' } } },
+      { nodes: { iommu: true } },
+    ];
+    for (const draft of drafts) {
+      const one = rolloutPlan({ base, draft, nodes: [nodes[2]] });
+      expect(one.summary).not.toMatch(/drain|next one/);
+      expect(actionLabel(one.action!, true)).not.toMatch(/^drain/);
+      expect(rolloutPlan({ base, draft, nodes }).summary).toMatch(/drain/);
+    }
+    expect(actionLabel('drain-restart', true)).toBe('cordon, kubelet restart');
+    expect(actionLabel('drain-reboot', true)).toBe('cordon, reboot');
+    expect(actionLabel('drain-reboot', false)).toBe('drain, reboot');
+  });
+
+  it('on a single node only cordons, and the containers keep running while they fit', () => {
     const plan = rolloutPlan({
       base,
       draft: { nodes: { kubelet: { cpuManagerPolicy: 'static', reservedSystemCPUs: '0-1' } } },
@@ -152,7 +171,10 @@ describe('rolloutPlan', () => {
     expect(plan.steps).toEqual([
       expect.objectContaining({ node: 'cp-1', drain: 'cordon', restart: 'kubelet' }),
     ]);
-    expect(plan.downtime).toMatch(/workloads stop/);
+    expect(plan.downtime).toMatch(
+      /the containers keep running, but kubelet stops a pod that no longer fits/
+    );
+    expect(plan.downtime).not.toMatch(/workloads stop/);
   });
 
   it('skips nodes on a release without the node-settings agent', () => {
