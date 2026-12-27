@@ -193,7 +193,7 @@ osv() { # VERSION [first]    first: stop at the first page with something in it
        + if $token == "" then {} else {page_token: $token} end' |
       curl -fsS --retry 2 --retry-max-time 100 --max-time 90 -o "${page}" \
         -H 'Content-Type: application/json' -d @- "${OSV_API}" || return 1
-    jq -c '.vulns[]? | {id, summary, withdrawn, severity, affected: [.affected[]
+    jq -c '.vulns[]? | {id, summary, published, withdrawn, severity, affected: [.affected[]
       | select(.package.ecosystem == "Linux" and .package.name == "Kernel")
       | {ranges: [.ranges[] | select(.type == "ECOSYSTEM") | {events}]}]}' "${page}" || return 1
     token="$(jq -r '.next_page_token // ""' "${page}")" || return 1

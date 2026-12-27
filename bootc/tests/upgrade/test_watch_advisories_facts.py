@@ -91,7 +91,8 @@ def world(hub, tmp_path):
             "6.1.1 a": {"vulns": [{"id": "CVE-2024-1", "affected": [], "severity": [
                 {"type": "CVSS_V3", "score": "x"}]},
                                   {"id": "CVE-2024-2", "affected": []}], "next_page_token": "b"},
-            "7.3.9 ": {"vulns": [{"id": "CVE-2026-1", "summary": "one", "details": "long", "affected": [
+            "7.3.9 ": {"vulns": [{"id": "CVE-2026-1", "summary": "one", "details": "long",
+                                   "published": "2026-12-22T13:44:01Z", "affected": [
                 kernel_package({"introduced": "0"}, {"fixed": "7.3.10"}),
                 {"package": {"ecosystem": "Debian", "name": "linux"}, "ranges": []}, {"ranges": []}],
                 "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/S:C/x"}]}], "next_page_token": "c"},
@@ -129,6 +130,7 @@ def test_the_pages_of_osv_become_one_answer_about_the_shipped_kernel(world):
     assert [facts["osv-kernel"][name] for name in ("version", "control", "control_scored")] == ["7.3.9", 2, 1]
     # only what the planner reads: a kernel of some months has thousands of them
     assert first == {"id": "CVE-2026-1", "summary": "one", "withdrawn": None,
+                     "published": "2026-12-22T13:44:01Z",
                      "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/S:C/x"}],
                      "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "7.3.10"}]}]}]}
     assert second["id"] == "CVE-2026-2"

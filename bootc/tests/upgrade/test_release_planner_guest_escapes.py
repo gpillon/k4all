@@ -608,6 +608,19 @@ def test_a_few_holes_without_a_score_are_normal(world):
     assert about(world.check()[0], "kernel") == []
 
 
+@pytest.mark.parametrize("day, scored, missing", [
+    (22, 0, False), (25, 0, False), (26, 0, True), (26, 1, False)])
+def test_many_new_holes_without_a_score_are_normal_for_three_days(world, day, scored, missing):
+    # on 22 December 2026 the kernel's team published 548 that 7.3.9 has, and the first
+    # of them had a score on the next day
+    ship_kernel(world, "7.3.10")
+    unrated = dict(real("osv-7.3.10")["holes"][0], published="2026-12-22T13:44:01Z")
+    rated = dict(unrated, severity=[{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}])
+    world.edit("osv-kernel", lambda doc: doc.update(holes=[unrated] * (548 - scored) + [rated] * scored))
+    red, _ = world.check(datetime.date(2026, 12, day))
+    assert bool(about(red, "could not check the kernel", "its scores are missing")) == missing
+
+
 KNOWN = "CVE-2024-3446"
 
 
