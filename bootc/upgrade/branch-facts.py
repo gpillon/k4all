@@ -125,13 +125,17 @@ def title(repo, commit):
 
 def last_text(repo, path, ref, *others):
     """The file ``path`` at ``ref``, or as its history had it last, or at the first of ``others``."""
-    # -c: a merge can write it too, when somebody resolves a conflict. git names each merge, and
-    # the file only under those that wrote it.
-    log = git(repo, "log", "--full-history", "-c", "--name-only", "--format=%x00%H", "--diff-filter=AM", ref,
-              "--", path)
-    wrote = (each.split() for each in log.split("\0"))
-    last = next((words[0] for words in wrote if len(words) > 1), None)
-    return text_at(repo, path, ref, last, *others)
+    def newest(kind):
+        """The newest commit that did this to the file, or None. -c: a merge can do it too, when
+        somebody resolves a conflict. git names each merge, and the file only under those that did."""
+        log = git(repo, "log", "--full-history", "-c", "--name-only", "--format=%x00%H",
+                  "--diff-filter=" + kind, ref, "--", path)
+        return next((words[0] for words in map(str.split, log.split("\0")) if len(words) > 1), None)
+
+    # What the newest deletion took away. The newest commit that wrote the file can be the one of
+    # a side that a merge did not take. A merge that never takes the file in leaves no deletion.
+    gone = newest("D")
+    return text_at(repo, path, ref, gone + "^" if gone else newest("AM"), *others)
 
 
 def brought(repo, commit, paths, line):

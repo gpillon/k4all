@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -1065,9 +1066,12 @@ def test_a_class_that_a_merge_writes_by_hand_counts(repo, before):
 
 @pytest.mark.parametrize("by_hand", [False, True])
 def test_a_merge_after_the_release_does_not_hide_a_class(repo, by_hand):
-    """The merge does not have the fragment, and its second parent does."""
+    """The merge does not have the fragment, and its second parent does. A number that failed
+    had deleted it before, with another class."""
     repo.git("checkout", "-q", "main")
-    repo.commit("feat(host)!: a contract", fragment(460, "minor"))
+    repo.commit("feat(host)!: a contract", fragment(460, "node"))
+    without(repo, 460)
+    repo.commit("chore: the right class", fragment(460, "minor"))
     repo.git("checkout", "-q", "-b", "side")
     repo.commit("feat(host): a part", {HOST + "-part": "x\n"})
     repo.git("checkout", "-q", "main")
@@ -1080,6 +1084,64 @@ def test_a_merge_after_the_release_does_not_hide_a_class(repo, by_hand):
         repo.git("rm", "-q", "bootc/upgrade/changes/460.yaml")
     repo.commit("Merge branch 'side'", {})
     assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+def test_a_fragment_that_a_merge_never_takes_in_counts(repo):
+    """The merge has the change, and no commit deletes the fragment."""
+    repo.git("checkout", "-q", "-b", "side", "main")
+    repo.commit("feat(host)!: a contract", dict(fragment(460, "minor"), **{HOST + "-part": "x\n"}))
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    repo.git("rm", "-q", "-f", "bootc/upgrade/changes/460.yaml")
+    repo.commit("Merge branch 'side'", {})
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """at(MINUTE): the time of the commits that follow."""
+    now = int(time.time())
+    return lambda minute: monkeypatch.setenv("GIT_COMMITTER_DATE", "%d +0000" % (now + 60 * minute))
+
+
+@pytest.mark.parametrize("before", [None, "cluster"])
+def test_a_merge_that_takes_one_side_says_the_class(repo, at, before):
+    """The commit of the other side is the newer one."""
+    repo.git("checkout", "-q", "main")
+    at(1)
+    if before:
+        repo.commit("feat(host)!: a contract", fragment(460, before))
+    repo.git("checkout", "-q", "-b", "side")
+    at(2)
+    repo.commit("chore: this class", fragment(460, "minor"))
+    repo.git("checkout", "-q", "main")
+    at(3)
+    repo.commit("chore: that class", fragment(460, "node"))
+    at(4)
+    repo.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "Merge branch 'side'", "side")
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+    at(5)
+    without(repo, 460)
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
+@pytest.mark.parametrize("before, then", [("minor", "node"), ("node", "minor")])
+def test_a_class_that_a_release_puts_back_and_deletes_counts(repo, at, before, then):
+    """The number before that failed had deleted the fragment."""
+    repo.git("checkout", "-q", "main")
+    at(1)
+    repo.commit("feat(host)!: a contract", fragment(460, before))
+    at(2)
+    without(repo, 460)
+    repo.git("checkout", "-q", "-b", "release")
+    at(3)
+    repo.commit("chore: the right class", fragment(460, then))
+    at(4)
+    without(repo, 460)
+    repo.git("checkout", "-q", "main")
+    at(5)
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge branch 'release'", "release")
+    assert shipped(repo.path, latest="v2.9.0") == {460: then}
 
 
 def test_a_revert_on_the_branch_needs_its_fragment_back(tmp_path):
