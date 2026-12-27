@@ -259,8 +259,8 @@ def bad_on_main(world):
         does, undo = ("gives it up", "takes it out of `%s`" % given_up.LIST) if latest.given_up else (
             "blocks it", "takes `blocked` off it")
         red.append("%s is the Latest release, and main %s: clusters still take it, and main can still have "
-                   "what is wrong with it. The bot cuts nothing until a person takes its promotion back, or "
-                   "%s (%s)" % (world.latest, does, undo, TAKING_BACK))
+                   "what is wrong with it. The bot cuts nothing until a newer release is Latest, or a person "
+                   "takes its promotion back or %s (%s)" % (world.latest, does, undo, TAKING_BACK))
     return red
 
 

@@ -888,7 +888,8 @@ def test_nothing_is_cut_while_main_blocks_the_latest_release(world, kind):
     # and a blocked minor is the image release of nothing
     assert red == (["cluster patch v2.9.1: its image release v2.8.0 is in another stream"] if kind == "minor" else [])
     assert why.startswith("%s is the Latest release, and main blocks it: clusters still take it" % version)
-    assert "takes its promotion back, or takes `blocked` off it (" in why
+    assert ("The bot cuts nothing until a newer release is Latest, or a person takes its promotion back or "
+            "takes `blocked` off it (") in why
     # a person can make the release with the repair
     assert world.run("entry", "--write").returncode == (1 if kind == "minor" else 0)
     # the block was a mistake

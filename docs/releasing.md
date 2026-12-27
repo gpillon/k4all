@@ -843,8 +843,10 @@ and since when. The same is in `decision.json` of the run's artifact `release`, 
 - a patch that was Latest, was [taken back](#taking-a-release-back) and is blocked: `main` can
   still have what was wrong with it. The track cuts nothing until a newer release is Latest,
   and a person makes that one, with the repair;
-- the Latest release, when `main` blocks it. Clusters still take it: a person takes it back,
-  or takes `blocked` off it;
+- the Latest release, when `main` blocks it. Clusters still take it. The track cuts nothing
+  until a newer release is Latest, or a person takes it back or takes `blocked` off it. The
+  schedule promotes the next patch by itself, and no check knows whether it has the repair:
+  the check `next-release` and the build of its tag say that a person looks for it;
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the

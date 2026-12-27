@@ -396,12 +396,16 @@ def taken_back(version, listed, was_latest):
 
 def needs_a_person(version, back):
     """Why the schedule does not promote ``version``, or None. back: of taken_back(). When
-    ``version`` is Latest nothing newer was taken back, so this is over after one release."""
+    ``version`` is Latest nothing newer was taken back, so this is over after one release.
+
+    One whose promotion stopped halfway was never Latest, and looks the same. While one of
+    them is not blocked, that is red, and the promotion does not ask this."""
     if not back:
         return None
-    return ("%s follows %s, which %s Latest and %s taken back, and a person looks at it before it is Latest: "
+    return ("%s follows %s, which %s, and a person looks at it before it is Latest: "
             "no check can tell whether it has the repair" % (
-                version, " and ".join(back), *(("were",) if len(back) > 1 else ("was",)) * 2))
+                version, " and ".join(back), "were promoted before and are blocked" if len(back) > 1 else
+                "was promoted before and is blocked"))
 
 
 def compare_by_hand(version, listed, was_latest):
@@ -415,11 +419,22 @@ def compare_by_hand(version, listed, was_latest):
             "by hand that no component of %s is older than in %s" % (old, version, version, old)
             for old in sorted(was_latest, key=key)
             if key(old) < key(version) and (old not in listed or listed[old].given_up)] + [
-                "%s was Latest and was taken back: check by hand that %s has the repair" % (old, version)
+                "%s was promoted before%s: check by hand that %s has the repair" % (
+                    old, " and is blocked" if listed[old].why else "", version)
                 for old in taken_back(version, listed, was_latest)] + [
                 "%s went out in %s, which failed, and no test compares it with %s: check by hand "
                 "that %s loses no fix of %s" % (old, bad, version, version, old)
                 for old, bad in lost if bad not in (None, old)]
+
+
+def while_latest_is_blocked(version, latest, listed):
+    """[a sentence for ``version``, the next release, when main blocks ``latest``, the Latest
+    one]. Nobody took that one back, so the schedule promotes ``version``, and no check knows
+    whether it has the repair. One that was given up refuses it: wrongly_given_up()."""
+    bad = listed.get(latest)
+    if not bad or not bad.why or bad.given_up or versions.release_key(version) <= versions.release_key(latest):
+        return []
+    return ["%s is the Latest release, and main blocks it: check by hand that %s has the repair" % (latest, version)]
 
 
 def after_taking_back(version):

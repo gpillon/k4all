@@ -893,11 +893,11 @@ def test_the_clock_does_not_promote_the_first_release_after_one_that_was_taken_b
     assert decision["look"] == {"command": command, "takenBack": ["v2.8.3"]}
     (why,) = decision["person"]
     assert why == (
-        "v2.8.4 follows v2.8.3, which was Latest and was taken back, and a person looks at it before it is "
+        "v2.8.4 follows v2.8.3, which was promoted before and is blocked, and a person looks at it before it is "
         "Latest: no check can tell whether it has the repair. This command is the yes, and then each node of "
         "its stream gets v2.8.4. It makes no red check green: " + command)
     assert "- %s\n" % why in report
-    assert "v2.8.3 was Latest and was taken back: check by hand that v2.8.4 has the repair" in report
+    assert "v2.8.3 was promoted before and is blocked: check by hand that v2.8.4 has the repair" in report
     # the status page knows it, and does not take it for a fault
     assert status.reason_kind(why) == ("look", {"version": "v2.8.4"})
 
@@ -906,7 +906,7 @@ def test_the_command_promotes_it_and_makes_no_red_check_green(world):
     follows_one_that_was_taken_back(world)
     code, decision, report = world.ask("v2.8.4", kind="dispatch")
     assert code == PROMOTE and decision["look"] is None, report
-    assert "v2.8.3 was Latest and was taken back: check by hand that v2.8.4 has the repair" in report
+    assert "v2.8.3 was promoted before and is blocked: check by hand that v2.8.4 has the repair" in report
     world.results["v2.8.4"]["vm-sync"]["result"] = "failed"
     assert stays(world, "vm-sync", candidate="v2.8.4", kind="dispatch")["look"] is None
     assert stays(world, "vm-sync")["person"] == []
@@ -918,14 +918,15 @@ def test_the_waiting_ends_after_that_one_release(world, back):
     follows_one_that_was_taken_back(world, *back)
     decision = world.ask()[1]
     assert decision["look"]["takenBack"] == back
-    assert " and ".join(back) + (", which were Latest and were taken back"
-                                 if len(back) > 1 else ", which was Latest and was taken back") in decision["person"][0]
+    assert " and ".join(back) + (", which were promoted before and are blocked, "
+                                 if len(back) > 1 else ", which was promoted before and is blocked, "
+                                 ) in decision["person"][0]
     world.latest("v2.8.4")
     world.promoted_before("v2.8.4")
     world.cluster("v2.8.5")
     code, decision, report = world.ask()
     assert (code, decision["version"], decision["look"]) == (PROMOTE, "v2.8.5", None), report
-    assert "taken back" not in report
+    assert "promoted before" not in report
 
 
 def test_a_release_that_was_taken_back_to_the_one_before_it_counts_alone(world):
@@ -954,7 +955,7 @@ def test_a_release_after_one_that_never_was_latest_waits_for_nobody(world):
     world.cluster("v2.8.2")
     code, decision, report = world.ask()
     assert (code, decision["look"], decision["person"]) == (PROMOTE, None, []), report
-    assert "taken back" not in report
+    assert "promoted before" not in report
 
 
 def test_a_minor_after_one_that_was_taken_back_has_one_yes(world):
@@ -964,7 +965,7 @@ def test_a_minor_after_one_that_was_taken_back_has_one_yes(world):
     world.node("v2.9.0", kind="minor", checks=NODE)
     _, decision, report = world.ask()
     assert decision["look"] is None and decision["approval"]["state"] == "due"
-    look = "v2.8.3 was Latest and was taken back: check by hand that v2.9.0 has the repair"
+    look = "v2.8.3 was promoted before and is blocked: check by hand that v2.9.0 has the repair"
     assert look in report and look in json.dumps(decision["approval"]["request"])
 
 
@@ -987,7 +988,7 @@ def test_a_patch_from_a_branch_says_both_reasons(world):
     decision = world.ask()[1]
     assert decision["red"] == [] and list(decision["look"]) == ["command"]
     assert decision["person"][0].startswith("v2.8.3 comes from a branch, ")
-    assert ". v2.8.3 follows v2.8.2, which was Latest and was taken back, and a person" in decision["person"][0]
+    assert ". v2.8.3 follows v2.8.2, which was promoted before and is blocked, and a person" in decision["person"][0]
 
 
 def test_what_is_missing_comes_before_the_look_at_the_repair(world):

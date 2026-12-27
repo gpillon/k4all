@@ -416,7 +416,7 @@ def orange_a_request_waits(page):
 LOOK = ("v2.8.1 comes from a branch, and a person looks at it before it is Latest: it is a patch of the "
         "stream before v2.9.0, which was given up: gh workflow run promotion.yaml -f version=v2.8.1 -f "
         "dry_run=false")
-AFTER_ONE = ("v2.8.1 follows v2.8.0, which was Latest and was taken back, and a person looks at it before it is "
+AFTER_ONE = ("v2.8.1 follows v2.8.0, which was promoted before and is blocked, and a person looks at it before it is "
              "Latest: no check can tell whether it has the repair")
 LOOK_AT = "v2.8.1, to look at: it moves cilium from 1.20.6 to 1.20.7, and v2.9.0 moved it too"
 

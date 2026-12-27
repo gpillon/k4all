@@ -631,7 +631,7 @@ def test_what_was_latest_before_is_blocked_without_a_name(main, known_by):
     # its entry is still there, so the check of the pins (ADR-0010) compares them. Whether the
     # reason to take it back is gone, no check knows
     green, said = main.pull()
-    look = "v2.8.2 was Latest and was taken back: check by hand that v2.8.3 has the repair"
+    look = "v2.8.2 was promoted before and is blocked: check by hand that v2.8.3 has the repair"
     assert green and look in said and "older than in" not in said
     for field in ("takenOverBy", "fixedBy"):
         plain, main.text = main.text, main.text.replace(entry, entry + "    %s: v2.8.3\n" % field)
@@ -646,7 +646,7 @@ def test_the_build_says_what_only_a_person_knows_after_a_release_that_was_taken_
     main.records += ["v2.8.2", "v2.8.3"]
     main.cluster("v2.8.4").tag("v2.8.4", published=False).write()
     assert main.build("v2.8.4") == (True, "".join(
-        "warning: %s was Latest and was taken back: check by hand that v2.8.4 has the repair\n" % old
+        "warning: %s was promoted before and is blocked: check by hand that v2.8.4 has the repair\n" % old
         for old in ("v2.8.2", "v2.8.3")))
     # nothing is said any more after it
     main.tag("v2.8.4").latest = "v2.8.4"
@@ -661,6 +661,68 @@ def test_which_releases_were_taken_back_before_a_release():
         "v2.8.2", "v2.8.3", "v2.8.10"]
     assert candidates.taken_back("v2.8.3", listed, {"v2.8.10", "v2.8.2", "v2.8.3"}) == ["v2.8.2"]
     assert candidates.needs_a_person("v2.8.3", []) is None
+    # its promotion stopped halfway, or nobody blocked it yet: main does not say that it is bad
+    listed["v2.8.10"] = listed["v2.8.10"]._replace(why=None)
+    assert candidates.compare_by_hand("v2.8.11", listed, {"v2.8.10"}) == [
+        "v2.8.10 was promoted before: check by hand that v2.8.11 has the repair"]
+
+
+# --- main blocks the release that is Latest ----------------------------------------------------
+STILL_LATEST = "v2.8.1 is the Latest release, and main blocks it: check by hand that %s has the repair"
+
+
+@pytest.fixture
+def bad(main):
+    """Nobody took v2.8.1 back, so the schedule promotes the next patch: only words can help."""
+    main.text = main.text.replace("  - version: v2.8.1\n", "  - version: v2.8.1\n    blocked: true\n")
+    return main
+
+
+@pytest.mark.parametrize("make, version", [("cluster", "v2.8.2"), ("node", "v2.8.2"), ("minor", "v2.9.0")])
+def test_the_release_after_a_blocked_latest_one_has_a_reminder(bad, make, version):
+    getattr(bad, make)(version)
+    green, said = bad.pull()
+    assert green and "%s may be built" % version in said and said.count(STILL_LATEST % version) == 1
+    # the build of its tag says it too, also when somebody runs it again
+    for published in (False, True):
+        bad.tag(version, published)
+        assert bad.build(version) == (True, "warning: %s\n" % (STILL_LATEST % version))
+
+
+def test_nothing_else_has_that_reminder(bad):
+    # the release that is Latest itself, when its build runs again
+    assert bad.build("v2.8.1") == (True, "")
+    # an exit patch, for clusters of the stream before
+    assert candidates.while_latest_is_blocked("v2.7.9", "v2.8.1", candidates.entries(
+        yaml.safe_load(bad.text))[0]) == []
+    # an older one is Latest again: that has the reminder of a release that was taken back
+    bad.latest = "v2.8.0"
+    bad.releases["v2.8.1"] = (False, True)
+    bad.records.append("v2.8.1")
+    green, said = bad.cluster("v2.8.2").pull()
+    assert green and "v2.8.1 was promoted before and is blocked: check by hand" in said
+    assert "is the Latest release" not in said
+    # a newer one is Latest
+    bad.tag("v2.8.2").latest = "v2.8.2"
+    bad.cluster("v2.8.3").tag("v2.8.3", published=False).write()
+    assert bad.build("v2.8.3") == (True, "")
+
+
+def test_a_good_latest_release_asks_for_no_look(main):
+    green, said = main.cluster("v2.8.2").pull()
+    assert green and "by hand" not in said
+    main.tag("v2.8.2", published=False).write()
+    assert main.build("v2.8.2") == (True, "")
+
+
+def test_a_latest_release_that_was_given_up_refuses_the_next_one(main):
+    # that says more than a reminder
+    main.node("v2.8.2").tag("v2.8.2").give_up("v2.8.2").latest = "v2.8.2"
+    main.releases["v2.8.2"] = (False, False)
+    green, said = main.cluster("v2.8.3").pull()
+    assert not green and "v2.8.2 was given up, and it is the Latest release" in said
+    assert candidates.while_latest_is_blocked("v2.8.3", "v2.8.2", candidates.entries(
+        yaml.safe_load(main.text))[0]) == []
 
 
 def test_a_takeover_of_what_is_latest_by_now_is_not_built(main):
