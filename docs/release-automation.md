@@ -50,7 +50,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 |---|---|---|
 | `build.yaml` | builds the images and the ISOs, tests them in VMs, publishes the release as a candidate, and tests its published files | the push of a tag. For `main` only the unit tests and the image: each push, every day 03:00, or by hand (it pushes an image) |
 | `vm-test.yaml` | installs and upgrades one node in a VM | called by `build.yaml` and by the weekly test, or by hand |
-| `lab-candidate.yaml` | starts the lab test of a candidate that needs one | after each build of a tag, and every 3 hours at :23. By hand: a dry run |
+| `lab-candidate.yaml` | starts the lab test of a candidate that needs one | after each build of a tag, after a test that it started and that is green, and every 3 hours at :23. By hand: a dry run |
 | `lab.yaml` | tests on a cluster in [the lab](lab-runner.md) | started by the one above, or by hand |
 | `promotion.yaml` | makes a patch with every check green the Latest release | Thursday 00:37, 04:37, 08:37 and 12:37. By hand: a dry run |
 | `approval.yaml` | shows a minor with every check green to its reviewers, and promotes it after their yes | every day 15:47, or by hand |
@@ -95,7 +95,7 @@ nothing ([ADR-0026](adr/0026-github-has-the-only-clock-and-a-weekly-job-has-more
 | `cluster-track.yaml` | The next time of the same Monday does it. Without any, the updates and the cluster patch wait for two weeks | The later run does nothing when one of the same week ended well. After a red one, or when nobody can tell, it works again. That makes no second pull request and no second tag. But it writes the open pull request with the small updates new: its checks start again, and an auto-merge that a person turned on is off |
 | `release-watch.yaml` | The second time of the same Sunday does it. Without any, a security advisory is told a week later | It looks again |
 | `vm-test-weekly.yaml` | A week without this test. It has one time only, because it takes several runners for half an hour | It tests again |
-| `lab-candidate.yaml` | The next time of the same day does it. The first test of a candidate does not wait for the clock: the end of the build starts it. The second one, with Cilium, does | It finds the test that is there |
+| `lab-candidate.yaml` | The next time of the same day does it. The tests of a candidate do not wait for the clock: the end of the build starts the first, and its green end the second, with Cilium. A retry does | It finds the test that is there |
 | `approval.yaml` | A minor is asked for on the next day | It asks once for the same files |
 | `ready-updates.yaml`, `update-answers.yaml` | The next run does it. A change on `main`, or an answer, starts one too | It finds its pull request |
 | `build.yaml` | A day without the build of `main`. Each push has one | It builds again |
@@ -114,7 +114,7 @@ each job that may write. In short:
 | push an image | `build.yaml`: `build-image`, `push-manifest`; `headlamp-plugin.yaml`: `image` | the run's own token |
 | push to `history` | `history.yaml`: `write` | the run's own token |
 | open an issue, comment on it and close it | `promotion.yaml`, `approval.yaml`, `cluster-track.yaml`, `ready-updates.yaml`: `report`; `update-answers.yaml`: `report`, `reply`; `release-watch.yaml`: `watch` | the run's own token |
-| start or cancel a run | `lab-candidate.yaml`: `start`; `approval.yaml`: `close` | the run's own token |
+| start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `approval.yaml`: `close` | the run's own token |
 | publish the status page | `status-page.yaml`: `publish`. Its job `ai` may only say who it is | the run's own token |
 | push a branch, open and merge a pull request, push a tag | the jobs of the cluster track, the ready updates and the answers that are in the environment `release-bot` | the key of the release bot |
 

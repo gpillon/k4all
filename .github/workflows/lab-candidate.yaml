@@ -13,8 +13,18 @@ name: Lab test of the candidate
 #
 # It runs when the build of a tag has ended, green or not, because then a candidate
 # may be there. And it runs by the clock, so a candidate whose lab was off gets its test
-# when a lab is back. It is red only when it could not look or could
-# not start: a red lab test is the red run of lab.yaml, and of the promotion.
+# when a lab is back. It is red only when it could not look, could not start or could not
+# wait to the end: a red lab test is the red run of lab.yaml, and of the promotion. After a
+# red wait nothing is lost: the next look by the clock goes on.
+#
+# The jobs:
+#   start   looks, and starts the test that is due
+#   wait    waits for the end of the run that `start` started, and of no other one. It can
+#           only read. So a lab run by hand, of a branch or of a rehearsal starts nothing
+#   next    after a green end: looks again. Any other end is left to the clock
+# So one run of this starts two tests at most, and cannot go round. The wait is a job, and
+# not a trigger (workflow_run) on the end of lab.yaml, because GitHub starts nothing after a
+# run that a workflow started with its own token.
 #
 # Never for a pull request, and with no code of the candidate: this job has the
 # code of main, also after a build, takes nothing from that build, and starts
@@ -41,12 +51,6 @@ permissions:
   contents: read
 cache-mode: none
 
-concurrency:
-  # Two real runs wait for each other, or both would start the same test. A dry
-  # run has a group of its own: it would cancel a real one that waits.
-  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'lab-candidate' || 'lab-candidate-dry-run' }}
-  cancel-in-progress: false
-
 jobs:
   start:
     name: start
@@ -54,9 +58,17 @@ jobs:
     if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      # Two jobs that start a test wait for each other, or both would start the same one. Not
+      # the whole run: `wait` takes hours. A dry run has a group of its own: it would cancel a
+      # real one that waits.
+      group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'lab-candidate' || 'lab-candidate-dry-run' }}
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: write   # the start of lab.yaml, and to read its runs
+    outputs:
+      run: ${{ steps.start.outputs.run }}   # its number, only when one was started
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -67,9 +79,62 @@ jobs:
           persist-credentials: false
 
       - name: Start the lab test when one is due
+        id: start
         env:
           GH_TOKEN: ${{ github.token }}
           KIND: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'start' || 'dry-run' }}
         run: |
           set -o pipefail
-          bash bootc/upgrade/lab-start.sh "$KIND" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash bootc/upgrade/lab-start.sh "$KIND" "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  wait:
+    name: wait
+    needs: start
+    if: ${{ needs.start.outputs.run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350   # GitHub ends a job after six hours
+    permissions:
+      contents: read
+      actions: read   # that run
+    outputs:
+      green: ${{ steps.wait.outputs.green }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Wait for the end of the lab test
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.start.outputs.run }}
+        run: |
+          set -o pipefail
+          bash bootc/upgrade/lab-wait.sh "$RUN" 340 "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  next:
+    name: next
+    needs: wait
+    if: ${{ needs.wait.outputs.green == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:   # as `start`, which was a real one
+      group: lab-candidate
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write   # as in `start`
+    steps:
+      - name: Check out main as it is after the wait
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Start the next lab test when one is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          bash bootc/upgrade/lab-start.sh start | tee -a "$GITHUB_STEP_SUMMARY"
