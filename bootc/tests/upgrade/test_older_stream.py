@@ -1063,6 +1063,25 @@ def test_a_class_that_a_merge_writes_by_hand_counts(repo, before):
     assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_merge_after_the_release_does_not_hide_a_class(repo, by_hand):
+    """The merge does not have the fragment, and its second parent does."""
+    repo.git("checkout", "-q", "main")
+    repo.commit("feat(host)!: a contract", fragment(460, "minor"))
+    repo.git("checkout", "-q", "-b", "side")
+    repo.commit("feat(host): a part", {HOST + "-part": "x\n"})
+    repo.git("checkout", "-q", "main")
+    if by_hand:
+        repo.commit("docs: a page", {"docs/page": "x\n"})
+    else:
+        without(repo, 460)
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    if by_hand:
+        repo.git("rm", "-q", "bootc/upgrade/changes/460.yaml")
+    repo.commit("Merge branch 'side'", {})
+    assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
+
+
 def test_a_revert_on_the_branch_needs_its_fragment_back(tmp_path):
     """The tag of a cluster patch has a change of the host that no image has."""
     repo = Repository(tmp_path, image="v2.8.2")
