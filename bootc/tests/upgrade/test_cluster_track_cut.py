@@ -1000,26 +1000,26 @@ def test_the_facts_of_an_earlier_run_are_gone_when_github_does_not_answer(cuttin
     cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
     commit = cutting.git(tree, "rev-parse", "HEAD").strip()
 
-    def fetch():
+    def fetch(*parts):
         return subprocess.run(
-            ["bash", tree / "bootc/upgrade/cut-facts.sh", facts, "notes", "pull", "commit", commit],
-            cwd=tree, env=dict(cutting.env, GH_TOKEN="app-token"), capture_output=True, text=True,
+            ["bash", tree / "bootc/upgrade/cut-facts.sh", facts, *parts], cwd=tree,
+            env=dict(cutting.env, GH_TOKEN="app-token"), capture_output=True, text=True,
             check=False)
 
     def files():
         return {str(path.relative_to(facts)) for path in facts.rglob("*") if path.is_file()}
-    fetch()
+    fetch("notes", "pull", "commit", commit)
     assert {"releases.json", "pulls.json", "draft-dates.json", "charts/plan.json", "upstream.json",
             "platforms.json", "classify-cluster.json", "pull/pull.json", "pull/merged-diff",
-            "commit/" + RELEASES} <= files()
+            "commit.json", "commit/" + RELEASES} <= files()
     # of two drafts with one name the newer change counts
     assert json.loads((facts / "draft-dates.json").read_text()) == {"v99.0.0": "2026-03-02T03:04:05Z"}
     for name in files():
         os.utime(facts / name, (0, 0))
     (cutting.path / "bin" / "gh").write_text("#!/bin/bash\necho 'HTTP 502' >&2\nexit 1\n")
     cutting.git(tree, "remote", "set-url", "origin", cutting.path / "nowhere")
+    # without the parts: what this run does not ask for is not there from the last one either
     assert fetch().returncode == 1
-    # what is there is of this run: the checkout says it, and nobody else
     assert [name for name in files() if (facts / name).stat().st_mtime == 0] == []
     assert "head.json" in files() and not files() & {
         "releases.json", "pulls.json", "draft-dates.json", "tag-dates.json", "upstream.json"}
