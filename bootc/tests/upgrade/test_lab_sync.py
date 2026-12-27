@@ -947,7 +947,7 @@ def test_no_step_starts_after_the_scenario_s_time(world):
 RAW = "https://raw.githubusercontent.com/x/y/test/upgrade-graph.json"
 
 
-def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=None, via="command"):
+def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=None, via="command", scenario="sync"):
     [step] = [s for s in yaml.safe_load(workflow.WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
               if s.get("id") == "graph"]
     for path in ("bootc", ".github"):
@@ -958,8 +958,8 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
                     % (RAW, MANIFEST_URL))
     proc = subprocess.run(
         ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=HANG,
-        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO="sync",
-                 VERSION=version, VERSION_ASKED=version if asked is None else asked, START=start,
+        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO=scenario,
+                 SIZE="lab-3node", WORKLOADS="ceph-vm", CNI="calico", VERSION=version, VERSION_ASKED=version if asked is None else asked, START=start,
                  GRAPH_URL=RAW, FAULT=fault, LAB_VIA=via, RELEASES="https://none.invalid", IMAGE="i",
                  RUNNER_TEMP=str(tmp_path / "temp"), GITHUB_OUTPUT=str(tmp_path / "output")))
     output = tmp_path / "output"
@@ -1005,7 +1005,7 @@ def test_a_fault_in_the_manifest_is_judged_as_one(tmp_path):
         "graph_sha256": "1" * 64, "manifest_sha256": "0" * 64}, "jobs.json": {"jobs": [
             {"name": "sync", "conclusion": "failure", "runner_name": "x"}]}})
     args = ["lab", "--jobs", tmp_path / "jobs.json", "--scenario", "sync", "--job", "sync", "--result",
-            tmp_path / "result.json", "--version", PATCH, "--start", IMAGE, "--size", "lab-2node",
+            tmp_path / "result.json", "--version", PATCH, "--start", IMAGE, "--image", "", "--size", "lab-2node",
             "--workloads", "none", "--files", json.dumps(dict.fromkeys(("graph", "given", "manifest"), "2" * 64))]
     proc = planner(*args, "--fault", "wrong-sha256")
     assert "## Lab test: failed" in proc.stdout and "Broken on purpose" in proc.stdout
@@ -1023,7 +1023,7 @@ def report_of(tmp_path, result, start=START, via="command", workloads="none"):
     write(tmp_path, {"result.json": result, "jobs.json": {"jobs": [
         {"name": "sync", "conclusion": "success" if result["passed"] else "failure", "runner_name": "x"}]}})
     return planner("lab", "--jobs", tmp_path / "jobs.json", "--scenario", "sync", "--job", "sync", "--result",
-                   tmp_path / "result.json", "--version", PATCH, "--start", start, "--fault", "none",
+                   tmp_path / "result.json", "--version", PATCH, "--start", start, "--image", "", "--fault", "none",
                    "--size", "lab-2node", "--workloads", workloads, "--via", via)
 
 

@@ -92,7 +92,7 @@ lab() {
     if [ "${run#*:}" != completed ]; then
       run="${run%%:*}"
       gh api "repos/$REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-        --jq '.jobs | map({name, labels, runner_name})' > "$3/$run-jobs.json" || return 1
+        --jq '.jobs | map({name, labels, runner_name, status})' > "$3/$run-jobs.json" || return 1
       continue
     fi
     run="${run%%:*}"

@@ -116,3 +116,19 @@ release that waits as a candidate the lab test in CI replaces the round by hand
 
 The release automation can cut a cluster patch by itself, when every gate is green:
 [ADR-0020](0020-ci-cuts-patch-releases-when-every-gate-is-green.md).
+
+## Amendment, 2026-12-27: the lab hops from a cluster patch too
+
+When a node patch or a minor comes, most clusters have the newest cluster patch, and
+no test takes the way that they take: a cluster patch has no image to install. So the
+lab hops to such a release from the newest release or cluster patch before it and from
+its `minFrom`. For the first one it installs the image release, syncs the cluster patch
+through the operator, and hops from what that leaves. This takes the hop from a cluster
+patch off the list of what a round by hand is for.
+
+- The hop from `minFrom` stays, also when that is the image release of the cluster patch.
+  A cluster can skip every cluster patch, and then gets all their changes with the hop.
+- That is up to two hops for each network, four when the release changes something about
+  Cilium: about four hours of the lab, for a class of release that comes once in some weeks.
+- A red sync before the hop says nothing about the release that is tested. It counts as
+  a lab that gave no answer.

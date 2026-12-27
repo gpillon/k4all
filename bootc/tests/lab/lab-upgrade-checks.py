@@ -5,14 +5,16 @@ lab-cluster-upgrade.sh saved in DIR (clusterupgrade.json, nodes.json,
 pdbs.json: kubectl's own answers).
 
     lab-upgrade-checks.py can-start DIR --target V --graph-url URL --nodes N
-                          --start V
+                          --start V [--cluster-release P]
     lab-upgrade-checks.py readiness DIR --when before|after --nodes N
                           [--target V] [--previous CHECKED_AT]
     lab-upgrade-checks.py state DIR --target V
     lab-upgrade-checks.py cluster DIR --target V --nodes N
 
 can-start: exit 0 once the operator has read the graph at URL, offers V, and
-every node has said its type and that it runs START. Else exit 10 and what is missing.
+every node has said its type and that it runs START; and with P, the cluster patch that
+the cluster was synced to, that its manifest (releasemanifest.json) is the one of P. Else
+exit 10 and what is missing.
 
 readiness: the report that the check-readiness annotation asked for. Exit 10
 while there is no answer newer than CHECKED_AT; 0 when nothing would stop the
@@ -98,6 +100,10 @@ def cmd_can_start(args):
         if annotations.get(PREFIX + "release", args.start) != args.start:
             waits.append("%s runs %s, not %s" % (node["metadata"]["name"],
                                                  annotations[PREFIX + "release"], args.start))
+    if args.cluster_release:
+        tag = ((read(args.dir, "releasemanifest.json").get("spec") or {}).get("osImage") or {}).get("imageTag")
+        if tag != args.cluster_release:
+            waits.append("the cluster has the manifest of %s, not of %s" % (tag, args.cluster_release))
     if waits:
         print("; ".join(waits))
         return GOING
@@ -258,6 +264,7 @@ def main(argv=None):
         if name == "can-start":
             p.add_argument("--start", required=True)
             p.add_argument("--graph-url", required=True)
+            p.add_argument("--cluster-release", default="")
         if name == "readiness":
             p.add_argument("--when", choices=("before", "after"), required=True)
             p.add_argument("--previous", default="")

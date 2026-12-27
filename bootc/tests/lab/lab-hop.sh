@@ -11,6 +11,13 @@
 # So the candidate needs no GitHub release. OUT is as lab-install.sh leaves it,
 # with evidence/cluster next to the nodes.
 #
+# START may be a cluster patch of GRAPH, which has no image and no ISO. Then the sync
+# scenario comes first (lab-sync.sh): it installs the image release, syncs the cluster
+# through the ClusterUpgrade, waits until Ceph is done, and runs all its checks, in OUT/sync
+# with a result.json of its own. The hop starts from what it leaves: the guest, Ceph, the
+# versions and the pods count from there. When that sync is red there is no hop, and the
+# red says nothing about VERSION.
+#
 # LAB_WORKLOADS=ceph-vm (lab-3node only): the cluster also has Rook/Ceph on its
 # nodes' second disks, and a guest that the drains must migrate live
 # (lab-workloads.sh). Default none. The node checks then wait until Rook, which is not done
@@ -51,25 +58,51 @@ WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-2400}" FAULT_TIMEOUT="${FAUL
 LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
 export LAB_WORKLOADS="${LAB_WORKLOADS:-none}" USE_GOLDEN=true
 [ "${LAB_FRESH:-}" != true ] || USE_GOLDEN=
-"$HERE/lab-inputs.sh" hop "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" command "${LAB_CNI:-calico}"
 export CLUSTER_DIR="${WORK_DIR:-$OUT.work}"
 mkdir -p "$OUT" "$CLUSTER_DIR"
 SECONDS=0
 # shellcheck source=scenario.sh
 . "$HERE/scenario.sh"
-BEGAN=$(date -u +%FT%TZ)
-"$HERE/lab-sampler.sh" "$OUT" >"$CLUSTER_DIR/sampler.log" 2>&1 </dev/null &
-SAMPLER=$!
-trap 'kill "$SAMPLER" 2>/dev/null || true; "$HERE/lab-cluster.sh" down' EXIT
 
 PLAN=$("$HERE/../vm/vm-graph.py" upto "$GRAPH" "$VERSION" --from "${START:-}" \
     -o "$CLUSTER_DIR/graph.json")
-START=$(jq -r .start <<<"$PLAN")
+START=$(jq -r .start <<<"$PLAN") IMAGE=$(jq -r ".image // .start" <<<"$PLAN")
 GRAPH="$CLUSTER_DIR/graph.json"
-export INSTALLED_RELEASE="$START"
+export INSTALLED_RELEASE="$IMAGE" CLUSTER_RELEASE="$START"
 LAB_HOPS=$(jq ".path | length" <<<"$PLAN")
 export LAB_HOPS
+PATCH=$(jq -r "if .image then .start else empty end" <<<"$PLAN")
+"$HERE/lab-inputs.sh" hop "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" command "${LAB_CNI:-calico}" "$PATCH"
 echo "$START -> $(jq -r '.path | join(" -> ")' <<<"$PLAN"), $(jq -r .digest <<<"$PLAN")"
+
+look_on() { # this machine, Ceph and the guest's console, from now on
+    BEGAN=$(date -u +%FT%TZ)
+    "$HERE/lab-sampler.sh" "$OUT" >"$CLUSTER_DIR/sampler.log" 2>&1 </dev/null &
+    SAMPLER=$!
+    trap 'kill "$SAMPLER" 2>/dev/null || true; "$HERE/lab-cluster.sh" down' EXIT
+}
+
+# The cluster on START, with the workloads, and every node reads GRAPH.
+installed() {
+    look_on
+    limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
+        && limited 300 cluster serve "$GRAPH" \
+        && limited "$WORKLOADS_TIMEOUT" workloads setup "$OUT"
+}
+
+# The same for a cluster patch, by the sync scenario. It has the time of the two long steps
+# above and no more, and collects its logs in the last part of that.
+synced() {
+    START=$IMAGE WORK_DIR=$CLUSTER_DIR SCENARIO_TIMEOUT=$((FIRST_STEP - LOGS_TIMEOUT - 600)) \
+        LAB_STAYS_ON=true LAB_VIA=operator LAB_FAULT=none \
+        limited "$FIRST_STEP" sync "$PATCH" "$SIZE" "$GIVEN" "$OUT/sync" \
+        || { SYNC_RED=yes; return 1; }
+    look_on
+    limited 300 cluster-sync serve "$GRAPH"
+}
+
+ready() { if [ -z "$PATCH" ]; then installed; else synced; fi; }
 
 break_it() { # on the last worker, or on the one that hops last
     local worker node
@@ -101,15 +134,13 @@ UNIT
 }
 
 # What lab-cni.sh waits for adds nothing to the sum of the limits either: see below.
+FIRST_STEP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT))
 BEFORE_HOP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT))
 AFTER_HOP=$((BEFORE_HOP + UPGRADE_TIMEOUT))
 
 # The checks run after a hop that ended, good or bad for the first of them.
-RC=0
-if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
-        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
-        && limited 300 cluster serve "$GRAPH" \
-        && limited "$WORKLOADS_TIMEOUT" workloads setup "$OUT" \
+RC=0 SYNC_RED=""
+if ready \
         && limited "$GUEST_START_TIMEOUT" workloads guest "$OUT" \
         && SCENARIO_TIMEOUT=$BEFORE_HOP with_cilium within 900 cni before "$OUT" \
         && break_it \
@@ -120,24 +151,26 @@ if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
     [ "$LAB_WORKLOADS" = none ] \
         || SCENARIO_TIMEOUT=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT + UPGRADE_TIMEOUT)) settle "$OUT" \
         || true
-    limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$START" || RC=1
+    limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$IMAGE" || RC=1
     limited "$WORKLOADS_CHECK_TIMEOUT" workloads check "$OUT" || RC=1
     limited "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$VERSION" "$OUT" || RC=1
     limited "$FAULT_TIMEOUT" workloads fault "$OUT" || RC=1
 else
     RC=1
 fi
-limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
-limited 300 workloads logs "$OUT" || true
-
 mkdir -p "$OUT/evidence/cluster"
-# Here, because a hop that did not end well has the nodes' denials only now.
-"$HERE/lab-old-image-checks.py" check "$OUT" | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
-"$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \
-    | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
+if [ -z "$SYNC_RED" ]; then     # else all there is to know is in OUT/sync
+    limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+    limited 300 workloads logs "$OUT" || true
+    # Here, because a hop that did not end well has the nodes' denials only now.
+    "$HERE/lab-old-image-checks.py" check "$OUT" | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
+    "$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \
+        | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
+fi
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
     --size "$SIZE" --workloads "$LAB_WORKLOADS" --fault "${LAB_FAULT:-none}" \
     --cni "${LAB_CNI:-calico}" --exit-code "$RC" --seconds "$SECONDS" \
-    --start "$START" --graph "$GRAPH" --given "$GIVEN" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")" || RC=1
+    --start "$START" --image "$IMAGE" ${SYNC_RED:+--sync-red} --graph "$GRAPH" --given "$GIVEN" \
+    --path "$(jq -r '.path | join(" ")' <<<"$PLAN")" || RC=1
 exit "$RC"

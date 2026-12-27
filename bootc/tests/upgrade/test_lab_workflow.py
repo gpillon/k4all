@@ -260,10 +260,19 @@ def test_the_wait_for_ceph_before_the_node_checks_has_time_and_takes_none_of_the
         [limit] = re.findall(r"within (\d+) workloads settle", fh.read())
     assert int(limit) > int(inside["ROLLOUT"]) + int(inside["CEPH"])
     # it ends when the steps before it had to, so the sum of a hop's limits has no more
-    [before] = re.findall(r"SCENARIO_TIMEOUT=\$\(\((.*)\)\)", text["hop"])
-    start = text["hop"].index("\nif limited")
-    steps = re.findall(r'limited "\$(\w+)"', text["hop"][start:text["hop"].index(" settle ")])
+    [before] = re.findall(r"SCENARIO_TIMEOUT=\$\(\((.*)\)\) settle ", text["hop"])
+    start = text["hop"].index("\ninstalled() {")
+    steps = re.findall(r'limited "\$(\w+_TIMEOUT)"', text["hop"][start:text["hop"].index(" settle ")])
     assert sorted(before.split(" + ")) == sorted(steps)
+    # and the sync before a hop from a cluster patch has what an install has in its place,
+    # with its logs and with what it does after them
+    [first] = re.findall(r"^FIRST_STEP=\$\(\((.*)\)\)$", text["hop"], re.M)
+    install = text["hop"][start:text["hop"].index("\n}\n", start)]
+    assert first.split(" + ") == re.findall(r'limited "\$(\w+)"', install)
+    synced = text["hop"][text["hop"].index("\nsynced() {"):]
+    synced = synced[:synced.index("\n}\n")]
+    assert "SCENARIO_TIMEOUT=$((FIRST_STEP - LOGS_TIMEOUT - 600)) " in synced and 'limited "$FIRST_STEP" sync ' in synced
+    assert synced.count("limited ") == install.count("limited ") - 1
 
 
 def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=(),
@@ -359,10 +368,10 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
     assert {name: value for name, value in step["env"].items() if name in asked} == {
         name: "${{ needs.release.outputs.version }}" if name == "VERSION" else "${{ inputs.%s }}" % key
         for name, key in asked.items()}
-    for hops, want in (('[{"name":"hop-from-v1","start":"v1"},{"name":"hop-from-v2","start":"v2"}]',
-                        [("hop-from-v1", "v1"), ("hop-from-v2", "v2")]),
-                       ('[{"name":"install","start":""}]', [("install", "")]),
-                       ("", [("hop", "")])):       # the job Release failed
+    for hops, want in (('[{"name":"hop-from-v1","start":"v1","image":"v0"},{"name":"hop-from-v2","start":"v2"}]',
+                        [("hop-from-v1", "v1", "v0"), ("hop-from-v2", "v2", "")]),
+                       ('[{"name":"install","start":""}]', [("install", "", "")]),
+                       ("", [("hop", "", "")])):       # the job Release failed
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
                        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
                                 SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", CNI="c", FILES="{}",
@@ -372,7 +381,8 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
         assert (tmp_path / "args").read_text() == (
             "bootc/upgrade/release-planner.py lab --jobs jobs.json --scenario hop --version v3 --size s "
             "--workloads w --fault f --via command --cni c --files {} --asked-start both --run run.json --check-result lab.json" + "".join(
-                " --job %s --start %s --result result/lab-%s/result.json" % (n, start, n) for n, start in want)
+                " --job %s --start %s --image %s --result result/lab-%s/result.json" % (n, start, image, n)
+                for n, start, image in want)
             + " --output o\n")
 
 
@@ -395,7 +405,7 @@ def test_every_input_of_a_hop_reaches_the_scripts():
     [run] = [step for step in jobs["scenario"]["steps"] if step["name"] == "Install and check"]
     assert {name: run["env"][name] for name in run["env"] if name != "GH_TOKEN"} == {
         "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh", "via", "cni")}
-    [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
+    [fit] = [step for step in jobs["release"]["steps"] if step["name"] == "The inputs fit together"]
     assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
                           for name in ("scenario", "size", "workloads", "fault", "via", "cni")}
     assert re.findall(r'"\$(\w+)"', fit["run"]) == [*fit["env"]]

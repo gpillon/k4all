@@ -1343,6 +1343,11 @@ def fresh_console(**changes):
     return console(times=range(300, -10800, -10), **changes)
 
 
+def in_the_hop(*moved):
+    """Migrations of the guest, all after the start of the test."""
+    return {"items": json.loads(json.dumps(moved).replace("2026-", "2099-"))}
+
+
 def daemons(rook="v1.21.4", version="20.2.5-0"):
     return {"items": [{"metadata": {"name": name, "labels": {"ceph-version": version, "rook-version": rook}},
                        "status": {"availableReplicas": 1}} for name in ("mon-a", "osd-0", "osd-1", "osd-2")]}
@@ -1412,7 +1417,7 @@ def world(lab, monkeypatch):  # noqa: F811
                         ("daemons", daemons()), ("release", RELEASE), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
                         ("vmis-stays", {"items": [vmi(migrates="False")]}),
-                        ("vmims", {"items": [vmim()]}), ("guest-pods", {"items": []}), ("kubevirt", rollout("v1.9.1")),
+                        ("vmims", in_the_hop(vmim())), ("guest-pods", {"items": []}), ("kubevirt", rollout("v1.9.1")),
                         ("kubevirt-after", rollout("v1.10.0")), ("cdi", rollout("v1.67.0", "CDI")),
                         ("rook", rook()), ("rook-after", rook())):
         (lab / name).write_text(json.dumps(facts))
@@ -1504,7 +1509,7 @@ def test_a_hop_asks_whether_a_node_refused_the_migration_that_failed(world, name
         return {"metadata": {"namespace": "k4all-lab-guest", "name": name, "labels": {
             "kubevirt.io": "virt-launcher", "kubevirt.io/created-by": "u1",
             "kubevirt.io/migrationJobUID": "refused"}}, "status": status}
-    (world / "vmims").write_text(json.dumps({"items": [vmim(phase="Failed", uid=name), vmim()]}))
+    (world / "vmims").write_text(json.dumps(in_the_hop(vmim(phase="Failed", uid=name), vmim())))
     (world / "guest-pods").write_text(json.dumps({"items": [
         launcher("a", phase="Failed", reason="UnexpectedAdmissionError"),
         launcher("b", phase="Running", containerStatuses=[{"ready": True}])]}))
@@ -1771,8 +1776,8 @@ def test_a_kubevirt_that_does_not_finish_its_update_is_red_by_name(world):
 
 
 def held_console():
-    """A guest that spoke all the time, and the log had 60 s of it at once, a while ago."""
-    times = [600 if 600 < t < 670 else t for t in range(1500, -10800, -10)]
+    """A guest that spoke all the time, and the log had 60 s of it at once, during the hop."""
+    times = [-670 if -600 > t > -670 else t for t in range(1500, -10800, -10)]
     return "".join("%s stdout F k4all-lab-guest boot=%s up=%d n=%d bad=0 disk=ok\n" % (at(t), BOOT, 10 * n, n)
                    for n, t in enumerate(times, 1))
 

@@ -880,6 +880,35 @@ def test_what_looks_is_there_before_the_test_and_ends_after_it(three):
     wait_until(lambda: not [p for p in cluster.children(three) if os.path.exists("/proc/%d/exe" % p)])
 
 
+def test_a_hop_after_a_sync_is_looked_at_from_its_own_beginning(three):
+    # In the same cluster, with the same probes, whose log goes on. In the sync a node stood still and
+    # an agent went away: that is told there, and the hop has nothing of it.
+    (three / "guest").touch()
+    (three / "agents").write_text(agent("control", 5).replace("kube-b", "kube-control"))
+    (three / "clock").write_text("3")
+    assert cni(three, "before").returncode == 0
+    first = int((three / "state" / "watch" / "pid").read_text())
+    pods = json.loads((three / "facts" / "pods.json").read_text())
+    pods["items"][-3]["metadata"]["uid"] = "uid-new"
+    base.write(three / "facts", {"pods.json": pods})
+    (three / "log-worker1").write_text("".join(looks(p, stop=range(20, 40)) for p in ("service", "policy", "guest")))
+    assert cni(three, "after").returncode == 0, of_cluster(three)
+    assert "worker1 20 s" in of_cluster(three)["cni-service"][1]
+    wait_until(lambda: not os.path.exists("/proc/%d/exe" % first))
+    (three / "out").rename(three / "sync")
+    # the agents that the watcher knows are on the node, and none of them goes now
+    (three / "agents").write_text("")
+    base.write(three / "facts", {"agents.json": {"items": pods["items"][-3:]}})
+    (three / "clock").write_text("60")
+    for command in ("before", "after"):
+        proc = cni(three, command, *["--hop"] * (command == "after"))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (three / "out/evidence/cluster/cni-began.txt").read_text() == at(60) + ".000Z\n"
+    found = of_cluster(three)
+    assert "worker1 0 s" in found["cni-service"][1] and found["cni-agents"][0] == "PASS", found
+    assert int((three / "state" / "watch" / "pid").read_text()) != first
+
+
 def test_a_first_look_right_after_the_install_asks_cilium_only(three):
     proc = cni(three, "first")
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -1269,10 +1298,10 @@ def test_the_steps_with_cilium_take_no_time_that_a_hop_has_not():
     with open(os.path.join(LAB, "lab-hop.sh"), encoding="utf-8") as fh:
         text = fh.read()
     sums = dict(re.findall(r"^(BEFORE_HOP|AFTER_HOP)=\$\(\((.*)\)\)$", text, re.M))
-    begin = text.index("\nif limited")
+    begin = text.index("\ninstalled() {")
     for step, name in (("cni before", "BEFORE_HOP"), ("cni after", "AFTER_HOP")):
         # each ends when the steps before it had to
-        given = set(re.findall(r'limited "\$(\w+)"', text[begin:text.index(step + " ", begin)]))
+        given = set(re.findall(r'limited "\$(\w+_TIMEOUT)"', text[begin:text.index(step + " ", begin)]))
         whole = sums[name].replace("BEFORE_HOP", sums["BEFORE_HOP"])
         assert given == set(whole.split(" + "))
         assert re.search(r"SCENARIO_TIMEOUT=\$%s with_cilium within \d+ %s" % (name, step), text)
@@ -1288,7 +1317,7 @@ def test_the_limits_of_the_steps_leave_time_for_what_they_wait_for(script):
     limits = {step: int(names.get(limit, limit)) for limit, step in re.findall(
         r'(?:within|limited) "?\$?(\w+)"? cni (first|before|after)', text)}
     # the first look takes its time from the install
-    assert re.search(r'^if (?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
+    assert re.search(r'^ *(?:if )?(?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
                      r' +&& SCENARIO_TIMEOUT=\$UP_TIMEOUT with_cilium within \d+ cni first "\$OUT"', text, re.M)
     assert limits["first"] > inside["FIRST_TIMEOUT"] + 60
     assert limits["before"] > inside["ANSWER_TIMEOUT"] + 60

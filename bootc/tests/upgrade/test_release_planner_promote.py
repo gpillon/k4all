@@ -166,9 +166,9 @@ class World:
         runs = self.lab.setdefault(tag, [])
         number = 501 + sum(map(len, self.lab.values()))
         self.jobs[number] = [
-            {"name": "Release", "labels": ["ubuntu-24.04"], "runner_name": "GitHub Actions 1"},
+            {"name": "Release", "labels": ["ubuntu-24.04"], "runner_name": "GitHub Actions 1", "status": "completed"},
             {"name": "sync", "labels": ["self-hosted", "k4all-lab", "lab-3node"],
-             "runner_name": machine}]
+             "runner_name": machine, "status": "in_progress" if machine else "queued"}]
         this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag + CILIUM * cilium,
                     "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
                     "conclusion": "success" if left == "passed" else "failure", "run_attempt": 1,

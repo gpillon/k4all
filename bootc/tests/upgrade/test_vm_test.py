@@ -255,6 +255,76 @@ def test_the_lab_has_a_hop_into_the_last_release_of_the_real_list(start):
     assert vm_graph.lab_hops(ku, published_graph(data), last, start)
 
 
+def patched_graph(*rows, patches=(), blocked=()):
+    """A published graph with cluster patches: (version, its image release) rows."""
+    graph = published_graph(release_list(*rows, blocked=blocked))
+    graph["clusterPatches"] = [{
+        "version": version, "imageRelease": image, "notes": "", "blocked": version in blocked,
+        "manifest": "https://example.invalid/%s/k4all-release.yaml" % version, "manifestSha256": 64 * "a"}
+        for version, image in patches]
+    return graph
+
+
+NODE_283 = ("v2.8.3", "patch", "v2.8.0")
+ON_280 = [("v2.8.1", "v2.8.0"), ("v2.8.2", "v2.8.0")]
+
+
+@pytest.mark.parametrize("rows,patches,blocked,starts", [
+    # what most clusters run when the node patch comes, and what came with the last image
+    ([MINOR_28, NODE_283], ON_280, [], [("v2.8.2", "v2.8.0"), ("v2.8.0", None)]),
+    ([MINOR_28, NODE_283], ON_280, ["v2.8.2"], [("v2.8.1", "v2.8.0"), ("v2.8.0", None)]),
+    ([MINOR_28, NODE_283], ON_280, ["v2.8.1", "v2.8.2"], [("v2.8.0", None)]),
+    # a prerelease of one is on no cluster
+    ([MINOR_28, NODE_283], [ON_280[0], ("v2.8.2-rc.1", "v2.8.0")], [], [("v2.8.1", "v2.8.0"), ("v2.8.0", None)]),
+    # a cluster patch that comes after the candidate, or before a newer release
+    ([MINOR_28, NODE_283], [ON_280[0], ("v2.8.4", "v2.8.3")], [], [("v2.8.1", "v2.8.0"), ("v2.8.0", None)]),
+    ([MINOR_28, NODE_283, ("v2.8.4", "patch", "v2.8.0")], ON_280, [], [("v2.8.3", None), ("v2.8.0", None)]),
+    # another image than the one of minFrom
+    ([MINOR_28, NODE_283, ("v2.8.5", "patch", "v2.8.0")], [("v2.8.4", "v2.8.3")], [],
+     [("v2.8.4", "v2.8.3"), ("v2.8.0", None)]),
+    ([MINOR_28, ("v2.9.0", "minor", "v2.8.0")], ON_280, [], [("v2.8.2", "v2.8.0"), ("v2.8.0", None)]),
+], ids=["two", "newest-blocked", "all-blocked", "prerelease", "newer", "before-a-release", "other-image", "minor"])
+def test_the_lab_hops_from_the_newest_cluster_patch_too(rows, patches, blocked, starts):
+    graph = patched_graph(MINOR_27, *PATCHES_27, *rows, patches=patches, blocked=blocked)
+    found = [dict({"start": start}, **({"image": image} if image else {})) for start, image in starts]
+    names = ["hop-from-" + start for start, _ in starts] if len(starts) == 2 else ["hop"]
+    assert vm_graph.lab_hops(ku, graph, rows[-1][0], "both") == [
+        dict(hop, name=name) for hop, name in zip(found, names)]
+    # without a word of it, one hop, from the newest release that has ISOs
+    [one] = vm_graph.lab_hops(ku, graph, rows[-1][0])
+    assert "image" not in one
+
+
+def test_a_hop_from_a_cluster_patch_is_planned_from_its_image(tmp_path, capsys):
+    graph = patched_graph(MINOR_27, *PATCHES_27, MINOR_28, NODE_283, ("v2.8.5", "patch", "v2.8.3"),
+                          patches=[*ON_280, ("v2.8.4", "v2.8.3"), ("v2.8.6", "v2.8.5")])
+    pub, out = tmp_path / "published.json", tmp_path / "graph.json"
+    pub.write_text(json.dumps(graph))
+    assert vm_graph.main(["upto", str(pub), "v2.8.5", "--from", "2.8.2", "-o", str(out)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert (plan["start"], plan["image"], plan["path"]) == ("v2.8.2", "v2.8.0", ["v2.8.3", "v2.8.5"])
+    # and nothing newer than the candidate is in what the nodes read
+    assert [e["version"] for e in json.loads(out.read_text())["clusterPatches"]] == ["v2.8.1", "v2.8.2", "v2.8.4"]
+    assert vm_graph.main(["hops", str(pub), "v2.8.5", "--from", "v2.8.2"]) == 0
+    assert json.loads(capsys.readouterr().out) == [{"name": "hop", "start": "v2.8.2", "image": "v2.8.0"}]
+
+
+@pytest.mark.parametrize("candidate,start,blocked,change,error", [
+    ("v2.8.3", "v2.8.2", ["v2.8.2"], {}, "v2.8.2 is blocked"),
+    ("v2.8.3", "v2.8.4", [], {}, "not older"),
+    ("v2.8.3", "v2.8.2", [], {"manifestSha256": "x"}, "no manifestSha256"),
+    ("v2.8.3", "v2.8.2", [], {"imageRelease": "v2.7.2"}, "another stream"),
+    # the candidate is a cluster patch: that is a sync, and no hop
+    ("v2.8.2", "v2.8.1", [], {}, "v2.8.2 is not in the graph"),
+])
+def test_a_hop_from_a_cluster_patch_that_no_cluster_can_run_is_refused(candidate, start, blocked, change, error):
+    graph = patched_graph(MINOR_27, *PATCHES_27, MINOR_28, NODE_283, blocked=blocked,
+                          patches=[*ON_280, ("v2.8.4", "v2.8.3")])
+    next(p for p in graph["clusterPatches"] if p["version"] == "v2.8.2").update(change)
+    with pytest.raises(ValueError, match=error):
+        vm_graph.lab_hops(ku, graph, candidate, start)
+
+
 def test_graph_script_writes_the_graph(tmp_path):
     data = releases_yaml()
     pub = tmp_path / "published.json"

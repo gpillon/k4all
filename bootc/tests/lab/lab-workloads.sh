@@ -1,7 +1,9 @@
 #!/bin/bash
 # lab-workloads.sh setup OUT    turn Rook/Ceph and KubeVirt (in emulation) on in
 #                               the lab's cluster, and wait until both are healthy
-# lab-workloads.sh guest OUT    start the guest that the hop must migrate
+# lab-workloads.sh guest OUT    start the guest that the hop must migrate. Again in the same
+#                               cluster, for the hop after a sync: the same guest goes on,
+#                               and what is judged later counts from now on
 # lab-workloads.sh settle OUT   after a hop, before the node checks: wait until Rook has
 #                               moved every daemon and Ceph is healthy after that. The
 #                               verdict on Ceph is check's and check-hop's, and they give
@@ -124,12 +126,13 @@ rook_said() {
             </dev/null 2>/dev/null || echo "not read"
     done <"$CLUSTER_DIR/nodes" >"$FACTS/rook-said.txt"
 }
+watched_since() { cat "$CLUSTER_DIR/watched-since"; }
 guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
-guest_state() { guest_facts; checks guest "$FACTS" --nodes "$NODES" ${SYNC:+--sync}; }
+guest_state() { guest_facts; checks guest "$FACTS" --nodes "$NODES" --since "$(watched_since)" ${SYNC:+--sync}; }
 
 # What held the guest's console, when it came late. It is for a person: no verdict, and
 # red for nothing, also when it cannot be said.
-guest_log() { checks guest-log "$FACTS" | tee -a "$FACTS/checks.txt" || true; }
+guest_log() { checks guest-log "$FACTS" --since "$(watched_since)" | tee -a "$FACTS/checks.txt" || true; }
 
 # rook_logs WHEN: the names, sizes and times of the log files that Ceph's tools leave on
 # each node, in rook-logs-WHEN.txt. Never what is in them, which can be a key. No check
@@ -249,7 +252,7 @@ ceph_after_hop() {
 
 check() {
     local rc=0
-    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
+    WATCHED=$(watched_since)
     memory_of_nodes
     ceph_after_hop || rc=1
     # A release may move KubeVirt itself, which then migrates every guest once more.
@@ -293,9 +296,9 @@ check_sync() {
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
     guest_log
-    checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
+    checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(watched_since)" \
         | tee -a "$FACTS/checks.txt" || rc=1
-    crashes "$(cat "$CLUSTER_DIR/watched-since")" || rc=1
+    crashes "$(watched_since)" || rc=1
     rook_logs after || true
     return "$rc"
 }

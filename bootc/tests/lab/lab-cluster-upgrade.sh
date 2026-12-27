@@ -10,7 +10,8 @@
 # drain, and starts nothing when something would: such a hop never ends. Then it
 # sets targetRelease and waits. Any path of the graph, one hop or several. Beside it
 # lab-old-image.sh looks at the nodes that still have the old image, and holds nothing up.
-# INSTALLED_RELEASE: the release that every node must run before the hop.
+# INSTALLED_RELEASE: the release that every node must run before the hop. CLUSTER_RELEASE:
+# the cluster patch that the cluster must run then, when it is on one.
 #
 # OUT/evidence/cluster gets the facts and checks.txt, in the words of
 # node-checks.py; lab-upgrade-checks.py judges them. Exit 0 when all is well.
@@ -28,6 +29,8 @@ READINESS_TIMEOUT="${READINESS_TIMEOUT:-300}"   # to a report without blockers
 HOP_TIMEOUT="${HOP_TIMEOUT:-7200}"              # from targetRelease to the end
 BLOCKED_LIMIT="${BLOCKED_LIMIT:-900}"           # without a break; nobody answers
 POLL="${POLL:-10}"
+ON_PATCH="${CLUSTER_RELEASE:-}"
+[ "$ON_PATCH" != "${INSTALLED_RELEASE:-}" ] || ON_PATCH=""
 FACTS="$3/evidence/cluster"
 NODES=$(wc -l <"$CLUSTER_DIR/nodes")
 mkdir -p "$FACTS"
@@ -50,7 +53,7 @@ can_start() {
         return 10
     fi
     checks can-start "$FACTS" --target "$VERSION" --graph-url "$GRAPH_URL" --nodes "$NODES" \
-        --start "${INSTALLED_RELEASE:?}"
+        --start "${INSTALLED_RELEASE:?}" --cluster-release "$ON_PATCH"
 }
 
 # readiness WHEN [ARGS]: ask for a report, with a try to evict every pod, until
@@ -133,7 +136,7 @@ hop() {
         verdict FAIL can-start "$(can_start || true)"
         return 1
     fi
-    verdict PASS start "$NODES nodes, each on $INSTALLED_RELEASE"
+    verdict PASS start "$NODES nodes, each on $INSTALLED_RELEASE${ON_PATCH:+, in a cluster on $ON_PATCH}"
     cp "$FACTS/releasemanifest.json" "$FACTS/releasemanifest-before.json"
     readiness before --target "$VERSION" || return 1
     while read -r name; do
