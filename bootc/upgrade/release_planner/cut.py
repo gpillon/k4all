@@ -46,8 +46,8 @@ platforms.json. A fact that is missing is a red reason, never "nothing is in the
 import collections
 import os
 
-from release_planner import bot_branches, bot_owned, candidates, classifier, cluster_patches
-from release_planner import entry, given_up, in_flight, ladder, promotion, release_notes, versions
+from release_planner import bot_branches, bot_owned, classifier, cluster_patches, entry, given_up
+from release_planner import in_flight, ladder, promotion, release_notes, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, PolicyError, load_components
@@ -222,8 +222,8 @@ def stands_in_the_way(facts, world, now):
 
 def after_taking_back(world):
     """Why the bot does not make the next release after one that was Latest and was taken back:
-    a text for each patch that is newer than the Latest release and that main blocks, or gives
-    up although clusters can have it.
+    a text for each patch that is newer than the Latest release. Until main blocks one, it is
+    a release on its way, and nobody asks here.
 
     main can still have what was wrong with it, and the same content under the next number is
     as green as before. That main has the repair, a person says by making the next release:
@@ -232,12 +232,11 @@ def after_taking_back(world):
     the notes of the bot compare with the Latest release: a cluster that runs the one that
     was taken back would read nothing about itself. A minor has its own reason, of
     entry.follows() or of _after_a_given_up_minor()."""
-    listed, _ = candidates.entries(world.doc)
     return ["%s was Latest and was taken back, and main can still have what was wrong with it. The "
             "bot cuts nothing until a newer release is Latest: a person makes the next release, with "
             "the repair (docs/upgrades.md, \"To take a promotion back\")" % version
-            for version in sorted(world.was_latest & set(listed), key=versions.release_key)
-            if listed[version].why and not given_up.is_minor(version)]
+            for version in sorted(world.was_latest, key=versions.release_key)
+            if not given_up.is_minor(version)]
 
 
 def wrong_version(world, version, image, doc):
