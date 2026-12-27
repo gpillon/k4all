@@ -23,8 +23,9 @@ written at the end of a step, or not at all.
 
 The texts are kept in the artifact ai-texts of the last run of the page, with the count
 of the month's questions. The first run of all leaves an empty one and asks nothing. When
-the count of a month is lost, no run asks anything until the next month: it never starts
-at 0 again. So a store that is lost each time costs nothing.
+a run of the month left a count and it cannot be read, no run asks anything until it can be
+read, or until the next month: the count never starts at 0 again. So a store that is lost
+each time costs nothing.
 """
 
 import datetime
@@ -131,6 +132,8 @@ def last_kept(today):
     if lost:
         raise ai_texts.Lost()
     return None
+
+
 def notes(want, settings):
     """The question about the release notes of an update, or None."""
     texts = []
@@ -184,8 +187,9 @@ def ask(site, folder, today):
     try:
         doc = last_kept(today)
     except ai_texts.Lost:
-        say("AI texts: nothing is asked, also no trial. The count of this month's questions is lost: a "
-            "run of this month had one, and it cannot be read. The next month starts a new count.")
+        say("AI texts: nothing is asked, also no trial, until the count of this month's questions can be "
+            "read, or until the next month starts a new one. A run of this month left a count, and this "
+            "run could not read it.")
         return
     kept = ai_texts.Kept(today, settings["limits"], settings["keepDays"], doc)
     texts, asks = {}, []
