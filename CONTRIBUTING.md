@@ -73,8 +73,8 @@ For whoever cuts the releases:
   the file of `--verdict`: that looks green when the track only waits.
 
 The `change-fragment` check says what is missing or does not match the diff:
-`class: cluster` with a host change, or `preReboot: true` without one. For now
-it only warns.
+`class: cluster` with a host change, or `preReboot: true` without one. It
+only warns.
 
 If a pull request was merged without a fragment, or with a wrong one, add or
 fix the file with its number in a new pull request.
