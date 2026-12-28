@@ -118,7 +118,7 @@ While waiting you could listen to a nice Kubernetes song:
 
 - `ssh core@<MACHINE IP>` (default password: `core`) and `sudo -i`.
 - **Change the default password right away** with `passwd`.
-- Headlamp listens on NodePort 32323 (`https://<your-ip>:32323/`). Get the
+- Headlamp listens on NodePort 32323 (`http://<your-ip>:32323/`, without TLS). Get the
   token with
   `kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d`
   (as root; `admin-user` on a cluster restored from 1.x).
