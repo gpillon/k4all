@@ -137,7 +137,7 @@ VM shuts down. For a VM that holds its node there is `vm-stop-start`. See
 [upgrade-checks.md](upgrade-checks.md#the-fixes).
 
 **On a single node** nothing drains. The VMs shut down at the reboot. Each has its own grace period, but at most
-`podStopMaxSeconds`, which is 300 seconds by default: see [VMs on a single node](upgrades.md#vms-on-a-single-node).
+`podStopMaxSeconds`, which is 300 seconds by default: see [VMs on a single node](upgrade-drains.md#vms-on-a-single-node).
 
 **After a release with a new KubeVirt**, each VM that can move live moves again, to run with the new one (from v2.7.0).
 This move does not ask the `evictionStrategy`. A VM that cannot move keeps the old one until it stops and starts. A VM

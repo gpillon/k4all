@@ -138,11 +138,11 @@ do and the commands:
 
 - a PodDisruptionBudget allows no disruption of a pod on the node (a
   single-instance database, for example): relax the budget or move the
-  workload ([Drains that never end](upgrades.md#drains-that-never-end));
+  workload ([Drains that never end](upgrade-drains.md#drains-that-never-end));
 - pods on the node declare no controller (started with `kubectl run`, or
   by hand): nothing would recreate them after the drain. Delete them, or
   recreate them under a Deployment, StatefulSet or Job
-  ([Pods that declare no controller](upgrades.md#pods-that-declare-no-controller)).
+  ([Pods that declare no controller](upgrade-drains.md#pods-that-declare-no-controller)).
 
 The upgrade, or the node-settings rollout, goes on by itself once they are
 gone.
