@@ -16,7 +16,7 @@ HOLD: upgrade apply failed (rc 1, ...): ... fatal error creating etcd client: er
 ```
 
 Nothing is lost, and the node runs its old release. After a ClusterUpgrade it is still cordoned:
-[Back to normal work first](old-releases.md#back-to-normal-work-first) has the steps. The two commands that finish an
+[Back to normal work first](https://github.com/gpillon/k4all/blob/main/docs/old-releases.md#back-to-normal-work-first) has the steps. The two commands that finish an
 upgrade there were tried only from v2.7.6 to v2.7.8. For an upgrade from v2.8.0 or later, open an
 [issue](https://github.com/gpillon/k4all/issues) before you use them.
 

@@ -246,7 +246,7 @@ See [Node settings](node-settings.md).
 
 #### The API address fixed on the bootstrap node's bridge
 
-See [networking.md](networking.md#the-api-address-fixed-on-the-bootstrap-nodes-bridge).
+See [networking.md](kube-vip.md#the-api-address-fixed-on-the-bootstrap-nodes-bridge).
 
 #### kubelet's CRI endpoint: the hop into v2.7.2
 
