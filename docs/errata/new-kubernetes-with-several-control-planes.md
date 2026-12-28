@@ -1,7 +1,7 @@
 ---
 versions: ">=2.8.0"
-page: upgrades
-section: "Multi-node clusters"
+page: upgrade-stopped
+section: "#apiserver-reports--after-kubeadm-upgrade-apply"
 action: notice
 title: "With several control planes, an upgrade to a new Kubernetes version can stop at the first one"
 ---

@@ -239,7 +239,7 @@ stays closed: until v2.10.0 no patch goes out, neither a v2.9.1 nor a v2.8.4.
 | has not started | It does not take the release. It takes the next good one |
 | runs the bad release | It stays on it. No tool goes back to an older release. It goes on to the release with the fix, like every other node |
 | has some nodes on the bad release, and some on the one before | They stay like that until the next release. When the two differ in the patch version of Kubernetes, that is a mix which Kubernetes supports, also between control planes |
-| has a node with a [saved plan](upgrades.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
+| has a node with a [saved plan](upgrade-settings.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
 | is in the middle of an upgrade with Headlamp or a ClusterUpgrade | No further node starts. The upgrade stops with the reason `NoPath`, and the nodes that are done stay on the bad release |
 
 These nodes still go to the bad release, with every version of the tool:
@@ -284,7 +284,7 @@ before it can do depends on one thing:
 This needs no new node image and no new operator: the published tools and operators, from v2.2.4 on,
 understand the upgrade graph with a given-up minor.
 [ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
-What it means for a cluster is in [upgrades.md](upgrades.md#giving-up-a-minor).
+What it means for a cluster is in [upgrade-settings.md](upgrade-settings.md#a-minor-that-was-given-up).
 
 **Before you start:**
 
@@ -1004,7 +1004,7 @@ tag with a release is ever deleted: v2.8.2 stays a prerelease.
 No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
 hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
 a component back when the repair does: the update stops on HOLD, and the message names
-the annotation that allows it ([No component goes back](upgrades.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
+the annotation that allows it ([No component goes back](upgrade-internals.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
 release that it failed. Its text still says that it is in test, and this command puts
 the warning in the place of that. It changes only a prerelease:
 

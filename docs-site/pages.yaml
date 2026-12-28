@@ -18,8 +18,29 @@ users:
         label: Install
         question: How does a machine become a node?
       - page: upgrades
-        label: Upgrades
-        question: How does a new release reach the nodes, and what helps when it stops?
+        label: Upgrade a cluster
+        question: How does a new release reach the nodes?
+      - page: upgrade-several-nodes
+        label: Several nodes
+        question: In which order do the nodes go, and what if the bootstrap node is lost?
+      - page: upgrade-stopped
+        label: When an upgrade stops
+        question: What does the message mean, and how does the upgrade go on?
+      - page: upgrade-drains
+        label: Pods that hold a drain
+        question: Which pods and VMs stop a drain, and what happens to them?
+      - page: upgrade-cluster-patches
+        label: Cluster patches
+        question: How does a release without a reboot reach the cluster?
+      - page: upgrade-settings
+        label: Settings of an upgrade
+        question: How is an upgrade automatic, at another hour, or held back?
+      - page: upgrade-internals
+        label: How an upgrade works
+        question: What happens in each step, and what does it do to the disk?
+      - page: upgrade-reinstall
+        label: Install a node again
+        question: What helps when a restore, a first boot or a join stops?
       - page: upgrade-checks
         label: Checks before an upgrade
         question: What does "Before you upgrade" say about the workloads?

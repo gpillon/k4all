@@ -1,7 +1,7 @@
 ---
 versions: ">=2.8.0 <=2.8.2"
-page: upgrades
-section: "Ingress: Traefik (v2.4.0)"
+page: networking
+section: "Ingress: Traefik"
 action: notice
 title: "Rules of an nginx Ingress that keep clients out have to be checked"
 ---
