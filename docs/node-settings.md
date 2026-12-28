@@ -214,7 +214,7 @@ why not:
 | `Invalid` | the settings do not fit a node: change them |
 | `UpgradeInProgress` | an upgrade runs, or has a change to put back. The rollout goes on after it |
 | `NodeRefused` | a node refuses the settings, or could not apply them. If it was drained, it stays cordoned. The message says why. Remove the cause: the node tries again within a minute, or after its next boot when it booted without the kernel arguments. Or change the settings: the operator then lets the node go |
-| `DrainBlocked` | a finding that blocks has no fix that you can approve, or a fix failed. `perNode[].blockers` names it: [a budget](upgrades.md#drains-that-never-end), [a pod that declares no controller](upgrades.md#pods-that-declare-no-controller), a VM that must move live and cannot, or Ceph that is not healthy, which holds every node. Repair the cause, or let the node go on with an Accept, where the finding offers one |
+| `DrainBlocked` | a finding that blocks has no fix that you can approve, or a fix failed. `perNode[].blockers` names it: [a budget](upgrade-drains.md#drains-that-never-end), [a pod that declares no controller](upgrade-drains.md#pods-that-declare-no-controller), a VM that must move live and cannot, or Ceph that is not healthy, which holds every node. Repair the cause, or let the node go on with an Accept, where the finding offers one |
 | `WaitingForApproval` | a fix waits for your answer in `spec.nodes.rollout.approvals` |
 | `Remediating` | a fix is applied before the drain |
 | `DrainTimeout` | the drain took longer than its timeout. The node stays cordoned and the drain goes on: let the pods go, or set `spec.drain.continueOnTimeout` of the ClusterUpgrade `k4all` |

@@ -70,14 +70,16 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run | Sunday 05:43 and 17:43, or by hand |
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
-| `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/) | after the runs of the others, and every day 04:23 and 16:23 |
+| `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/releases/) and [the home page](https://gpillon.github.io/k4all/), and publishes the whole site | after the runs of the others, and every day 04:23 and 16:23 |
+| `docs-site.yaml` | builds [the documentation](https://gpillon.github.io/k4all/docs/) of each release, on the branch `docs-site`: [documentation-site.md](documentation-site.md) | after the build of a tag, a promotion and an approval, and when `main` changes an errata file or the site. By hand: one release again, or `all` |
 | `project.yaml` | keeps the public [GitHub Project](https://github.com/users/gpillon/projects/7) up to date | after each run of the promotion and of the approval, and every 6 hours at :41. By hand: a dry run |
 
 "The others" are the two weekly ones above and those for a release and for the versions, but not `vm-test.yaml` and
 `update-answers.yaml`. A run that failed counts too, and one that was skipped does not. GitHub starts nothing at the
 end of a lab test that `lab-candidate.yaml` started, so the end of `lab-candidate.yaml` itself counts: it waits for
-the first test of a release. Nothing waits for the second one, with Cilium. The page can say that it is running until
-the next of all these runs ends.
+the first test of a release. Nothing waits for the second one, with Cilium. The status page also runs after
+`docs-site.yaml`, and publishes the documentation. The page can say that it is running until the next of all these
+runs ends.
 
 The Project has the work on k4all, on its operator and on five add-ons, from the first idea to the release. `project.yaml`
 does the part of it that needs no decision: a new issue or pull request comes in as `Inbox`, a finished one is
@@ -122,6 +124,7 @@ nothing ([ADR-0026](adr/0026-github-has-the-only-clock-and-a-weekly-job-has-more
 | `ready-updates.yaml`, `update-answers.yaml` | The next run does it. A change on `main`, or an answer, starts one too | It finds its pull request |
 | `build.yaml` | A day without the build of `main`. Each push has one | It builds again |
 | `history.yaml`, `status-page.yaml` | The run after any other job does it | It adds only what is not there yet; it makes the page again |
+| `docs-site.yaml` | It has no time. The run after any other build of a tag, promotion or approval finds what is missing | It finds nothing to do |
 | `project.yaml` | The next run does it | It changes only what is not right yet |
 
 ## Who may write
@@ -136,6 +139,7 @@ each job that may write. In short:
 | make a release Latest | `promotion.yaml`: `promote`; `approval.yaml`: `promote` | the run's own token |
 | push an image | `build.yaml`: `build-image`, `push-manifest`; `headlamp-plugin.yaml`: `image` | the run's own token |
 | push to `history` | `history.yaml`: `write` | the run's own token |
+| replace the branch `docs-site` | `docs-site.yaml`: `write`. Its job `build`, which runs npm, may write nothing | the run's own token |
 | open an issue, comment on it and close it | `promotion.yaml`, `approval.yaml`, `cluster-track.yaml`, `ready-updates.yaml`: `report`; `update-answers.yaml`: `report`, `reply`; `release-watch.yaml`: `watch` | the run's own token |
 | start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `approval.yaml`: `close` | the run's own token |
 | publish the status page | `status-page.yaml`: `publish`. Its job `ai` may only say who it is | the run's own token |
@@ -171,6 +175,7 @@ at after somebody changed the settings.
 | General > Pull Requests | "Allow merge commits" is on, and in the ruleset too | the bot cannot merge |
 | The packages on `ghcr.io` | public, and this repository may write to them | no node can take a release, or the build is red |
 | Branch `history`, and its ruleset | [release-history.md](release-history.md#making-the-branch) | each run of `history.yaml` says that the branch is missing, and is green |
+| Branch `docs-site` | nothing: `docs-site.yaml` makes it. No ruleset may forbid a forced push to it | the documentation stays as it is, and its runs are red |
 | Label `ready-for-human` | must exist | no issue can be opened |
 | Label `hold` | must exist, to stop a pull request of the bot with it | the other two ways to stop still work: a draft, or a review that asks for changes |
 | Actions > General, approval for workflows of a fork | "Require approval for all external contributors" | anybody can send a job to the lab: [lab-runner.md](lab-runner.md#pull-requests-stay-out) |

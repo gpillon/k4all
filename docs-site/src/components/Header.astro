@@ -1,0 +1,21 @@
+---
+import Search from 'virtual:starlight/components/Search';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import release from '../made/release.json';
+
+const page = Astro.locals.starlightRoute.id;
+---
+
+<div class="k4-header">
+	<a class="name" href={release.home}>k4all</a>
+	<k4-menu data-page={page === 'index' ? '' : page}>
+		<noscript><a class="chosen" href={`${release.base}/`}>{release.tag}</a></noscript>
+	</k4-menu>
+	<Search />
+	<nav class="doors" aria-label="k4all">
+		<a href={`${release.base}/${release.tag}/`} aria-current="true">Documentation</a>
+		<a href={release.status}>Releases</a>
+		<a href={release.repository}>GitHub</a>
+	</nav>
+	<div class="theme"><ThemeSelect /></div>
+</div>

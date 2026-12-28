@@ -180,7 +180,7 @@ def test_the_message_saves_the_only_copy_before_a_new_installation(node, case, a
 
 
 @pytest.mark.parametrize("page,start,end,advice", [
-    ("upgrades.md", "### A restore that fails", "\n### ", ("install the node again", "Delete the archive")),
+    ("upgrade-reinstall.md", "## A restore that fails", "\n## ", ("install the node again", "Delete the archive")),
     ("old-releases.md", "- **A backup of a cluster with keepalived is not restored.**", "\n## ",
      ("v2.7.8 ISO",)),
 ])

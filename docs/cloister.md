@@ -73,7 +73,7 @@ new node up, on this single node after the upgrade. What ran on that hosted
 node is stopped meanwhile, so give such pools more than one k4all node, or
 expect the pause. A pod made by a Cloister before 0.1.0 declares no
 controller and holds the drain (see
-[upgrades.md](upgrades.md#pods-that-declare-no-controller)).
+[upgrades.md](upgrade-drains.md#pods-that-declare-no-controller)).
 
 ## Roles
 

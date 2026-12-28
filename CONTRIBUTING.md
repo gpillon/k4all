@@ -146,9 +146,18 @@ files say what the automation does with it.
    `bootc/upgrade/release_planner/status_texts.py`.
 5. **A change fragment**: see [above](#change-fragments).
 6. **A page in `docs/`**, when there is something to choose or to know, and a
-   line in [docs/README.md](docs/README.md).
+   line in [docs/README.md](docs/README.md) and in
+   [`docs-site/pages.yaml`](docs-site/pages.yaml), which says whether it is for
+   the people who run k4all.
 
-A test is red when 3 or 4 is missing, and it says what to add.
+A test is red when 3, 4 or a line of 6 is missing, and it says what to add.
+
+## The documentation
+
+`docs/` on `main` is the text of the next release. The documentation site has a
+copy for each release, made from its tag, so a change here never reaches a
+release that is out. A correction for one is a small file in `docs/errata/`:
+[docs/documentation-site.md](docs/documentation-site.md) has an example of each kind.
 
 ## CRD changes in a minor
 

@@ -220,7 +220,7 @@ From v2.7.2 k4all picks the build for the whole cluster
 
 **How Auto knows.** From v2.7.2 each x86_64 node publishes its CPU's level
 in its annotation `k4all.magesgate.com/x86-64-level` (`v1` to `v4`, see
-[the Node annotations](upgrades.md#operator-driven-upgrades-from-v240)). A
+[the Node annotations](upgrade-internals.md#what-a-node-says)). A
 node without one, such as a node still on v2.7.1, counts as v3 when a
 standard cephcsi container has been Ready on it for 2 minutes in its current
 boot, and as unknown otherwise; a node that turned Ready less than 5 minutes
@@ -410,7 +410,7 @@ Ceph warns when the filesystem of a mon has less than 30 % available. The mon's
 data is in `/var/lib/rook`, on the node's root filesystem, next to the container
 images. The warning holds the next upgrade (`CephNotHealthy`). Old images are
 the usual cause: from v2.8.0 k4all removes them once, a few days after a hop, and
-[Disk space and old images](upgrades.md#disk-space-and-old-images) says how to
+[Disk space and old images](upgrade-internals.md#disk-space-and-old-images) says how to
 free the space at once, on older releases too. The warning goes by itself when
 there is room.
 
