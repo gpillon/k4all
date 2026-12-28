@@ -4,6 +4,9 @@ The words used here are in [GLOSSARY.md](GLOSSARY.md). The tests and linters
 that every pull request must pass are in
 [`.github/workflows/checks.yaml`](.github/workflows/checks.yaml).
 
+What is planned, and what somebody works on, is in the public
+[GitHub Project](https://github.com/users/gpillon/projects/7).
+
 ## Change fragments
 
 A change fragment is a small file that says which release a pull request can

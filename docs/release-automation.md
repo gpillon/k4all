@@ -71,12 +71,18 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
 | `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/) | after the runs of the others, and every day 04:23 and 16:23 |
+| `project.yaml` | keeps the public [GitHub Project](https://github.com/users/gpillon/projects/7) up to date | after each run of the promotion and of the approval, and every 6 hours at :41. By hand: a dry run |
 
 "The others" are the two weekly ones above and those for a release and for the versions, but not `vm-test.yaml` and
 `update-answers.yaml`. A run that failed counts too, and one that was skipped does not. GitHub starts nothing at the
 end of a lab test that `lab-candidate.yaml` started, so the end of `lab-candidate.yaml` itself counts: it waits for
 the first test of a release. Nothing waits for the second one, with Cilium. The page can say that it is running until
 the next of all these runs ends.
+
+The Project has the work on k4all, on its operator and on five add-ons, from the first idea to the release. `project.yaml`
+does the part of it that needs no decision: a new issue or pull request comes in as `Inbox`, a finished one is
+`Ready to ship` until the release in its field `Release` is Latest, and every other closed one is `Done`. People choose
+all the rest. One that is deleted from the Project comes back while it is open, and one that is archived stays out.
 
 `headlamp-plugin.yaml` tests and builds the Headlamp plugin, and has no part in this.
 
@@ -95,8 +101,8 @@ new versions that need no decision. It is a preview: it makes nothing red or yel
 
 A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
 cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready
-updates, the answers and the build of `main`. Nothing says it of `approval.yaml`, `lab-candidate.yaml` and
-`history.yaml`. The status page says of itself, after 26 hours, that it is out of date.
+updates, the answers and the build of `main`. Nothing says it of `approval.yaml`, `lab-candidate.yaml`,
+`history.yaml` and `project.yaml`. The status page says of itself, after 26 hours, that it is out of date.
 
 ## GitHub's clock
 
@@ -116,6 +122,7 @@ nothing ([ADR-0026](adr/0026-github-has-the-only-clock-and-a-weekly-job-has-more
 | `ready-updates.yaml`, `update-answers.yaml` | The next run does it. A change on `main`, or an answer, starts one too | It finds its pull request |
 | `build.yaml` | A day without the build of `main`. Each push has one | It builds again |
 | `history.yaml`, `status-page.yaml` | The run after any other job does it | It adds only what is not there yet; it makes the page again |
+| `project.yaml` | The next run does it | It changes only what is not right yet |
 
 ## Who may write
 
@@ -133,6 +140,7 @@ each job that may write. In short:
 | start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `approval.yaml`: `close` | the run's own token |
 | publish the status page | `status-page.yaml`: `publish`. Its job `ai` may only say who it is | the run's own token |
 | push a branch, open and merge a pull request, push a tag | the jobs of the cluster track, the ready updates and the answers that are in the environment `release-bot` | the key of the release bot |
+| write the GitHub Project | `project.yaml`: `sync` | a token of the owner |
 
 The release bot is a GitHub App, because a push, a tag or a pull request that a run makes with its own token
 starts no checks and no build.
@@ -168,6 +176,7 @@ at after somebody changed the settings.
 | Actions > General, approval for workflows of a fork | "Require approval for all external contributors" | anybody can send a job to the lab: [lab-runner.md](lab-runner.md#pull-requests-stay-out) |
 | A lab | [lab-runner.md](lab-runner.md) | releases wait: none is promoted without its lab test |
 | Four secrets for the AI texts | [status-page-ai-texts.md](status-page-ai-texts.md#access) | the page has no such texts, and nothing is red |
+| Secret `K4ALL_PROJECT_TOKEN` | a classic token of the owner of the Project with the scope `project` and no other. GitHub has nothing smaller for the Project of a user, so it can write each Project of the owner | the Project stays as it is, and only a run by hand is red. When the token has expired, each run is red |
 
 To see what is there, in a checkout. It prints names, and never a value. A workflow that is not in the tables above comes
 from another branch:
