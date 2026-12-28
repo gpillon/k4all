@@ -128,7 +128,7 @@ def test_the_pages_of_the_history_are_whole_and_need_nothing_from_elsewhere(page
         # all links stay on the site, or on the pages of k4all
         for link in parsed.links:
             assert site.is_ours(link) or link.startswith("#") or link.split("#")[0] in {
-                *page.all, "data:,", "status.json"}, link
+                *page.all, "data:,", "status.json", "docs/"}, link
 
 
 def test_its_sentences_speak_to_nobody():
@@ -402,7 +402,7 @@ def test_hostile_texts_add_no_html_and_no_link(page, tmp_path):
         assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
         for link in parsed.links:
             assert site.is_ours(link) or link.startswith("#") or link.split("#")[0] in {
-                *page.all, "data:,", "status.json"}, link
+                *page.all, "data:,", "status.json", "docs/"}, link
     assert "<img" not in whole and 'href="javascript' not in whole and 'href="https://evil' not in whole
 
 

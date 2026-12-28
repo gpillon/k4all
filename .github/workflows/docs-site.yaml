@@ -1,0 +1,169 @@
+name: Documentation site
+
+# The documentation for the people who run k4all, one copy for each release (k4all#542). This
+# workflow builds what is missing and keeps it on the branch `docs-site`. It publishes nothing:
+# status-page.yaml runs after it, and adds the branch to the site as docs/.
+# docs/documentation-site.md is the guide.
+#
+#   plan    which releases the site has to have, and which of them were made of something else
+#           than what is there now: another tag, another errata file, another look. It does not
+#           look at what started the run, so what one run missed the next one finds. It can
+#           only read, so on another branch than main all of this is a dry run
+#   build   runs npm, with some hundred packages of others. So it has no right but to read this
+#           public repository, no secret, and no token left in the checkout. A dead link in what
+#           it built is red
+#   write   looks at each file that `build` hands over, and writes the branch. No package from
+#           elsewhere runs here
+#
+# Never for a pull request.
+
+on:
+  workflow_run:
+    # their names. After the build of a tag there is a new candidate, and after the other two a
+    # release can be Latest
+    workflows: [Build K4All, Promotion, Approval]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - docs/errata/**
+      - docs-site/**
+      - bootc/upgrade/docs-site*
+      - bootc/upgrade/docs_site/**
+      - bootc/upgrade/release_planner/site.py       # the colours
+      - bootc/upgrade/release_planner/fonts/**
+      - bootc/upgrade/releases.yaml                 # which releases were taken back
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Build this release again, such as v2.8.1, or all of them: all. Empty: only what is missing"
+        default: ""
+
+permissions:
+  contents: read
+cache-mode: none
+
+# One after the other: each writes the whole branch. A run that is skipped has a group of its
+# own, or it would cancel one that waits.
+concurrency:
+  group: docs-site-${{ github.event.workflow_run && (github.event.workflow_run.conclusion == 'skipped' || github.event.workflow_run.name == 'Build K4All' && !startsWith(github.event.workflow_run.head_branch, 'v')) && github.run_id || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    # not after each build of main: only the build of a tag makes a release
+    if: ${{ !github.event.workflow_run || github.event.workflow_run.conclusion != 'skipped' && (github.event.workflow_run.name != 'Build K4All' || startsWith(github.event.workflow_run.head_branch, 'v')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      build: ${{ steps.plan.outputs.build }}
+      work: ${{ steps.plan.outputs.work }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0   # with the tags
+          persist-credentials: false
+
+      - name: Look at the releases and at the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
+          mkdir -p "$RUNNER_TEMP/facts" "$RUNNER_TEMP/branch"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | {tag_name, draft, prerelease, published_at}' > "$RUNNER_TEMP/facts/releases.json"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name > "$RUNNER_TEMP/facts/latest"
+          bash bootc/upgrade/docs-site-read.sh "$RUNNER_TEMP/branch"
+
+      - name: Find what is missing
+        id: plan
+        env:
+          ONLY: ${{ inputs.release }}
+        run: |
+          PLAN="$(python3 bootc/upgrade/docs-site.py plan --facts "$RUNNER_TEMP/facts" \
+            --branch "$RUNNER_TEMP/branch" --only "$ONLY")"
+          {
+            echo "plan=${PLAN}"
+            echo "build=$(jq -r '.build | join(" ")' <<< "$PLAN")"
+            echo "work=$(jq -r .work <<< "$PLAN")"
+          } >> "$GITHUB_OUTPUT"
+          jq -r '"| Release | It is | Built in this run |", "|---|---|---|",
+            (.build as $build | .releases[] | "| \(.version) | \(.kind) | \(if IN(.version; $build[]) then "yes" else "no" end) |")' \
+            <<< "$PLAN" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build
+    needs: plan
+    if: ${{ needs.plan.outputs.build != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      site: ${{ steps.site.outputs.artifact-id }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0   # with the tags: the text comes from there
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: docs-site/.node-version
+          package-manager-cache: false
+
+      - name: Install the packages
+        # what the lock file names, by its sums, and no script of a package
+        working-directory: docs-site
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build the releases
+        env:
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
+          read -ra releases <<< "$BUILD"
+          bash bootc/upgrade/docs-site-build.sh "$RUNNER_TEMP/built" "${releases[@]}"
+
+      - name: Hand them over
+        id: site
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: docs-site
+          path: ${{ runner.temp }}/built/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  write:
+    name: write
+    needs: [plan, build]
+    # `build` is skipped when only the list changes: a release became Latest
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.work == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # GitHub has nothing smaller to push one branch
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Take what was built
+        if: ${{ needs.build.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.site || 'none' }}
+          path: ${{ runner.temp }}/built
+
+      - name: Write the branch
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/built"
+          printf '%s\n' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          bash bootc/upgrade/docs-site-write.sh "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/built"

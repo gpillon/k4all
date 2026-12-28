@@ -1,0 +1,894 @@
+/* The look of the status page (bootc/upgrade/release_planner/site.py), for long pages of text.
+   Its colours come from there: src/made/colours.css. So does its typeface. What the two pages
+   share is the line of the releases: a rail with a stop for each. */
+
+@font-face {
+	font-family: 'Sofia Sans';
+	font-weight: 400 800;
+	font-display: block;
+	src: url('../../../bootc/upgrade/release_planner/fonts/SofiaSans.woff2') format('woff2');
+}
+
+/* --- Starlight's names for these colours --------------------------------------------- */
+:root,
+:root[data-theme='light'],
+:root[data-theme='dark'],
+::backdrop {
+	--sl-color-white: var(--k4-text);
+	--sl-color-gray-1: var(--k4-text);
+	--sl-color-gray-2: var(--k4-text);
+	--sl-color-gray-3: var(--k4-quiet);
+	--sl-color-gray-4: var(--k4-edge);
+	--sl-color-gray-5: var(--k4-rule);
+	--sl-color-gray-6: var(--k4-card);
+	--sl-color-gray-7: var(--k4-card);
+	--sl-color-black: var(--k4-page);
+	--sl-color-accent-low: var(--k4-card);
+	--sl-color-accent: var(--k4-link);
+	--sl-color-accent-high: var(--k4-link);
+	--sl-color-text: var(--k4-text);
+	--sl-color-text-accent: var(--k4-link);
+	--sl-color-text-invert: var(--k4-page);
+	--sl-color-bg: var(--k4-page);
+	--sl-color-bg-nav: var(--k4-card);
+	--sl-color-bg-sidebar: var(--k4-page);
+	--sl-color-bg-inline-code: var(--k4-card);
+	--sl-color-bg-accent: var(--k4-link);
+	--sl-color-hairline: var(--k4-rule);
+	--sl-color-hairline-light: var(--k4-rule);
+	--sl-color-hairline-shade: transparent;
+	--sl-color-backdrop-overlay: rgb(11 24 41 / 0.6);
+	--sl-shadow-sm: none;
+	--sl-shadow-md: none;
+	--sl-shadow-lg: none;
+
+	--sl-font: 'Sofia Sans';
+	--sl-font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+	--sl-text-base: 1.0625rem;
+	--sl-text-sm: 1rem;
+	--sl-text-xs: 0.9375rem;
+	--sl-text-2xs: 0.875rem;
+	--sl-text-code: 0.875rem;
+	--sl-text-code-sm: 0.875em;
+	--sl-text-h1: 2.25rem;
+	--sl-text-h2: 1.625rem;
+	--sl-text-h3: 1.25rem;
+	--sl-text-h4: 1.0625rem;
+	--sl-line-height: 1.55;
+	--sl-content-width: 46rem;
+	--sl-content-pad-x: 1.125rem;
+	--sl-nav-height: 4rem;
+	--sl-nav-pad-x: 1.125rem;
+	--sl-sidebar-width: 17.5rem;
+
+	--rail: 0.5rem;
+	--stop: 1.25rem;
+	--dashes: var(--k4-edge) 0 0.4rem, transparent 0.4rem 0.8rem;
+}
+
+:root[data-theme='light'] {
+	color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+}
+
+a {
+	text-underline-offset: 0.18em;
+	text-decoration-thickness: 1px;
+}
+
+a:hover {
+	text-decoration-thickness: 2px;
+}
+
+:is(a, summary, button, input, select):focus-visible {
+	outline: 3px solid var(--k4-link);
+	outline-offset: 2px;
+	border-radius: 2px;
+}
+
+/* a link that leaves the site */
+.sl-markdown-content a[href^='http']::after,
+.leaves::after {
+	content: '';
+	display: inline-block;
+	width: 0.58em;
+	height: 0.58em;
+	margin-inline-start: 0.22em;
+	background: currentColor;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%23000' stroke-width='1.6'%3E%3Cpath d='M1.5 8.5 8.6 1.4M3 1.2h5.8V7'/%3E%3C/svg%3E")
+		center / contain no-repeat;
+}
+
+/* --- the head -------------------------------------------------------------------------- */
+.k4-header {
+	display: flex;
+	gap: 0.75rem 1.5rem;
+	align-items: center;
+	height: 100%;
+}
+
+.k4-header .name {
+	color: var(--k4-text);
+	font-size: 1.375rem;
+	line-height: 1;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.k4-header .name b {
+	font-weight: 800;
+	letter-spacing: -0.02em;
+}
+
+.k4-header site-search > button {
+	border-color: var(--k4-edge);
+	border-radius: 0.25rem;
+	background: var(--k4-page);
+	color: var(--k4-quiet);
+	font-size: 1rem;
+}
+
+.k4-header site-search kbd {
+	background: var(--k4-card);
+	font-family: inherit;
+}
+
+.k4-header .status {
+	margin-inline-start: auto;
+	color: var(--k4-link);
+	white-space: nowrap;
+}
+
+@media (min-width: 50rem) {
+	/* the menu of the releases begins where the text of a page does */
+	.k4-header .name {
+		min-width: calc(var(--sl-sidebar-width) - var(--sl-nav-pad-x));
+		margin-inline-end: calc(var(--sl-content-pad-x) - 1.5rem);
+	}
+}
+
+@media (max-width: 75rem) {
+	.k4-header .theme {
+		display: none;
+	}
+}
+
+@media (max-width: 49.99rem) {
+	.k4-header {
+		gap: 0.75rem;
+	}
+
+	.k4-header :is(.name span, .status) {
+		display: none;
+	}
+}
+
+.k4-menu-foot {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	border-top: 1px solid var(--k4-rule);
+	padding: 0.75rem 0.5rem;
+}
+
+.k4-menu-foot a {
+	color: var(--k4-link);
+}
+
+/* there the choice of light and dark is at the end of the menu, and the link stays in the header */
+@media (min-width: 50rem) and (max-width: 75rem) {
+	.sidebar-content > .md\:sl-hidden {
+		display: block;
+	}
+
+	.k4-menu-foot a {
+		display: none;
+	}
+}
+
+/* --- the menu of the releases ------------------------------------------------------------- */
+k4-menu {
+	position: relative;
+}
+
+k4-menu .chosen {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	width: max-content;
+	padding: 0.3rem 0.7rem;
+	border: 2px solid var(--k4-link);
+	border-radius: 0.25rem;
+	color: var(--k4-text);
+	font-weight: 700;
+	line-height: 1.4;
+	text-decoration: none;
+	cursor: pointer;
+	list-style: none;
+}
+
+k4-menu .chosen::-webkit-details-marker {
+	display: none;
+}
+
+k4-menu summary::after {
+	content: '';
+	width: 0.45em;
+	height: 0.45em;
+	margin-top: -0.2em;
+	border: solid var(--k4-link);
+	border-width: 0 2px 2px 0;
+	transform: rotate(45deg);
+}
+
+k4-menu [open] > summary::after {
+	margin-top: 0.2em;
+	transform: rotate(225deg);
+}
+
+k4-menu .kind {
+	color: var(--k4-quiet);
+	font-weight: 400;
+}
+
+k4-menu .releases {
+	position: absolute;
+	top: calc(100% + 0.4rem);
+	inset-inline-start: 0;
+	width: min(21rem, 100vw - 2.25rem);
+	max-height: calc(100vh - 6rem);
+	overflow-y: auto;
+	padding: 0.75rem 1rem;
+	border: 2px solid var(--k4-link);
+	border-radius: 0.25rem;
+	background: var(--k4-page);
+}
+
+@media (max-width: 49.99rem) {
+	k4-menu {
+		position: static;
+	}
+
+	k4-menu .releases {
+		top: calc(100% - 0.4rem);
+		inset-inline: 1.125rem;
+		width: auto;
+	}
+}
+
+k4-menu ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+k4-menu .stop {
+	position: relative;
+	padding-inline-start: 2.25rem;
+}
+
+/* the rail, from the middle of a stop to the middle of the next one */
+k4-menu .stop::before {
+	content: '';
+	position: absolute;
+	inset-inline-start: calc(var(--stop) / 2 - var(--rail) / 2);
+	top: 1.35rem;
+	height: 100%;
+	width: var(--rail);
+	background: var(--k4-link);
+}
+
+k4-menu .stop:last-child::before {
+	display: none;
+}
+
+k4-menu .stop.next::before {
+	inset-inline-start: calc(var(--stop) / 2 - 0.125rem);
+	width: 0.25rem;
+	background: repeating-linear-gradient(var(--dashes));
+}
+
+k4-menu .stop::after {
+	content: '';
+	position: absolute;
+	inset-inline-start: 0;
+	top: calc(1.35rem - var(--stop) / 2);
+	width: var(--stop);
+	height: var(--stop);
+	border: 0.25rem solid var(--k4-link);
+	border-radius: 50%;
+	background: var(--k4-page);
+}
+
+k4-menu .stop.next::after {
+	border: 0.125rem solid var(--k4-edge);
+}
+
+k4-menu .stop.back::after {
+	border-color: var(--k4-red);
+}
+
+k4-menu .stop.here::after {
+	background: var(--k4-link);
+	box-shadow: inset 0 0 0 0.125rem var(--k4-page);
+}
+
+k4-menu .stop a {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 0.6rem;
+	padding: 0.6rem 0;
+	color: var(--k4-text);
+	line-height: 1.5rem;
+	text-decoration: none;
+}
+
+k4-menu .stop a:hover b {
+	text-decoration: underline;
+}
+
+k4-menu .stop span {
+	color: var(--k4-quiet);
+}
+
+k4-menu .missing {
+	flex-basis: 100%;
+	font-size: 0.9375rem;
+}
+
+k4-menu .list {
+	display: block;
+	margin-top: 0.4rem;
+	padding-top: 0.6rem;
+	border-top: 1px solid var(--k4-rule);
+	color: var(--k4-link);
+}
+
+/* --- the band over a page that is not of the Latest release ------------------------------------ */
+k4-band:not(:defined),
+k4-band:empty {
+	display: none;
+}
+
+k4-band {
+	display: block;
+	padding: 0.7rem var(--sl-content-pad-x);
+	background: var(--k4-yellow);
+	color: var(--k4-on-yellow);
+}
+
+k4-band.next {
+	background: var(--k4-text);
+	color: var(--k4-page);
+}
+
+k4-band.back {
+	background: var(--k4-red);
+	color: var(--k4-on-red);
+}
+
+k4-band p {
+	max-width: var(--sl-content-width);
+	margin: 0;
+	line-height: 1.4;
+}
+
+k4-band a {
+	color: inherit;
+}
+
+@media (min-width: 72rem) {
+	k4-band p {
+		margin-inline: var(--sl-content-margin-inline, auto);
+	}
+}
+
+/* --- the sidebar and the contents of a page ----------------------------------------------------- */
+.sidebar-content {
+	padding-top: 1.25rem !important;
+}
+
+.sidebar-content .top-level > li + li {
+	margin-top: 0.15rem;
+}
+
+.sidebar-content .top-level > li:has(> details) {
+	margin-top: 1.1rem;
+}
+
+.sidebar-content .top-level > li:has(> .leaves) {
+	margin-top: 1.1rem;
+	padding-top: 0.8rem;
+	border-top: 1px solid var(--k4-rule);
+}
+
+.sidebar-content .large {
+	font-weight: 700;
+}
+
+.sidebar-content ul ul li {
+	margin-inline-start: 0;
+	border: 0;
+	padding-inline-start: 0;
+}
+
+.sidebar-content ul ul ul li {
+	padding-inline-start: 0.75rem;
+}
+
+.sidebar-content li a,
+.sidebar-content li a.large {
+	border-radius: 0;
+	border-inline-start: 0.1875rem solid transparent;
+	/* the names begin under the name of their group */
+	margin-inline-start: -0.1875rem;
+	color: var(--k4-text);
+	font-size: 1rem;
+	font-weight: 400;
+}
+
+.sidebar-content ul ul summary .large {
+	color: var(--k4-quiet);
+	font-size: 1rem;
+	font-weight: 400;
+}
+
+.sidebar-content li a:hover {
+	border-color: var(--k4-rule);
+}
+
+.sidebar-content li a[aria-current='page'],
+.sidebar-content li a[aria-current='page']:is(:hover, :focus) {
+	border-color: var(--k4-link);
+	background: none;
+	color: var(--k4-text);
+	font-weight: 700;
+}
+
+.sidebar-content .caret {
+	color: var(--k4-quiet);
+}
+
+.sidebar-content .leaves {
+	color: var(--k4-quiet) !important;
+}
+
+.right-sidebar {
+	font-size: 1rem;
+}
+
+.right-sidebar h2 {
+	font-size: 1rem;
+	font-weight: 700;
+}
+
+.right-sidebar a {
+	--pad-inline: 0.6rem !important;
+	border-inline-start: 0.1875rem solid transparent;
+	line-height: 1.35;
+}
+
+.right-sidebar a[aria-current='true'] {
+	border-color: var(--k4-link);
+	color: var(--k4-text) !important;
+	font-weight: 700;
+}
+
+/* --- the text ----------------------------------------------------------------------------------- */
+.content-panel + .content-panel {
+	border-top: 0;
+	padding-top: 0.25rem;
+}
+
+.k4-title {
+	margin-top: 0.75rem;
+	font-size: var(--sl-text-h1);
+	font-weight: 800;
+	line-height: 1.12;
+	letter-spacing: -0.025em;
+	text-wrap: balance;
+}
+
+.sl-markdown-content :is(h2, h3, h4):not(:where(.not-content *)) {
+	font-weight: 700;
+	letter-spacing: -0.01em;
+	text-wrap: balance;
+}
+
+.sl-markdown-content :not(h1, h2, h3, h4, h5, h6) + h2:not(:where(.not-content *)),
+.sl-markdown-content .sl-heading-wrapper.level-h2:not(:first-child) {
+	margin-top: 2.6rem;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h3:not(:first-child) {
+	margin-top: 1.9rem;
+}
+
+.sl-markdown-content a:hover:not(:where(.not-content *)) {
+	color: var(--k4-link);
+}
+
+.sl-markdown-content code:not(:where(.not-content *)) {
+	border-radius: 0.2rem;
+	padding: 0.1em 0.32em;
+	/* a long name breaks where it has to, and never pushes the page aside */
+	overflow-wrap: anywhere;
+}
+
+.sl-markdown-content :is(h2, h3, h4) code:not(:where(.not-content *)) {
+	background: none;
+	padding: 0;
+	font-size: 0.92em;
+}
+
+.sl-markdown-content blockquote:not(:where(.not-content *)) {
+	border-inline-start: 0.25rem solid var(--k4-edge);
+	background: var(--k4-card);
+	padding: 0.9rem 1.1rem;
+}
+
+.sl-markdown-content blockquote :is(code, .expressive-code pre) {
+	background: var(--k4-page) !important;
+}
+
+.sl-markdown-content .expressive-code {
+	margin-block: 1.1rem;
+}
+
+.sl-markdown-content :is(ul, ol):not(:where(.not-content *)) {
+	padding-inline-start: 1.5rem;
+}
+
+.sl-markdown-content li::marker {
+	color: var(--k4-quiet);
+}
+
+/* Tables: as wide as their text, up to the page. On a phone they keep a width in which their
+   columns can be read, and scroll in their own place: a shadow says that there is more. */
+.sl-markdown-content .table {
+	overflow-x: auto;
+	margin-block: 1.4rem;
+	background:
+		linear-gradient(to right, var(--k4-page) 40%, transparent) left / 2rem 100% no-repeat local,
+		linear-gradient(to left, var(--k4-page) 40%, transparent) right / 2rem 100% no-repeat local,
+		linear-gradient(to right, var(--k4-rule), transparent) left / 0.8rem 100% no-repeat scroll,
+		linear-gradient(to left, var(--k4-rule), transparent) right / 0.8rem 100% no-repeat scroll;
+	scrollbar-width: thin;
+}
+
+.sl-markdown-content .table table:not(:where(.not-content *)) {
+	display: table;
+	width: max-content;
+	max-width: max(100%, 38rem);
+	margin: 0;
+	border-collapse: collapse;
+	font-size: 1rem;
+	line-height: 1.42;
+}
+
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+	min-width: 4.5rem;
+	border-bottom: 1px solid var(--k4-rule);
+	padding: 0.5rem 1.25rem 0.5rem 0;
+	vertical-align: top;
+}
+
+/* a long name breaks on a phone, where the next column has to stay in sight, and nowhere else */
+@media (min-width: 50rem) {
+	.sl-markdown-content :is(th, td) code:not(:where(.not-content *)) {
+		overflow-wrap: break-word;
+	}
+}
+
+.sl-markdown-content th:not(:where(.not-content *)) {
+	padding-top: 0;
+	border-bottom: 2px solid var(--k4-text);
+	color: var(--k4-quiet);
+	font-weight: 400;
+	text-align: start;
+}
+
+/* --- what an errata file brings ----------------------------------------------------------------- */
+.sl-markdown-content .notice {
+	position: relative;
+	margin-block: 1.4rem;
+	border: 2px solid var(--k4-yellow);
+	border-radius: 0.25rem;
+	padding: 1rem 1.2rem 1.1rem 3.4rem;
+}
+
+:root[data-theme='light'] .sl-markdown-content .notice {
+	background: color-mix(in srgb, var(--k4-yellow) 12%, var(--k4-page));
+}
+
+.sl-markdown-content .notice::before {
+	content: '';
+	position: absolute;
+	top: 1.05rem;
+	inset-inline-start: 1.1rem;
+	width: 1.4rem;
+	height: 1.4rem;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 1.5h13a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2z' fill='%23ffd83d' stroke='%2364768c'/%3E%3Cpath d='M10 9.4V14M10 6v.1' stroke='%2310243e' stroke-width='2.2'/%3E%3C/svg%3E")
+		center / contain no-repeat;
+}
+
+.sl-markdown-content .notice-title {
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.35;
+}
+
+.sl-markdown-content .notice-title + * {
+	margin-top: 0.4rem !important;
+}
+
+.sl-markdown-content .notice code {
+	background: color-mix(in srgb, var(--k4-edge) 16%, var(--k4-page));
+}
+
+.sl-markdown-content :is(.corrected, .where) {
+	color: var(--k4-quiet);
+}
+
+.sl-markdown-content .corrected {
+	border-inline-start: 0.25rem solid var(--k4-yellow);
+	padding-inline-start: 0.75rem;
+}
+
+@media (max-width: 49.99rem) {
+	.sl-markdown-content .notice {
+		padding: 0.9rem 1rem 1rem;
+	}
+
+	.sl-markdown-content .notice::before {
+		top: 0.95rem;
+		inset-inline-start: 1rem;
+	}
+
+	.sl-markdown-content .notice-title {
+		padding-inline-start: 2rem;
+	}
+}
+
+/* --- the start page: the number and the line of the releases, as on the status page ---------------- */
+.content-panel:has(.k4-start) {
+	overflow: hidden;
+	background: var(--k4-card);
+	padding-bottom: 1.75rem;
+}
+
+.content-panel:has(.k4-start) + .content-panel {
+	padding-top: 2rem;
+}
+
+.k4-start h1 {
+	font-size: 3.5rem;
+	font-weight: 800;
+	line-height: 1;
+	letter-spacing: -0.035em;
+	white-space: nowrap;
+}
+
+.k4-start h1 span {
+	font-weight: 400;
+}
+
+k4-line {
+	display: block;
+}
+
+k4-line .said {
+	margin-top: 0.5rem;
+	color: var(--k4-quiet);
+	font-size: 1.125rem;
+}
+
+k4-line ol {
+	--rail: 0.625rem;
+	--stop: 1.75rem;
+	display: grid;
+	grid-auto-columns: 1fr;
+	grid-auto-flow: column;
+	margin: 1.6rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+k4-line .stop {
+	position: relative;
+	padding: calc(var(--stop) + 0.7rem) 0.75rem 0 0;
+	line-height: 1.35;
+}
+
+k4-line .stop :is(a, b) {
+	color: var(--k4-text);
+	font-size: 1.125rem;
+	font-weight: 700;
+}
+
+k4-line .stop a {
+	color: var(--k4-link);
+}
+
+k4-line .stop span {
+	display: block;
+	color: var(--k4-quiet);
+}
+
+/* the rail into a stop comes from the one before it, and into the first from the edge */
+k4-line .stop::before {
+	content: '';
+	position: absolute;
+	top: calc(var(--stop) / 2 - var(--rail) / 2);
+	inset-inline-start: calc(-100% + 0.5rem);
+	width: 100%;
+	height: var(--rail);
+	background: var(--k4-link);
+}
+
+k4-line .stop:first-child::before {
+	inset-inline-start: -60vw;
+	width: calc(60vw + 0.5rem);
+}
+
+k4-line .stop.next::before {
+	top: calc(var(--stop) / 2 - 0.125rem);
+	height: 0.25rem;
+	background: repeating-linear-gradient(90deg, var(--dashes));
+	opacity: 0.7;
+}
+
+k4-line .stop::after {
+	content: '';
+	position: absolute;
+	z-index: 1;
+	top: calc(var(--stop) / 2 - 0.625rem);
+	inset-inline-start: 0;
+	width: 1.25rem;
+	height: 1.25rem;
+	border: 0.3rem solid var(--k4-link);
+	border-radius: 50%;
+	background: var(--k4-card);
+}
+
+k4-line .stop.next::after {
+	border: 0.15rem solid var(--k4-edge);
+}
+
+k4-line .stop.back::after {
+	border-color: var(--k4-red);
+}
+
+k4-line .stop.here::after {
+	top: 0;
+	width: var(--stop);
+	height: var(--stop);
+	background: var(--k4-link);
+	border: 0.3rem solid var(--k4-link);
+	box-shadow: inset 0 0 0 0.25rem var(--k4-card);
+}
+
+.two {
+	display: grid;
+	grid-template-columns: 7fr 5fr;
+	gap: 2rem 3rem;
+}
+
+.sl-markdown-content .two :where(section, section > .sl-heading-wrapper:first-child) {
+	margin-top: 0 !important;
+}
+
+.sl-markdown-content .ways {
+	margin: 0;
+}
+
+.sl-markdown-content .ways > div {
+	display: grid;
+	grid-template-columns: 13rem 1fr;
+	gap: 0 1.5rem;
+	margin: 0;
+	border-top: 1px solid var(--k4-rule);
+	padding-block: 0.8rem;
+}
+
+.sl-markdown-content .ways > div:first-child {
+	border-top: 2px solid var(--k4-text);
+}
+
+.sl-markdown-content .ways dt {
+	grid-row: 1 / span 9;
+	font-weight: 700;
+}
+
+.sl-markdown-content .ways dd {
+	grid-column: 2;
+	margin: 0;
+	padding: 0.1rem 0;
+}
+
+@media (min-width: 72rem) {
+	/* no table of contents there: the start page takes its room, and begins under the menu of
+	   the releases */
+	:root[data-theme]:not([data-has-toc]) {
+		--sl-content-width: 62rem;
+		--sl-content-margin-inline: 0 auto;
+	}
+}
+
+@media (max-width: 49.99rem) {
+	.k4-title {
+		font-size: 1.875rem;
+	}
+
+	.k4-start h1 {
+		font-size: 2.5rem;
+	}
+
+	.two {
+		display: block;
+	}
+
+	.sl-markdown-content .two section + section {
+		margin-top: 2.25rem !important;
+	}
+
+	.sl-markdown-content .ways > div {
+		display: block;
+	}
+
+	.sl-markdown-content .ways dd {
+		padding: 0.3rem 0;
+	}
+
+	k4-line .stop {
+		font-size: 0.9375rem;
+	}
+
+	k4-line .stop :is(a, b) {
+		font-size: 1.0625rem;
+	}
+}
+
+/* --- the foot, and the search ------------------------------------------------------------------- */
+.k4-foot {
+	margin-top: 3.5rem;
+}
+
+.k4-foot p {
+	margin-top: 1.5rem;
+	border-top: 1px solid var(--k4-rule);
+	padding-top: 1rem;
+	color: var(--k4-quiet);
+}
+
+.k4-foot p a {
+	margin-inline-start: 0.4rem;
+	color: var(--k4-link);
+}
+
+site-search dialog {
+	border: 2px solid var(--k4-link) !important;
+	border-radius: 0.25rem !important;
+	background: var(--k4-page) !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	k4-line .stop.here::after {
+		animation: arrive 0.45s ease-out;
+	}
+}
+
+@keyframes arrive {
+	from {
+		transform: scale(0.45);
+	}
+}
+
+@media print {
+	k4-band {
+		border: 1px solid;
+	}
+}

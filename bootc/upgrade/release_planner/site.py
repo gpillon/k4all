@@ -25,8 +25,9 @@ OLD_AFTER_HOURS = 26
 NAME = "k4all"
 OURS = "https://github.com/gpillon/k4all"
 RUNS = OURS + "/actions/workflows/status-page.yaml"
-# The links at the end of each page, by their key in the texts.
-FOOTER = (("repository", OURS), ("docs", OURS + "/tree/main/docs"),
+# The links at the end of each page, by their key in the texts. docs/ is the documentation of the
+# releases: docs-site-add.sh puts it there, or a page that says why it is not there.
+FOOTER = (("repository", OURS), ("docs", "docs/"),
           ("releases", OURS + "/releases"), ("wiki", OURS + "/wiki"), ("data", "status.json"),
           ("runs", RUNS))
 

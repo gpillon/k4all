@@ -1491,7 +1491,8 @@ def test_the_page_is_published_whatever_the_ai_does():
         assert word in publish["if"]
     assert "needs.texts" not in publish["if"] and "needs.ai" not in publish["if"]
     assert JOBS["texts"]["continue-on-error"] is True and "!cancelled()" in JOBS["texts"]["if"]
-    fetch, check, upload, deploy, _, _ = publish["steps"]
+    # the two steps of the documentation are in test_docs_site_branch.py
+    fetch, check, _, _, upload, deploy, _, _ = publish["steps"]
     # GitHub Pages takes a name alone. So this job makes that artifact itself, right before,
     # and a second attempt makes another one: two of a name are an error there
     name = "github-pages-${{ github.run_attempt }}"
@@ -1510,7 +1511,9 @@ def test_the_publication_has_a_second_try():
     # GitHub's list of artifacts can be behind, and has not the one of a second ago
     publish = JOBS["publish"]
     *before, deploy, pause, again = publish["steps"]
-    assert not any(each.get("continue-on-error") or "if" in each for each in before)
+    # only the documentation may fail, and it has its own time
+    documentation = [each for each in before if "documentation" in each["name"]]
+    assert not any(each.get("continue-on-error") or "if" in each for each in before if each not in documentation)
     assert deploy["continue-on-error"] is True and "if" not in deploy
     # the second one is the same, and red when it fails
     assert {key: again[key] for key in ("uses", "with")} == {key: deploy[key] for key in ("uses", "with")}
@@ -1523,7 +1526,8 @@ def test_the_publication_has_a_second_try():
     # both and the pause fit into the time of the job. The action looks at its limit once a
     # minute or more often; two minutes are for the steps before
     limit = deploy["with"]["timeout"] / 1000
-    assert limit >= 60 and 2 * (limit + 60) + seconds + 120 <= publish["timeout-minutes"] * 60
+    assert limit >= 60 and 2 * (limit + 60) + seconds + 120 + sum(
+        each["timeout-minutes"] for each in documentation) * 60 <= publish["timeout-minutes"] * 60
     assert publish["environment"]["url"] == "${{ %s }}" % " || ".join(
         "steps.%s.outputs.page_url" % step["id"] for step in (deploy, again))
     # the second site is the last thing that its job makes

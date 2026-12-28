@@ -1,0 +1,5 @@
+---
+const page = Astro.locals.starlightRoute.id;
+---
+
+<k4-band data-page={page === 'index' ? '' : page} data-pagefind-ignore></k4-band>

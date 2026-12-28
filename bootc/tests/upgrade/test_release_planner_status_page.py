@@ -4458,7 +4458,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", "status.json", "docs/", "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links

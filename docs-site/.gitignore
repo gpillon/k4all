@@ -1,0 +1,6 @@
+# made by bootc/upgrade/docs-site.py and by Astro
+/.astro/
+/dist/
+/node_modules/
+/src/content/
+/src/made/

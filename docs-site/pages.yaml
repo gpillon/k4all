@@ -1,0 +1,106 @@
+# Which pages of docs/ are on the documentation site, and where in its menu. Read by
+# bootc/upgrade/docs_site/text.py; docs/documentation-site.md is the guide.
+#
+# The site is for people who run k4all, and has nothing about how k4all is made. A page of a
+# release that is neither in `users` nor in `developers` stops the publication: whoever adds a
+# page to docs/ says here for whom it is.
+#
+# For a release with a folder docs/user/ the folder decides, and not these lists. Then `users`
+# only gives a page its place in the menu, and one that is not here comes last.
+#
+# page: the file without .md. label: its name in the menu. question: what it answers, for the
+# start page. A release that does not have a page has no such row.
+
+users:
+  - group: Install and upgrade
+    pages:
+      - page: install
+        label: Install
+        question: How does a machine become a node?
+      - page: upgrades
+        label: Upgrades
+        question: How does a new release reach the nodes, and what helps when it stops?
+      - page: upgrade-checks
+        label: Checks before an upgrade
+        question: What does "Before you upgrade" say about the workloads?
+      - page: old-releases
+        label: From an old release
+        question: What does a cluster before v2.8.0 need first?
+  - group: Network and nodes
+    pages:
+      - page: networking
+        label: Networking
+        question: How are the addresses, the CNI, the ingress and the bridges set?
+      - page: node-settings
+        label: Node settings
+        question: How are max pods, dedicated CPUs, hugepages and the IOMMU changed?
+  - group: Storage and backups
+    pages:
+      - page: topolvm
+        label: TopoLVM
+        question: How full is the thin pool on the disk of a node?
+      - page: rook
+        label: Rook and Ceph
+        question: How do volumes live on Ceph, on the disks of the nodes?
+      - page: nfs
+        label: NFS
+        question: How do volumes live on an NFS server?
+      - page: velero
+        label: Backups with Velero
+        question: How is a backup of the cluster made and brought back?
+  - group: Virtual machines
+    pages:
+      - page: virtualization
+        label: Virtualization
+        question: How do virtual machines run on the cluster?
+      - page: guest-bridge
+        label: Guest bridge
+        question: How does one look into a running virtual machine?
+  - group: Headlamp and clusters
+    pages:
+      - page: headlamp-plugin
+        label: The k4all pages in Headlamp
+        question: What can be done from the web pages of the cluster?
+      - page: cloister
+        label: Hosted clusters
+        question: How do Kubernetes clusters run inside the cluster?
+
+# These stay on GitHub. A link to one of them leads there, at the tag of the release.
+developers:
+  - README
+  - documentation-site
+  - lab-runner
+  - lab-tests
+  - release-automation
+  - release-history
+  - releasing
+  - security-advisories
+  - status-page-ai-texts
+
+# Parts of a page for users that are for the people who make k4all. The site leaves them out,
+# with everything below their headings, and a link to one leads to GitHub.
+developerSections:
+  upgrades:     # up to v2.8.2. Later they are in releasing.md
+    - How releases are cut
+    - Cutting a node patch or a minor
+    - Cutting a cluster patch
+    - Blocking a cluster patch
+    - One candidate at a time
+    - Promoting a candidate
+    - Approving a minor
+    - Rehearsing a release
+    - When the upload of a release stalls
+    - Before the v2.8.0 tag
+
+# The parts of README.md that are the page "Install".
+install:
+  - Requirements
+  - Which ISO
+  - Installation
+  - Post-install
+  - Debugging a failed installation
+  - Multi-node
+
+# Links that lead nowhere already at the tag of a release, each with its reason. Any other one
+# stops the publication. The link then leads to the page, or to docs/ on GitHub.
+deadLinks: []
