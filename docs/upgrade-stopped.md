@@ -155,7 +155,7 @@ Nothing is wrong on the node. When it holds the API address again, `sudo k4all-u
 - `status`, the agent and the preflight give up after 30 seconds and say `bootc busy (download in progress)`. That is no
   HOLD: the agent and the preflight try again by themselves, and `status` when you call it again;
 - the steps of a hop give up after 300 seconds. When that is just before kubeadm runs, kubeadm and its images come from
-  the internet and not from the new image. At another step the hop stops in [HOLD](#). When
+  the internet and not from the new image. At another step the hop stops in [HOLD](#after-a-hold). When
   the download is over: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`.
 
 Wait for the download. `ps aux | grep bootc` shows which command it is.
