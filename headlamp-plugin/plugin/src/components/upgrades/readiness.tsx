@@ -54,6 +54,7 @@ import {
   answerable,
   AnyApproval,
   appliedFix,
+  appliedFixText,
   applyAnswer,
   Binding,
   canRestore,
@@ -62,12 +63,12 @@ import {
   Choice,
   FailedFix,
   failedFix,
-  FailedFixContext,
   findingAdvice,
   FindingAnswers,
   findingAnswers,
   findingChoices,
   findingKey,
+  FixContext,
   FixRef,
   FOLLOW_COMMANDS,
   isGate,
@@ -303,8 +304,8 @@ export interface FindingViewProps {
   /** The answers given already, and what they are bound to. */
   approvals?: AnyApproval[];
   binding?: Binding;
-  /** Where a failed fix (RemediationFailed) is looked up: the records and the report. */
-  context?: FailedFixContext;
+  /** Where a fix that failed (RemediationFailed), or that is applied, is looked up. */
+  context?: FixContext;
   /** It is about a cluster patch alone: no node drains. */
   clusterPatch?: boolean;
 }
@@ -334,6 +335,12 @@ function AcceptConfirm(props: {
             <Typography>
               <Mono>{props.node}</Mono> is cordoned and drained: the drain deletes{' '}
               {refText(props.finding.object)}, and nothing recreates it.
+            </Typography>
+          ) : props.finding.kind === 'EtcdMemberAway' ? (
+            <Typography>
+              <Mono>{props.node}</Mono> is cordoned, drained and restarted. etcd then loses its
+              quorum: the Kubernetes API stops, and this page with it, until enough members are
+              back.
             </Typography>
           ) : (
             <Typography>
@@ -395,6 +402,10 @@ function acceptLabel(f: Finding, select: boolean): string {
   if (f.severity === 'Blocks') {
     if (f.kind === 'BarePod') {
       return select ? 'Go on: the drain deletes it' : 'go on: the drain deletes it';
+    }
+    if (f.kind === 'EtcdMemberAway') {
+      const stops = 'the Kubernetes API stops until enough etcd members are back';
+      return select ? `Go on: ${stops}` : `go on: ${stops}`;
     }
     return select
       ? 'Go on: drain anyway, up to the drain timeout'
@@ -678,7 +689,7 @@ export function FindingView(props: FindingViewProps) {
   const answers =
     binding && node ? findingAnswers(props.approvals, answered ?? f, binding, node) : null;
   const select = controls.kind === 'select';
-  // An Accept comes too late for a fix that is applied: it says how to take it back instead.
+  // An Accept comes too late for a fix that is applied: the card says how to go on without it.
   const applied = select || !node ? undefined : appliedFix(f, node, props.context?.records);
   const [confirm, setConfirm] = React.useState(false);
   const accept = !node ? null : failed ? acceptFailedAnswer(failed, node) : acceptAnswer(f, node);
@@ -841,10 +852,7 @@ export function FindingView(props: FindingViewProps) {
 
       {applied && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-          k4all has made the change {remediationTitle(applied.remediation)} for this node, and puts
-          it back when the node is done. An Accept does not take it back. To go on without it: pause
-          the {binding && 'settingsHash' in binding ? 'rollout of the node settings' : 'upgrade'}{' '}
-          before the node is cordoned, accept this finding, then resume.
+          {appliedFixText(applied, f, props.approvals, binding, !!props.context?.acceptStopsAuto)}
         </Typography>
       )}
 
@@ -943,7 +951,7 @@ export function FindingList(props: {
   controls: (f: Finding) => FindingControls;
   approvals?: AnyApproval[];
   binding?: Binding;
-  context?: FailedFixContext;
+  context?: FixContext;
   /** The findings are about a cluster patch alone: no node drains. */
   clusterPatch?: boolean;
 }) {
@@ -1027,6 +1035,7 @@ export function NodeReadinessCard(props: {
   controls: (f: Finding) => FindingControls;
   approvals?: AnyApproval[];
   binding?: Binding;
+  context?: FixContext;
 }) {
   const { card } = props;
   return (
@@ -1060,6 +1069,7 @@ export function NodeReadinessCard(props: {
             controls={props.controls}
             approvals={props.approvals}
             binding={props.binding}
+            context={props.context}
           />
         )}
         {!!card.truncated && (
@@ -1143,6 +1153,8 @@ export function ReadinessBody(props: {
   controls: (node: string) => (f: Finding) => FindingControls;
   approvals?: AnyApproval[];
   binding?: Binding;
+  /** The records of the upgrade that runs. */
+  context?: FixContext;
   /** The user may not list Headlamp's pods: say so once. */
   headlampUnknown?: boolean;
   /** The release asked about, for the note when the report is for another. */
@@ -1190,6 +1202,7 @@ export function ReadinessBody(props: {
           controls={props.controls(card.name)}
           approvals={props.approvals}
           binding={props.binding}
+          context={props.context}
         />
       ))}
       {view.nodes.length === 0 && (
@@ -1216,6 +1229,8 @@ export function ReadinessPanel(props: {
   controls?: (node: string) => (f: Finding) => FindingControls;
   approvals?: AnyApproval[];
   binding?: Binding;
+  /** The records of the upgrade that runs. */
+  context?: FixContext;
   headlampUnknown?: boolean;
   /** What the panel says about choosing fixes (no upgrade runs: in the start review). */
   hint?: string;
@@ -1244,6 +1259,7 @@ export function ReadinessPanel(props: {
             controls={props.controls ?? (() => () => ({ kind: 'view' }))}
             approvals={props.approvals}
             binding={props.binding}
+            context={props.context}
             headlampUnknown={props.headlampUnknown}
             release={props.release}
             onCheck={props.onCheck}
@@ -1292,7 +1308,7 @@ export function NodeBlockers(props: {
   onAnswer?: (answer: Answer) => void;
   onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
   retry?: RetryControl;
-  context?: FailedFixContext;
+  context?: FixContext;
   busy?: boolean;
   /** The fixes k4all applies for the node once nothing holds it (waitingFixes), after the blockers. */
   waiting?: WaitingFix[];

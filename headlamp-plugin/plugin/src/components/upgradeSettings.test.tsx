@@ -232,6 +232,48 @@ describe('the node-settings rollout with blockers (operator v0.7.0)', () => {
     expect(screen.getByRole('table', { name: 'What k4all changed' })).toBeTruthy();
   });
 
+  it('offers no Accept for a finding whose fix is applied, and says how to go on without it', () => {
+    const cc = rolloutConfig();
+    const db = cnpgFinding();
+    db.remediations![0].mode = 'auto';
+    cc.status!.nodes!.perNode![0].blockers = [db, barePodFinding()];
+    const show = () => (
+      <RolloutPanel
+        view={rolloutView(cc)}
+        canPause
+        busy={false}
+        onPause={vi.fn()}
+        readiness
+        acceptStopsAuto
+        onAnswer={vi.fn()}
+      />
+    );
+    const { rerender } = render(show());
+    const accept = { name: 'Accept Cluster db/app-pg on w-1' };
+    // In auto, and not applied: the Accept counts.
+    expect(screen.getByRole('button', accept)).toBeTruthy();
+    expect(screen.queryByText(/An Accept does not undo it/)).toBeNull();
+
+    cc.status!.nodes!.remediations = [
+      {
+        id: 'rm-1',
+        remediation: 'cnpg-disable-pdb',
+        target: db.object,
+        node: 'w-1',
+        hop: 'nodes-3f9c0a1b2c3d4e5f',
+        by: 'auto',
+        phase: 'Applying',
+      },
+    ];
+    rerender(show());
+    expect(screen.queryByRole('button', accept)).toBeNull();
+    expect(
+      screen.getByText(/pause the rollout before the node is cordoned, set the fix to ask/)
+    ).toBeTruthy();
+    // The finding beside it has no fix.
+    expect(screen.getByRole('button', { name: 'Accept Pod default/debug on w-1' })).toBeTruthy();
+  });
+
   it('shows the blockers and records read-only to a viewer, and nothing new without the capability', () => {
     const { unmount } = render(
       <RolloutPanel

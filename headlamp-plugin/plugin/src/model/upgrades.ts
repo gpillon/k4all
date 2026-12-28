@@ -786,8 +786,8 @@ export const PLAN_FAILURE: Record<string, string> = {
   Downgrade:
     'The target is older than the release the cluster runs. Choose a newer target, or Stop.',
   OlderKubernetes:
-    'A release on the way has an older Kubernetes minor than a node runs, and Kubernetes does not go back. ' +
-    'Choose a newer target, or Stop. No node was drained.',
+    'A release on the way to the target has an older Kubernetes minor than a node runs, and Kubernetes does not ' +
+    'go back. Choose a newer target, or Stop.',
   NodeNotReported:
     'A node has no release or node-type annotation, so k4all-upgrade v2.4.0 or later is not running there yet.',
 };

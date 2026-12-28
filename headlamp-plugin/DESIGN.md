@@ -236,7 +236,7 @@ every 5) and no hop is running.
   only for a node Failed with reason DrainTimeout or Abandoned, the only ones
   the operator retries).
 - **Banners**: waiting for the operator; stopped (the message, and for a
-  failed plan what its reason means: NoPath, Downgrade, NodeNotReported);
+  failed plan what its reason means: NoPath, Downgrade, OlderKubernetes, NodeNotReported);
   paused; complete (since when, from the Succeeded condition); spec not
   processed yet; `GraphAvailable=False` with the error and the URL, in every
   phase.
@@ -714,7 +714,14 @@ capability none of this is shown and nothing new is written: the page is
   every node of the upgrade). **Accept** adds one with `decision: Accept`
   and the node; for a Blocks finding a confirmation says that the node is
   cordoned and drained anyway, up to the drain timeout (bare pods: deleted
-  by the drain). An answer given shows as "approved" / "accepted". A fix
+  by the drain; an etcd member that is away: the Kubernetes API stops). An
+  answer given shows as "approved" / "accepted". A fix that is applied
+  (a record `Applying` or `Applied` for the node) takes the place of the
+  Accept, here and in the report: an Accept does not undo it. The card says
+  how to go on without it: pause before the node is cordoned, accept in
+  "Before you upgrade", resume. Before operator v0.8.3 (`acceptStopsAuto`)
+  a fix in mode auto also has to be set to ask, and an approval always has
+  to go, because it wins over an Accept. A fix
   that failed (`RemediationFailed`) shows as failed with why, the other
   options of its finding, Accept and **Retry**. From operator v0.7.1
   (`retryRemediation`) Retry names the card's record: the
@@ -756,7 +763,9 @@ capability none of this is shown and nothing new is written: the page is
   Accept write `spec.nodes.rollout.approvals` at once with `settingsHash` =
   `status.nodes.settingsHash`, as Pause does; `status.nodes.remediations`
   as a table (no Put back now: the restore annotation is the
-  ClusterUpgrade's). The parsed advice stays for a rollout without
+  ClusterUpgrade's). A paused rollout lists no blockers, so the card
+  of an applied fix says to set a fix in auto to ask, then to accept after
+  the resume. The parsed advice stays for a rollout without
   structured blockers.
 - **Drain settings**: `spec.drain.confirmDisruptions` ("ask also for
   disruptions") in the start review and the upgrade settings.
@@ -1342,7 +1351,7 @@ that the operator creates (v0.4.0+).
     advice for DrainBlocked.
   Retry is offered only for DrainTimeout and Abandoned (a Failed node) and
   RestoreFailed (whatever phase the operator gives that node). A failed plan (Failed
-  condition reason NoPath, Downgrade or NodeNotReported) shows the message
+  condition reason NoPath, Downgrade, OlderKubernetes or NodeNotReported) shows the message
   with what to do: another target, or Stop.
 - **Writes** are built from the user's intent (start vX with drain options,
   settings, pause, resume, stop) on the current object: `desiredSpec` →
