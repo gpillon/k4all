@@ -123,6 +123,13 @@ describe('operator capabilities', () => {
     );
   });
 
+  it('counts an Accept against a fix in auto from v0.8.3', () => {
+    // gpillon/k4all-operator#231: before, the fix was applied all the same
+    expect(capabilitiesOf('v0.8.2').acceptStopsAuto).toBe(false);
+    expect(capabilitiesOf('v0.8.3').acceptStopsAuto).toBe(true);
+    expect(capabilitiesOf(null).acceptStopsAuto).toBe(false);
+  });
+
   it('knows cluster patches from v0.8.0, release candidates included (k4all v2.8.0)', () => {
     expect(capabilitiesOf('v0.7.5').clusterPatches).toBe(false);
     expect(capabilitiesOf('v0.7.6-rc.1').clusterPatches).toBe(false);
