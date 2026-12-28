@@ -64,6 +64,87 @@ users:
       - page: cloister
         label: Hosted clusters
         question: How do Kubernetes clusters run inside the cluster?
+  - group: Addons
+    parts:
+      - part: Made for k4all
+        pages:
+          - page: addons/cloister
+            label: Cloister
+            question: How do whole Kubernetes clusters run inside this one?
+          - page: addons/hangar
+            label: Hangar
+            question: What can be done with virtual machines in the browser?
+          - page: addons/cellar
+            label: Cellar
+            question: Can I get it back, and how?
+          - page: addons/galleria
+            label: Galleria
+            question: How are applications found and installed?
+          - page: addons/cairn
+            label: Cairn
+            question: Is the data on Ceph safe, and how is it managed?
+      - part: From other projects
+        pages:
+          - page: addons/argocd
+            label: Argo CD
+            question: How do applications follow a Git repository?
+          - page: addons/calico
+            label: Calico
+            question: What is the default network of the pods?
+          - page: addons/cilium
+            label: Cilium
+            question: What does the other network of the pods offer?
+          - page: addons/cert-manager
+            label: cert-manager
+            question: Where do TLS certificates come from?
+          - page: addons/gateway-api
+            label: Gateway API
+            question: Who serves a Gateway?
+          - page: addons/headlamp
+            label: Headlamp
+            question: What is the web page of the cluster?
+          - page: addons/kube-vip
+            label: kube-vip
+            question: Who holds the API address with several control planes?
+          - page: addons/kubevirt
+            label: KubeVirt and CDI
+            question: What runs the virtual machines?
+          - page: addons/kubevirt-manager
+            label: kubevirt-manager
+            question: Where did the old VM console go?
+          - page: addons/metallb
+            label: MetalLB
+            question: How does a Service get an address of the local network?
+          - page: addons/metrics-server
+            label: metrics-server
+            question: Where do the CPU and memory charts come from?
+          - page: addons/multus-cni
+            label: Multus
+            question: How does a pod get a second network?
+          - page: addons/csi-driver-nfs
+            label: NFS CSI driver
+            question: What puts volumes on an NFS server?
+          - page: addons/nmstate
+            label: nmstate
+            question: What sets the network of the nodes?
+          - page: addons/ovs-cni
+            label: OVS CNI
+            question: What connects a VM to a bridge or a VLAN?
+          - page: addons/rook-ceph
+            label: Rook and Ceph
+            question: What makes one storage out of the disks of several nodes?
+          - page: addons/snapshot-controller
+            label: snapshot-controller
+            question: What takes snapshots of volumes?
+          - page: addons/topolvm
+            label: TopoLVM
+            question: Where does a volume go by default?
+          - page: addons/traefik
+            label: Traefik
+            question: What serves an Ingress?
+          - page: addons/velero
+            label: Velero
+            question: What makes the backups?
 
 # These stay on GitHub. A link to one of them leads there, at the tag of the release.
 developers:
