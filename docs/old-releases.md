@@ -81,6 +81,7 @@ kubectl get clusterconfig k4all-cluster-config -o json | jq '.spec | {cni: .netw
 | v2.7.1 or older | any | the hop into v2.7.2, and each change of `spec.nodes`. From an older release stop on v2.7.0, and do it there | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
 | v2.2.4 to v2.5.0 | has Cilium, and one control plane with workers | the hops into v2.3.0 and v2.6.0 | Look at the agents of the workers during it: [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
 | v2.7.1 or older | has Cilium, and one control plane with workers | the hop into v2.7.2. Stop on v2.7.0, and do it there, not earlier | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
+| v2.7.6 or older | has a control plane with many pods that use a PVC | each hop that changes Kubernetes | Nothing. The hop can stop before its reboot, and nothing is lost: [etcd comes back too late](#etcd-comes-back-too-late-hops-into-v278-and-older) |
 | v2.7.8 or older | has keepalived | the hop into v2.8.0, when every node is on v2.7.8 | [keepalived](#keepalived-not-supported-from-v280) |
 | v2.7.8 or older | has Cilium, MetalLB and a CiliumLoadBalancerIPPool | the hop into v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
 | v2.7.8 or older | any | the hop into v2.8.0 | "Before you upgrade" in the [notes of v2.8.0](release-notes/v2.8.0.md): a restore that failed in the past, a gate of KubeVirt, and more |
@@ -511,6 +512,157 @@ done
 ```
 
 It interrupts nothing. Back: the same with `--remove-interface`.
+
+## etcd comes back too late: hops into v2.7.8 and older
+
+On one node with many PVCs, a hop that changes Kubernetes can stop before its reboot. `sudo k4all-upgrade status` says:
+
+```text
+HOLD:      upgrade apply failed (rc 1, output in /var/lib/k4all/upgrade/logs/kubeadm-<time>.log): ... fatal error creating etcd client: error syncing endpoints with etcd: context deadline exceeded ...
+```
+
+**Nothing is lost.** etcd came back, only later than kubeadm waits. The node runs the old release with the old
+Kubernetes. But when a ClusterUpgrade (Headlamp) started the hop, the node is still cordoned: a pod that is made again
+stays Pending. In a hop of `k4all-upgrade run` or of the timer the node is not cordoned yet.
+
+`clear-hold` and `resume` alone run the same kubeadm again, twice at most. That can work, and it can stop the same way.
+Each try takes etcd, and so the API, away for about two minutes.
+
+### Back to normal work first
+
+When you cannot go on now, uncordon the node:
+
+```bash
+kubectl get nodes                # SchedulingDisabled: it is cordoned
+kubectl uncordon <node>
+```
+
+On a single node you can leave it so. While the HOLD is there, nothing starts the hop again: not the timer, not the
+k4all-operator. With more nodes give the hop up instead: a hop that goes on does not drain the node again.
+
+To give the hop up, on the node:
+
+1. Keep the timer away. In mode auto it starts the same hop again, at its next pass inside the window. Leave this out
+   when `status` says `mode=managed`:
+
+   ```bash
+   printf 'mode: manual\n' | sudo tee /etc/k4all-upgrade.yaml     # replaces the file; with settings of your own, change only "mode"
+   ```
+
+2. Forget the hop. This does not uncordon the node. The downloaded image does no harm: a normal reboot does not boot it.
+
+   ```bash
+   sudo k4all-upgrade clear-hold --abandon
+   ```
+
+3. When a ClusterUpgrade started the hop, take its target away. **Stop** in Headlamp does the same. The k4all-operator
+   then uncordons the node, if it had cordoned it:
+
+   ```bash
+   kubectl patch clusterupgrade k4all --type merge -p '{"spec":{"targetRelease":""}}'
+   ```
+
+4. `kubectl get nodes` says `Ready`, without `SchedulingDisabled`. If not, run `kubectl uncordon <node>`.
+
+### Finish the upgrade
+
+Two commands finish it: a kubeadm that leaves etcd alone, then the hop itself. **They are only for a hop in which etcd
+keeps its version, after a run that has renewed etcd's certificates.** Look at both first, on the node:
+
+```bash
+V=$(sudo jq -r .hop.kubernetes /var/lib/k4all/upgrade/state.json)
+echo "$V"        # the Kubernetes of the hop, such as 1.36.8. It is null after you gave the hop up: see below
+K=/var/lib/k4all/upgrade/bin/kubeadm-$V
+
+kubectl get --raw /readyz; echo
+sudo grep 'image:' /etc/kubernetes/manifests/etcd.yaml                              # the etcd that runs
+sudo "$K" config images list --kubernetes-version "v$V" | grep etcd                 # the etcd of the new Kubernetes
+sudo "$K" certs check-expiration | grep '^etcd-'
+```
+
+When `V` is `null`, take the version from `sudo k4all-upgrade plan`. The line of the hop has it, for example
+`Kubernetes 1.36.8`. Then type `V=1.36.8`, and the lines from `K=` on again.
+
+| Look at | Go on when |
+|---|---|
+| `/readyz` | it says `ok` |
+| the two lines with `etcd:` | both end with the same version, such as `3.6.8-0` |
+| `etcd-server`, `etcd-peer` and `etcd-healthcheck-client` | each expires one year after the day of the HOLD. `etcd-ca` does not count |
+
+**When one of them is not so, stop.** Go back to normal work as above, and open an
+[issue](https://github.com/gpillon/k4all/issues).
+
+**1. Make a backup**, and copy the file from `/var/opt/k4all/backups/` to another machine:
+
+```bash
+sudo k4all-backup.sh
+```
+
+**2. Run kubeadm without etcd.** The API goes away for a moment. It worked when kubeadm says `SUCCESS!`:
+
+```bash
+sudo "$K" upgrade apply "v$V" --yes --etcd-upgrade=false
+```
+
+When your session is lost, set `V` and `K` again, and run the same command again. When kubeadm fails, stop, and open an
+issue with what it said.
+
+**3. Go on with the hop. This reboots the node:**
+
+```bash
+sudo k4all-upgrade clear-hold
+sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade resume
+journalctl -fu k4all-upgrade-run       # Ctrl-C ends the reading, not the hop
+```
+
+The hop does not restart etcd again before its reboot. **`resume` also does the hops that `status` shows after
+`Then:`.** Look for their steps on this page first.
+
+**You gave the hop up, or the node was rebooted since the HOLD?** Then the hop has to start from its beginning, because
+a reboot drops the downloaded image. In place of step 3:
+
+```bash
+sudo k4all-upgrade clear-hold --abandon      # only when the HOLD is still there
+sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes --to v2.7.8
+```
+
+Or start it in Headlamp, instead of the second command. When the page says that the hop was abandoned, press **Retry**.
+
+**What was tried:** step 2, then `clear-hold` and `resume` typed in the session, worked on one real node, alone in its
+cluster, from v2.7.6 to v2.7.8, with the HOLD still there. Nobody has tried to give the hop up at this HOLD on a real
+node, or to finish it after that. Nobody has tried the commands for another hop, or on a cluster with more than one
+control plane.
+
+### Look at it afterwards
+
+```bash
+sudo k4all-upgrade status                                     # Release: v2.7.8, and no HOLD
+kubectl get nodes                                             # Ready, v1.36.8, no SchedulingDisabled
+kubectl get pods -A --field-selector status.phase=Pending     # no pod stays here
+kubectl -n kube-system get pods -l tier=control-plane \
+  -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image'     # v1.36.8, and etcd as before
+sudo kubeadm certs check-expiration                           # about one year for each certificate
+```
+
+If you changed the mode, put yours back in `/etc/k4all-upgrade.yaml`.
+
+### Which hops can meet it
+
+Each hop that changes Kubernetes, because kubeadm then restarts etcd:
+
+| Hop | Kubernetes | etcd | The two commands |
+|---|---|---|---|
+| v2.2.4 to v2.3.0 | 1.35.6 to 1.35.10 | stays 3.6.6 | not tried |
+| v2.5.0 to v2.6.0 | 1.35.10 to 1.36.6 | **3.6.6 to 3.6.8** | **not for this hop**: they would leave the old etcd. Open an [issue](https://github.com/gpillon/k4all/issues) |
+| v2.7.0 or v2.7.1 to v2.7.2 | 1.36.6 to 1.36.7 | stays 3.6.8 | not tried. First do [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
+| v2.7.2 to v2.7.6, into v2.7.7 or v2.7.8 | 1.36.7 to 1.36.8 | stays 3.6.8 | worked from v2.7.6 to v2.7.8 |
+
+A cluster on v2.7.7 or later does not meet it on the way to v2.8.2: Kubernetes stays at 1.36.8.
+
+**Why.** When the API server gets a new version, kubeadm renews etcd's certificates, restarts etcd, and waits two
+minutes for it. The kubelet starts the new etcd only when the volumes of the old one are gone. Before that it asks the
+API server about each PVC on the node, and the API server waits for etcd. With many PVCs this takes longer than two
+minutes ([#544](https://github.com/gpillon/k4all/issues/544)).
 
 ## keepalived: not supported from v2.8.0
 

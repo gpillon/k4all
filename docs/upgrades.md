@@ -580,6 +580,8 @@ too. Component images are not part of this, as today.
 
 If the HOLD says `the node rebooted but is still on` the old release, read
 [The session was lost during a hop](#the-session-was-lost-during-a-hop) first.
+If it says `fatal error creating etcd client`, on a hop from v2.7.6 or older, read
+[etcd comes back too late](old-releases.md#etcd-comes-back-too-late-hops-into-v278-and-older) first.
 
 `k4all-upgrade status` shows the reason. Fix the cause, then:
 
