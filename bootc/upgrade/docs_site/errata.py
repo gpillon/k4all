@@ -11,6 +11,16 @@ on main. docs/documentation-site.md says how to write one.
     ---
     The text, in Markdown.
 
+or, for whole pages of another release or of main, which come before all the others:
+
+    ---
+    versions: ">=2.8.0 <=2.8.2"
+    action: take
+    from: main                      # or a release, such as v2.8.3
+    pages: [addons/hangar, addons/cairn]
+    ---
+    For who reads the file: how it is known that the pages are true for these releases.
+
 They work on the Markdown of a release before anything makes HTML of it. A page is a text that
 begins with "# Title". The most specific file counts: one version, then a range, then the page
 itself. Everything that is not clear stops the publication with a Problem.
@@ -27,7 +37,9 @@ import yaml
 from docs_site import Problem, markdown, number
 
 ACTIONS = ("replace", "add", "notice")      # in the order in which they are applied
+TAKE = "take"
 FIELDS = {"versions", "page", "section", "action", "title"}
+TAKES = {"versions", "action", "from", "pages"}
 LIMIT = re.compile(r"(>=|<=|>|<)\s*(\S+)")
 HOLDS = {">=": lambda one, other: one >= other, "<=": lambda one, other: one <= other,
          ">": lambda one, other: one > other, "<": lambda one, other: one < other}
@@ -36,6 +48,8 @@ HOLDS = {">=": lambda one, other: one >= other, "<=": lambda one, other: one <= 
 # one version, which is then in `version`.
 Erratum = collections.namedtuple("Erratum",
                                  "name limits version page section action title text")
+# origin: "main" or the tag of a release. pages: the names of the pages that come from there
+Take = collections.namedtuple("Take", "name limits version origin pages")
 # What was done to a page, for "Known problems". anchor: None for the top of the page.
 Done = collections.namedtuple("Done", "page anchor action title text")
 
@@ -58,7 +72,7 @@ def _versions(name, said):
 
 
 def parse(name, text):
-    """The Erratum of one file."""
+    """The Erratum or the Take of one file."""
     lines = text.replace("\r\n", "\n").split("\n")
     if lines[0].strip() != "---":
         raise Problem("%s does not begin with ---" % name)
@@ -71,18 +85,27 @@ def parse(name, text):
         raise Problem("%s: the fields cannot be read: %s" % (name, " ".join(str(error).split())))
     if not isinstance(said, dict):
         raise Problem("%s has no fields" % name)
-    for field in sorted(set(said) - FIELDS, key=str):
+    fields, needed = (TAKES, ("versions", "from", "pages")) if said.get("action") == TAKE else (
+        FIELDS, ("versions", "page", "action", "title"))
+    for field in sorted(set(said) - fields, key=str):
         raise Problem("%s: nothing knows the field %s" % (name, field))
-    for field in ("versions", "page", "action", "title"):
+    for field in needed:
         if not str(said.get(field) or "").strip():
             raise Problem("%s: the field %s is missing" % (name, field))
-    if said["action"] not in ACTIONS:
-        raise Problem("%s: action is %s. It is notice, replace or add" % (name, said["action"]))
+    if said["action"] not in (*ACTIONS, TAKE):
+        raise Problem("%s: action is %s. It is notice, replace, add or take" % (name, said["action"]))
     body = "\n".join(lines[end + 1:]).strip("\n")
     if not body.strip():
         raise Problem("%s has no text" % name)
     markdown.code_lines(body.split("\n"), name)     # stops at a block of code without an end
     limits, version = _versions(name, said["versions"])
+    if said["action"] == TAKE:
+        origin, pages = str(said["from"]).strip(), said["pages"]
+        if origin != "main" and not (origin.startswith("v") and number(origin)):
+            raise Problem("%s: from is %s. It is main, or a release such as v2.8.3" % (name, origin))
+        if not isinstance(pages, list) or not all(isinstance(one, str) for one in pages):
+            raise Problem("%s: pages is a list of names, such as [networking]" % name)
+        return Take(name, limits, version, origin, tuple(pages))
     section = str(said["section"]).strip() if said.get("section") else None
     return Erratum(name, limits, version, str(said["page"]).strip(), section, said["action"],
                    str(said["title"]).strip(), body)
@@ -134,11 +157,27 @@ def _find(erratum, text, version):
     return found[0]
 
 
+def takes(errata, version):
+    """{page: the Take that it comes with} for a release."""
+    found = {}
+    for one in errata:
+        if not isinstance(one, Take) or not holds(one, version):
+            continue
+        for page in one.pages:
+            other = found.get(page)
+            if other and (other.limits is None) == (one.limits is None):
+                raise Problem("%s and %s both take the page %s for %s" % (
+                    other.name, one.name, page, _tag(version)))
+            if not other or one.limits is None:
+                found[page] = one
+    return found
+
+
 def chosen(errata, pages, version):
     """The files that count for a release: for each place the most specific one."""
     places = {}
     for erratum in errata:
-        if not holds(erratum, version):
+        if isinstance(erratum, Take) or not holds(erratum, version):
             continue
         anchor = None
         adds_a_page = erratum.action == "add" and erratum.section is None

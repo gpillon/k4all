@@ -15,7 +15,7 @@ from planner import UPGRADE  # noqa: F401 - the folder of docs_site is in the pa
 
 from docs_site import BASE, HOST, STATUS, Problem, branch, built, errata, html_pages, markdown
 from docs_site import releases, text
-from docs_site.tag_files import TagFiles
+from docs_site.tag_files import MainFiles, TagFiles
 
 with open(os.path.join(REPO, "docs-site", "pages.yaml"), encoding="utf-8") as fh:
     LISTS = yaml.safe_load(fh)
@@ -315,7 +315,7 @@ def test_only_pages_for_users_are_on_the_site():
 def test_a_page_that_nobody_put_on_a_side_stops_it():
     with pytest.raises(Problem, match="v2.8.1 has the page docs/new-one.md, and .* users or for developers"):
         text.make(old_form(networking="# N\n", **{"new-one": "# New\n"}), LIST, [])
-    with pytest.raises(Problem, match="v2.8.1 has the folder docs/secret"):
+    with pytest.raises(Problem, match="v2.8.1 has the page docs/secret/x.md"):
         text.make(old_form(networking="# N\n", **{"secret/x": "# New\n"}), LIST, [])
 
 
@@ -333,6 +333,97 @@ def test_a_release_with_docs_user_has_the_same_addresses():
     assert "[g](../../networking/)" in made.pages["release-notes/v2.8.4"][1]
     assert [row["label"] for row in made.sidebar] == ["Start", "Known problems", "Network", "More",
                                                       "Release notes", "Develop k4all"]
+
+
+# --- pages of another release, or of main --------------------------------------------------------------------------------
+def take(name="t.md", versions=">=2.8.0 <=2.8.2", origin="main", pages=("addons/hangar",)):
+    return errata.parse(name, "---\nversions: %s\naction: take\nfrom: %s\npages: [%s]\n---\nCompared.\n" % (
+        json.dumps(versions), origin, ", ".join(pages)))
+
+
+WITH_ADDONS = {**LIST, "users": LIST["users"] + [{"group": "Addons", "parts": [
+    {"part": "Made for k4all", "pages": [{"page": "addons/hangar", "label": "Hangar"}]},
+    {"part": "From other projects", "pages": [{"page": "addons/calico", "label": "Calico"}]}]}]}
+HANGAR = "# Hangar\n\nSee [the network](../networking.md#here) and [Calico](calico.md)" \
+    " and [why](../adr/0009-y.md).\n\n## Here\n"
+
+
+def main_files(**pages):
+    tag = old_form(networking="# New\n\n## Here\n\n[Hangar](addons/hangar.md)\n", **{
+        "addons/hangar": HANGAR, "addons/calico": "# Calico\n", "adr/0009-y": "# Y\n", **pages})
+    tag.tag = "main"
+    return tag
+
+
+def made_with(*files, main=None):
+    tag = old_form(networking="# Networking\n\n## Here\n")
+    return text.make(tag, WITH_ADDONS, list(files), lambda origin: main or main_files())
+
+
+def test_a_page_of_main_comes_to_a_release_before_the_other_files():
+    made = made_with(take(pages=("addons/hangar", "addons/calico")),
+                     erratum(page="addons/hangar", section="Here"))
+    assert made.dead == []
+    page = made.pages["addons/hangar"][1]
+    assert "](../../networking/#here)" in page and "](../../addons/calico/)" in page and "A title" in page
+    # what the tag does not have is where the page is from
+    assert "https://github.com/gpillon/k4all/blob/main/docs/adr/0009-y.md" in page
+    assert made.pages["networking"][0] == "Networking"
+    [addons] = [row for row in made.sidebar if row["label"] == "Addons"]
+    assert [(part["label"], [one["slug"] for one in part["items"]]) for part in addons["items"]] == [
+        ("Made for k4all", ["addons/hangar"]), ("From other projects", ["addons/calico"])]
+
+
+def test_a_page_takes_the_place_of_the_one_of_the_tag():
+    made = made_with(take(pages=("networking", "addons/hangar", "addons/calico")))
+    assert made.pages["networking"][0] == "New" and "](../addons/hangar/)" in made.pages["networking"][1]
+
+
+def test_a_page_that_leads_to_one_that_was_not_taken_is_told():
+    assert [(page, target) for page, target, _ in made_with(take()).dead] == [("addons/hangar", "calico.md")]
+
+
+def test_one_release_goes_before_a_range_and_two_of_one_rank_stop_it():
+    files = [take("a.md"), take("b.md", versions="2.8.1", origin="v2.8.3")]
+    assert errata.takes(files, (2, 8, 1))["addons/hangar"].origin == "v2.8.3"
+    assert errata.takes(files, (2, 8, 0))["addons/hangar"].origin == "main"
+    assert errata.takes(files, (2, 8, 3)) == {}
+    with pytest.raises(Problem, match="a.md and b.md both take the page addons/hangar"):
+        errata.takes([take("a.md"), take("b.md")], (2, 8, 1))
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"origin": "2.8.3"}, "from is 2.8.3"), ({"pages": ()}, "field pages is missing"),
+    ({"versions": "x"}, "versions is")])
+def test_a_take_that_is_not_clear_stops_it(change, why):
+    with pytest.raises(Problem, match=why):
+        take(**change)
+    with pytest.raises(Problem, match="main has no page nfs-x for users"):
+        made_with(take(pages=("nfs-x",)))
+
+
+def test_a_change_of_a_taken_page_builds_its_releases_again():
+    def sources(**pages):
+        main = main_files(**pages)
+        return [releases.source("v%d.%d.%d" % version, "commit", [take()], "made", text.taken(
+            [take()], version, WITH_ADDONS, lambda origin: main)) for version in ((2, 8, 1), (2, 8, 3))]
+    before = sources()
+    assert sources(**{"addons/calico": "# Other\n"}) == before
+    after = sources(**{"addons/hangar": "# Other\n"})
+    assert after[0] != before[0] and after[1] == before[1]
+
+
+def test_what_is_in_a_release_comes_from_its_manifest():
+    tag = old_form(networking="# N\n")
+    tag.files["bootc/overlay/usr/local/share/k4all-release.yaml"] = json.dumps({"spec": {"components": {
+        "calico": {"version": "v3.1"}, "traefik": {"version": "43.1", "type": "helm"},
+        "hangar": {"version": "v0.3.1", "featureGate": "virt"}, "velero": {"version": "1", "management": "Removed"}}}})
+    tag.paths = frozenset(tag.files)
+    with open(os.path.join(REPO, "docs-site", "components.yaml"), encoding="utf-8") as opened:
+        words = yaml.safe_load(opened)
+    page = text.make(tag, LIST, [], words=words).pages["in-this-release"][1]
+    assert "| Calico | 3.1 |" in page and "| Traefik | chart 43.1 |" in page and "Velero" not in page
+    assert "| Hangar | 0.3.1 | Console for virtual machines | `features.virt` |" in page
 
 
 def test_the_start_page_and_the_known_problems():
@@ -362,7 +453,8 @@ def test_the_releases_that_are_out(tag):
         files = TagFiles(tag, REPO)
     except Problem:
         pytest.skip("this checkout has no tags")
-    made = text.make(files, LISTS, ERRATA)
+    made = text.make(files, LISTS, ERRATA, lambda origin: MainFiles(REPO) if origin == "main"
+                     else TagFiles(origin, REPO))
     assert made.dead == []
     everything = "\n".join(page[1] for page in made.pages.values())
     assert "networking" in made.pages and "lab-runner" not in made.pages
@@ -371,10 +463,8 @@ def test_the_releases_that_are_out(tag):
 
 def test_every_page_of_docs_is_on_one_side():
     """So that whoever adds a page sees it here, and not at the next release."""
-    pages = {name.removesuffix(".md") for name in os.listdir(os.path.join(REPO, "docs"))
-             if name.endswith(".md")}
-    users = {one["page"] for group in LISTS["users"] for one in group["pages"]}
-    assert pages - users - set(LISTS["developers"]) == set()
+    text.own_pages(MainFiles(REPO), LISTS)      # stops at a page that is in no list
+    users = {one["page"] for group in LISTS["users"] for one in text.rows_of(group)}
     assert users & set(LISTS["developers"]) == set()
 
 
@@ -555,7 +645,7 @@ def test_a_release_that_was_not_built_or_has_a_fault_stops_it(tmp_path):
 
 def test_the_small_pages_load_nothing_and_lead_somewhere():
     for page in (html_pages.releases([entry("v2.8.1", "back")]), html_pages.not_found(),
-                 html_pages.not_here(), html_pages.not_here(True), html_pages.leads_on("a/b", "v2.8.1")):
+                 html_pages.not_here(), html_pages.leads_on("a/b", "v2.8.1")):
         seen = built._Page(page)
         assert seen.links and not [one for one in seen.loads if not one.startswith("data:")]
 

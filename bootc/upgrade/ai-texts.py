@@ -42,6 +42,7 @@ import yaml
 import ai_services
 import github_api
 from release_planner import REPO, ai_texts, status_texts
+from release_planner.site import place
 
 REPOSITORY = os.environ.get("GITHUB_REPOSITORY") or "gpillon/k4all"
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
@@ -77,7 +78,7 @@ def write(content, *path):
 def put_on(site, state, texts):
     """The pages of SITE again, with ``texts`` at their items."""
     for name, content in (ai_texts.pages(state, texts) if texts else {}).items():
-        write(content, site, name)
+        write(content, site, place(name))
 
 
 # --- GitHub ----------------------------------------------------------------------------

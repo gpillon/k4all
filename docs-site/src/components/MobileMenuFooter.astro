@@ -4,6 +4,10 @@ import release from '../made/release.json';
 ---
 
 <div class="k4-menu-foot">
-	<a href={release.status}>Release status</a>
+	<nav class="doors" aria-label="k4all">
+		<a href={release.home}>Home</a>
+		<a href={release.status}>Releases</a>
+		<a href={release.repository}>GitHub</a>
+	</nav>
 	<ThemeSelect />
 </div>

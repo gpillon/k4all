@@ -9,8 +9,10 @@ A tag has one of two forms:
                           without a word
     docs/user/<page>.md   everything in that folder is for users, and nothing else is
 
-The address of a page is the same in both: v2.8.1/<page>/. Three pages are made here: the
-start page, "Install" from README.md, and "Known problems" from the notices.
+A page can be in a folder of docs/, and then its address has that folder too. The address of a page is
+the same in both forms. Pages of another release or of main come with an errata file (`take`).
+These are made here: the start page, "Known problems" from the notices, "What is in this release"
+(contents.py), and "Install" from README.md when docs/ has none.
 """
 
 import collections
@@ -21,18 +23,20 @@ import posixpath
 import re
 import urllib.parse
 
-from docs_site import BASE, HOST, REPOSITORY, STATUS, Problem, errata, markdown, number
+from docs_site import BASE, HOME, HOST, REPOSITORY, STATUS, Problem, contents, errata, markdown, number
 from release_planner import site
 
 USER, OLD, NOTES = "docs/user/", "docs/", "docs/release-notes/"
 # The folders of docs/ that have no page of the site, but for the notes.
 FOLDERS = {"adr", "agents", "development", "errata", "release-notes", "user"}
 INSTALL, KNOWN, START = "install", "known-problems", ""
+MANY = 8        # so many pages of a part have their questions on the start page
 OURS = re.compile(re.escape(REPOSITORY) + r"/(?:blob|tree)/([^/]+)/([^#?]*)")
 PICTURE = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)[^)]*\)")
 
-# name: its address. source: the file at the tag. gone: the anchors that the site leaves out
-Page = collections.namedtuple("Page", "name source text gone", defaults=(frozenset(),))
+# name: its address. source: the file at the tag. gone: the anchors that the site leaves out.
+# tree: where the page was taken from, when that is not the tag
+Page = collections.namedtuple("Page", "name source text gone tree", defaults=(frozenset(), None))
 Release = collections.namedtuple("Release", "tag pages done dead sidebar")
 
 
@@ -49,14 +53,10 @@ def pages_of(tag, lists):
                 name = path[len(USER):-len(".md")]
                 found[name] = Page(name, path, tag.read(path))
         return found
-    users = [one["page"] for group in lists["users"] for one in group["pages"]]
+    users = [one["page"] for group in lists["users"] for one in rows_of(group)]
     for path in sorted(path for path in tag.paths if path.startswith(OLD)):
-        folder, _, rest = path[len(OLD):].partition("/")
-        if rest and folder not in FOLDERS:
-            raise Problem("%s has the folder docs/%s, and docs-site/pages.yaml does not say whom "
-                          "it is for" % (tag.tag, folder))
-        name = folder.removesuffix(".md")
-        if rest or name == folder:
+        name = path[len(OLD):].removesuffix(".md")
+        if not path.endswith(".md") or name.partition("/")[0] in FOLDERS and "/" in name:
             continue
         if name in users:
             text, gone = markdown.without(tag.read(path), _developers_too(lists, name), name)
@@ -90,18 +90,44 @@ def install_of(tag, lists):
     return Page(INSTALL, "README.md", "# Install k4all\n\n" + "\n".join(parts))
 
 
+def rows_of(group):
+    """The pages of a group of docs-site/pages.yaml, also of one that has parts."""
+    return [one for part in group.get("parts", (group,)) for one in part.get("pages") or ()]
+
+
+def own_pages(tree, lists):
+    """{name: Page} of what a tag, or main, has for users, without the notes."""
+    found = pages_of(tree, lists)
+    return found if INSTALL in found else {**found, INSTALL: install_of(tree, lists)}
+
+
+def taken(corrections, version, lists, tree):
+    """{name: Page} of the pages that a release takes from elsewhere. tree(origin): the files of
+    main or of a tag."""
+    found = {}
+    for name, take in sorted(errata.takes(corrections, version).items()):
+        origin = tree(take.origin)
+        page = own_pages(origin, lists).get(name)
+        if page is None:
+            raise Problem("%s: %s has no page %s for users" % (take.name, take.origin, name))
+        found[name] = page._replace(tree=origin)
+    return found
+
+
 # --- links ---------------------------------------------------------------------------------------
 class Links:
     """Where the links of a release lead: to a page of the same release, or to GitHub at its
     tag. dead: [(page, target, why)] of those that lead nowhere."""
 
-    def __init__(self, tag, pages, exceptions=()):
+    def __init__(self, tag, pages, exceptions=(), is_for_users=lambda path: False):
         self.tag, self.pages, self.dead = tag, pages, []
+        self.is_for_users = is_for_users
         self.exceptions = {(one["page"], one["target"]) for one in exceptions
                            if one["release"] == tag.tag}
         self.anchors = {name: {one.anchor for one in markdown.sections(page.text, name)}
                         for name, page in pages.items()}
         self.names = {page.source: name for name, page in pages.items()}
+        self.trees = {page.source: page.tree for page in pages.values() if page.tree}
         self.folders = {path[:at] for path in tag.paths
                         for at, letter in enumerate(path) if letter == "/"}
 
@@ -119,10 +145,10 @@ class Links:
         up = "../" * (page.count("/") + 1 if page else 0)
         return (up + (name + "/" if name else "") or "./") + ("#" + anchor if anchor else "")
 
-    def github(self, path, anchor=""):
+    def github(self, path, anchor="", tree=None):
         kind = "tree" if path in self.folders else "blob"
-        return "%s/%s/%s/%s%s" % (REPOSITORY, kind, self.tag.tag, urllib.parse.quote(path),
-                                  "#" + anchor if anchor else "")
+        return "%s/%s/%s/%s%s" % (REPOSITORY, kind, (tree or self.tag).tag,
+                                  urllib.parse.quote(path), "#" + anchor if anchor else "")
 
     def _is_dead(self, page, target, why, instead):
         if (page, target) not in self.exceptions:
@@ -144,22 +170,31 @@ class Links:
         path = self._path(path)
         if path == USER + "README.md":
             return self.between(page, START)
-        if path not in self.tag.paths and path not in self.folders:
+        tree = self.trees.get(source)
+        if path not in self.tag.paths and path not in self.folders and path not in self.names:
+            if tree and path in tree.paths and not (
+                    path.startswith(OLD) and self.is_for_users(path)):
+                return self.github(path, anchor, tree)      # of the place that has the page
             return self._is_dead(page, target, "%s has no %s" % (self.tag.tag, path),
                                  "%s/tree/main/docs" % REPOSITORY)
         name = self.names.get(path)
-        if name == INSTALL and anchor not in self.anchors[INSTALL]:
+        if path == "README.md" and name and anchor not in self.anchors[INSTALL]:
             name = None         # the rest of README.md is on GitHub
         if name is not None and anchor not in self.pages[name].gone:
             if not anchor or anchor in self.anchors[name]:
                 return self.between(page, name, anchor)
             return self._is_dead(page, target, "the page %s has no #%s" % (name, anchor),
                                  self.between(page, name))
+        # a part for developers of a page that was taken: at the tag, or where the page is from
+        trees = [one for one in (self.tag, self.trees.get(path)) if one and (
+            path in one.paths or path in self.folders)]
         if anchor and path.endswith(".md") and not re.fullmatch(r"L\d+(-L\d+)?", anchor):
-            if anchor not in {one.anchor for one in markdown.sections(self.tag.read(path), path)}:
+            trees = [one for one in trees if anchor in {
+                each.anchor for each in markdown.sections(one.read(path), path)}]
+            if not trees:
                 return self._is_dead(page, target, "%s has no #%s" % (path, anchor),
                                      self.github(path))
-        return self.github(path, anchor)
+        return self.github(path, anchor, trees[0])
 
     def of(self, text, page, source):
         """A text of the file `source` with its links as a reader of `page` needs them. A
@@ -232,35 +267,53 @@ def _start(links, done, lists, notes):
              "</section>", "</div>", "", "## Find an answer", "", '<dl class="ways">']
     for group in _groups(links.pages, lists):
         text += ["<div>", "<dt>%s</dt>" % html.escape(group["group"])]
-        text += ['<dd><a href="%s">%s</a></dd>' % (
-            links.between(START, one["page"]), html.escape(one["question"]))
-            for one in group["pages"]] + ["</div>"]
+        for part in group["parts"]:
+            ways = ['<a href="%s">%s</a>' % (links.between(START, one["page"]), html.escape(
+                one.get("question") or one["label"])) for one in part["pages"]]
+            if len(ways) > MANY:        # their names say enough
+                ways = ['<span class="many">%s</span>' % " ".join(
+                    '<a href="%s">%s</a>' % (links.between(START, one["page"]),
+                                             html.escape(one["label"])) for one in part["pages"])]
+            text += ["<dd>%s</dd>" % way for way in ways]
+        text += ["</div>"]
     return Page(START, None, "\n".join([*text, "</dl>", ""]))
 
 
 def _groups(pages, lists):
     """The groups of docs-site/pages.yaml with the pages that this release has, and one more
     for a page of docs/user/ that no group names."""
-    groups = [{"group": group["group"], "pages": [one for one in group["pages"]
-                                                  if one["page"] in pages]}
-              for group in lists["users"]]
-    named = {one["page"] for group in groups for one in group["pages"]}
+    groups = []
+    for group in lists["users"]:
+        parts = [{"part": part.get("part"), "pages": [one for one in part.get("pages") or ()
+                                                      if one["page"] in pages]}
+                 for part in group.get("parts", (group,))]
+        groups.append({"group": group["group"], "parts": [one for one in parts if one["pages"]]})
+    named = {one["page"] for group in groups for one in rows_of(group)}
     named |= {INSTALL, KNOWN, START}
     others = [{"page": name, "label": title, "question": title}
               for name, title in ((name, markdown.title(page.text, name)[0])
                                   for name, page in sorted(pages.items())
                                   if name not in named and not name.startswith("release-notes/"))]
-    return [group for group in groups + [{"group": "More", "pages": others}] if group["pages"]]
+    if others:
+        groups.append({"group": "More", "parts": [{"part": None, "pages": others}]})
+    return [group for group in groups if group["parts"]]
 
 
-def _sidebar(pages, lists, tag):
-    """The sidebar as Starlight takes it."""
+def _sidebar(pages, lists, table):
+    """The sidebar as Starlight takes it. table: whether there is one of the components."""
     notes = sorted((name for name in pages if name.startswith("release-notes/")),
                    key=lambda name: number(posixpath.basename(name)), reverse=True)
-    rows = [{"label": "Start", "slug": "index"}, {"label": "Known problems", "slug": KNOWN}]
-    rows += [{"label": group["group"], "items": [
-        {"label": one["label"], "slug": one["page"]} for one in group["pages"]]}
-        for group in _groups(pages, lists)]
+    rows = [{"label": "Start", "slug": "index"}]
+    if table:
+        rows.append({"label": contents.TITLE, "slug": contents.NAME})
+    rows.append({"label": "Known problems", "slug": KNOWN})
+    for group in _groups(pages, lists):
+        items = []
+        for part in group["parts"]:
+            own = [{"label": one["label"], "slug": one["page"]} for one in part["pages"]]
+            items += [{"label": part["part"], "items": own, "collapsed": len(own) > MANY}] \
+                if part["part"] else own
+        rows.append({"label": group["group"], "items": items})
     if notes:
         newest = [{"label": posixpath.basename(name), "slug": name} for name in notes]
         rows.append({"label": "Release notes", "items": newest[:1] + ([
@@ -271,28 +324,40 @@ def _sidebar(pages, lists, tag):
 
 
 # --- all of it --------------------------------------------------------------------------------------------
-def make(tag, lists, corrections):
-    """The Release: {name: (title, description, Markdown)} and what was done and found."""
+def make(tag, lists, corrections, tree=None, words=None):
+    """The Release: {name: (title, description, Markdown)} and what was done and found. tree: as
+    for `taken`. words: docs-site/components.yaml."""
     version = number(tag.tag)
-    found = {**pages_of(tag, lists), **notes_of(tag), INSTALL: install_of(tag, lists)}
+    own = {**own_pages(tag, lists), **notes_of(tag)}
+    found = {**own, **taken(corrections, version, lists, tree)}
+    # a part for developers stays one, also when the page is another one now
+    found = {name: page._replace(gone=page.gone | own[name].gone) if page.tree and name in own
+             else page for name, page in found.items()}
     texts, done = errata.apply(corrections, {name: page.text for name, page in found.items()},
                                version)
     pages = {name: found[name]._replace(text=text) if name in found else
              Page(name, OLD + name + ".md", text) for name, text in texts.items()}
-    links = Links(tag, pages, lists.get("deadLinks", ()))
-    rows = [one for group in _groups(pages, lists) for one in group["pages"]]
+    users = {one["page"] for group in lists["users"] for one in rows_of(group)}
+    links = Links(tag, pages, lists.get("deadLinks", ()),
+                  lambda path: path.startswith(USER) or path[len(OLD):-len(".md")] in users)
+    # the file of the tag, when the page is from another file now
+    links.names = {**{page.source: name for name, page in own.items()}, **links.names}
+    rows = [one for group in _groups(pages, lists) for one in rows_of(group)]
     labels = {name: next((one["label"] for one in rows if one["page"] == name),
                          markdown.title(page.text, name)[0]) for name, page in pages.items()}
     order = {one["page"]: at for at, one in enumerate(rows)}
     done.sort(key=lambda one: (order.get(one.page, len(order)), one.page))
-    asked = {one["page"]: one["question"] for one in rows}
+    asked = {one["page"]: one.get("question") for one in rows}
     notes = "release-notes/" + tag.tag
     made = {name: (*_titled(page, links.of(page.text, name, page.source)), asked.get(name))
             for name, page in pages.items()}
-    for page in (_known_problems(links, done, labels, notes), _start(links, done, lists, notes)):
+    table = contents.page(tag, words, lambda name: links.between(
+        contents.NAME, name) if name in pages else None) if words else None
+    for page in (_known_problems(links, done, labels, notes), _start(links, done, lists, notes),
+                 *([Page(contents.NAME, None, table)] if table else ())):
         made[page.name] = (*_titled(page, page.text), None)
     # a link of a notice is on its page and in "Known problems"
-    return Release(tag.tag, made, done, sorted(set(links.dead)), _sidebar(pages, lists, tag.tag))
+    return Release(tag.tag, made, done, sorted(set(links.dead)), _sidebar(pages, lists, bool(table)))
 
 
 def _titled(page, text):
@@ -326,7 +391,7 @@ def write(release, folder):
     made = os.path.join(folder, "src", "made")
     os.makedirs(made, exist_ok=True)
     with open(os.path.join(made, "release.json"), "w", encoding="utf-8") as fh:
-        json.dump({"tag": release.tag, "host": HOST, "base": BASE, "status": STATUS,
+        json.dump({"tag": release.tag, "host": HOST, "base": BASE, "home": HOME, "status": STATUS,
                    "repository": REPOSITORY,
                    "colours": site.PALETTE,
                    "sidebar": release.sidebar}, fh, indent=1)

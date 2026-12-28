@@ -75,10 +75,12 @@ def made_with(repo):
     return sums.hexdigest()
 
 
-def source(tag, commit, corrections, made):
-    """The sum of what the pages of one release are made of."""
+def source(tag, commit, corrections, made, taken=()):
+    """The sum of what the pages of one release are made of. taken: {name: Page} of the pages that
+    it takes from elsewhere, so that a change of one of them on main counts."""
     own = [one for one in corrections if errata.holds(one, number(tag))]
-    return hashlib.sha256(json.dumps([commit, made, own]).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(
+        [commit, made, own, [(name, taken[name].text) for name in sorted(taken)]]).encode()).hexdigest()[:16]
 
 
 def plan(releases, state, folders, only=None):

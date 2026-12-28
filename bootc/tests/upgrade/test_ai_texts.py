@@ -1067,7 +1067,7 @@ def test_two_runs_of_the_page(steps, page):
     assert "mallory" not in str(asked)
     steps.answered((NOTES_KEY, "answer", HOSTILE["html"])).keep()
     assert steps.texts() == {"failed:vm-weekly": GOOD}
-    with open(os.path.join(steps.site, "index.html"), encoding="utf-8") as fh:
+    with open(os.path.join(steps.site, "releases", "index.html"), encoding="utf-8") as fh:
         html = fh.read()
     assert EN["ai"]["log"][0] in html and "k4all&#x27;s own values" in html and "alert(1)" not in html
     assert "`%s`: not used: another sign" % NOTES_KEY in steps.summary
@@ -1502,7 +1502,7 @@ def test_the_page_is_published_whatever_the_ai_does():
     assert TEXT.count("upload-pages-artifact@") == 1
     # and no other folder of the run is published as the page
     assert fetch["with"]["path"] == "${{ runner.temp }}/site"
-    for file in ("index.html", "status.json"):
+    for file in ("index.html", "releases/index.html", "status.json"):
         assert 'test -s "$RUNNER_TEMP/site/%s"' % file in check["run"]
     assert " && " in check["run"] and "continue-on-error" not in check
 

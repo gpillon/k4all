@@ -1,5 +1,8 @@
 # The documentation of k4all
 
+**To run k4all, read [the documentation site](https://gpillon.github.io/k4all/docs/latest/).** It has these pages for
+each release, as they are true for it. Here they are the ones of the next release.
+
 What k4all is, and how to install it: [README.md](../README.md). What the words mean: [GLOSSARY.md](../GLOSSARY.md).
 
 ## I run a cluster

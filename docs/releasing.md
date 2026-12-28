@@ -4,7 +4,7 @@ For who makes releases of k4all. Who runs a cluster reads [upgrades.md](upgrades
 [GLOSSARY.md](../GLOSSARY.md).
 
 Releases make themselves, as far as the switches allow it. You look at one page, the
-[status page](https://gpillon.github.io/k4all/). When it is green, there is nothing to do.
+[status page](https://gpillon.github.io/k4all/releases/). When it is green, there is nothing to do.
 
 | I want to | Read |
 |---|---|

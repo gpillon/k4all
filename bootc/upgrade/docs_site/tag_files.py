@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The files of the repository at a tag. Nothing is checked out: git reads them."""
+"""The files of the repository at a tag, which git reads, and those of this checkout."""
 
 import functools
+import os
 import subprocess
 
 from docs_site import Problem
@@ -27,3 +28,18 @@ class TagFiles:
     @functools.lru_cache(maxsize=None)     # noqa: B019 - one release, one process
     def read(self, path):
         return self._git("show", "%s:%s" % (self.commit, path))
+
+
+class MainFiles(TagFiles):
+    """The files of this checkout, which is main when it counts. Also those that git does not
+    know yet, so that a new page can be looked at before its commit."""
+
+    def __init__(self, repo):      # pylint: disable=super-init-not-called
+        self.tag, self.repo = "main", repo
+        self.paths = frozenset(self._git("ls-files", "-z", "--cached", "--others",
+                                         "--exclude-standard").split("\0")) - {""}
+
+    @functools.lru_cache(maxsize=None)     # noqa: B019 - as above
+    def read(self, path):
+        with open(os.path.join(self.repo, path), encoding="utf-8") as fh:
+            return fh.read()

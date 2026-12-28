@@ -112,15 +112,12 @@ a:hover {
 
 .k4-header .name {
 	color: var(--k4-text);
-	font-size: 1.375rem;
+	font-size: 1.5rem;
+	font-weight: 800;
+	letter-spacing: -0.02em;
 	line-height: 1;
 	text-decoration: none;
 	white-space: nowrap;
-}
-
-.k4-header .name b {
-	font-weight: 800;
-	letter-spacing: -0.02em;
 }
 
 .k4-header site-search > button {
@@ -136,10 +133,31 @@ a:hover {
 	font-family: inherit;
 }
 
-.k4-header .status {
-	margin-inline-start: auto;
+.doors {
+	display: flex;
+	gap: 0 1.6rem;
+}
+
+.doors a {
+	border-bottom: 0.1875rem solid transparent;
+	padding-block: 0.2rem;
 	color: var(--k4-link);
+	text-decoration: none;
 	white-space: nowrap;
+}
+
+.doors a:hover {
+	border-color: var(--k4-rule);
+}
+
+.doors a[aria-current] {
+	border-color: var(--k4-link);
+	color: var(--k4-text);
+	font-weight: 700;
+}
+
+.k4-header .doors {
+	margin-inline-start: auto;
 }
 
 @media (min-width: 50rem) {
@@ -161,7 +179,7 @@ a:hover {
 		gap: 0.75rem;
 	}
 
-	.k4-header :is(.name span, .status) {
+	.k4-header .doors {
 		display: none;
 	}
 }
@@ -174,9 +192,6 @@ a:hover {
 	padding: 0.75rem 0.5rem;
 }
 
-.k4-menu-foot a {
-	color: var(--k4-link);
-}
 
 /* there the choice of light and dark is at the end of the menu, and the link stays in the header */
 @media (min-width: 50rem) and (max-width: 75rem) {
@@ -184,7 +199,7 @@ a:hover {
 		display: block;
 	}
 
-	.k4-menu-foot a {
+	.k4-menu-foot .doors {
 		display: none;
 	}
 }
@@ -801,6 +816,12 @@ k4-line .stop.here::after {
 .sl-markdown-content .ways dt {
 	grid-row: 1 / span 9;
 	font-weight: 700;
+}
+
+.sl-markdown-content .ways .many {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 1.1rem;
 }
 
 .sl-markdown-content .ways dd {

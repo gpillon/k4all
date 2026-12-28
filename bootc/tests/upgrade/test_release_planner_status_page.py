@@ -23,7 +23,7 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 import github_api       # planner.py has put it on the path
-from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, RELEASES, SCENARIOS, WEB, Status,
+from status_facts import (AROUND, APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, RELEASES, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, a_red_build, an_issue, four_colours, stopped_in_the_lab, write,
                           write_pins)
 import test_release_planner_advisories as advisories_tests
@@ -4458,7 +4458,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = {*page.files, *page.more, "data:,", "status.json", "docs/", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", *AROUND, "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links
@@ -4718,7 +4718,7 @@ def test_another_page_gets_the_same_shell():
     assert "&lt;b&gt;" in text and policy_of(text)["default-src"] == "'none'"
     assert 'id="old"' in text and "Updated 25 December 2026" in parsed.text
     # with one page there is nothing to choose
-    assert "<nav" not in site.page(EN, made, "History", [], pages[:1], "index.html")
+    assert 'aria-label="Pages"' in text and 'aria-label="Pages"' not in site.page(EN, made, "History", [], pages[:1], "index.html")
 
 
 # --- the facts ----------------------------------------------------------------------------------------------------------

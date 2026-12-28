@@ -10,37 +10,26 @@ so the list can change without a build: a release becomes Latest, and only these
 """
 
 import datetime
-import json
+import urllib.parse
 
-from docs_site import BASE, REPOSITORY, STATUS
+from docs_site import BASE, HOME, REPOSITORY, STATUS
 from release_planner import site
-from release_planner.site import PALETTE, Html, tag
+from release_planner.site import Html, tag
 
+# From the root of the server: 404.html is shown at every address
+ROOT = urllib.parse.urlsplit(HOME).path
 KINDS = {"latest": "The Latest release", "next": "The next release, in test",
          "before": "An older release", "back": "Taken back: no cluster gets it any more"}
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December")
 
 
-def _colours(mode):
-    return "".join("--%s:%s;" % pair for pair in PALETTE[mode].items())
-
-
-STYLE = site._typeface() + ":root{color-scheme:light dark;" + _colours("light") + """}
-@media (prefers-color-scheme:dark){:root{""" + _colours("dark") + """}}
-*,::before,::after{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--text);
-font:400 1.0625rem/1.5 "Sofia Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-.wide{width:min(46rem,100% - 2.25rem);margin-inline:auto}
-header{background:var(--card);padding-block:1.4rem 1.75rem}
-header p{margin:0;color:var(--quiet)}
-header p b{color:var(--text);font-weight:800}
-h1{margin:1.5rem 0 0;font-size:2.25rem;font-weight:800;line-height:1.12;letter-spacing:-.025em}
+STYLE = site.BASIS + """
+main,.top>:not(.bar){width:min(46rem,100% - 2.25rem);margin-inline:auto}
+.top{background:var(--card);padding-bottom:1.75rem}
+.top h1{margin-block:1.25rem 0;font-size:2.25rem;font-weight:800;line-height:1.12;letter-spacing:-.025em}
 main{padding-block:1.75rem 3rem}
 main p{margin:0 0 .8rem}
-a{color:var(--link);text-underline-offset:.18em;text-decoration-thickness:1px}
-a:hover{text-decoration-thickness:2px}
-a:focus-visible{outline:3px solid var(--link);outline-offset:3px;border-radius:2px}
 ol{margin:0;padding:0;list-style:none}
 li{position:relative;padding:0 0 1.75rem 3rem}
 li::before{content:"";position:absolute;left:.5625rem;top:1rem;height:100%;width:.625rem;
@@ -67,9 +56,8 @@ def page(title, *content, head=()):
                     tag("meta", name="referrer", content="no-referrer"),
                     tag("link", rel="icon", href="data:,"), head,
                     tag("title", "%s | k4all documentation" % title), tag("style", Html(STYLE))),
-        tag("body", tag("header", tag("div", tag("p", tag("b", "k4all"), " documentation"),
-                                      tag("h1", title), class_="wide")),
-            tag("main", content, class_="wide")), lang="en")
+        tag("body", tag("div", site.bar(ROOT, "Documentation"), tag("h1", title), class_="top"),
+            tag("main", content)), lang="en")
 
 
 def _day(date):
@@ -92,14 +80,7 @@ def leads_on(page_name, version):
     address, which the plain way loses."""
     up = "../" * (page_name.count("/") + 2 if page_name else 1)
     target = up + version + "/" + (page_name + "/" if page_name else "")
-    script = "location.replace(%s+location.search+location.hash)" % json.dumps(target)
-    return "<!doctype html>\n%s\n" % tag(
-        "html", tag("head", tag("meta", charset="utf-8"),
-                    tag("title", "k4all documentation"),
-                    tag("meta", name="robots", content="noindex"),
-                    tag("script", Html(script)),
-                    tag("noscript", tag("meta", http_equiv="refresh", content="0; url=" + target))),
-        tag("body", tag("p", tag("a", "The page for %s" % version, href=target))), lang="en")
+    return site.forward(target, "The page for %s" % version)
 
 
 def not_found():
@@ -113,7 +94,7 @@ def not_found():
         tag("p", tag("a", "Release status", href=STATUS)))
 
 
-def not_here(anywhere=False):
+def not_here():
     """docs/index.html, or 404.html, while the documentation could not be fetched."""
     return page(
         "Not here for the moment", tag("p", "The last publication of this site could not fetch "
@@ -122,4 +103,4 @@ def not_here(anywhere=False):
         tag("p", "The text is on GitHub too: ", tag("a", "docs", href=REPOSITORY + "/tree/main/docs"),
             " has the one of the next release, and the page of each ",
             tag("a", "release", href=REPOSITORY + "/releases"), " leads to its own files."),
-        tag("p", tag("a", "Release status", href=STATUS if anywhere else "../")))
+        tag("p", tag("a", "Release status", href=STATUS)))

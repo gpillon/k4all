@@ -2,7 +2,7 @@
 
 What happened to the releases, the component updates and the decisions about them is kept in
 git, one small file for each event, on the branch `history` of this repository. The
-[status page](https://gpillon.github.io/k4all/) shows it: the page "History" has all events, and
+[status page](https://gpillon.github.io/k4all/releases/) shows it: the page "History" has all events, and
 the page of a release has its own.
 
 The tags and the releases on GitHub are the truth, and the history is not. Where the two do not

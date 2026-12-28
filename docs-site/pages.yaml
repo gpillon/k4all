@@ -8,6 +8,14 @@
 # For a release with a folder docs/user/ the folder decides, and not these lists. Then `users`
 # only gives a page its place in the menu, and one that is not here comes last.
 #
+# A group has `pages`, or `parts` with a name and pages each, which are folders in the menu:
+#
+#   - group: Addons
+#     parts:
+#       - part: Made for k4all
+#         pages:
+#           - page: addons/hangar        # docs/addons/hangar.md
+#
 # page: the file without .md. label: its name in the menu. question: what it answers, for the
 # start page. A release that does not have a page has no such row.
 

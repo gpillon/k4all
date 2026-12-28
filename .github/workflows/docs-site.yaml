@@ -26,7 +26,7 @@ on:
   push:
     branches: [main]
     paths:
-      - docs/errata/**
+      - docs/**                                     # errata, and pages that a release takes from main
       - docs-site/**
       - bootc/upgrade/docs-site*
       - bootc/upgrade/docs_site/**

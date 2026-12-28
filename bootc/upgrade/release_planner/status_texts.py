@@ -41,8 +41,6 @@ EN = {
     "lang": "en",
     "site": "k4all release status",
     "name": ("k4all", "Release status"),
-    # the first sentence of README.md
-    "about": "k4all installs a ready-to-use Kubernetes node on home servers and virtual machines.",
     "description": "Release status of k4all: the current and the upcoming release, component "
                    "updates, automation and release history. k4all installs a ready-to-use "
                    "Kubernetes node on home servers and virtual machines.",

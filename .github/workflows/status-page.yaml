@@ -19,8 +19,8 @@ name: Status page
 #             main alone, and not while GitHub Pages is off. It adds the documentation
 #             of the releases as docs/, from the branch `docs-site` (docs-site.yaml).
 #             The page is published with or without it
-# The page is always in the artifact status-page of the run too: index.html, and
-# status.json for programs. The next run reads there what this one could not
+# The site is always in the artifact status-page of the run too: the home page of k4all,
+# the status pages in releases/, and status.json for programs. The next run reads there what this one could not
 # read, and since when. With texts of an AI it is in status-page-with-texts.
 #
 # Each job of a run can delete an artifact and make another one of that name,
@@ -306,7 +306,7 @@ jobs:
           path: ${{ runner.temp }}/site
 
       - name: Check that it is the page
-        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/status.json"
+        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/releases/index.html" && test -s "$RUNNER_TEMP/site/status.json"
 
       # The page does not wait for the documentation, and does not fail with it: whatever happens
       # in these two steps, the ones after them run

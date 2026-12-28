@@ -293,7 +293,8 @@ def test_when_the_branch_is_written(built, work, ref, goes):
 def test_the_workflow_runs_when_its_files_change():
     paths = WORKFLOW[True]["push"]["paths"]
     assert all(glob.glob(os.path.join(REPO, path), recursive=True) for path in paths)
-    assert {"docs/errata/**", "docs-site/**"} <= set(paths) and WORKFLOW[True]["push"]["branches"] == ["main"]
+    # any page of docs/ can be one that a release takes from main
+    assert {"docs/**", "docs-site/**"} <= set(paths) and WORKFLOW[True]["push"]["branches"] == ["main"]
     names = {yaml.safe_load(text)["name"] for text in WORKFLOWS.values()}
     assert set(WORKFLOW[True]["workflow_run"]["workflows"]) <= names
     # and after it the page publishes what it wrote

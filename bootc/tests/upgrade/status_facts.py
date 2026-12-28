@@ -17,9 +17,12 @@ import sys
 import yaml
 
 import planner      # finds release_planner
-from release_planner import ai_texts
+from release_planner import ai_texts, site
 from release_planner.commands import status_page
 from release_planner.status_texts import EN
+
+# The links of a status page to the rest of the site.
+AROUND = {"../", "../docs/latest/", "../releases/", "../docs/", "../status.json"}
 
 assert planner.UPGRADE in sys.path
 NOW = "2026-12-25T17:00:00Z"        # a Friday
@@ -335,18 +338,17 @@ class Status:
             self.state = json.load(fh)
         if self.ai:         # what ai-texts.py does afterwards
             for name, content in ai_texts.pages(self.state, self.ai).items():
-                write(pathlib.Path(output, name), content)
+                write(pathlib.Path(output, site.place(name)), content)
             self.state = ai_texts.attach(self.state, self.ai)
         self.files = {}
         for name in EN["pages"]:
-            with open(os.path.join(output, name), encoding="utf-8") as fh:
+            with open(os.path.join(output, site.place(name)), encoding="utf-8") as fh:
                 self.files[name] = fh.read()
         self.html = "".join(self.files.values())
         self.more = {}
-        for name in sorted(set(os.listdir(output)) - set(self.files)):
-            with open(os.path.join(output, name), encoding="utf-8") as fh:
-                if name.endswith(".html"):
-                    self.more[name] = fh.read()
+        for name in sorted(set(os.listdir(os.path.join(output, site.FOLDER))) - set(self.files)):
+            with open(os.path.join(output, site.place(name)), encoding="utf-8") as fh:
+                self.more[name] = fh.read()
         return self
 
     # --- what the page says ----------------------------------------------------------

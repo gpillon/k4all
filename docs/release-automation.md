@@ -70,7 +70,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run | Sunday 05:43 and 17:43, or by hand |
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
-| `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/) | after the runs of the others, and every day 04:23 and 16:23 |
+| `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/releases/) and [the home page](https://gpillon.github.io/k4all/), and publishes the whole site | after the runs of the others, and every day 04:23 and 16:23 |
 | `docs-site.yaml` | builds [the documentation](https://gpillon.github.io/k4all/docs/) of each release, on the branch `docs-site`: [documentation-site.md](documentation-site.md) | after the build of a tag, a promotion and an approval, and when `main` changes an errata file or the site. By hand: one release again, or `all` |
 | `project.yaml` | keeps the public [GitHub Project](https://github.com/users/gpillon/projects/7) up to date | after each run of the promotion and of the approval, and every 6 hours at :41. By hand: a dry run |
 

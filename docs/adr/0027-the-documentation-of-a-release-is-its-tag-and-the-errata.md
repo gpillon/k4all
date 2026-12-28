@@ -12,6 +12,9 @@ So:
   puts a notice there, a new part, or another text. One release goes before a range, so a fault of one release
   can have a text of its own. Two files that say the same place stop the publication, and so does a file whose
   section is not there: nothing is shown that nobody can explain.
+- **A release can take a whole page from `main` or from another release**, by such a file too. Many pages are true
+  for the releases before them, and a second copy in the errata would be a text to keep. The file names each page,
+  so no page of `main` comes to a release by itself.
 - **The errata are applied to the text, before anything makes HTML of it.** The search, the table of contents
   and the links then know them like any other text, and the tool that builds the site can be changed.
 - **Each release is a site of its own, and is built only when what it is made of changes.** The list of the

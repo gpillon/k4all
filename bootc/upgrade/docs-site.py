@@ -22,6 +22,7 @@ publication has to stop.
 """
 
 import argparse
+import functools
 import json
 import os
 import shutil
@@ -45,6 +46,13 @@ def _yaml(*path):
         return yaml.safe_load(fh)
 
 
+@functools.lru_cache(maxsize=None)
+def _tree(origin):
+    """The files that a page can be taken from: of main, which is this checkout, or of a tag."""
+    from docs_site.tag_files import MainFiles, TagFiles
+    return MainFiles(REPO) if origin == "main" else TagFiles(origin, REPO)
+
+
 def _say(kind, sentence):
     """For a person, and in a run on GitHub also on its page."""
     actions = "::%s title=Documentation site::" % kind if os.environ.get("GITHUB_ACTIONS") else ""
@@ -52,16 +60,17 @@ def _say(kind, sentence):
 
 
 def plan(args):
-    from docs_site import errata, releases
+    from docs_site import errata, number, releases, text
     from docs_site.tag_files import TagFiles
     with open(os.path.join(args.facts, "releases.json"), encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
     with open(os.path.join(args.facts, "latest"), encoding="utf-8") as fh:
         latest = fh.read().strip()
     corrections = errata.read(ERRATA)
-    made = releases.made_with(REPO)
+    made, lists = releases.made_with(REPO), _yaml("docs-site", "pages.yaml")
     found = [{**one, "source": releases.source(
-        one["version"], TagFiles(one["version"], REPO).commit, corrections, made)}
+        one["version"], TagFiles(one["version"], REPO).commit, corrections, made,
+        text.taken(corrections, number(one["version"]), lists, _tree))}
         for one in releases.wanted(rows, latest, _yaml("bootc", "upgrade", "releases.yaml"))]
     state = branch.state(args.branch)
     for name, version in releases.to_ask(corrections, found, state):
@@ -74,7 +83,7 @@ def make_text(args):
     from docs_site import errata, text
     from docs_site.tag_files import TagFiles
     release = text.make(TagFiles(args.version, REPO), _yaml("docs-site", "pages.yaml"),
-                        errata.read(ERRATA))
+                        errata.read(ERRATA), _tree, _yaml("docs-site", "components.yaml"))
     for page, target, why in release.dead:
         _say("error", "%s: a dead link in the page %s: %s (%s). Repair it with a file in "
              "docs/errata/, or name it in docs-site/pages.yaml"
@@ -109,7 +118,7 @@ def assemble(args):
 
 def not_here(args):
     for name, page in (("docs/index.html", html_pages.not_here()),
-                       ("404.html", html_pages.not_here(anywhere=True))):
+                       ("404.html", html_pages.not_here())):
         path = os.path.join(args.folder, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
