@@ -204,8 +204,8 @@ release as its roles:
 | Role | Can |
 |---|---|
 | `cellar-viewer` | see backups, schedules, restores and locations; never a Secret |
-| `cellar-operator` | also back up now, restore, delete a backup |
-| `cellar-admin` | also add and change storage locations and their credentials, schedules, policies, the node agent's settings, and mark snapshot classes for Velero |
+| `cellar-operator` | also back up now |
+| `cellar-admin` | also restore, delete a backup, add and change storage locations and their credentials, schedules, policies, the node agent's settings, and mark snapshot classes for Velero |
 
 Bind `cellar-viewer` and `cellar-operator` with a ClusterRoleBinding, and
 also bind `cellar-viewer-velero-ns` with a RoleBinding in the namespace
