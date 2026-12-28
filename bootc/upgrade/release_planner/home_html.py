@@ -36,7 +36,8 @@ STEPS = (
      "A release has the system, Kubernetes and the components in versions that were tested "
      "together. It is installed from the console, one node after the other."),
 )
-WARNING = "The ISO that asks nothing erases the first disk of the machine that starts from it."
+ADVICE = ("To begin, the attended ISO is recommended: its graphical installer asks for the disk, the network "
+          "and the settings of k4all.")
 
 # name, what it is, a sentence, what one can do with it, how it comes, what the drawing shows
 CONSOLES = (
@@ -149,10 +150,6 @@ border-radius:.9rem;background:var(--link);color:var(--page)}
 .steps h3::before{content:counter(step) ". "}
 .steps p{margin-top:.35rem}
 .after{display:flex;flex-wrap:wrap;gap:.5rem 2rem;margin-top:1.75rem}
-.after p:first-child{display:flex;gap:.55rem;align-items:flex-start}
-.after svg{flex:none;width:1.25rem;height:1.25rem;margin-top:.15rem;fill:none;stroke:var(--on-orange);
-stroke-width:2.2;stroke-linecap:round}
-.after svg :first-child{fill:var(--orange);stroke:none}
 
 .intro{max-width:42rem;margin-top:.7rem;font-size:1.125rem}
 .consoles{--rail:.75rem;--plate:4.5rem;margin-top:2.5rem}
@@ -380,8 +377,7 @@ def page(state, texts, kubernetes=None):
     get = tag(
         "section", tag("h2", "From an ISO to a cluster"),
         tag("ol", [tag("li", tag("h3", title), tag("p", text)) for title, text in STEPS], class_="steps"),
-        tag("div", tag("p", tag("svg", tag("path", d="M10 .6 19.4 10 10 19.4.6 10z"), tag("path", d="M10 5.8v5M10 14v.1"),
-                                viewBox="0 0 20 20", aria_hidden="true"), tag("span", WARNING)),
+        tag("div", tag("p", ADVICE),
             tag("p", tag("a", "Which ISO, and what it does", href=DOCS + "install/")),
             tag("p", tag("a", "Download", href=notes)), class_="after"), class_="part wide", id="install")
     consoles = tag(
