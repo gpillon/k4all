@@ -32,19 +32,25 @@ Each [release](https://github.com/gpillon/k4all/releases) with an OS image has f
 cluster patch, such as v2.8.1, has none, also when GitHub marks it as Latest: its page, under "New installs", names the
 release whose ISOs to use. The new cluster then takes the cluster patch like any upgrade.
 
+**To begin, take `k4all-attended`.** Its graphical installer shows every choice before it writes to the disk.
+
+The other three are the unattended ISOs. They are meant as templates for installations from a
+[kickstart](#with-a-kickstart), the file that answers the questions of the installer: each one has such a file inside,
+with the default settings of k4all.
+
 | ISO | For |
 |---|---|
-| `k4all-bootstrap` | the first node, with the default settings. It asks nothing. **No second control plane can join this cluster later**, only workers |
-| `k4all-attended` | any node. The installer asks for the disk, the network and the settings of k4all. Take it for a first node with kube-vip, Cilium or other networks |
-| `k4all-control` | one more control plane. It asks nothing |
-| `k4all-worker` | a worker. It asks nothing |
+| `k4all-attended` (recommended) | any node. The graphical installer asks for the disk, the network and the settings of k4all. For a cluster with three control planes, set [High Availability](kube-vip.md) on the first node: it cannot be added later |
+| `k4all-bootstrap` | the first node, with the default settings and no questions. For a cluster with one control plane; workers can join later |
+| `k4all-control` | one more control plane, with no questions |
+| `k4all-worker` | a worker, with no questions |
 
 The files are compressed, and the large ones are in parts. On Linux or macOS, with the version and the architecture of
 your files:
 
 ```bash
-cat k4all-bootstrap-<version>-x86_64.iso.zst.part-* > k4all-bootstrap.iso.zst   # when there are parts
-unzstd k4all-bootstrap.iso.zst
+cat k4all-attended-<version>-x86_64.iso.zst.part-* > k4all-attended.iso.zst   # when there are parts
+unzstd k4all-attended.iso.zst
 ```
 
 On Windows, join the parts with `copy /b` and unpack the result with WinRAR 6.10 or newer.
@@ -53,14 +59,12 @@ For a VM, attach the ISO. For a real machine, write it to a USB stick. On Linux,
 this erases:
 
 ```bash
-sudo dd if=k4all-bootstrap.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=k4all-attended.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 
 On Windows use [Rufus](https://rufus.ie/), and select the **DD mode**.
 
 ## Install the first node
-
-**With `k4all-bootstrap`:** boot it, and wait. The machine restarts by itself.
 
 **With `k4all-attended`:** boot it, and fill in the pages of the installer. Two of them are k4all's:
 
@@ -69,6 +73,8 @@ On Windows use [Rufus](https://rufus.ie/), and select the **DD mode**.
   can also be turned on later, in Headlamp;
 - **K4All Storage & Backup**: choose the disk and press **Apply K4All Layout to Storage**. Here you can also restore a
   backup that `k4all-backup.sh` made of this node.
+
+**With `k4all-bootstrap`:** boot it, and wait. The machine restarts by itself.
 
 ### The disk
 
