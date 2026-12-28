@@ -24,8 +24,8 @@ LEAD = ("Boot one ISO and make a coffee. After the restart the network, the volu
 
 STEPS = (
     ("Boot the ISO",
-     "On a machine or a VM with 2 CPU cores and 4 GB of memory, or more. One ISO installs without a "
-     "question, another one asks about the disk, the network and the features."),
+     "On a machine or a VM with 2 CPU cores and 4 GB of memory, or more. The installer asks about the "
+     "disk, the network and the features."),
     ("Wait for the restart",
      "The system comes as one image. At its first start it makes the cluster: 5 to 15 minutes, "
      "depending on the hardware."),
@@ -150,6 +150,7 @@ border-radius:.9rem;background:var(--link);color:var(--page)}
 .steps h3::before{content:counter(step) ". "}
 .steps p{margin-top:.35rem}
 .after{display:flex;flex-wrap:wrap;gap:.5rem 2rem;margin-top:1.75rem}
+.after p:first-child{flex-basis:100%}
 
 .intro{max-width:42rem;margin-top:.7rem;font-size:1.125rem}
 .consoles{--rail:.75rem;--plate:4.5rem;margin-top:2.5rem}
