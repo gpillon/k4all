@@ -13,7 +13,6 @@ pages:
   - upgrade-reinstall
   - upgrade-checks
   - old-releases
-  - node-settings
 ---
 The pages are the text of `upgrades` at these releases, in parts and in fewer words. What the tool or the k4all-operator
 does only from v2.8.3 on is marked with "from v2.8.3". `node-settings` was a part of `upgrades` too. The parts of `upgrades`
