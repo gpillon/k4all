@@ -118,7 +118,7 @@ While waiting you could listen to a nice Kubernetes song:
 
 - `ssh core@<MACHINE IP>` (default password: `core`) and `sudo -i`.
 - **Change the default password right away** with `passwd`.
-- Headlamp listens on NodePort 32323 (`https://<your-ip>:32323/`). Get the
+- Headlamp listens on NodePort 32323 (`http://<your-ip>:32323/`, without TLS). Get the
   token with
   `kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d`
   (as root; `admin-user` on a cluster restored from 1.x).
@@ -167,7 +167,10 @@ _Feel free to contribute by opening an issue_ :)
 
 ## Multi-node
 
-Install the bootstrap node first. Then install control-plane or worker nodes
+Install the bootstrap node first. For more than one control plane, install it
+from the attended ISO with High Availability (kube-vip): a cluster from the
+`k4all-bootstrap` ISO takes workers, and no second control plane later
+([docs/kube-vip.md](docs/kube-vip.md)). Then install control-plane or worker nodes
 from their ISOs. To join by hand, run `generate_join.sh` on a control plane
 (the bootstrap node or any other); it prints a base64 code to paste into
 `sudo /var/opt/k4all/bin/join_cluster.sh` on the new node. The code is a secret. Multi-node is less tested than

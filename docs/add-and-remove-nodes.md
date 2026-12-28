@@ -12,8 +12,8 @@ workers, and kubeadm refuses a second control plane. See [kube-vip.md](kube-vip.
 **Have one control plane or three, not two.** etcd, the database of the cluster, works while more than half of its
 members are there. With two it needs both, so the API is away each time one of them restarts.
 
-**Set how the nodes upgrade.** By default each node upgrades itself, and none waits for another. On a cluster with more
-than one node, let the operator take them in order. On each node:
+**Set how the nodes upgrade.** By default each node upgrades itself, and a worker waits until you drain it. On a cluster
+with more than one node, let the operator take them in order and drain them. On each node:
 
 ```bash
 printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml     # replaces the file
@@ -104,7 +104,7 @@ afterwards.
 Think of these before you begin:
 
 - **The bootstrap node** has jobs in an upgrade that no other node does. Another control plane has to take them over:
-  see "When the bootstrap node is lost" in the pages about upgrades.
+  see [When the bootstrap node is lost](upgrade-several-nodes.md#when-the-bootstrap-node-is-lost), steps 2 and 3.
 - **From three control planes to two** the cluster has no control plane to spare. Add the new one soon.
 - **Disks of Ceph** on the node have to leave Ceph first. Rook's guide for it is
   [Ceph OSD Management](https://rook.io/docs/rook/latest-release/Storage-Configuration/Advanced/ceph-osd-mgmt/).

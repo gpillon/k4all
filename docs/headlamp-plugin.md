@@ -4,8 +4,9 @@ From k4all v2.4.0 the Headlamp dashboard has a **k4all** section in its
 sidebar. It shows the state of the cluster, runs upgrades, and changes the
 common settings without editing YAML.
 
-Open Headlamp on NodePort 32323 (`https://<node-ip>:32323/`) and log in with
-the admin token. A control plane shows it at root's login (`sudo -i`), or:
+Open Headlamp on NodePort 32323 (`http://<node-ip>:32323/`, without TLS), or on
+`https://dashboard.<IP>.nip.io/` through the ingress, and log in with the admin
+token. A control plane shows it at root's login (`sudo -i`), or:
 
 ```bash
 kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d

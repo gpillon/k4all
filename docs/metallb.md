@@ -9,6 +9,10 @@ k4all MetalLB does, from addresses that you name.
 - With Cilium: only while the ingress has a dedicated address. Else Cilium can do the same work itself: see
   [With Cilium](#with-cilium).
 
+> **With Cilium, up to v2.8.1: when you clear the dedicated address of the ingress, k4all removes MetalLB, and your own
+> pools with it.** Your Services lose their addresses. Keep the files of your pools. From v2.8.2 MetalLB stays while you
+> have pools of your own, its message starts with `uninstall refused:`, and the ReleaseManifest is not Ready meanwhile.
+
 ```bash
 kubectl -n metallb-system get pods
 ```
