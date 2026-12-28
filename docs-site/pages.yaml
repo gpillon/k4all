@@ -25,6 +25,9 @@ users:
       - page: install
         label: Install
         question: How does a machine become a node?
+      - page: add-and-remove-nodes
+        label: Add and remove nodes
+        question: How does a node join the cluster, and how does it leave?
       - page: upgrades
         label: Upgrade a cluster
         question: How does a new release reach the nodes?
@@ -60,6 +63,18 @@ users:
       - page: networking
         label: Networking
         question: How are the addresses, the CNI, the ingress and the bridges set?
+      - page: kube-vip
+        label: The API address
+        question: How does the API stay reachable with several control planes?
+      - page: keepalived-to-kube-vip
+        label: From keepalived to kube-vip
+        question: How does a cluster with keepalived get ready for v2.8.0?
+      - page: metallb
+        label: Load balancer addresses
+        question: How does a Service get an address of its own?
+      - page: proxy
+        label: Proxy
+        question: How does a node reach the internet through a proxy?
       - page: node-settings
         label: Node settings
         question: How are max pods, dedicated CPUs, hugepages and the IOMMU changed?

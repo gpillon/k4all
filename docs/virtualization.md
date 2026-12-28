@@ -31,7 +31,7 @@ The installer sets the metadata service to `true`. A cluster from before v2.7.0 
 Not every VM gets it: with the scope `Labelled` only one with the label `k4all.magesgate.com/metadata: enabled`, and none
 in a namespace that enforces PodSecurity `baseline` or `restricted`.
 
-`virtctl` is on one control plane: see [Post-install](../README.md#post-install).
+`virtctl` is on one control plane: see [virtctl](install.md#virtctl).
 
 ## KVM or emulation
 
