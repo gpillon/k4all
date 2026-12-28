@@ -34,7 +34,7 @@ release whose ISOs to use. The new cluster then takes the cluster patch like any
 
 | ISO | For |
 |---|---|
-| `k4all-bootstrap` | the first node, with the default settings. It asks nothing |
+| `k4all-bootstrap` | the first node, with the default settings. It asks nothing. **No second control plane can join this cluster later**, only workers |
 | `k4all-attended` | any node. The installer asks for the disk, the network and the settings of k4all. Take it for a first node with kube-vip, Cilium or other networks |
 | `k4all-control` | one more control plane. It asks nothing |
 | `k4all-worker` | a worker. It asks nothing |
@@ -73,7 +73,8 @@ On Windows use [Rufus](https://rufus.ie/), and select the **DD mode**.
 ### The disk
 
 k4all's layout gives 80% of the disk to the system and the rest to the LVM volume group `vg_data`, where TopoLVM makes
-the volumes of your workloads. There is no swap. A `vg_data` of an earlier k4all stays as it is.
+the volumes of your workloads. There is no swap. A `vg_data` of an earlier k4all stays as it is. **Everything else on
+the disk is erased**, with the attended installer too.
 
 If you make a layout of your own, make the volume group `vg_data` in it too. Without it the node has no TopoLVM volumes,
 unless k4all finds an empty Linux partition for it (number 5, 6, 7 or 4 of the first disk).
@@ -109,8 +110,9 @@ kubectl get pods -A
 
 ## Open Headlamp
 
-Headlamp is the web console of the cluster, on port 32323 of the node: `https://<address of the node>:32323/`. Log in
-with the token. `sudo -i` shows it on a control plane, and so does:
+Headlamp is the web console of the cluster, on port 32323 of the node: `http://<address of the node>:32323/`. This port
+has no TLS: `https` does not work there, and the token goes through the network as plain text. The addresses with
+`https` go through the ingress. `sudo -i` shows them on a control plane, with the token to log in, and so does:
 
 ```bash
 sudo k4all-login-info

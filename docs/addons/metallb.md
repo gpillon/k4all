@@ -3,7 +3,8 @@
 MetalLB gives a Service of the type `LoadBalancer` an address of your local network, and announces it there. k4all uses it
 for the address of [Traefik](traefik.md), when that has one of its own.
 
-It is always there with Calico. With Cilium it is there only when the ingress has a dedicated IP. For your own Services,
+It is always there with Calico. With Cilium it is there only when the ingress has a dedicated IP: read
+[Is MetalLB there](../metallb.md#is-metallb-there) before you clear that IP. For your own Services,
 make a pool with free addresses of your network:
 
 ```yaml

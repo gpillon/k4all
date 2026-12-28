@@ -97,7 +97,7 @@ Where a node in the cluster says `failed`, tell it that there is nothing to
 restore:
 
 ```bash
-touch /opt/k4all/restore.done
+sudo touch /opt/k4all/restore.done
 ```
 
 Otherwise, from v2.8.0, the units that need the restore fail with it at every
@@ -115,7 +115,7 @@ ReleaseManifest from the node's files. When it fails, for example because the
 API server refuses a value of `/etc/k4all-config.yaml`, the node has a cluster
 in which nothing is installed. The reason, in the API server's words, is at
 the login prompt, at SSH logins and in `k4all-upgrade status`. Fix the cause
-and run `systemctl restart fck8s-operator-deploy`; a reboot tries again too.
+and run `sudo systemctl restart fck8s-operator-deploy`; a reboot tries again too.
 
 The steps before it say the same way that they do not go on:
 
