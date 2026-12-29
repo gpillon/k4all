@@ -55,6 +55,9 @@ node that cannot read the published graph never syncs a cluster patch: the graph
   another control plane the line ends with the name of the node that syncs it. A worker shows only its own hops. When
   the release of the cluster cannot be read, `plan` says `Not yet:   cannot tell whether cluster patch v2.8.1 is ahead`,
   and `run` ends with exit code 3.
+- `status` does not read the upgrade graph. Its line `Cluster:` names a newer cluster patch only when the sync of it
+  waits, runs or is on HOLD. To see whether one is out, run `sudo k4all-upgrade plan` on a control plane, or open the
+  Upgrades page. This matters with `mode: manual`, where no timer takes it.
 - During the sync the Node of the sync node has `upgrade-phase: SYNC`. Nothing is cordoned.
 
 **A prerelease**, such as `v2.8.1-rc.1`, is for tests. No cluster takes one by itself, and `plan` does not show it. It
