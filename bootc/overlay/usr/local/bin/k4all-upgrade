@@ -149,6 +149,20 @@ APISERVER_ENDPOINT_ANNOTATION = (
     "kubeadm.kubernetes.io/kube-apiserver.advertise-address.endpoint")
 APISERVER_SELECTOR = "component=kube-apiserver,tier=control-plane"
 KUBEADM_API_SERVER_PORT = 6443
+# On a control plane: the static pod of its own API server, with that
+# annotation. And a name that kubeadm puts into the certificate of every API
+# server. The loopback address is not in it.
+APISERVER_MANIFEST = "/etc/kubernetes/manifests/kube-apiserver.yaml"
+APISERVER_CERT_NAME = "kubernetes"
+# How long kubeadm asks etcd for one answer (2 minutes by default). With many
+# PVCs on the node, kubelet starts etcd later than that (k4all#544).
+KUBEADM_UPGRADE_CONFIG = STATE_DIR + "/kubeadm-upgrade.yaml"
+KUBEADM_ETCD_MINUTES = 10
+# Seconds for one run of kubeadm. Where the new etcd does not come up, kubeadm
+# looks for the old one ten times, puts its data back, and looks ten times
+# more, KUBEADM_ETCD_MINUTES and 15 s each: 3 h 45 min on one control plane. A
+# kubeadm that is killed before that leaves etcd without its data put back.
+KUBEADM_TIMEOUT = 4 * 3600
 # Seconds between two preflight checks of /readyz and of the nodes.
 READY_POLL_SECONDS = 10
 # Lock waits (seconds): resume must not lose the hop to a short agent pass.
@@ -1785,10 +1799,43 @@ def kubectl_json(host, kubeconfig, args):
     return json.loads(kubectl(host, kubeconfig, args + ["-o", "json"]).stdout)
 
 
-def server_version(host, kubeconfig):
-    out = kubectl(host, kubeconfig, ["version", "-o", "json"]).stdout
+def git_version(out):
+    """The API server's version in what `kubectl version -o json` printed."""
     git = (json.loads(out).get("serverVersion") or {}).get("gitVersion", "")
     return git.lstrip("v")
+
+
+def server_version(host, kubeconfig):
+    """The version of the API server that answers at the kubeconfig's
+    address: with several control planes, any of them."""
+    return git_version(kubectl(host, kubeconfig,
+                               ["version", "-o", "json"]).stdout)
+
+
+def own_api_server(host):
+    """https://address:port of the API server that runs on this control
+    plane, from the static pod that kubeadm wrote; None where that says
+    nothing. The server in admin.conf is the address of the cluster: with
+    several control planes, any of them can answer there.
+
+    The loopback address, unless the API server listens on one address only.
+    It never goes to a proxy; the node's own address does where noProxy has
+    only the address of the cluster."""
+    try:
+        pod = load_yaml_file(host, APISERVER_MANIFEST)
+        address, port = parse_endpoint(
+            pod["metadata"]["annotations"][APISERVER_ENDPOINT_ANNOTATION])
+        flags = pod["spec"]["containers"][0]["command"]
+        bound = [flag.partition("=")[2] for flag in flags
+                 if flag.startswith("--bind-address=")]
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if bound and bound[-1] not in ("0.0.0.0", "::"):
+        address = bound[-1]
+    else:
+        address = "::1" if ":" in address else "127.0.0.1"
+    return "https://%s:%d" % ("[%s]" % address if ":" in address else address,
+                              port)
 
 
 def node_ready(node):
@@ -4652,6 +4699,45 @@ class Upgrader:
         else:
             hop.pop("preflightWarning", None)
 
+    def _own_api(self, kc):
+        """(what to call it, kubectl's arguments for it): the API server of
+        this control plane, for what is asked about this node and not about
+        the cluster. Without its static pod, the address in ``kc``."""
+        server = own_api_server(self.host)
+        if server is None:
+            return "the apiserver at the address in %s" % kc, []
+        return "the apiserver of this node (%s)" % server, [
+            "--server=" + server, "--tls-server-name=" + APISERVER_CERT_NAME]
+
+    def _own_api_not_ready(self, kc):
+        """What keeps the API server of this node, and the etcd under it,
+        from being ready; None when nothing does."""
+        name, there = self._own_api(kc)
+        problem = readyz_problem(kubectl(
+            self.host, kc, ["get", "--raw", "/readyz", KUBECTL_TIMEOUT] + there,
+            check=False))
+        return "%s is not ready: %s" % (name, problem) if problem else None
+
+    def _own_api_not_at(self, target):
+        """Why the API server of this node does not run ``target`` after
+        `kubeadm upgrade apply`; None when it does."""
+        name, there = self._own_api(ADMIN_KUBECONFIG)
+        after = "after kubeadm upgrade apply v%s" % target
+        got = kubectl(self.host, ADMIN_KUBECONFIG,
+                      ["version", "-o", "json", KUBECTL_TIMEOUT] + there,
+                      check=False)
+        if got.returncode != 0:
+            return "%s does not answer %s: %s" % (
+                name, after, short_message(got.stderr)[-300:]
+                or "kubectl rc=%d" % got.returncode)
+        try:
+            api = git_version(got.stdout)
+            if k8s_key(api) == k8s_key(target):
+                return None
+        except ValueError:
+            return "%s does not say its version %s" % (name, after)
+        return "%s reports %s %s" % (name, api, after)
+
     def _cluster_not_ready(self, kc, check_nodes=True):
         """(problem, nodes): what keeps the control plane from being ready
         (None when nothing does), and the nodes read."""
@@ -4685,15 +4771,20 @@ class Upgrader:
         aggregated APIs (metrics-server, calico-apiserver) come up, and the
         node itself takes a moment to turn Ready. Only a problem that lasts
         apiserverReadyTimeoutMinutes stops the hop."""
+        return self._wait_for(lambda: self._cluster_not_ready(kc, nodes))
+
+    def _wait_for(self, look):
+        """Call ``look``, which returns (problem, answer), until it has no
+        problem, and return its answer. A problem that lasts
+        apiserverReadyTimeoutMinutes is an UpgradeError."""
         host = self.host
         minutes = int(self.cfg["apiserverReadyTimeoutMinutes"])
         deadline = host.now() + datetime.timedelta(minutes=minutes)
         last = None
-        check_nodes = nodes
         while True:
-            problem, nodes = self._cluster_not_ready(kc, check_nodes)
+            problem, answer = look()
             if problem is None:
-                return nodes
+                return answer
             if host.now() >= deadline:
                 raise UpgradeError("%s (still after %d minutes)"
                                    % (problem, minutes))
@@ -4898,21 +4989,23 @@ class Upgrader:
                 host.log("kubeadm upgrade apply v%s" % target)
                 hop.pop("kubeadmApplied", None)
                 self._kubeadm_twice([kubeadm, "upgrade", "apply", "v" + target,
-                                     "--yes"], ADMIN_KUBECONFIG)
+                                     "--yes"] + self._kubeadm_config(),
+                                    ADMIN_KUBECONFIG)
                 # Only once kubeadm exited 0, and saved at once: a HOLD from
                 # here on, or a tool stopped before the phase moves on,
                 # resumes without a second apply.
                 hop["kubeadmApplied"] = target
                 save_state(host, state)
-            api = server_version(host, ADMIN_KUBECONFIG)
-            if k8s_key(api) != k8s_key(target):
-                raise UpgradeError("apiserver reports %s after kubeadm upgrade "
-                                   "apply v%s" % (api, target))
+            # Of this node: at the address of the cluster another control
+            # plane can answer, and it keeps the old version until its own
+            # hop (k4all#535). kubeadm has just started this one again.
+            self._wait_for(lambda: (self._own_api_not_at(target), None))
         else:
             if role == "control":
                 self._preload_images(target, kubeadm)
             host.log("kubeadm upgrade node (%s)" % role)
-            self._kubeadm_twice([kubeadm, "upgrade", "node"],
+            self._kubeadm_twice([kubeadm, "upgrade", "node"]
+                                + self._kubeadm_config(),
                                 self._kubeconfig() if role == "control" else None)
 
     def _kubeadm_apply_done(self, hop, target, cluster):
@@ -4936,12 +5029,28 @@ class Upgrader:
             return False
         return True
 
+    def _kubeadm_config(self):
+        """The arguments that give `kubeadm upgrade` more time for etcd. No
+        flag sets it, only a file. kubeadm (1.36.8) fills in what the file
+        leaves out as it does without a file, so nothing else changes, and it
+        takes the version and --yes next to --config."""
+        self.host.write(KUBEADM_UPGRADE_CONFIG,
+                        "# k4all-upgrade writes this file before each kubeadm "
+                        "upgrade.\n"
+                        "apiVersion: %s\n"
+                        "kind: UpgradeConfiguration\n"
+                        "timeouts:\n"
+                        "  etcdAPICall: %dm0s\n"
+                        % (V1BETA4, KUBEADM_ETCD_MINUTES))
+        return ["--config", self.host.path(KUBEADM_UPGRADE_CONFIG)]
+
     def _kubeadm_twice(self, argv, kc):
         """kubeadm restarts etcd and the apiserver, and gives up when the
         kubelet takes longer than its own timeouts to bring them back (seen
         on a lab VM: etcd back after 150 s, "context deadline exceeded").
         kubeadm upgrade can run again: wait for the apiserver, then try one
-        more time before the HOLD."""
+        more time before the HOLD. ``kc``: the kubeconfig of a control
+        plane, None on a worker."""
         host = self.host
         try:
             self._kubeadm_logged(argv)
@@ -4950,6 +5059,9 @@ class Upgrader:
             host.log("%s failed (%s); waiting for the apiserver to try once more"
                      % (" ".join(argv[1:3]), exc))
         if kc:
+            # kubeadm restarted what runs here; it talks to the cluster's
+            # address itself.
+            self._wait_for(lambda: (self._own_api_not_ready(kc), None))
             self._wait_cluster_ready(kc, nodes=False)
         else:
             host.sleep(30)
@@ -4964,7 +5076,7 @@ class Upgrader:
         # shows; a run takes minutes.
         log = "%s/logs/kubeadm-%s.log" % (
             STATE_DIR, host.now().strftime("%Y%m%dT%H%M%S"))
-        proc = host.run(argv, check=False, timeout=3600)
+        proc = host.run(argv, check=False, timeout=KUBEADM_TIMEOUT)
         try:
             host.write(log, "$ %s\nrc=%d\n--- stdout\n%s\n--- stderr\n%s\n"
                        % (" ".join(argv), proc.returncode, proc.stdout or "",

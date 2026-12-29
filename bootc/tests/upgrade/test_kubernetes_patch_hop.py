@@ -18,7 +18,7 @@ import os
 import pytest
 import yaml
 
-from conftest import REPO, ku, release, run_cli, write_graph
+from conftest import OWN_API, REPO, ku, release, run_cli, write_graph
 
 STREAM_27 = [
     release("v2.7.0", "minor", "v2.6.0", "1.36.6", "1.36", 45),
@@ -116,7 +116,8 @@ def test_the_bootstrap_runs_kubeadm_upgrade_apply_before_its_reboot(
     apply, = kubeadm_calls(host, "apply")
     assert apply[0].endswith("/var/lib/k4all/upgrade/bin/kubeadm-1.36.7"), \
         "kubeadm comes from the staged image"
-    assert apply[3:] == ["v1.36.7", "--yes"]
+    assert apply[3:] == ["v1.36.7", "--yes", "--config",
+                         host.path(ku.KUBEADM_UPGRADE_CONFIG)]
     assert host.calls.index(apply) < reboot_at(host)
     assert host.apiserver == "1.36.7", "before the reboot"
     # no image cache in the staged deployment here: kubeadm pulls them
@@ -137,6 +138,8 @@ def test_the_bootstrap_runs_kubeadm_upgrade_apply_before_its_reboot(
 
 # --- a hop resumed after kubeadm (k4all#167) -------------------------------------
 OLD_PROXY = "registry.k8s.io/kube-proxy:v1.36.6"
+# `kubectl version` in apiserverReadyTimeoutMinutes, the first look included
+LOOKS = 5 * 60 // ku.READY_POLL_SECONDS + 1
 
 
 def apply_fails_after_the_control_plane(host):
@@ -161,25 +164,11 @@ def apply_fails_after_the_control_plane(host):
     return heal
 
 
-def api_down_once_after_the_apply(host):
-    """The apiserver does not answer the version check right after the
-    first kubeadm upgrade apply, which exited 0: a HOLD in PRE_REBOOT."""
-    kubeadm, kubectl, down = host._kubeadm, host._kubectl, []
-
-    def applying(cmd, args):
-        proc = kubeadm(cmd, args)
-        if args[:2] == ["upgrade", "apply"] and not down:
-            down.append(True)
-        return proc
-
-    def answering(args, input_text, kubeconfig=""):
-        if args[:1] == ["version"] and down == [True]:
-            down.append(False)
-            from conftest import Proc
-            return Proc(returncode=1, stderr="The connection to the server "
-                        "198.51.100.10:6443 was refused")
-        return kubectl(args, input_text, kubeconfig)
-    host._kubeadm, host._kubectl = applying, answering
+def api_away_after_the_first_apply(host):
+    """The API server of this node does not answer in the 5 minutes after
+    the first kubeadm upgrade apply, which exited 0: a HOLD in PRE_REBOOT.
+    It is back for the next look."""
+    host.own_api_first = [None] * LOOKS
 
 
 def test_a_resume_after_a_failed_apply_runs_it_again(make_host):
@@ -209,7 +198,7 @@ def test_a_resume_after_a_failed_apply_runs_it_again(make_host):
 
 def test_a_resume_after_a_finished_apply_skips_it(make_host):
     host = on_271(make_host)
-    api_down_once_after_the_apply(host)
+    api_away_after_the_first_apply(host)
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
     st = state(host)
     assert st["phase"] == "PRE_REBOOT" and st["hold"]
@@ -226,7 +215,7 @@ def test_a_resume_after_a_finished_apply_skips_it(make_host):
 
 def test_a_kube_proxy_behind_the_target_is_not_treated_as_done(make_host):
     host = on_271(make_host)
-    api_down_once_after_the_apply(host)
+    api_away_after_the_first_apply(host)
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
     assert state(host)["hop"]["kubeadmApplied"] == "1.36.7"
     host.kube_proxy = OLD_PROXY
@@ -244,7 +233,7 @@ def test_without_kube_proxy_the_finished_apply_decides(make_host):
     # Cilium's kube-proxy replacement: kubeadm installed no kube-proxy
     host = on_271(make_host)
     host.kube_proxy = None
-    api_down_once_after_the_apply(host)
+    api_away_after_the_first_apply(host)
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
     run_cli(host, "clear-hold")
     assert run_cli(host, "resume") == 0
@@ -288,6 +277,219 @@ def test_the_kube_proxy_version_comes_from_its_image_tag(image, version):
     assert ku.image_tag_version(image) == version
 
 
+# --- which API server is asked after kubeadm (k4all#535) -----------------------------
+OWN = "the apiserver of this node (https://127.0.0.1:6443)"
+
+
+def asked_for_its_version(host):
+    """The kubectl arguments of each `kubectl version`, in order."""
+    return [c[6:] for c in host.calls if c[0] == "kubectl" and c[3] == "version"]
+
+
+def test_another_control_plane_at_the_api_address_does_not_stop_the_first_one(
+        make_host):
+    # kube-vip moved the address while kubeadm restarted this control plane
+    host = on_271(make_host, nodes=3)
+    host.address_elsewhere = "1.36.6"
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+    assert asked_for_its_version(host) == [[
+        "--request-timeout=20s", OWN_API, "--tls-server-name=kubernetes"]]
+    assert finish(host)["current"] == "v2.7.2"
+
+
+def test_an_api_server_that_comes_back_late_is_waited_for(make_host):
+    host = on_271(make_host, nodes=3)
+    host.address_elsewhere = "1.36.6"
+    host.own_api_first = [None, None, "1.36.6"]
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+    assert host.sleeps.count(ku.READY_POLL_SECONDS) == 3
+    assert [line for line in host.logs if line.startswith(OWN)] == [
+        OWN + " does not answer after kubeadm upgrade apply v1.36.7: The connection "
+        "to the server 127.0.0.1:6443 was refused; waiting up to 5 minutes",
+        OWN + " reports 1.36.6 after kubeadm upgrade apply v1.36.7; waiting up to "
+        "5 minutes"]
+    assert len(kubeadm_calls(host, "apply")) == 1
+
+
+@pytest.mark.parametrize("answer, says", [
+    (None, "does not answer after kubeadm upgrade apply v1.36.7: The connection to "
+           "the server 127.0.0.1:6443 was refused"),
+    ("1.36.6", "reports 1.36.6 after kubeadm upgrade apply v1.36.7"),
+    ("", "does not say its version after kubeadm upgrade apply v1.36.7"),
+])
+def test_an_api_server_that_never_gets_there_is_a_hold_that_names_it(
+        make_host, answer, says):
+    # what the address of the cluster answers makes it no better
+    host = on_271(make_host, nodes=3)
+    host.address_elsewhere = "1.36.7"
+    host.own_api_first = [answer] * LOOKS * 2
+    began = host.clock
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    st = state(host)
+    assert st["phase"] == "PRE_REBOOT"
+    assert st["hold"]["reason"] == "%s %s (still after 5 minutes)" % (OWN, says)
+    assert (host.clock - began).total_seconds() == 5 * 60
+    assert not commands(host, ["bootc", "upgrade"])
+
+    # clear-hold and resume ask the same server again, without a second kubeadm
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 1
+    assert state(host)["hold"]["reason"] == st["hold"]["reason"]
+    host.address_elsewhere = "1.36.6"       # still at another control plane
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert len(kubeadm_calls(host, "apply")) == 1
+    assert {tuple(asked[1:]) for asked in asked_for_its_version(host)} == {
+        (OWN_API, "--tls-server-name=kubernetes")}
+    assert finish(host)["current"] == "v2.7.2"
+
+
+def test_what_is_about_the_cluster_still_goes_to_its_address(make_host):
+    # kubeadm-config and kube-proxy are the same at every API server
+    host = on_271(make_host, nodes=3)
+    api_away_after_the_first_apply(host)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    own = [c[3:5] for c in host.calls if c[0] == "kubectl" and OWN_API in c]
+    assert own and {tuple(c) for c in own} == {("version", "-o")}
+    assert commands(host, ["kubectl", "--kubeconfig",
+                           host.path(ku.ADMIN_KUBECONFIG), "-n", "kube-system",
+                           "get", "configmap", "kubeadm-config"])
+
+
+@pytest.mark.parametrize("annotation, bound, server", [
+    ("192.0.2.11:6443", None, "https://127.0.0.1:6443"),
+    ("192.0.2.11:8443", "0.0.0.0", "https://127.0.0.1:8443"),
+    ("192.0.2.11:6443", "::", "https://127.0.0.1:6443"),
+    ("[2001:db8::11]:6443", None, "https://[::1]:6443"),
+    # an API server that listens on one address does not answer on loopback
+    ("192.0.2.11:6443", "192.0.2.11", "https://192.0.2.11:6443"),
+    ("[2001:db8::11]:6443", "2001:db8::11", "https://[2001:db8::11]:6443"),
+    ("192.0.2.11:none", None, None),
+    (None, None, None),
+])
+def test_where_the_own_api_server_answers_comes_from_its_static_pod(
+        make_host, annotation, bound, server):
+    host = make_host()
+    host.write(ku.APISERVER_MANIFEST, yaml.safe_dump({
+        "metadata": {"annotations": {ku.APISERVER_ENDPOINT_ANNOTATION: annotation}
+                     if annotation else {}},
+        "spec": {"containers": [{"command": ["kube-apiserver"] + (
+            ["--bind-address=" + bound] if bound else [])}]}}))
+    assert ku.own_api_server(host) == server
+
+
+@pytest.mark.parametrize("text", [None, "", "metadata: [\n"])
+def test_a_static_pod_that_names_no_address_leaves_the_one_in_admin_conf(
+        make_host, text):
+    host = on_271(make_host)
+    if text is None:
+        os.unlink(host.path(ku.APISERVER_MANIFEST))
+    else:
+        host.write(ku.APISERVER_MANIFEST, text)
+    host.address_elsewhere = "1.36.6"
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    assert asked_for_its_version(host)[0] == ["--request-timeout=20s"]
+    assert state(host)["hold"]["reason"] == (
+        "the apiserver at the address in /etc/kubernetes/admin.conf reports 1.36.6 "
+        "after kubeadm upgrade apply v1.36.7 (still after 5 minutes)")
+
+
+# --- more time for etcd (k4all#544) ----------------------------------------------------
+def config_seen_by_kubeadm(host):
+    """What the file of --config says at each `kubeadm upgrade`, in order."""
+    seen, original = [], host._kubeadm
+
+    def reading(cmd, args):
+        if args[0] == "upgrade":
+            with open(args[args.index("--config") + 1], encoding="utf-8") as fh:
+                seen.append(yaml.safe_load(fh))
+        return original(cmd, args)
+    host._kubeadm = reading
+    return seen
+
+
+# All of it: each other field would change what kubeadm does without a file.
+MORE_TIME = {"apiVersion": "kubeadm.k8s.io/v1beta4", "kind": "UpgradeConfiguration",
+             "timeouts": {"etcdAPICall": "10m0s"}}
+
+
+@pytest.mark.parametrize("role", ["bootstrap", "control", "worker"])
+def test_kubeadm_waits_longer_for_etcd_and_nothing_else_changes(make_host, role):
+    host = {"bootstrap": lambda: on_271(make_host),
+            "control": lambda: control_plane(make_host, bootstrap_done=True),
+            "worker": lambda: worker(make_host, "1.36.7")}[role]()
+    seen = config_seen_by_kubeadm(host)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    assert seen == [MORE_TIME]
+    run, = kubeadm_calls(host, "apply") + kubeadm_calls(host, "node")
+    assert [a for a in run[3:] if a.startswith("--")] == (
+        ["--yes", "--config"] if role == "bootstrap" else ["--config"]), \
+        "no --etcd-upgrade=false: the upgrade renews etcd's certificates"
+
+
+def kubeadm_fails_once(host, verb):
+    original, runs = host._kubeadm, []
+
+    def failing(cmd, args):
+        if args[:2] == ["upgrade", verb]:
+            runs.append(args)
+            if len(runs) == 1:
+                from conftest import Proc
+                return Proc(returncode=1, stderr="fatal error creating etcd client: "
+                            "context deadline exceeded")
+        return original(cmd, args)
+    host._kubeadm = failing
+    return runs
+
+
+@pytest.mark.parametrize("role, verb", [("bootstrap", "apply"), ("control", "node")])
+def test_the_second_try_has_the_file_too_and_waits_for_its_own_api_server(
+        make_host, role, verb):
+    host = on_271(make_host, nodes=3) if role == "bootstrap" \
+        else control_plane(make_host, bootstrap_done=True)
+    runs = kubeadm_fails_once(host, verb)
+    seen = config_seen_by_kubeadm(host)
+    kubectl, own = host._kubectl, []
+
+    def own_etcd_away(args, input_text, kubeconfig=""):
+        # another control plane is at the address, and is ready all along
+        if args[:3] == ["get", "--raw", "/readyz"] and OWN_API in args:
+            own.append(len(runs))
+            if len(own) < 4:
+                from conftest import Proc
+                return Proc(returncode=1, stderr="[-]etcd failed: reason withheld")
+        return kubectl(args, input_text, kubeconfig)
+    host._kubectl = own_etcd_away
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    assert len(runs) == 2 and runs[0] == runs[1]
+    assert seen == [MORE_TIME, MORE_TIME]
+    assert own == [1, 1, 1, 1], "asked until it was ready, before the second try"
+    assert (OWN + " is not ready: failed checks: etcd; waiting up to 5 minutes") \
+        in host.logs
+
+
+def test_kubeadm_has_the_time_to_put_etcd_back(make_host, monkeypatch):
+    """With an etcd that never comes up kubeadm 1.36.8 looks ten times for the old
+    one, puts its data back, and looks ten times more (performEtcdStaticPodUpgrade
+    in staticpods.go). It must not be killed before that."""
+    host, limits = on_271(make_host), []
+    run = host.run
+
+    def noting(argv, check=True, input_text=None, timeout=None):
+        if list(argv)[1:3] == ["upgrade", "apply"]:
+            limits.append(timeout)
+        return run(argv, check=check, input_text=input_text, timeout=timeout)
+    monkeypatch.setattr(host, "run", noting)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    minutes = int(MORE_TIME["timeouts"]["etcdAPICall"].split("m")[0])
+    until_etcd_is_asked = 5 + 5 + minutes       # upgradeManifests twice, Sync
+    assert limits[0] / 60 > until_etcd_is_asked + 2 * (10 * minutes + 9 * 0.25)
+
+
 # --- the other nodes: kubeadm upgrade node --------------------------------------
 def bootstrap_node(release, kubelet):
     return {"metadata": {"name": "kube-bootstrap-1", "annotations": {
@@ -321,7 +523,8 @@ def test_a_control_plane_runs_kubeadm_upgrade_node(make_host, no_hooks):
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
     assert not kubeadm_calls(host, "apply")
     node, = kubeadm_calls(host, "node")
-    assert node[0].endswith("/kubeadm-1.36.7") and node[3:] == []
+    assert node[0].endswith("/kubeadm-1.36.7")
+    assert node[3:] == ["--config", host.path(ku.KUBEADM_UPGRADE_CONFIG)]
     assert host.calls.index(node) < reboot_at(host)
     assert commands(host, [node[0], "config", "images", "pull",
                            "--kubernetes-version", "v1.36.7"]), \

@@ -188,6 +188,10 @@ def json_patch(doc, ops):
     return doc
 
 
+# How kubectl is sent to the API server of the fake control plane itself.
+OWN_API = "--server=https://127.0.0.1:6443"
+
+
 class FakeHost(ku.Host):
     """A bootc node with an in-memory cluster."""
 
@@ -215,6 +219,12 @@ class FakeHost(ku.Host):
         self.patches = []           # annotation changes, in order
         self.kubelet_name = None    # Node name when it is not the hostname
         self.apiserver_up = True
+        # The address in admin.conf is at another control plane, whose API
+        # server runs this version; None: it is at this node
+        self.address_elsewhere = None
+        # What this node's own API server answers `kubectl version`, one after
+        # the other, before its real answer: a version, or None for no answer
+        self.own_api_first = []
         self.forbid_patch = False   # NodeRestriction refusing the patch
         self.readyz_failures = 0    # /readyz answers that fail before "ok"
         self.readyz_calls = 0
@@ -311,6 +321,12 @@ class FakeHost(ku.Host):
         self.kubelet_restart_rc = 0  # rc of `systemctl restart kubelet`
         if role != "worker":
             self.write("/etc/kubernetes/manifests/etcd.yaml", "fake\n")
+            # what kubeadm writes, as far as the tool reads it
+            self.write(ku.APISERVER_MANIFEST, json.dumps(
+                {"kind": "Pod", "metadata": {"annotations": {
+                    ku.APISERVER_ENDPOINT_ANNOTATION: "192.0.2.11:6443"}},
+                 "spec": {"containers": [{"command": [
+                     "kube-apiserver", "--advertise-address=192.0.2.11"]}]}}))
         self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
 
     # --- environment ---------------------------------------------------
@@ -656,7 +672,15 @@ class FakeHost(ku.Host):
                 return Proc(returncode=1, stderr=READYZ_NOT_READY)
             return Proc("ok" if self.node_is_ready else "")
         if args[:1] == ["version"]:
-            return Proc(json.dumps({"serverVersion": {"gitVersion": "v" + self.apiserver}}))
+            answer = self.apiserver
+            if OWN_API not in args:
+                answer = self.address_elsewhere or answer
+            elif self.own_api_first:
+                answer = self.own_api_first.pop(0)
+            if answer is None:
+                return Proc(returncode=1, stderr="The connection to the server "
+                            "127.0.0.1:6443 was refused")
+            return Proc(json.dumps({"serverVersion": {"gitVersion": "v" + answer}}))
         if args[:1] == ["annotate"]:
             key = args[3]
             if key.endswith("-"):

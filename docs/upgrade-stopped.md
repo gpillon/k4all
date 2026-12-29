@@ -14,7 +14,8 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `HOLD:      cluster patch …` | the components of a cluster patch did not get ready | [A cluster patch sync on HOLD](upgrade-cluster-patches.md#a-cluster-patch-sync-on-hold) |
 | `HOLD:      the node already runs …, but the hop stopped before its step with kubeadm was over` | somebody booted the new release too early | [The new release booted before kubeadm was over](#the-new-release-booted-before-kubeadm-was-over) |
 | `HOLD:      … fatal error creating etcd client …` | etcd came back later than kubeadm waits | [`fatal error creating etcd client`](#fatal-error-creating-etcd-client) |
-| `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the API address is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
+| `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the tool of v2.8.4 or older asked the API address, and that is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
+| `HOLD:      the apiserver of this node (…) … after kubeadm upgrade apply …` | from v2.8.5: the API server of this node did not come back with the new version | [the same part](#apiserver-reports--after-kubeadm-upgrade-apply) |
 | `HOLD:      … Kubernetes does not go back to an older minor …` | the release is no way for this cluster | [A minor that was given up](upgrade-settings.md#a-minor-that-was-given-up) |
 | `HOLD:` with the name of a thin pool | the pool under `/sysroot` or `/var` is almost full | [A thin pool that is almost full](#a-thin-pool-that-is-almost-full) |
 | `HOLD:      the drain of … would never end` | a PodDisruptionBudget holds a pod | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
@@ -141,11 +142,25 @@ lost: the node runs its old release with the old Kubernetes. [etcd comes back to
 late](old-releases.md#etcd-comes-back-too-late-hops-into-v278-and-older) says how to get the node back to work, and for
 which hops there is a way to finish it.
 
+From v2.8.5 the tool gives kubeadm 10 minutes for etcd instead of 2, and tries it twice, so this HOLD means more: look at
+etcd itself first, with `sudo crictl ps -a --name etcd` and `sudo journalctl -u kubelet`.
+
 ## `apiserver reports … after kubeadm upgrade apply`
 
-Only a hop that changes Kubernetes can stop with this message, on a cluster with kube-vip and several control planes.
-Nothing is wrong on the node. When it holds the API address again, `sudo k4all-upgrade clear-hold` and then
-`sudo k4all-upgrade resume` go on.
+Only a hop that changes Kubernetes can stop with this message. Which one it is depends on the release that the hop leaves:
+
+- **`apiserver reports …`: v2.8.4 or older**, on a cluster with several control planes. Nothing is wrong on the node: the
+  tool asked the API address, and another control plane answered. [What to do](old-releases.md#another-control-plane-answers-hops-into-v278-and-older).
+- **`the apiserver of this node (https://…) …`: from v2.8.5.** The tool asks the API server of its own node, at the address in
+  the message, and waits for it for `apiserverReadyTimeoutMinutes`. So after this HOLD look at that API server:
+
+  ```bash
+  sudo crictl ps -a --name kube-apiserver          # does it run, or does it start again and again?
+  sudo crictl logs <the ID in the first column>
+  ```
+
+  When it is back: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`. That asks the same API server again, and
+  does not run `kubeadm` a second time.
 
 ## `bootc busy (download in progress)`
 
