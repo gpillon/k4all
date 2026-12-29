@@ -130,7 +130,7 @@ kubectl -n k4all-operator-system set env deployment/k4all-operator-controller-ma
 ### The imports of disk images
 
 CDI imports a disk image in a pod of its own, and has a setting for the proxy of these pods. Every account of the cluster
-can read it, so [use no password here](#a-proxy-with-a-password):
+can read it, [a password in it too](#a-proxy-with-a-password):
 
 ```bash
 kubectl patch cdi cdi --type merge -p '{"spec":{"config":{"importProxy":{
@@ -195,6 +195,7 @@ sudo crictl pull docker.io/library/busybox:latest
 in to the node, or read the operator's Deployment or the CDI resource in the cluster. Use an account that can do nothing
 else.
 
-**Do not put a password into `importProxy`.** CDI copies the proxy into its `CDIConfig`, which every account of the cluster
-can read, also the one that each pod has. Give CDI a proxy that asks for no password, or import from a registry with
-`pullMethod: node`.
+**A password in `importProxy` works, and every account of the cluster can read it**, also the one that each pod has: CDI
+copies the proxy into its `CDIConfig`, and has no field for a Secret. So take an account that is only for this proxy, never
+the one of a person. If nobody else may see the password, leave it out of `importProxy`, and import from a registry with
+`pullMethod: node`: the node downloads the image then, with its own proxy.
