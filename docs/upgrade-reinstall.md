@@ -107,6 +107,48 @@ scripts of the older image. Do not only move the archive out of `/var/opt/k4all/
 next boot would then restore the newest of the node's own backups in
 `/var/opt/k4all/backups`, over the running node.
 
+## The settings of the cluster after a restore
+
+After a restore of the bootstrap node, its first boot applies two files of that node to the cluster: its
+`/etc/k4all-config.yaml`, and the release of the image it was installed with. A cluster that has changed since its
+installation goes back in two things ([#562](https://github.com/gpillon/k4all/issues/562)):
+
+- **Its settings.** What you changed later, in Headlamp or in the ClusterConfig, has the value of the installation again.
+  An add-on that you turned on later is removed. The operator refuses that while something of yours needs the add-on,
+  such as VMs, their disks or a Ceph cluster.
+- **Its release**, when it is on a cluster patch that is newer than the image. An older k4all-operator runs then, and
+  components are `Failed` with `not downgrading`. `k4all-upgrade status` shows the older release and no error. The patch
+  comes back in the next maintenance window.
+
+**Before the backup**, write the cluster's settings into the file that the backup takes along. On the bootstrap node:
+
+```bash
+sudo -i
+export KUBECONFIG=/etc/kubernetes/admin.conf
+umask 077
+kubectl get clusterconfig k4all-cluster-config -o json |
+  jq '{apiVersion, kind, metadata: {name: .metadata.name}, spec}' | yq -p json -o yaml > /root/k4all-config.yaml
+diff /etc/k4all-config.yaml /root/k4all-config.yaml
+```
+
+Look at the differences. The proxy is a setting of each node: when you changed it in the node's file, write the same
+values into the new one. Then put it in place, and make the backup:
+
+```bash
+cat /root/k4all-config.yaml > /etc/k4all-config.yaml
+k4all-backup.sh
+```
+
+**After the restore**, wait until `/opt/k4all/operator-deployed.done` exists, and take the patch again without waiting for
+the maintenance window. It is the update that the window would install, so it can also be a newer one, with a reboot:
+
+```bash
+sudo k4all-upgrade run --yes
+```
+
+When the backup was made without the first step, set again what you had changed, in Headlamp or in the ClusterConfig.
+An add-on that was removed is installed again when you turn it on.
+
 ## The operator is not set up (from v2.8.0)
 
 The last step of the bootstrap node's first boot, `fck8s-operator-deploy`,
