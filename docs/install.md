@@ -155,5 +155,7 @@ When nothing helps, open an [issue](https://github.com/gpillon/k4all/issues) wit
 - Upgrades: patches install themselves on Saturday at 02:30. A new minor release waits for you: see
   [upgrades.md](upgrades.md). Do not run `bootc upgrade` by hand: it leaves out the step for Kubernetes.
 - Backups: make one of the node with `sudo k4all-backup.sh`, and copy the file from `/var/opt/k4all/backups/` to another
-  machine. For the workloads there is [Velero](velero.md).
+  machine. When you changed settings after the installation, first
+  [write them into the backup](upgrade-reinstall.md#the-settings-of-the-cluster-after-a-restore). For the workloads there
+  is [Velero](velero.md).
 - Addresses for your Services: [metallb.md](metallb.md).
