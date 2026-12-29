@@ -5,11 +5,17 @@ container images, the kubelet, and the timer of the upgrades. It is a setting of
 
 ## What it does not reach
 
-**The pods do not get the proxy**, and the k4all-operator is one of them. It downloads the charts and the manifests of the
-components from the internet, among others from GitHub. When a proxy is the only way out of your network, the nodes get
-their images, and the operator still cannot install the components. k4all has no setting for that. The nodes then need a
-direct way to these addresses, for example a rule in the firewall. The addresses are the `repo:` and `source:` lines of
-`/usr/local/share/k4all-release.yaml` on a node.
+**The pods do not get the proxy**, and some of them download from the internet. When a proxy is the only way out of your
+network, the nodes get their images, and these pods get nothing:
+
+| What downloads | What is missing without it | Can it use a proxy? |
+|---|---|---|
+| the k4all-operator: the charts and manifests of the components, among others from GitHub | every component, and each update of one | yes, [by hand](#the-operator) |
+| CDI: disk images for VMs, with Virtualization on | imports from a web server or a registry | yes, [by hand](#the-imports-of-disk-images) |
+| a Job of the operator: the programs `virtctl` and, with Cilium, `cilium` | [these programs](#what-has-no-setting) on the node | no |
+
+The other way is a direct one, for example a rule in the firewall that lets the nodes reach these addresses. They are
+the `repo:`, `source:` and `sources:` lines of `/usr/local/share/k4all-release.yaml` on a node.
 
 A command that you run in a shell does not have the proxy either.
 
@@ -78,6 +84,90 @@ To take the proxy away, set the three values to `""` in step 1, and do steps 2 a
 
 The same fields in the ClusterConfig of the running cluster change nothing: k4all reads the file of the node.
 
+## The operator and CDI behind the proxy
+
+The proxy of the nodes comes first: without it no pod gets its image. Then run the commands below once for the cluster,
+with a `kubectl` that has admin rights. At a new installation, run those of the operator as soon as
+`kubectl -n k4all-operator-system get deployment` shows it.
+
+### The operator
+
+1. Write the three variables on its Deployment. `NO_PROXY` is the whole list of [`noProxy`](#what-belongs-into-noproxy),
+   with the network of the Services, of the pods and of the nodes:
+
+   ```bash
+   kubectl -n k4all-operator-system set env deployment/k4all-operator-controller-manager \
+     HTTP_PROXY=http://proxy.example.com:3128 \
+     HTTPS_PROXY=http://proxy.example.com:3128 \
+     NO_PROXY=127.0.0.1,localhost,.svc,.cluster.local,10.96.0.0/16,10.100.0.0/18,192.0.2.0/24
+   kubectl -n k4all-operator-system rollout status deployment/k4all-operator-controller-manager
+   ```
+
+   **Do not shorten the list.** The operator reaches the API server at its address in the network of the Services,
+   `10.96.0.1`, so `.svc` and `.cluster.local` do not cover it. Without that network the operator asks the proxy for the
+   API server, and does nothing any more. Its pod is `Running` and `Ready` all the same.
+
+2. A minute later, look whether the new pod reaches the API server. This prints nothing when it does:
+
+   ```bash
+   kubectl -n k4all-operator-system logs deployment/k4all-operator-controller-manager | grep 'error retrieving lease'
+   ```
+
+3. Look at the components. The new pod tries again at once what failed before, and a download that still fails is in the
+   message of its component:
+
+   ```bash
+   kubectl get releasemanifest k4all -o json |
+     jq -r '.status.components | to_entries[] | select(.value.state == "Failed") | "\(.key): \(.value.message)"'
+   ```
+
+The variables stay when the operator updates itself. To take them away:
+
+```bash
+kubectl -n k4all-operator-system set env deployment/k4all-operator-controller-manager HTTP_PROXY- HTTPS_PROXY- NO_PROXY-
+```
+
+### The imports of disk images
+
+CDI imports a disk image in a pod of its own, and has a setting for the proxy of these pods:
+
+```bash
+kubectl patch cdi cdi --type merge -p '{"spec":{"config":{"importProxy":{
+  "HTTPProxy": "http://proxy.example.com:3128",
+  "HTTPSProxy": "http://proxy.example.com:3128",
+  "noProxy": "127.0.0.1,localhost,.svc,.cluster.local,10.96.0.0/16,10.100.0.0/18,192.0.2.0/24"}}}}'
+```
+
+The operator keeps it when it updates CDI. An import that already hangs does not get it: delete its DataVolume, and
+create it again. An import from a registry with `pullMethod: node` needs no setting, because CRI-O downloads that image.
+
+To take it away:
+
+```bash
+kubectl patch cdi cdi --type merge -p '{"spec":{"config":{"importProxy":null}}}'
+```
+
+### What has no setting
+
+The Job that downloads `virtctl`, and with Cilium the program `cilium`, asks for them without a proxy. With a proxy as
+the only way out, that means:
+
+- **The VMs and the network work.** The programs are missing on the node, or stay at their old version after an update.
+  `virtctl` runs on any computer: download the version of KubeVirt that the cluster has from
+  [its releases](https://github.com/kubevirt/kubevirt/releases).
+- **The component `virtctl` or `cilium-cli` is `Failed`**, with a message like
+  `job k4all-operator-system/k4all-binary-virtctl timed out after 5m0s`, and the ReleaseManifest is not `Ready`. An
+  update of k4all that waits for its components stops in [HOLD](upgrade-stopped.md).
+- **Other changes wait.** The operator tries again and again, and does nothing else for up to five minutes each time.
+
+So tell the operator to leave the program alone. This is for `virtctl`, and the same works for `cilium-cli`:
+
+```bash
+kubectl patch releasemanifest k4all --type merge -p '{"spec":{"components":{"virtctl":{"management":"Unmanaged"}}}}'
+```
+
+This stays at an update of k4all. With `Managed` in its place the operator installs the program again.
+
 ## Look whether it works
 
 The file that k4all writes has a line for each value, in capitals and in small letters:
@@ -101,4 +191,5 @@ sudo crictl pull docker.io/library/busybox:latest
 ## A proxy with a password
 
 `http://user:password@proxy.example.com:3128` works as a value. The password is then readable for everybody who can log
-in to the node. Use an account that can do nothing else.
+in to the node, or read the operator's Deployment or the CDI resource in the cluster. Use an account that can do nothing
+else.
