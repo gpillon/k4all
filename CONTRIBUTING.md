@@ -45,6 +45,14 @@ release. Otherwise it is `false`.
 A pull request that fits two classes takes the later one in the table. To get
 the release manifest part out sooner, split the pull request.
 
+A change of Cilium's settings (`cilium-config`) without a new Cilium version is
+`class: node`, also when it comes with a new k4all-operator. An agent reads its
+settings only when it starts, and a cluster patch reboots no node. After the sync
+`k4all-upgrade` restarts only the agent of the sync node, and not even that one
+when the sync went on HOLD after it wrote the manifest and ended with `resume`.
+The other agents keep the old settings
+[until they restart](docs/networking.md#after-a-change-the-agents-must-restart).
+
 A cluster patch ships the whole release manifest of `main`. So while a `node`
 or `minor` change that touches the release manifest waits on `main`, no cluster
 patch is cut: the next release is the node patch or the minor that ships it. A
