@@ -129,9 +129,12 @@ To go on, start the stopped VM while the restore runs, and give a volume
 that nothing uses a pod that mounts it. The restore then ends by itself, and
 you can stop the VM again.
 
-Velero waits 30 minutes. Then the restore ends `PartiallyFailed`, without
-the data of the volumes that nothing used (`error to wait target PVC
-consumed`), and only then the volumes that waited behind them are written.
+Velero waits 30 minutes for each volume that nothing uses, and those that
+the same node agent takes wait one after the other: two of them on one node
+are an hour. Then the restore ends `PartiallyFailed`, without the data of
+these volumes (`error to wait target PVC consumed`), and only then the
+volumes that waited behind them are written. More copies at once
+(`loadConcurrency` in the node agent settings) do not shorten this.
 Starting the VM after that does not help: its disk is empty and its claim
 stays Pending. Delete what that restore made and restore again; the backup
 is not harmed. Backups are not affected, and a restore from a
@@ -145,7 +148,7 @@ nodes: the restore says Completed with no error, and the VM cannot start
 works.
 
 This is Velero's behaviour with a storage class that binds at first use. It
-is the same in k4all v2.7.5 to v2.8.0.
+is the same in every k4all since v2.7.5.
 
 KubeVirt's plugin image is published for amd64 only. Velero loads it only
 with Virtualization on; then k4all-operator v0.7.3 and later run Velero's
