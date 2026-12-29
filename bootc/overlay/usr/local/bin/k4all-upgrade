@@ -6555,7 +6555,8 @@ class Upgrader:
                     hook(self, role)
 
     # --- manifest sync ---------------------------------------------------
-    def sync_manifest(self, state=None, manifest=None, applied=None):
+    def sync_manifest(self, state=None, manifest=None, applied=None,
+                      wait=True):
         """Apply this image's ReleaseManifest to the cluster in two steps,
         or ``manifest``, the fetched one of a cluster patch.
 
@@ -6582,6 +6583,10 @@ class Upgrader:
         and the pause gate is not touched: no hop runs here. ``applied`` is
         called once step 2 has written the manifest. The time another
         node's hop pauses the operator does not count toward the waits.
+
+        ``wait`` False: return once step 2 has written the manifest, and
+        leave the components to the operator (the first boot of a restored
+        node, whose unit has 10 minutes).
         """
         patch = manifest is not None
         host = self.host
@@ -6643,6 +6648,8 @@ class Upgrader:
         self._apply(kc, merged)
         if applied:
             applied()
+        if not wait:
+            return []
         return self._wait_components(kc, state, **waits)
 
     def _hand_over_kube_vip(self, kc, cluster):
@@ -8645,7 +8652,7 @@ def cmd_kube_vip_manifest(host, cfg, args, upgrader):
 
 def cmd_sync_manifest(host, cfg, args, upgrader):
     try:
-        upgrader.sync_manifest()
+        upgrader.sync_manifest(wait=not args.no_wait)
     except ManifestOlder as exc:
         # The guard: the cluster is past this image's release. A sync an
         # abandoned hop left behind is then no longer owed.
@@ -9082,8 +9089,11 @@ def build_parser():
     p.add_argument("--sync-done", action="store_true",
                    help="forget the manifest sync that a hop abandoned after "
                    "its reboot left undone (once it was done otherwise)")
-    sub.add_parser("sync-manifest",
-                   help="apply this image's ReleaseManifest to the cluster")
+    p = sub.add_parser("sync-manifest",
+                       help="apply this image's ReleaseManifest to the cluster")
+    p.add_argument("--no-wait", action="store_true",
+                   help="do not wait for the components: the k4all-operator "
+                   "goes on by itself")
     p = sub.add_parser("kube-vip-manifest",
                        help="print kube-vip's static pod for this control "
                        "plane (HA kube-vip), or write it")

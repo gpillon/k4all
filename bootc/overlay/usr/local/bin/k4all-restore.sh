@@ -760,7 +760,8 @@ restore_selinux_contexts
 
 mkdir -p /opt/k4all
 echo "$ARCHIVE" > /opt/k4all/restore-source.txt
-# deploy-operator.sh reads it: a cluster restored from 1.x keeps its components.
+# deploy-operator.sh reads it: a cluster restored from 1.x keeps its components,
+# and one of 2.x its ClusterConfig and its release.
 echo "$BACKUP_VERSION" > /opt/k4all/restored-from-version
 touch "$RESTORE_DONE"
 rm -f "$RESTORE_STARTED_FILE"

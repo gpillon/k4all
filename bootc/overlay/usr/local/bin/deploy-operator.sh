@@ -2,6 +2,8 @@
 # K4All - Deploy Operator
 # Applies the ClusterConfig CR, creates the ReleaseManifest CR,
 # and deploys the k4all-operator from a GitHub release.
+# A cluster that came back from a backup has all three: it keeps its
+# ClusterConfig, and its release never goes back.
 set -euo pipefail
 
 source /usr/local/bin/k4all-utils
@@ -24,6 +26,8 @@ export KUBECONFIG
 MAX_WAIT=300
 INTERVAL=5
 
+NOT_SET_UP="The k4all-operator is not set up, and without it nothing is installed in the cluster"
+WHAT_FAILED="$NOT_SET_UP"
 LAST_ERROR=""   # the last die()
 REPORTED=""     # set when the login prompt already says why
 
@@ -43,7 +47,7 @@ finish() {
         return 0
     fi
     [ -z "$REPORTED" ] || return 0
-    report_first_boot_error "The k4all-operator is not set up, and without it nothing is installed in the cluster: ${LAST_ERROR:-this command failed: $failed}
+    report_first_boot_error "$WHAT_FAILED: ${LAST_ERROR:-this command failed: $failed}
 Fix the cause, then: systemctl restart fck8s-operator-deploy (a reboot tries again too).
 The log: journalctl -u fck8s-operator-deploy"
 }
@@ -96,6 +100,72 @@ apply_cluster_config() {
 # Create the ReleaseManifest CR from /etc/k4all-release.yaml
 # =========================================================================
 RESTORED_FROM_FILE="${RESTORED_FROM_FILE:-/opt/k4all/restored-from-version}"
+
+# A cluster of k4all 2.x that k4all-restore.sh put back brings its operator,
+# its ClusterConfig and its ReleaseManifest in etcd. The files of this node are
+# older: the backup has them as the installation wrote them, and the settings of
+# a running cluster change in the ClusterConfig only. Applied, they would turn
+# off what was turned on later and take a cluster patch back (#562).
+#
+# Both signs are needed. A ReleaseManifest alone is also there when the first
+# boot of a new installation stopped just before its end, and a restored k4all
+# 1.x cluster has none. The version in RESTORED_FROM_FILE says nothing: for a
+# backup of 2.x it is mostly "unknown".
+CLUSTER_RELEASE=""   # the restored cluster's release
+restored_with_a_release_manifest() {
+    local crd found
+    [ -e "$RESTORED_FROM_FILE" ] || return 1
+    WHAT_FAILED="The cluster is restored, but the last step after it failed"
+    # An API server that does not answer is not "there is none".
+    crd=$(kubectl get crd releasemanifests.k4all.magesgate.com --ignore-not-found -o name) \
+        || die "cannot see whether the restored cluster has a ReleaseManifest"
+    [ -n "$crd" ] || { WHAT_FAILED="$NOT_SET_UP"; return 1; }
+    found=$(kubectl get releasemanifest k4all --ignore-not-found \
+        -o jsonpath='{.metadata.name} {.spec.osImage.imageTag}') \
+        || die "cannot read the ReleaseManifest of the restored cluster"
+    [ -n "$found" ] || { WHAT_FAILED="$NOT_SET_UP"; return 1; }
+    CLUSTER_RELEASE="${found#* }"
+}
+
+# compare_releases A B: older, same, newer, or unknown for a release that is not
+# a version (a development build). With "~" for "-", sort -V puts a release
+# candidate before its release.
+compare_releases() {
+    local a b version='^v?[0-9]+\.[0-9]+\.[0-9]+(-.*)?$'
+    if [ "$1" = "$2" ]; then
+        echo same
+    elif [[ ! "$1" =~ $version || ! "$2" =~ $version ]]; then
+        echo unknown
+    else
+        a="$(tr - '~' <<<"${1#v}")"
+        b="$(tr - '~' <<<"${2#v}")"
+        [ "$(sort -V <<<"$a"$'\n'"$b")" = "$a"$'\n'"$b" ] && echo older || echo newer
+    fi
+}
+
+# The ClusterConfig stays in every case. A release that is older than this
+# node's goes forward: first the operator with its CRDs, from this image, then
+# the ReleaseManifest, by the tool that does it in an upgrade. It keeps what is
+# Unmanaged in the cluster, and the custom values.
+continue_restored_cluster() {
+    local release
+    release="$(yq -r '.spec.osImage.imageTag // ""' "$RELEASE_MANIFEST")"
+    echo "The cluster came back from a backup with its own ClusterConfig: $CONFIG_YAML is not applied"
+    case "$(compare_releases "$CLUSTER_RELEASE" "$release")" in
+        older)
+            echo "Its release goes forward: $CLUSTER_RELEASE -> $release"
+            deploy_operator
+            update_topolvm_after_pool_rename
+            /usr/local/bin/k4all-upgrade sync-manifest --no-wait \
+                || die "the cluster did not go forward from $CLUSTER_RELEASE to $release"
+            return ;;
+        unknown)
+            echo "WARNING: its release (${CLUSTER_RELEASE:-unknown}) and the one of this node (${release:-unknown}) cannot be compared. It stays; to take the one of this node: sudo k4all-upgrade sync-manifest" ;;
+        *)
+            echo "It keeps its release: $CLUSTER_RELEASE (this node: $release)" ;;
+    esac
+    update_topolvm_after_pool_rename
+}
 
 # component_present NAME TYPE NAMESPACE: is the component already running?
 component_present() {
@@ -283,15 +353,19 @@ refuse_keepalived "$CONFIG_YAML" \
 
 wait_for_api_server
 
-# Apply CRDs first (needed before the CRs can be created)
-deploy_operator
+if restored_with_a_release_manifest; then
+    continue_restored_cluster
+else
+    # Apply CRDs first (needed before the CRs can be created)
+    deploy_operator
 
-# Now apply the CRs
-drop_new_install_defaults
-apply_cluster_config
-mark_restored_components_unmanaged
-update_topolvm_after_pool_rename
-create_release_manifest_cr
+    # Now apply the CRs
+    drop_new_install_defaults
+    apply_cluster_config
+    mark_restored_components_unmanaged
+    update_topolvm_after_pool_rename
+    create_release_manifest_cr
+fi
 
 echo "=== K4All Operator Deployment Complete ==="
 touch "$DONE_FILE"

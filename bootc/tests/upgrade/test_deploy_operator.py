@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """deploy-operator.sh, the first boot's last step: a config with keepalived
-never gets to the ClusterConfig's create, and a step that fails says why at
-the login prompt.
+never gets to the ClusterConfig's create, a step that fails says why at the
+login prompt, and a cluster that came back from a backup keeps its settings and
+its release (#562).
 
 The script runs for real below a temporary root (the Node of
 test_no_keepalived.py), with a kubectl that refuses what a test tells it to.
@@ -116,6 +117,147 @@ def test_a_command_that_fails_is_named(node):
     (node.root / "etc/k4all-release.yaml").write_text("spec: [\n")
     assert node.run(DEPLOY).returncode != 0
     assert "this command failed:" in node.stopped()
+
+
+# --- a cluster that came back from a backup (#562) ---------------------------------
+NEW_CLUSTER = ["k4all-operator-install.yaml", "k4all-config.yaml", "k4all-release.yaml"]
+CRD = "customresourcedefinition.apiextensions.k8s.io/releasemanifests.k4all.magesgate.com"
+
+
+def cluster(node, release=None, backup="unknown", image="v2.8.0", crd=True, broken="nothing"):
+    """The API server of a cluster whose ReleaseManifest is of ``release`` (None:
+    it has none), on a node with the release ``image`` that was restored from a
+    backup of ``backup`` (None: a new installation)."""
+    if backup:
+        (node.root / "opt/k4all/restored-from-version").write_text(backup + "\n")
+    path = node.root / "etc/k4all-release.yaml"
+    path.write_text("spec:\n  osImage:\n    imageTag: %s\n%s" % (
+        image, path.read_text().split("spec:\n", 1)[1]))
+    fake(node.bin, "kubectl", """\
+        echo "kubectl $*" >> "%s"
+        case "$*" in
+            *"%s"*) echo "the server is gone" >&2; exit 1 ;;
+            "get crd releasemanifests.k4all.magesgate.com "*) echo "%s" ;;
+            "get releasemanifest k4all "*) printf '%%s' "%s" ;;
+            get*) ;;
+            *) echo applied ;;
+        esac
+        """ % (node.calls, broken, CRD if crd else "",
+               "" if release is None else "k4all " + release))
+    tool(node, 0)
+
+
+def tool(node, rc):
+    fake(node.root / "usr/local/bin", "k4all-upgrade",
+         'echo "k4all-upgrade $*" >> "%s"; exit %d' % (node.calls, rc))
+
+
+def synced(node):
+    return [c for c in node.ran() if c.startswith("k4all-upgrade")]
+
+
+# The version in the backup says nothing: 2.x backups mostly have "unknown", and
+# a cluster that was moved from 1.x can still have the old one.
+@pytest.mark.parametrize("backup", ["unknown", "2.8.0", "1.8.0"])
+@pytest.mark.parametrize("release,image", [
+    ("v2.8.2", "v2.8.0"),           # a cluster patch
+    ("v2.8.0", "v2.8.0"),
+    ("v2.8.10", "v2.8.9"), ("v2.8.0", "v2.8.0-rc.2"), ("v2.8.0-rc.10", "v2.8.0-rc.9")])
+def test_a_restored_cluster_keeps_its_settings_and_its_release(node, release, image, backup):
+    cluster(node, release, backup, image)
+    before = (node.root / "etc/k4all-config.yaml").read_text()
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert applied(node) == [] and synced(node) == []
+    assert done(node) and node.stopped() is None
+    assert "k4all-config.yaml is not applied" in proc.stdout
+    assert "It keeps its release: %s (this node: %s)" % (release, image) in proc.stdout
+    assert "WARNING" not in proc.stdout
+    assert (node.root / "etc/k4all-config.yaml").read_text() == before
+
+
+@pytest.mark.parametrize("release,image", [
+    ("v2.7.8", "v2.8.0"), ("v2.8.9", "v2.8.10"), ("v2.8.0-rc.2", "v2.8.0"),
+    ("v2.8.0-rc.9", "v2.8.0-rc.10")])
+def test_an_older_restored_cluster_goes_forward_and_keeps_its_settings(node, release, image):
+    cluster(node, release, image=image)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # The CRDs come with the operator, before the objects of the new release.
+    changes = [c for c in node.ran() if c.startswith(("kubectl apply", "k4all-upgrade"))]
+    assert len(changes) == 2 and changes[0].endswith("k4all-operator-install.yaml")
+    assert changes[1] == "k4all-upgrade sync-manifest --no-wait"
+    assert "goes forward: %s -> %s" % (release, image) in proc.stdout
+    assert done(node) and node.stopped() is None
+
+
+def test_a_restored_cluster_that_does_not_go_forward_says_so_and_tries_again(node):
+    cluster(node, "v2.7.8")
+    tool(node, 2)
+    assert node.run(DEPLOY).returncode == 1
+    said = node.stopped()
+    assert "The cluster is restored, but the last step after it failed" in said
+    assert "did not go forward from v2.7.8 to v2.8.0" in said
+    assert "nothing is installed" not in said and not done(node)
+    tool(node, 0)
+    assert node.run(DEPLOY).returncode == 0
+    assert done(node) and node.stopped() is None
+
+
+@pytest.mark.parametrize("release,image", [("latest", "v2.8.0"), ("v2.8.2", "main-abc"),
+                                           ("", "v2.8.0")])
+def test_a_release_that_cannot_be_compared_stays_and_the_log_says_so(node, release, image):
+    cluster(node, release, image=image)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0 and done(node), proc.stdout + proc.stderr
+    assert applied(node) == [] and synced(node) == []
+    assert "cannot be compared" in proc.stdout and "sync-manifest" in proc.stdout
+
+
+@pytest.mark.parametrize("crd", [False, True])
+def test_a_restored_cluster_without_a_release_manifest_gets_all_of_it(node, crd):
+    # k4all 1.x had none.
+    cluster(node, None, "1.8.0", crd=crd)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert applied(node) == NEW_CLUSTER and synced(node) == [] and done(node)
+    assert "Cluster restored from a k4all 1.8.0 backup" in proc.stdout
+
+
+def test_a_new_installation_that_was_interrupted_is_not_a_restore(node):
+    # Its ReleaseManifest is there, and what came before it may be only in part.
+    cluster(node, "v2.8.0", backup=None)
+    assert node.run(DEPLOY).returncode == 0
+    assert applied(node) == NEW_CLUSTER and done(node)
+    assert not [c for c in node.ran() if c.startswith("kubectl get rel")]
+
+
+@pytest.mark.parametrize("broken", ["crd", "releasemanifest"])
+def test_a_cluster_that_does_not_answer_is_not_a_cluster_without_a_release(node, broken):
+    cluster(node, "v2.8.2", broken="get %s " % broken)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 1 and "the server is gone" in proc.stderr
+    assert applied(node) == [] and not done(node)
+    assert "The cluster is restored, but" in node.stopped()
+    cluster(node, "v2.8.2")
+    assert node.run(DEPLOY).returncode == 0
+    assert applied(node) == [] and done(node) and node.stopped() is None
+
+
+@pytest.mark.parametrize("release", ["v2.8.2", "v2.8.0", "v2.7.8", None])
+def test_after_a_restore_the_disk_layout_and_the_network_are_handled_as_before(node, release):
+    """setup-lvm.sh renamed the thin pool of a kept vg_data, and pods run on the
+    bridge that the first node was lent."""
+    cluster(node, release)
+    (node.root / "opt/k4all/thin-pool-renamed-from").write_text("old-pool\n")
+    (node.root / "var/lib/k4all").mkdir()
+    (node.root / "var/lib/k4all/crio-bridge-lent").touch()
+    fake(node.bin, "systemctl", 'echo "systemctl $*" >> "%s"' % node.calls)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (node.root / "opt/k4all/thin-pool-renamed-from.done").exists()
+    assert [c for c in node.ran() if c.startswith("kubectl get cm -A")]
+    assert "systemctl start --no-block k4all-crio-bridge-handover.service" in node.ran()
 
 
 # --- every path to the create passes the restore and phase 3 first ----------------

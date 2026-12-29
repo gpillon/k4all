@@ -109,9 +109,23 @@ next boot would then restore the newest of the node's own backups in
 
 ## The settings of the cluster after a restore
 
-After a restore of the bootstrap node, its first boot applies two files of that node to the cluster: its
-`/etc/k4all-config.yaml`, and the release of the image it was installed with. A cluster that has changed since its
-installation goes back in two things ([#562](https://github.com/gpillon/k4all/issues/562)):
+A restore of the bootstrap node brings back the whole cluster, with its ClusterConfig and its release. What the first
+boot then does with them depends on the release of the ISO that you install with, not on the one of the backup.
+
+**From v2.8.5 the cluster stays as it was in the backup**
+([#562](https://github.com/gpillon/k4all/issues/562)):
+
+- **Its settings** are those of its ClusterConfig. The node's `/etc/k4all-config.yaml` is not applied to the cluster,
+  also when you edited that file before the backup. It is for the node: its setup and its proxy. The settings of a
+  cluster that runs change only in the ClusterConfig, so you need none of the commands below.
+- **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
+  cluster goes forward to that release. `journalctl -u fck8s-operator-deploy` says which of the two was done.
+
+A backup of k4all 1.x has no ClusterConfig. There the settings are the ones that you chose in the installer, with every
+release.
+
+**Before v2.8.5** the first boot applies two files of the node to the cluster: its `/etc/k4all-config.yaml`, and the
+release of its image. A cluster that has changed since its installation goes back in two things:
 
 - **Its settings.** What you changed later, in Headlamp or in the ClusterConfig, has the value of the installation again.
   An add-on that you turned on later is removed. The operator refuses that while something of yours needs the add-on,
@@ -120,7 +134,8 @@ installation goes back in two things ([#562](https://github.com/gpillon/k4all/is
   components are `Failed` with `not downgrading`. `k4all-upgrade status` shows the older release and no error. The patch
   comes back in the next maintenance window.
 
-**Before the backup**, write the cluster's settings into the file that the backup takes along. On the bootstrap node:
+So install with the ISO of v2.8.5 or later when you can. With an older one, write the cluster's settings into the file
+that the backup takes along, **before the backup**. On the bootstrap node:
 
 ```bash
 sudo -i
@@ -139,8 +154,9 @@ cat /root/k4all-config.yaml > /etc/k4all-config.yaml
 k4all-backup.sh
 ```
 
-**After the restore**, wait until `/opt/k4all/operator-deployed.done` exists, and take the patch again without waiting for
-the maintenance window. It is the update that the window would install, so it can also be a newer one, with a reboot:
+**After the restore**, also only with an ISO before v2.8.5, wait until `/opt/k4all/operator-deployed.done` exists, and
+take the patch again without waiting for the maintenance window. It is the update that the window would install, so it can
+also be a newer one, with a reboot:
 
 ```bash
 sudo k4all-upgrade run --yes
