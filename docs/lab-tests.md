@@ -651,6 +651,9 @@ the limit. Much shorter: it was something else. The line is a PASS, or a WARN wh
 it, and never red. It helps most when `guest` is red, because that can be the log alone.
 A guest that booted again has no such line: `guest` says that it did.
 
+A cirros guest that a person makes for a test of their own needs a cloud-init disk (`cloudInitNoCloud`, also
+an empty one). Without it the guest looks for its data for about 16 minutes before its SSH server starts.
+
 ### The evidence of a hop
 
 Every hop tells the least free memory of the machine that runs the nodes
