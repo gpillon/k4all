@@ -7,6 +7,19 @@ Nobody needs this page to upgrade a cluster. It says what `k4all-upgrade` and th
 The tool of the release that the node **leaves** makes the hop up to the reboot, and the one of the new release goes on after
 it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
 
+**In a ClusterUpgrade a node that runs v2.8.6 or later downloads the image before the operator cordons and drains it**, so that
+it is away for the reboot only. The k4all-operator (v0.9.0 or later) asks one node at a time, once nothing of the node before
+it is waited for. The node makes the checks that the hop makes before its own download, of the space too, and answers.
+
+- The downloaded image waits as a staged deployment that only the hop's own reboot boots. Any other reboot drops it, and the
+  node downloads again only what misses.
+- A download that fails stops the upgrade before the drain. The reason is in the status of the ClusterUpgrade
+  (`DownloadFailed`) and in `k4all-upgrade status`, and the node tries again every 10 minutes. bootc keeps the layers that it
+  has.
+- When the upgrade is cancelled or gets another target, the node takes the staged image away within a minute, or right after a
+  download that still runs. Its layers stay until bootc deploys the next image.
+- An older node is drained first and downloads in its hop. So is a node that gives no answer for 5 minutes.
+
 1. **Preflight.** Nothing is changed yet. The hop waits, or stops in HOLD, unless:
    - no other image is staged, and there is enough space;
    - the API server answers and all nodes are Ready. After a boot that can take a minute, so a control plane waits up to 5;
@@ -20,7 +33,7 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
      [a restore left behind](upgrade-stopped.md#the-control-plane-is-older-than-the-kubelet) can meet one.
 2. **Backup**, to `/var/lib/k4all/upgrade/backup/<from>-<to>/`. On a control plane that is etcd, the certificates and the
    settings, on a worker the settings of the kubelet.
-3. **Stage.** The node downloads the image. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
+3. **Stage.** The node downloads the image, or finds the one that it downloaded before its drain. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
    the k4all-operator. From v2.8.3 the tool then [reads the graph again](upgrade-settings.md#saved-plans).
 4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
    the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
@@ -76,6 +89,8 @@ sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the nod
 | `release` | node | the release that the node runs |
 | `node-type` | node | `bootstrap`, `control` or `worker`, from `/etc/node-type` |
 | `upgrade-target` | operator | the release that this node has to go to now |
+| `upgrade-download` | operator | the release whose image this node downloads now, before its drain. It starts no hop, and goes when `upgrade-target` comes |
+| `upgrade-download-state` | node | the answer: `<release> Downloading`, `<release> Done` or `<release> Failed: <why>` |
 | `upgrade-cordoned` | operator | who cordoned the node: the operator uncordons only what it cordoned |
 | `draining` (a label) | operator, node | `true` from the cordon to the uncordon. The operator's own pod prefers other nodes |
 | `upgrade-in-progress` | node | the operator changes no component while a node has it |

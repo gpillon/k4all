@@ -28,7 +28,8 @@ kubectl get clusterupgrade k4all -w                                        # fol
 kubectl patch clusterupgrade k4all --type merge -p '{"spec":{"paused":true}}'    # no further node starts; false goes on
 ```
 
-The k4all-operator goes hop by hop, and in each hop node by node. It cordons and drains the node, asks it for the hop with an
+The k4all-operator goes hop by hop, and in each hop node by node. It lets the node
+[download the image](upgrade-internals.md#what-a-hop-does) (from v2.8.6), cordons and drains it, asks it for the hop with an
 annotation, and uncordons it when it is back. The first node starts when the check of its drain finds nothing that blocks:
 see [Before you upgrade](upgrade-checks.md).
 
