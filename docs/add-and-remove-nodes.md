@@ -87,6 +87,38 @@ gave it the certificates of the cluster, and they still work when the node is go
 The page lists the open and the closed requests. They are objects of the kind `NodeJoinRequest`, so `kubectl get
 nodejoinrequests` shows them too.
 
+### Machines that wait in Cloister
+
+Below the two ways, the page shows the machines that started from a boot media of [Cloister](cloister.md) and that
+nobody has approved: the serial number, the network cards, the disks, and when the machine was last seen. **Review in
+Cloister** opens the page where you approve one. Nothing is installed on a machine, and nothing on it is erased, before
+that. Cloister gives an approved machine to a hosted cluster, not to this one: for this cluster, use one of the two
+ways.
+
+The machines need Cloister's boot server. It runs with hosted clusters or without them, and hosted clusters alone do not
+start it. To turn it on, press **Turn on the boot server** on the page, or:
+
+```bash
+kubectl patch clusterconfig k4all-cluster-config --type merge \
+  -p '{"spec":{"features":{"cloister":{"bootServer":{"enabled":true}}}}}'
+```
+
+With `false` it goes, and the machines and the boot media stay in the list of Cloister. The boot server keeps system
+images on a volume of 5 GiB, so the cluster needs a default StorageClass. When the page says that it needs a newer
+k4all, [upgrade the cluster](upgrades.md).
+
+**A new machine must reach the nodes of the cluster at these ports:**
+
+| Port | For |
+| --- | --- |
+| 30443 | every machine |
+| 30080 | also a machine that starts from the network |
+
+It needs 4 GiB of memory. Make the boot media in Cloister, under **Hosts**: the page has the link. Start the machine from
+its ISO or from the network, and it appears on the page by itself.
+
+When the page says that your user may not see the machines, it does not know whether one waits: ask an administrator.
+
 ## Add a node without the console
 
 For a cluster before v2.8.6, or one without Headlamp.

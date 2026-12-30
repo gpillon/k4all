@@ -9,7 +9,7 @@ import { approvalProblem, SwitchApproval } from '../model/cni';
 import { classifyError } from '../model/errors';
 import { withProbe } from '../model/nfs';
 import { withRolloutPaused } from '../model/nodeSettings';
-import { escapePointerToken, Path } from '../model/objects';
+import { escapePointerToken, Path, setIn } from '../model/objects';
 import {
   annotationMergePatch,
   buildSpecPatch,
@@ -30,6 +30,7 @@ import {
   CHECK_READINESS_ANNOTATION,
   CLUSTER_UPGRADE_NAME,
   ClusterConfigObject,
+  ClusterConfigSpec,
   ClusterUpgradeObject,
   CNI_SWITCH_APPROVED_ANNOTATION,
   ComponentManagement,
@@ -72,18 +73,17 @@ export function getClusterConfig(name: string): Promise<ClusterConfigObject> {
 }
 
 /**
- * Pauses or resumes the node-settings rollout (spec.nodes.rollout.paused) at
- * once, outside any settings draft, like Pause on the Upgrades page: a JSON
- * Patch of that field on the latest ClusterConfig, guarded by its generation,
- * rebuilt and sent again once when someone saved in between.
+ * Changes the spec at once, outside any settings draft: a JSON Patch of what
+ * change does to the latest ClusterConfig, guarded by its generation, rebuilt
+ * and sent again once when someone saved in between.
  */
-export async function setNodeRolloutPaused(
+async function changeSpecNow(
   name: string,
-  paused: boolean
+  change: (spec: ClusterConfigSpec) => ClusterConfigSpec
 ): Promise<ClusterConfigObject> {
   for (let attempt = 0; ; attempt++) {
     const cc = await getClusterConfig(name);
-    const ops = buildSpecPatch(cc, withRolloutPaused(cc.spec ?? {}, paused));
+    const ops = buildSpecPatch(cc, change(cc.spec ?? {}));
     if (ops.length === 0) {
       return cc;
     }
@@ -95,6 +95,21 @@ export async function setNodeRolloutPaused(
       }
     }
   }
+}
+
+/**
+ * Pauses or resumes the node-settings rollout (spec.nodes.rollout.paused),
+ * like Pause on the Upgrades page.
+ */
+export function setNodeRolloutPaused(name: string, paused: boolean): Promise<ClusterConfigObject> {
+  return changeSpecNow(name, spec => withRolloutPaused(spec, paused));
+}
+
+/** Turns on Cloister's boot server, and leaves hosted clusters as they are. */
+export function turnOnBootServer(name: string): Promise<ClusterConfigObject> {
+  return changeSpecNow(name, spec =>
+    setIn(spec, ['features', 'cloister', 'bootServer', 'enabled'], true)
+  );
 }
 
 /**

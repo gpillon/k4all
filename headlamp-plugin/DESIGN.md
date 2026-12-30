@@ -1238,6 +1238,29 @@ the top of the page until the request is deleted.
 Without create the page is one sentence. Without the Secret it makes no
 request. A review that fails is not a no.
 
+**Machines that wait** (`WaitingMachines.tsx`, `model/waitingHosts.ts`,
+`api/waitingHostsApi.ts`), below the ways: Cloister's Hosts of
+`cloister-system` in the phase `Discovered`, not approved and not claimed,
+polled every 10 s. The approval is on Cloister's page, and so are the boot
+media. The part is there when the served ClusterConfig has
+`features.cloister.bootServer`; without the setting, or without the kind
+Host, the page has no such part and no word about it.
+
+| What is so | What the part says |
+|---|---|
+| the setting is off | what the boot server is for, and the button, with a question before: what runs then, and the ports |
+| hosted clusters are on, and Cloister's settings have the condition `BootServerReady` | on: an admin added the boot server. Hosted clusters alone start none |
+| the release has no component `cloister-boot`, or `NotInRelease` | it needs a newer k4all, and no button |
+| `CloisterBootServerReady` is not True | the message of the operator, and the machines that are in the list all the same |
+| Cloister's `BootServerReady` is False | the message of Cloister: machines have no address to reach |
+| the Hosts are forbidden | the right is missing. Never "No machine waits" |
+| the cluster does not answer | the same, but the machines that it knew stay |
+
+The button writes `features.cloister.bootServer.enabled` at once, outside
+any settings draft. The sentence on what becomes of an approved machine
+(`DESTINATION`) is about hosted clusters, the only destination that Cloister
+has.
+
 ## 4. Field mapping
 
 Paths are under `ClusterConfig.spec` unless stated. "Consumer" is what acts

@@ -148,7 +148,7 @@ export interface JoinRights {
  * Only a clear no counts as a no: when the question itself fails, the page
  * goes on, and the API server refuses the request if it has to.
  */
-async function mayI(attributes: Record<string, string>): Promise<boolean> {
+export async function mayI(attributes: Record<string, string>): Promise<boolean> {
   try {
     const review = (await ApiProxy.request(ACCESS_PATH, {
       method: 'POST',
