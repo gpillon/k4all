@@ -173,7 +173,9 @@ from the attended ISO with High Availability (kube-vip): a cluster from the
 ([docs/kube-vip.md](docs/kube-vip.md)). Then install control-plane or worker nodes
 from their ISOs. To join by hand, run `generate_join.sh` on a control plane
 (the bootstrap node or any other); it prints a base64 code to paste into
-`sudo /var/opt/k4all/bin/join_cluster.sh` on the new node. The code is a secret. Multi-node is less tested than
+`sudo /var/opt/k4all/bin/join_cluster.sh` on the new node. The code is a secret.
+From v2.8.6 a node can also join by itself, with nothing typed on it: see
+[docs/join-volume.md](docs/join-volume.md). Multi-node is less tested than
 single-node.
 
 ## Building

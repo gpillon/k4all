@@ -6,8 +6,8 @@
 # Behavior by node type:
 #   bootstrap: Restore etcd snapshot, PKI, configs → the init service detects the restore
 #              flag and skips kubeadm init (cluster is already initialized from etcd)
-#   control:   Restore PKI, configs → let auto-join rejoin the cluster
-#   worker:    Restore configs → let auto-join rejoin the cluster
+#   control:   Restore PKI, configs → the node joins the cluster again
+#   worker:    Restore configs → the node joins the cluster again
 
 set -euo pipefail
 

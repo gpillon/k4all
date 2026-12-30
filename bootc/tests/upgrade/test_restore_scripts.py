@@ -358,6 +358,7 @@ def lvm(tmp_path):
         proc = subprocess.run(["bash", SETUP_LVM], env=env, capture_output=True,
                               text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+        run.said = proc.stdout
         return log.read_text().splitlines() if log.exists() else []
 
     return run
@@ -374,6 +375,24 @@ def test_a_fresh_vg_data_gets_a_thin_pool(lvm):
 
 def test_thick_volumes_without_a_pool_are_left_alone(lvm):
     assert lvm("  pvc-a linear") == []
+
+
+def test_the_first_boot_makes_no_vg_data_on_a_node_installed_without(lvm, tmp_path):
+    fake(tmp_path / "bin", "vgdisplay", "exit 5\n")
+    # Without the installer's file the script goes on to look for a disk.
+    for name in ("pvs", "pvcreate", "vgcreate"):
+        fake(tmp_path / "bin", name, 'echo "%s $*" >> "%s/lvm.log"\n' % (name, tmp_path))
+    (tmp_path / "root/etc/k4all").mkdir(parents=True)
+    (tmp_path / "root/etc/k4all/no-vg-data").touch()
+    assert lvm("") == []
+    assert (tmp_path / "root/opt/k4all/lvm-setup.done").exists()
+    assert lvm("") == [] and "WARNING" not in lvm.said, "nothing to repair at the next boot"
+
+
+def test_the_vg_data_of_an_earlier_k4all_is_used_all_the_same(lvm, tmp_path):
+    (tmp_path / "root/etc/k4all").mkdir(parents=True)
+    (tmp_path / "root/etc/k4all/no-vg-data").touch()
+    assert lvm("") == ["lvcreate -l 100%FREE -T -n thin-pool vg_data"]
 
 
 LINUX_DATA = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"

@@ -308,8 +308,9 @@ def test_only_the_unit_of_the_bootstrap_node_runs_the_script():
     enabled = "systemctl enable fck8s-operator-deploy.service"
     cases = dict(re.findall(r"^    (bootstrap|control|worker)\)\n(.*?);;",
                             dispatcher, re.M | re.S))
-    assert [role for role in ("bootstrap", "control", "worker")
-            if enabled in cases[role]] == ["bootstrap"]
+    # A worker has no unit of its own, so it can be missing here.
+    assert {"bootstrap", "control"} <= set(cases)
+    assert [role for role, lines in cases.items() if enabled in lines] == ["bootstrap"]
     runs = set()
     for top in ("overlay", "systemd"):
         for root, dirs, files in os.walk(os.path.join(REPO, "bootc", top)):

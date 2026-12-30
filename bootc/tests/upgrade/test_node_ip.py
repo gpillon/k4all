@@ -254,7 +254,7 @@ def test_the_pin_runs_before_the_kubelet_at_every_boot():
                                     "overrides/control/join_cluster.sh"])
 def test_joins_pin_the_address_before_kubeadm(script):
     text = read(BIN, script)
-    assert text.index("k4all-node-ip") < text.index('sudo bash -s <<<"$JOIN_COMMAND"')
+    assert text.index("k4all-node-ip") < text.index('sudo kubeadm join --config "$JOIN_DIR/join.yaml"')
 
 
 def test_the_bootstrap_pins_the_address_before_kubeadm_init():

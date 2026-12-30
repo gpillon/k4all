@@ -9332,12 +9332,13 @@ def _endpoint_error(problem, fixes, joining=False):
     lines += ["  - %s%s" % (fix, "." if i == len(fixes) - 1 else ";")
               for i, fix in enumerate(fixes)]
     if joining:
-        # Only fck8s-auto-join tries again, and it runs only where
-        # /etc/k4all-config.json carries autoJoin: no 2.x install has it.
+        # Only k4all-join tries again, and it runs only where the installer
+        # wrote /etc/k4all/join.json.
         lines.append("A join does not try again by itself: once it is fixed, "
-                     "run join_cluster.sh again. Only the automatic join of a "
-                     "k4all 1.x install (fck8s-auto-join) tries again by "
-                     "itself. See %s." % ENDPOINT_DOCS)
+                     "run join_cluster.sh again. Only a node that was "
+                     "installed with a join volume or a kickstart that joins "
+                     "it (k4all-join) tries again by itself. See %s."
+                     % ENDPOINT_DOCS)
     else:
         lines.append("k4all checks again by itself, and the first boot goes on "
                      "once it is fixed. See %s." % ENDPOINT_DOCS)

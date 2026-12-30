@@ -49,6 +49,10 @@ class K4All(KickstartService):
         self._backup_archive_path = ""
         self._restore_enabled = False
 
+        # The join data of a node that joins by itself: it has secrets, so it
+        # is no D-Bus property and not in the generated kickstart.
+        self._join_node = None
+
         self.role_changed = Signal()
         self.config_changed = Signal()
 
@@ -72,6 +76,7 @@ class K4All(KickstartService):
         self._role = addon_data.role
         self._config = addon_data.cluster_config
         self._install_config = addon_data.install_config
+        self._join_node = addon_data.join_node
 
         log.info("K4All kickstart: role=%s, cni=%s, ha=%s",
                  self._role,
@@ -341,6 +346,7 @@ class K4All(KickstartService):
             cluster_config=self._config,
             install_config=self._install_config,
             backup_archive_path=self._backup_archive_path,
-            restore_enabled=self._restore_enabled
+            restore_enabled=self._restore_enabled,
+            join_node=self._join_node
         )
         return [task]

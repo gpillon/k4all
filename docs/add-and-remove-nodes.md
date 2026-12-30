@@ -90,7 +90,8 @@ A control plane takes your workloads as well: k4all removes the taint that would
 | What you see | What to do |
 |---|---|
 | `Not joining: see the error above about the API endpoint` | The node does not find the API address. A name has to resolve on each node: see [What to do](networking.md#what-to-do) |
-| five minutes without a word after `Running pre-flight checks`, then an error | The code has expired. Make a new one. The node did not change, so it does not have to be installed again |
+| half a minute (five minutes on a node before v2.8.6) without a word after `Running pre-flight checks`, then an error | The code has expired. Make a new one. The node did not change, so it does not have to be installed again |
+| `this node is in another cluster already` (a worker), `this node is in a cluster already` (a control plane) | Nothing was done, and the node stays where it is. To move it, [remove it](#remove-a-node) from its cluster, install it again, and join it as a new node |
 | a control plane whose join stopped halfway | Do not try again on top of it. The login prompt of the node says so: see [upgrades.md](upgrades.md) |
 
 ## Remove a node

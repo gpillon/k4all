@@ -75,10 +75,10 @@ itself: the step waits a minute, then systemd starts it again 30 seconds
 later, and the first boot goes on once the name resolves, with nothing left
 to restart. On the other nodes, on a 2.x install, the join is run with
 `join_cluster.sh`, by hand or by the tool that installs the node, and does not
-try again: once the name resolves, run it again. Only the automatic join
-(`fck8s-auto-join`) tries again by itself, and it exists only where
-`/etc/k4all-config.json` carries `autoJoin` (k4all 1.x installs). The error
-stays in `status`, the motd and the console until a join works.
+try again: once the name resolves, run it again. Only a node that joins by
+itself tries again: from v2.8.6 one with a join volume (`k4all-join`), before
+it a k4all 1.x install with `autoJoin` (`fck8s-auto-join`). The error stays in
+`status`, the motd and the console until a join works.
 
 ### What to do
 

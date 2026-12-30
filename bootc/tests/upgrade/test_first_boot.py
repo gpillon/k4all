@@ -155,6 +155,33 @@ def test_a_node_with_its_network_is_named_with_the_dhcp_domain(node):
     assert not node.base_file().exists()
 
 
+# The name on a join volume, or network --hostname of a kickstart: Anaconda
+# writes it to /etc/hostname (docs/join-volume.md).
+@pytest.mark.parametrize("hostname,joins,base,named", [
+    ("worker-7\n", True, False, "worker-7"),
+    ("worker-7.example.org\n", True, False, "worker-7.example.org"),
+    ("worker-7\n", False, False, "kube-worker-7x9ka.lab.example"),
+    ("localhost.localdomain\n", True, False, "kube-worker-7x9ka.lab.example"),
+    (None, True, False, "kube-worker-7x9ka.lab.example"),
+    ("kube-worker-abcde\n", True, True, "kube-worker-abcde.lab.example"),
+], ids=["a name", "a full name", "without join data", "localhost", "no name",
+        "of an earlier try"])
+def test_a_node_with_join_data_keeps_the_name_it_was_installed_with(
+        node, hostname, joins, base, named):
+    node.network(up_after=0, domain="lab.example")
+    root = node.base_file().parents[2]
+    if hostname:
+        (root / "etc/hostname").write_text(hostname)
+    if joins:
+        (root / "etc/k4all").mkdir()
+        (root / "etc/k4all/join.json").write_text("{}")
+    if base:
+        node.base_file().write_text(hostname)
+    proc = node.set_hostname()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert node.calls() == ["hostnamectl set-hostname " + named] and node.done()
+
+
 def test_a_network_without_domain_gives_a_name_without_domain(node):
     node.network(up_after=0)
     proc = node.set_hostname()

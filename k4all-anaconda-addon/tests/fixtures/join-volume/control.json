@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "release": "v2.8.6",
+  "role": "control",
+  "disk": "/dev/sda",
+  "user": {
+    "passwordHash": "$6$examplesalt$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "join": {
+    "endpoint": "192.0.2.10:6443",
+    "token": "abcdef.0123456789abcdef",
+    "caCertHashes": [
+      "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "certificateKey": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "expiresAt": "2030-01-31T12:00:00Z"
+  }
+}

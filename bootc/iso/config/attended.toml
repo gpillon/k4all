@@ -19,12 +19,17 @@ timezone UTC --utc
 graphical
 
 rootpw --lock
-user --name=core --groups=wheel --password=core --plaintext
 
 network --bootproto=dhcp --device=link --activate --onboot=on
 services --enabled=sshd
 
 reboot --eject
+
+# With a join volume (K4ALLNODE, docs/join-volume.md) k4all-node.ks has all of
+# the node, and nothing is asked. Without one it has the --default line.
+%pre --interpreter=/bin/bash --log=/tmp/k4all-join-volume.log
+python3 /usr/share/anaconda/addons/com_k4all_installer/join_volume.py --output /tmp/k4all-node.ks --default 'user --name=core --groups=wheel --password=core --plaintext'
+%end
 
 %addon com_k4all_installer --cni=calico --ha=none
 %end
@@ -36,6 +41,9 @@ cp /etc/resolv.conf /mnt/sysimage/etc/resolv.conf
 %post
 echo "core ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/core
 %end
+
+# Last: what a join volume says counts more than the lines above.
+%include /tmp/k4all-node.ks
 """
 
 [customizations.installer.modules]

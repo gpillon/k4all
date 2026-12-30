@@ -50,6 +50,7 @@ Add the following to your kickstart file:
 | `--virt` | flag | off | Enable KubeVirt virtualization |
 | `--argocd` | flag | off | Enable ArgoCD GitOps |
 | `--firewalld` | flag | off | Enable firewalld (the CNI's ports open, and its interfaces go in the default zone, once the CNI runs on the node: `k4all-cni-firewalld`) |
+| `--no-vg-data` | flag | off | Make no volume group `vg_data`: see [the disk](../docs/install.md#the-disk). On the `%addon` line of the kickstart itself, not in a file that it includes |
 
 A refused option or value is a kickstart error with the line of the `%addon`
 section, before any disk step. From k4all v2.8.0 the `--ingress-nginx*`

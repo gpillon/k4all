@@ -101,3 +101,35 @@ def test_bootstrap_kickstarts_still_choose_the_cni(path):
     assert data.role == "bootstrap"
     assert "--cni=calico" in kickstart
     assert data.cluster_config["networking"]["cni"]["type"] == "calico"
+
+
+ALL_KICKSTARTS = {path.name: path for path in TOML_CONFIGS + STANDALONE_KICKSTARTS}
+DEFAULT_USER = "user --name=core --groups=wheel --password=core --plaintext"
+
+
+def _text(path):
+    return _kickstart_from_toml(path) if path.suffix == ".toml" else path.read_text()
+
+
+@pytest.mark.parametrize("name", sorted(ALL_KICKSTARTS))
+def test_every_kickstart_takes_a_join_volume(name):
+    kickstart = _text(ALL_KICKSTARTS[name])
+    lines = kickstart.splitlines()
+    # The default password only as the line for an install without a volume.
+    assert kickstart.count(DEFAULT_USER) == 1 == kickstart.count("--password")
+    assert "--default '%s'" % DEFAULT_USER in kickstart
+    assert not [line for line in lines if line.startswith(("user ", "sshkey "))]
+    # Last, so that its display mode and its %addon section count.
+    assert lines[-1] == "%include /tmp/k4all-node.ks"
+    pre = kickstart[kickstart.index("%pre"):]
+    pre = pre[:pre.index("%end")]
+    assert "join_volume.py" in pre and "--output /tmp/k4all-node.ks" in pre
+    if name != "attended.toml":
+        assert "--layout /tmp/part-include" in pre
+        assert pre.index("join_volume.py") < pre.index("[ -e /tmp/part-include ] ||") \
+            < pre.index("storage_layout.py")
+
+
+@pytest.mark.parametrize("name", sorted(set(ALL_KICKSTARTS) - {"attended.toml"}))
+def test_an_error_does_not_wait_for_enter(name):
+    assert "text --non-interactive" in _text(ALL_KICKSTARTS[name]).splitlines()

@@ -184,6 +184,28 @@ for _name in ("errors", "errors.installation"):
 sys.modules["pyanaconda.modules.common.errors.installation"]\
     .NonCriticalInstallationError = MockNonCriticalInstallationError
 
+# The users of the kickstart, and the tool that sets a password. The OS image
+# has the user core already, and Anaconda leaves such a user as it is.
+for _name in ("core.users", "modules.common.constants.services",
+              "modules.common.structures", "modules.common.structures.user"):
+    sys.modules["pyanaconda." + _name] = types.ModuleType("pyanaconda." + _name)
+sys.modules["pyanaconda.core.users"].set_user_password = MagicMock()
+sys.modules["pyanaconda.modules.common.constants.services"].USERS = MagicMock()
+
+
+class MockUserData:
+    """Structures are plain dictionaries here."""
+    def __init__(self, name="", password="", is_crypted=False, lock=False):
+        self.name, self.password = name, password
+        self.is_crypted, self.lock = is_crypted, lock
+
+    @classmethod
+    def from_structure_list(cls, structures):
+        return [cls(**structure) for structure in structures]
+
+
+sys.modules["pyanaconda.modules.common.structures.user"].UserData = MockUserData
+
 # Service mocks
 class MockKickstartService:
     """Mock base KickstartService class."""

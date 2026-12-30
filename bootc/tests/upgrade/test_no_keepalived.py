@@ -229,7 +229,7 @@ def test_the_message_is_where_status_reads_it():
 # and would keep the installer's settings after a second try (#431).
 @pytest.mark.parametrize("unit", [
     "fck8s-role-dispatcher", "fck8s-setup-proxy", "fck8s-k8s-setup-ph2",
-    "fck8s-k8s-setup-ph3", "fck8s-auto-join"])
+    "fck8s-k8s-setup-ph3", "k4all-join"])
 def test_no_node_goes_on_after_a_failed_restore(unit):
     text = read(BOOTC, "systemd", unit + ".service")
     assert "\nRequires=fck8s-restore.service\n" in text

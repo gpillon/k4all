@@ -203,12 +203,12 @@ check_file_contains "/etc/systemd/system/fck8s-k8s-setup-ph3.service" \
     "fck8s-role-dispatcher" "ph3 depends on role-dispatcher"
 check_file_contains "/etc/systemd/system/fck8s-k8s-setup-init.service" \
     "fck8s-role-dispatcher" "init depends on role-dispatcher"
-check_file_contains "/etc/systemd/system/fck8s-auto-join.service" \
-    "fck8s-role-dispatcher" "auto-join depends on role-dispatcher"
+check_file_contains "/etc/systemd/system/k4all-join.service" \
+    "fck8s-role-dispatcher" "k4all-join depends on role-dispatcher"
 check_file_contains "/etc/systemd/system/fck8s-k8s-setup-init.service" \
     "StartLimitBurst" "init has restart rate limiting"
-check_file_contains "/etc/systemd/system/fck8s-auto-join.service" \
-    "StartLimitBurst" "auto-join has restart rate limiting"
+check_file_contains "/etc/systemd/system/k4all-join.service" \
+    "StartLimitBurst" "k4all-join has restart rate limiting"
 check_file_contains "/etc/systemd/system/k4all-login-info.service" \
     "After=.*fck8s-restore.service" "login-info runs after the restore"
 check_file_contains "/etc/systemd/system/k4all-login-info.service" \

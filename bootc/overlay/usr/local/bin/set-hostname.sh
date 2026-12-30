@@ -1,6 +1,6 @@
 #!/bin/bash
 # K4All - Set Hostname: the node is named kube-<node type>-<5 random
-# characters>, plus the DNS domain of its network when the network gives one
+# characters> (a node with join data can bring its own name, see below), plus the DNS domain of its network when the network gives one
 # (DHCP).
 #
 # The name is final once setup-hostname.done is written: kubeadm registers
@@ -36,6 +36,22 @@ if [ -f "$ROOT/etc/kubernetes/kubelet.conf" ] || [ -f "$ROOT/etc/kubernetes/admi
   echo "This node is already in a cluster as $(hostname): it keeps its name."
   touch "$DONE_FILE"
   exit 0
+fi
+
+# A node with join data has the name that it was installed with, as it is:
+# the name on the join volume, or network --hostname of the kickstart
+# (docs/join-volume.md). Not when an earlier try wrote its own name.
+if [ -f "$ROOT/etc/k4all/join.json" ] && [ ! -f "$BASE_FILE" ]; then
+  GIVEN_NAME=$(tr -d '[:space:]' < "$ROOT/etc/hostname" 2>/dev/null || true)
+  case "$GIVEN_NAME" in
+    ""|localhost*) ;;
+    *)
+      hostnamectl set-hostname "$GIVEN_NAME"
+      echo "Hostname set to $GIVEN_NAME, the name that the node was installed with"
+      touch "$DONE_FILE"
+      exit 0
+      ;;
+  esac
 fi
 
 # Function to generate random suffix
