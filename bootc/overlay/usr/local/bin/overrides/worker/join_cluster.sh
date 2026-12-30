@@ -38,6 +38,9 @@ if [ -z "$JOIN_FILE" ]; then
 fi
 
 source /usr/local/bin/k4all-utils
+# Until this script ends: the unit's try and a join by hand never overlap, and
+# neither cleans up what the other one has just written.
+control_join_lock
 KUBELET_CONF="${KUBELET_CONF:-/etc/kubernetes/kubelet.conf}"
 KUBELET_CLIENT_CERT="${KUBELET_CLIENT_CERT:-/var/lib/kubelet/pki/kubelet-client-current.pem}"
 # kubeadm gets a configuration made of the checked fields of the join data:
@@ -81,19 +84,24 @@ if ! sudo /usr/local/bin/k4all-upgrade check-endpoint --join "$JOIN_ENDPOINT"; t
     exit 1
 fi
 
+clean_stopped_worker_join || exit 1
+
 # The kubelet that kubeadm starts must use the node's address, not one it
 # picks (later from ovs-bridge or the CNI's interfaces).
 sudo /usr/local/bin/k4all-node-ip || true
 
-# sudo writes its command line down: the name of the file, no secret
 say_join_starts
 JOIN_FAILED=false
-sudo kubeadm join --config "$JOIN_DIR/join.yaml" || JOIN_FAILED=true
+run_kubeadm_join "$JOIN_DIR/join.yaml" || JOIN_FAILED=true
 
-# Nothing to verify, and nobody waits a minute for that: kubeadm wrote nothing.
-# The files of a worker's join are among those of a control plane's.
-if [ "$JOIN_FAILED" = true ] && [ -z "$(control_join_leftovers)" ]; then
-    say_join_changed_nothing worker
+# Without kubelet.conf there is nothing to verify, and nobody waits a minute for
+# that. The files of a worker's join are among those of a control plane's.
+if [ "$JOIN_FAILED" = true ] && [ ! -f "$KUBELET_CONF" ]; then
+    if [ -z "$(control_join_leftovers)" ]; then
+        say_join_changed_nothing worker
+    else
+        echo "ERROR: the join stopped after its first files: see kubeadm's error above. When its cause is gone, run this script again: it takes the files away first." >&2
+    fi
     exit 1
 fi
 
@@ -141,6 +149,7 @@ verify_join() {
 
 # Verify node join with retries
 if verify_join; then
+    clear_first_boot_error
     forget_join_data
     echo "You can now deploy applications and services to the cluster."
 else

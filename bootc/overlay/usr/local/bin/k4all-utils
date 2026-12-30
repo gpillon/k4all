@@ -101,11 +101,65 @@ Then run here, and paste the new code: sudo /var/opt/k4all/bin/join_cluster.sh
 This join changed nothing on this node: it does not need to be installed again." >&2
 }
 
-# One join at a time on a control plane, whoever starts it: join_cluster.sh
-# holds this lock from its start to its end, and k4all-join.sh takes it to read
-# the state and the files, which mean nothing in the middle of a join. It ends
-# with the process that holds it (file descriptor 9). A plain `kubeadm join`
-# does not take it: control_plane_is_joined is for that.
+# What kubeadm said in the last join: k4all-join.sh takes the reason from it.
+JOIN_OUTPUT="/run/k4all/join-output"
+
+# run_kubeadm_join CONFIG: kubeadm's exit status. sudo writes its command line
+# down: the name of the file, no secret.
+run_kubeadm_join() {
+    mkdir -p "${JOIN_OUTPUT%/*}"
+    sudo kubeadm join --config "$1" 2>&1 | tee "$JOIN_OUTPUT"
+    return "${PIPESTATUS[0]}"
+}
+
+# join_error: the errors of the last join, without a token. Nothing after a
+# join that did not come so far.
+join_error() {
+    grep -aiE '^(error|[[:space:]]*\[ERROR )' "$JOIN_OUTPUT" 2>/dev/null | head -n 3 \
+        | cut -c 1-500 | sed -E 's/[a-z0-9]{6}\.[a-z0-9]{16}/(hidden)/g'
+}
+
+# worker_was_never_joined: is it certain that this node was never in a cluster?
+# Its kubelet has no certificate, and of the files of a join there are only the
+# first ones.
+worker_was_never_joined() {
+    [ -z "$(control_join_leftovers | grep -vxF -e /etc/kubernetes/pki \
+                -e /etc/kubernetes/bootstrap-kubelet.conf)" ] \
+        && [ -z "$(find /etc/kubernetes/pki -type f ! -name ca.crt -print -quit 2>/dev/null)" ] \
+        && [ -z "$(find "${KUBELET_CLIENT_CERT%/*}" -name 'kubelet-client-*.pem' -print -quit 2>/dev/null)" ]
+}
+
+# clean_stopped_worker_join: a worker's `kubeadm join` that stops after its
+# first files (a node with this name is Ready, a power cut) leaves them here,
+# and kubeadm refuses every later join because of them. This takes them away
+# where nothing can be lost. Status 1: that is not certain, and the message has
+# the command. The caller holds the lock of the join.
+clean_stopped_worker_join() {
+    local left
+    [ ! -f /etc/kubernetes/kubelet.conf ] && [ -n "$(control_join_leftovers)" ] || return 0
+    if worker_was_never_joined; then
+        # The kubelet that kubeadm started can get its certificate at any time.
+        sudo systemctl stop kubelet
+        if worker_was_never_joined; then
+            echo "An earlier join stopped after its first files, and this node was never in a cluster: cleaning it with kubeadm reset."
+            sudo kubeadm reset --force
+        else
+            sudo systemctl start kubelet
+        fi
+        [ ! -f /etc/kubernetes/kubelet.conf ] && [ -n "$(control_join_leftovers)" ] || return 0
+    fi
+    left=$(control_join_leftovers | paste -sd ' ')
+    mkdir -p "${JOIN_OUTPUT%/*}"
+    echo "ERROR: this node has files of an earlier join ($left), and it is not certain that it was never in a cluster: nothing was done. On a control plane, run: kubectl get nodes. If it lists $(hostname), and that is this machine, remove it there: kubectl delete node $(hostname). Then run here: sudo kubeadm reset --force" \
+        | tee "$JOIN_OUTPUT" >&2
+    return 1
+}
+
+# One join at a time on a node, whoever starts it: join_cluster.sh holds this
+# lock from its start to its end, and k4all-join.sh takes it to read the state
+# and the files, which mean nothing in the middle of a join. It ends with the
+# process that holds it (file descriptor 9). A plain `kubeadm join` does not
+# take it: control_plane_is_joined is for that.
 CONTROL_JOIN_LOCK="/run/k4all/control-join.lock"
 
 control_join_lock() {
