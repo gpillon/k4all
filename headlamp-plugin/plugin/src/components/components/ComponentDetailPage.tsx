@@ -31,6 +31,7 @@ import {
   ComponentRow,
   removalRefusal,
   REMOVED_REASON,
+  stateTitle,
 } from '../../model/components';
 import { editorReducer, initialEditorState } from '../../model/editor';
 import { classifyError } from '../../model/errors';
@@ -212,7 +213,12 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
         }
         actions={
           <>
-            <TonePill tone={row.state.tone} busy={row.state.busy} label={row.state.label} />
+            <TonePill
+              tone={row.state.tone}
+              busy={row.state.busy}
+              label={row.state.label}
+              title={stateTitle(row)}
+            />
             <ManagementChip management={row.management} />
             <Tooltip
               title={

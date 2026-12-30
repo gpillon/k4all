@@ -128,6 +128,11 @@ export const CAPABILITY_SINCE = {
    * (gpillon/k4all-operator#231). Before, k4all applied them all the same.
    */
   acceptStopsAuto: 'v0.8.3',
+  /**
+   * ingress.domain: the domain of the dashboard and of the routes the consoles
+   * propose (gpillon/k4all-operator#131). Older CRDs do not have the field.
+   */
+  ingressDomain: 'v0.9.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -153,6 +158,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   galleria: 'v2.7.6',
   nodeNetwork: 'v2.7.7',
   clusterPatches: 'v2.8.0',
+  ingressDomain: 'v2.8.6',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

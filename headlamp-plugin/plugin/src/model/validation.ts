@@ -99,6 +99,22 @@ export function validateDeviceName(name: string): string | null {
   return null;
 }
 
+const DNS_LABEL = '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?';
+const DNS_NAME = new RegExp(`^${DNS_LABEL}([.]${DNS_LABEL})*$`);
+
+/** The CRD's rule for spec.ingress.domain, in its words; null when it takes the domain. */
+export function validateIngressDomain(domain: string): string | null {
+  if (domain === '') {
+    return null;
+  }
+  if (domain.length > 189) {
+    return 'The domain is longer than 189 characters.';
+  }
+  return DNS_NAME.test(domain) && !/^[0-9.]+$/.test(domain)
+    ? null
+    : 'Type the domain alone, in small letters, e.g. apps.example.com for the DNS record *.apps.example.com: no *. in front, no IP address, no https://, no port.';
+}
+
 export function validateSettings(spec: ClusterConfigSpec, ctx: ValidationContext = {}): Issue[] {
   const issues: Issue[] = [];
   const controller = ctx.ingress ?? 'traefik';
@@ -123,6 +139,11 @@ export function validateSettings(spec: ClusterConfigSpec, ctx: ValidationContext
       severity: 'warning',
       message: 'The cluster CNI is not Cilium: this address is only added to the MetalLB pool.',
     });
+  }
+
+  const domainError = validateIngressDomain(spec.ingress?.domain ?? '');
+  if (domainError) {
+    issues.push({ field: 'ingressDomain', severity: 'error', message: domainError });
   }
 
   const emulation = spec.features?.virt?.emulation;

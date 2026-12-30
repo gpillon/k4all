@@ -480,6 +480,15 @@ export const FIELDS = {
     mode: 'live',
     help: 'Added to the MetalLB address pool for a Cilium ingress or gateway LoadBalancer.',
   },
+  // operator v0.9.0 (gpillon/k4all-operator#131).
+  ingressDomain: {
+    path: ['ingress', 'domain'],
+    label: 'Ingress domain',
+    group: 'ingress',
+    mode: 'live',
+    help: 'The dashboard is dashboard.<domain>, and the consoles propose <name>.<domain> for new routes. Type apps.example.com for a DNS record *.apps.example.com that points at the ingress address: the record is yours to make, and k4all does not check it. Leave empty for <ingress IP>.nip.io.',
+    fallback: '<ingress IP>.nip.io',
+  },
   podNetwork: {
     path: ['cluster', 'podNetwork'],
     label: 'Pod network',

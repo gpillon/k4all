@@ -104,6 +104,27 @@ describe('validateSettings', () => {
     expect(issuesFor(validateSettings(s), 'ciliumIngressIP')[0].severity).toBe('warning');
   });
 
+  it('takes a DNS name as the ingress domain, and says what to type else', () => {
+    const issues = (domain: string) =>
+      issuesFor(validateSettings(setIn(spec(), ['ingress', 'domain'], domain)), 'ingressDomain');
+    for (const domain of ['', 'apps.example.com', 'lan', '192.0.2.10.nip.io']) {
+      expect(issues(domain), domain).toEqual([]);
+    }
+    for (const domain of [
+      '*.apps.example.com',
+      '192.0.2.10',
+      '2001:db8::10',
+      'Apps.example.com',
+      'https://apps.example.com',
+      'apps.example.com:443',
+      'apps.example.com.',
+      `${'a'.repeat(64)}.example.com`,
+    ]) {
+      expect(issues(domain)[0]?.message, domain).toMatch(/^Type the domain alone/);
+    }
+    expect(issues('a.'.repeat(95))[0].message).toMatch(/longer than 189/);
+  });
+
   it('checks Cilium devices', () => {
     const s = setIn(
       spec(),

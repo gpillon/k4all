@@ -338,6 +338,8 @@ export interface ClusterConfigSpec {
     nginx?: IngressControllerConfig;
     traefik?: IngressControllerConfig;
     cilium?: { dedicatedIP?: string };
+    /** The admin's ingress domain (operator v0.9.0); without it, <ingress IP>.nip.io. */
+    domain?: string;
   };
   proxy?: { httpProxy?: string; httpsProxy?: string; noProxy?: string };
   componentOverrides?: Record<string, ComponentOverride>;

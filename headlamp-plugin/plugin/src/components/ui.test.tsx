@@ -67,6 +67,33 @@ describe('IngressSection', () => {
     expect(screen.getByText(/changed/)).toBeTruthy();
   });
 
+  it('writes the ingress domain, and removes the key when it is cleared', () => {
+    const draft = defaultClusterConfig().spec!;
+    const update = vi.fn();
+    const caps = capabilitiesOf('v0.9.0');
+    const { unmount } = render(<IngressSection {...sectionProps(draft, update, caps)} />);
+    const type = (value: string) =>
+      fireEvent.change(screen.getByLabelText('Ingress domain', { selector: 'input' }), {
+        target: { value },
+      });
+    type(' apps.example.com ');
+    const next = applied(update, draft);
+    expect(next.ingress?.domain).toBe('apps.example.com');
+    unmount();
+    render(<IngressSection {...sectionProps(next, update, caps)} />);
+    type('');
+    expect(applied(update, next).ingress).not.toHaveProperty('domain');
+  });
+
+  it('hides the ingress domain from an operator that does not know it', () => {
+    render(
+      <IngressSection
+        {...sectionProps(defaultClusterConfig().spec!, vi.fn(), capabilitiesOf('v0.8.5'))}
+      />
+    );
+    expect(screen.queryByText('Ingress domain')).toBeNull();
+  });
+
   it('explains how Traefik is exposed', () => {
     render(<IngressSection {...sectionProps(defaultClusterConfig().spec!)} />);
     expect(screen.getByText(/Host ports 80 and 443/)).toBeTruthy();
