@@ -163,8 +163,16 @@ def test_the_boot_follows_no_link_to_a_folder(node, chowned):
     assert mode(backup) == 0o644 and chowned() == []
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="needs root: a file of root's own")
 def test_the_boot_leaves_a_closed_backup_alone(node):
+    """For find the user of the test is root here: the tests may not run as root."""
+    fake(node.bin, "find", '''last=""
+for arg; do
+    shift
+    case "$last $arg" in "-uid 0") arg=%d ;; "-gid 0") arg=%d ;; esac
+    set -- "$@" "$arg"
+    last=$arg
+done
+exec %s "$@"''' % (os.geteuid(), os.getegid(), shutil.which("find")))
     node.backups.mkdir()
     path = node.backups / "k4all-backup-worker-n-1.tar.gz"
     path.write_text("content")
