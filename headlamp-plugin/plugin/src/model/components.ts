@@ -549,6 +549,28 @@ export function displayState(
   return { label: 'Not reconciled yet', tone: 'info', busy: true };
 }
 
+/** What the pages say while the operator has written no status for this release (releaseNotSeen). */
+export const RELEASE_NOT_SEEN = 'The operator has not looked at this release yet';
+
+/** The state of a component until the operator has looked at the release. */
+export const NOT_SEEN_STATE: DisplayState = {
+  label: 'Not looked at yet',
+  tone: 'info',
+  busy: false,
+};
+
+/**
+ * The ReleaseManifest changed and its status is still that of the generation
+ * before: the operator writes in its condition Ready which one it looked at.
+ * A cluster patch with a new operator starts so, with the old operator's
+ * status (gpillon/k4all-operator#216). False without the two numbers.
+ */
+export function releaseNotSeen(rm: ReleaseManifestObject | null | undefined): boolean {
+  const generation = rm?.metadata.generation;
+  const observed = rm?.status?.conditions?.find(c => c.type === 'Ready')?.observedGeneration;
+  return generation !== undefined && observed !== undefined && observed < generation;
+}
+
 export interface ComponentRow {
   name: string;
   spec: ComponentSpec;
@@ -582,6 +604,9 @@ export function needsAttention(row: ComponentRow): boolean {
 
 /** The tooltip of a row's state: the operator's message, unless the component is not used. */
 export function stateTitle(row: ComponentRow): string | undefined {
+  if (row.state === NOT_SEEN_STATE) {
+    return `${RELEASE_NOT_SEEN}.`;
+  }
   return row.activation.notUsed
     ? row.activation.reason
     : row.status?.message || row.activation.reason;
@@ -599,6 +624,7 @@ export function buildRows(
 ): ComponentRow[] {
   const components = rm?.spec?.components ?? {};
   const statuses = rm?.status?.components ?? {};
+  const notSeen = releaseNotSeen(rm);
   const resync = rm?.metadata.annotations?.[FORCE_RESYNC_ANNOTATION];
   const activations: Record<string, Activation> = {};
   for (const [name, spec] of Object.entries(components)) {
@@ -615,20 +641,28 @@ export function buildRows(
   }
   return Object.entries(components)
     .map(([name, spec]) => {
-      const status = statuses[name];
+      // The message of a status for another release says nothing of this one.
+      const status =
+        notSeen && statuses[name] ? { ...statuses[name], message: undefined } : statuses[name];
       const refusal = removalRefusal({ management: managementOf(spec), status });
       // A removal k4all-operator refused: it did not uninstall the component.
       const activation = refusal
         ? { ...activations[name], reason: `Removed, but not uninstalled: ${refusal}` }
         : activations[name];
       const upgrade = activation.active ? upgradeProgress(spec, status?.installedVersion) : null;
+      const state = displayState(status, activation);
+      // Off and Unmanaged come from the spec, not from what the operator saw.
+      const old =
+        notSeen &&
+        managementOf(spec) !== 'Unmanaged' &&
+        (activation.active || state.tone !== 'neutral');
       return {
         name,
         spec,
         status,
         category: categoryOf(name),
         activation,
-        state: displayState(status, activation),
+        state: old ? NOT_SEEN_STATE : state,
         management: managementOf(spec),
         installedVersion: status?.installedVersion,
         upgrade,
@@ -725,7 +759,7 @@ export function summarize(rows: ComponentRow[]): Summary {
     if (row.activation.active) {
       s.active++;
     }
-    if (row.status?.state === 'Installed') {
+    if (row.status?.state === 'Installed' && row.state !== NOT_SEEN_STATE) {
       s.installed++;
     }
     if (row.state.tone === 'error') {

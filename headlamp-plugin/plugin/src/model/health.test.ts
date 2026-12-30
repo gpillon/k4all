@@ -84,6 +84,34 @@ describe('clusterHealth', () => {
     expect(h.level).toBe('healthy');
   });
 
+  it('does not pass on the status of the generation before', () => {
+    const cc = defaultClusterConfig();
+    const rm = releaseManifest();
+    rm.metadata.generation = 8;
+    rm.status!.conditions = [
+      { type: 'Ready', status: 'True', reason: 'AllComponentsReconciled', observedGeneration: 7 },
+    ];
+    rm.status!.components!['cert-manager'] = { state: 'Installed', installedVersion: 'v1.21.3' };
+    rm.status!.components!.traefik = { state: 'Failed', message: 'of the release before' };
+    rm.status!.components!.kubevirt = { state: 'Installed', message: 'uninstall refused: a VM' };
+    const health = () => clusterHealth(input({ rm, cc, rows: buildRows(rm, cc.spec!) }));
+    expect(health()).toMatchObject({ level: 'progressing', headline: 'Reconciling' });
+    expect(health().banners).toEqual([
+      {
+        id: 'notSeen',
+        severity: 'info',
+        title: 'The operator has not looked at this release yet',
+        detail:
+          'Its last status is for generation 7 of the ReleaseManifest, which is at 8. ' +
+          'The state of the components shows here as soon as it writes a new one.',
+      },
+    ]);
+
+    rm.status!.conditions[0].observedGeneration = 8;
+    expect(health().level).toBe('degraded');
+    expect(health().banners.map(b => b.id)).toEqual(['refused', 'failed']);
+  });
+
   it('names a held group once, and queued uninstalls', () => {
     const rm = releaseManifest();
     rm.status!.components!['cert-manager'] = { state: 'Installed', installedVersion: 'v1.21.3' };

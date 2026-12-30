@@ -163,6 +163,14 @@ applied, Ready not True), Upgrading (node annotation or Ready reason
 `ClusterConfig.status.lastReconcileTime` is older than 15 minutes (it requeues
 every 5) and no hop is running.
 
+While the condition `Ready` of the ReleaseManifest has an `observedGeneration`
+below `metadata.generation`, its status is the one of the release before (the
+first minute of a cluster patch). The Overview and the Components pages then
+say "The operator has not looked at this release yet" in place of the count,
+the notices and the failures, each active component is "Not looked at yet",
+and the headline is Reconciling (`releaseNotSeen`). Versions stay: they are
+what was installed last.
+
 ### 3.2 Upgrades
 
 ```
@@ -317,8 +325,9 @@ Every row carries an apply badge: **Live** (the operator applies it),
   that key is still missing (before the operator's migration, v0.4.2 and
   later, which runs in the v2.4.0 sync) it
   shows the values Traefik inherited and the first change saves them to
-  `spec.ingress.traefik`. Cilium ingress IP (only shown on Cilium clusters,
-  or when set).
+  `spec.ingress.traefik`. Ingress domain (`spec.ingress.domain`, from
+  operator v0.9.0, hidden before; empty removes the key). Cilium ingress IP
+  (only shown on Cilium clusters, or when set).
 - **Ingresses still on the nginx class** (Ingress tab, Traefik releases): the
   cluster's Ingresses with `ingressClassName: nginx` or the
   `kubernetes.io/ingress.class: nginx` annotation, which Traefik serves
@@ -1166,6 +1175,7 @@ on the field with k4all-operator v0.4.0.
 | Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault` (always written) | edit (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
 | Traefik dedicated IP | `ingress.traefik.dedicatedIP` | edit (Traefik releases) | Traefik hook: LoadBalancer Service on that IP; MetalLB pool (`DedicatedIPs`, v0.4.0) |
 | Traefik default class | `ingress.traefik.isDefault` (always written) | edit (Traefik releases) | Traefik hook: `ingressClass.isDefaultClass`, host ports vs LoadBalancer |
+| Ingress domain | `ingress.domain` | edit (operator v0.9.0+) | the dashboard's host `dashboard.<domain>`, CDI's upload proxy, `status.ingress.domain` for the consoles |
 | (inherited) | `ingress.nginx.*` on Traefik releases | read only while `ingress.traefik` is absent | Traefik falls back to it until the operator migrates the key (v0.4.2); a change in the plugin writes `ingress.traefik` |
 | Ingress class | Ingress `spec.ingressClassName`, annotations; Service annotation `traefik.ingress.kubernetes.io/service.serversscheme` | edit (Switch to traefik) | Traefik serves the Ingress as class traefik (5.8) |
 | Cilium ingress IP | `ingress.cilium.dedicatedIP` | edit | MetalLB pool only; Cilium's ingress controller is not enabled by the operator (O-6) |

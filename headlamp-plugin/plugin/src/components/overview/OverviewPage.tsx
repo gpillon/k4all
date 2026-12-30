@@ -32,6 +32,8 @@ import {
   ComponentRow,
   installedVersionText,
   installedView,
+  RELEASE_NOT_SEEN,
+  releaseNotSeen,
   releaseVersion,
   summarize,
   Tone,
@@ -267,6 +269,14 @@ function IngressPanel(props: {
             {traefik.dedicatedIP || 'node address'}
           </Typography>
         </Box>
+        {spec.ingress?.domain && (
+          <Box>
+            <Typography variant="caption" color="text.secondary">
+              Ingress domain
+            </Typography>
+            <Typography sx={{ fontFamily: 'monospace' }}>{spec.ingress.domain}</Typography>
+          </Box>
+        )}
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           <TonePill
             tone={traefik.isDefault ? 'success' : 'neutral'}
@@ -294,7 +304,7 @@ function IngressPanel(props: {
   );
 }
 
-function ComponentsPanel(props: { rows: ComponentRow[] }) {
+function ComponentsPanel(props: { rows: ComponentRow[]; notSeen: boolean }) {
   const history = useHistory();
   const s = summarize(props.rows);
   const attention = props.rows.filter(
@@ -314,20 +324,26 @@ function ComponentsPanel(props: { rows: ComponentRow[] }) {
       }
     >
       <Stack spacing={2}>
-        <Metric
-          value={`${s.installed}/${s.active}`}
-          caption="active components installed"
-          tone={s.failed ? 'error' : s.installed === s.active ? 'success' : 'info'}
-        />
-        <SegmentBar
-          segments={[
-            { label: 'installed', value: s.installed, tone: 'success' },
-            { label: 'in progress', value: s.busy, tone: 'info' },
-            { label: 'failed', value: s.failed, tone: 'error' },
-            { label: 'unmanaged', value: s.unmanaged, tone: 'warning' },
-            { label: 'off', value: s.off, tone: 'neutral' },
-          ]}
-        />
+        {props.notSeen ? (
+          <Typography variant="body2">{RELEASE_NOT_SEEN}.</Typography>
+        ) : (
+          <>
+            <Metric
+              value={`${s.installed}/${s.active}`}
+              caption="active components installed"
+              tone={s.failed ? 'error' : s.installed === s.active ? 'success' : 'info'}
+            />
+            <SegmentBar
+              segments={[
+                { label: 'installed', value: s.installed, tone: 'success' },
+                { label: 'in progress', value: s.busy, tone: 'info' },
+                { label: 'failed', value: s.failed, tone: 'error' },
+                { label: 'unmanaged', value: s.unmanaged, tone: 'warning' },
+                { label: 'off', value: s.off, tone: 'neutral' },
+              ]}
+            />
+          </>
+        )}
         {attention.length > 0 && (
           <Stack spacing={0.75}>
             {attention.slice(0, 5).map(r => (
@@ -444,6 +460,7 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
   const version = releaseVersion(rm);
   const kubelets = kubeletVersions(data.nodes);
   const ready = findCondition(rm.status?.conditions, 'Ready');
+  const notSeen = releaseNotSeen(rm);
 
   return (
     <>
@@ -502,7 +519,7 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
           <UpgradesCard />
         </Grid>
         <Grid item xs={12} md={6} lg={3}>
-          <ComponentsPanel rows={rows} />
+          <ComponentsPanel rows={rows} notSeen={notSeen} />
         </Grid>
         <Grid item xs={12} md={6} lg={3}>
           <FeaturesPanel cc={cc} caps={capabilities(rm)} />
@@ -517,7 +534,7 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
         <Grid item xs={12} md={6} lg={3}>
           <ReleasePanel
             rows={rows}
-            rmReady={ready?.message || ready?.reason}
+            rmReady={notSeen ? RELEASE_NOT_SEEN : ready?.message || ready?.reason}
             lastReconcile={cc.status?.lastReconcileTime}
             observed={cc.status?.observedGeneration}
             generation={cc.metadata.generation}

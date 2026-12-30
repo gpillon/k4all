@@ -539,6 +539,16 @@ const VELERO_RESTART =
 
 /** Effects of the k4all v2.7.0 fields, by their path; `after` is the new value. */
 const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
+  'ingress.domain': after => ({
+    severity: 'warning',
+    consequence:
+      `The dashboard moves to dashboard.${after || '<ingress IP>.nip.io'}. ` +
+      'The consoles propose names under the new domain; routes that exist stay as they are. ' +
+      (after
+        ? `k4all does not check that *.${after} points at the ingress address: make the DNS record first. `
+        : '') +
+      'If this page does not answer afterwards, reach Headlamp through its FQDN route or NodePort 32323.',
+  }),
   'features.virt.hangar.nodeAgent': after =>
     after === false
       ? {
