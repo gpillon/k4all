@@ -2,7 +2,7 @@
 
 A cluster starts with its bootstrap node. The console adds others: with a file, from which the new machine installs
 itself and joins, or with a code, which you type on it. With the boot server of Cloister, a machine that started from
-its boot media also becomes a worker with a few clicks. Without the console, a command on a control plane makes the
+its boot media also becomes a node with a few clicks. Without the console, a command on a control plane makes the
 code.
 
 ## Before the first one joins
@@ -94,7 +94,8 @@ Below the two ways, the page shows the machines that started from a boot media o
 nobody has approved: the serial number, the network cards, the disks, and when the machine was last seen. Nothing is
 installed on a machine, and nothing on it is erased, before somebody approves it. A machine has one destination:
 
-- **this cluster**, as a worker: [Make it a node of this cluster](#make-a-machine-that-waits-a-node-of-this-cluster);
+- **this cluster**, as a worker or a control plane:
+  [Make it a node of this cluster](#make-a-machine-that-waits-a-node-of-this-cluster);
 - **a hosted cluster:** **Review in Cloister** opens the page where you approve it for that.
 
 The machines need Cloister's boot server. It runs with hosted clusters or without them, and hosted clusters alone do not
@@ -123,8 +124,8 @@ When the page says that your user may not see the machines, it does not know whe
 
 ### Make a machine that waits a node of this cluster
 
-Nobody types anything on the machine, and there is no file. It becomes a worker, never a control plane. Every node of
-the cluster has to run k4all v2.8.6 or later.
+Nobody types anything on the machine, and there is no file. It becomes a worker, or a
+[control plane](#a-control-plane-from-a-machine-that-waits). Every node of the cluster has to run k4all v2.8.6 or later.
 
 **Start the machine from a boot media that you made, downloaded and wrote yourself.** What runs on it gets the join data
 of this cluster, so whoever had the media in their hands can read them. Cloister refuses a boot media that was changed
@@ -148,7 +149,7 @@ they are others.
 
 **A machine that started over the network,** or through its baseboard controller, has a warning, and the form asks you to
 tick a box. Nobody can tell whether somebody on the way changed what such a machine runs. Tick it only when you trust that
-network.
+network. For a control plane there is no such box: it has to start from a boot media.
 
 **When the machine starts again** while the form is open, the form says so and sends nothing: its disks can be others.
 Press **Look at it again**, and choose the disk again.
@@ -187,6 +188,35 @@ a boot media.
 
 Without the console, make a `NodeJoinRequest` with `form: machine`:
 [the fields](https://github.com/gpillon/k4all-operator/blob/main/docs/node-join-request.md#a-machine-that-waits-in-cloister).
+
+#### A control plane from a machine that waits
+
+In the form, choose **Control plane** under **What it is for**. The rest of the form is the same. Two things are different:
+
+- **There are two questions.** The first one says what a control plane can reach: the certificates and the database of the
+  cluster, so all Secrets, all applications and all nodes, also after you removed the node. The second one is about the
+  disk. Each needs its own answer.
+- **The join is open for two hours**, no more and no less, and the machine has to begin in the first half hour.
+
+**When the cluster cannot take one, the page says why and the button is off.** Nothing is erased, and you can always add the
+machine as a worker:
+
+| Why | What to do |
+| --- | --- |
+| The API address belongs to one node | Control planes need an address that they share: see [Before the first one joins](#before-the-first-one-joins) |
+| The machine started over the network, or through its baseboard controller | Start it from a boot media that you made, downloaded and wrote yourself. No setting allows another start, because a control plane gets the certificates of the cluster |
+| Another request for a control plane is open, of any kind | One joins at a time. Wait until it ends, or close it |
+| An upgrade of the cluster is under way or paused | Wait until it is over |
+| A member of etcd is not Ready | etcd takes a new member only when all the others are there. Repair that node, or [remove it](#remove-a-node) with its member of etcd |
+
+The operator looks at the same things again, and once more until the machine has its data. When one of them changed, the
+request waits as `Getting ready`, or it is `Failed` when the machine was approved already. Nothing is erased in both cases.
+
+The page also says how many control planes the cluster has with the new one, and refuses no number:
+[have one or three, not two](#before-the-first-one-joins).
+
+When the message says that the machine joined **but did not become a control plane**, its join stopped halfway: look at
+[When the join fails](#when-the-join-fails).
 
 ## Add a node without the console
 

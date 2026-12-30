@@ -1,7 +1,7 @@
 /*
  * The machines that wait in Cloister, on the Add node page: they started
  * from its boot media and nobody approved them yet. One of them becomes a
- * worker of this cluster with the form of machineJoin.tsx; the approval for
+ * node of this cluster with the form of machineJoin.tsx; the approval for
  * a hosted cluster is on Cloister's own page. When the boot server is off,
  * this part says what it is for, and turns it on after a question. An
  * operator without the setting has no such part.
@@ -32,7 +32,7 @@ import {
 } from '../../api/waitingHostsApi';
 import { classifyError } from '../../model/errors';
 import { HereFrom, MACHINE_SINCE, machineHere, whyNotHere } from '../../model/machineJoin';
-import { isOpen, NodeJoinRequestObject } from '../../model/nodeJoin';
+import { isOpen, NodeJoinRequestObject, SharedAddress } from '../../model/nodeJoin';
 import { ClusterConfigObject, NodeLike, ReleaseManifestObject } from '../../model/types';
 import {
   BootServer,
@@ -272,6 +272,11 @@ export function WaitingMachines(props: {
   rm: ReleaseManifestObject | null;
   /** The served NodeJoinRequest has the fields for a machine. */
   machineServed: boolean;
+  /** A machine can also become a control plane. */
+  controlServed: boolean;
+  shared: SharedAddress;
+  /** The phase of the ClusterUpgrade. */
+  upgrade?: string;
   releases: string[];
   /** The nodes that the cluster has. */
   nodes: NodeLike[];
@@ -319,7 +324,13 @@ export function WaitingMachines(props: {
       <MachineForm
         host={chosen}
         live={(hosts.value ?? []).find(h => h.metadata.name === chosen.metadata.name) ?? null}
-        nodes={props.nodes}
+        control={props.controlServed}
+        facts={{
+          shared: props.shared,
+          upgrade: props.upgrade,
+          requests: props.requests,
+          nodes: props.nodes,
+        }}
         releases={props.releases}
         onClose={() => choose(null)}
         onSent={() => {

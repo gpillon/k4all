@@ -5,19 +5,26 @@ import {
   beginsUntil,
   cardChoices,
   changeOf,
+  ControlPlaneFacts,
+  countWords,
   diskChoices,
+  etcdAway,
+  EtcdPod,
   MACHINE_TTL,
   MACHINE_TTLS,
   MachineAnswers,
   machineErrors,
   machineHere,
   machineOf,
+  machineTtl,
   machineWords,
   networkStart,
   newAnswers,
+  whyNoControlPlane,
   whyNotHere,
 } from './machineJoin';
 import { newMachineRequest, NodeJoinRequestObject, phaseView } from './nodeJoin';
+import { NodeLike } from './types';
 import { HostDisk, HostNic, HostObject } from './waitingHosts';
 
 const KEY = 'ssh-ed25519 AAAAC3Nza admin@example';
@@ -181,7 +188,7 @@ describe('the request', () => {
   it('copies the machine, its start and the disk as Cloister has them', () => {
     const h = host([SSD, HDD]);
     const a = answers(h, { disk: HDD.byID, name: 'worker-7', ...FIXED });
-    expect(newMachineRequest(MACHINE_TTL, machineOf(h, a))).toEqual({
+    expect(newMachineRequest('worker', MACHINE_TTL, machineOf(h, a))).toEqual({
       apiVersion: 'k4all.magesgate.com/v1alpha1',
       kind: 'NodeJoinRequest',
       metadata: { generateName: 'join-worker-' },
@@ -380,5 +387,85 @@ describe('the machine of a request', () => {
     // somebody else had the join data: the operator's message stands alone
     expect(afterwards(request('Failed', {}, { nodeName: 'x' }))).toBeNull();
     expect(afterwards(request('Joined', { fetchedAt: AT }))).toBeNull();
+  });
+});
+
+describe('a control plane from a machine that waits', () => {
+  const node = (name: string, control = true): NodeLike => ({
+    metadata: { name, labels: control ? { 'node-role.kubernetes.io/control-plane': '' } : {} },
+  });
+  const member = (nodeName: string, ready = true): EtcdPod => ({
+    spec: { nodeName },
+    status: { conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }] },
+  });
+  const request = (role: string, phase: string) =>
+    ({
+      metadata: { name: `join-${role}` },
+      spec: { role },
+      status: { phase },
+    } as NodeJoinRequestObject);
+  const GOOD: ControlPlaneFacts = {
+    shared: 'yes',
+    upgrade: 'Completed',
+    requests: [],
+    etcd: [member('a')],
+    nodes: [node('a'), node('w', false)],
+  };
+  const said = (more: Partial<ControlPlaneFacts>, h = host()) => {
+    const no = whyNoControlPlane(h, { ...GOOD, ...more });
+    return no && `${no.title}: ${no.text}`;
+  };
+
+  it('is possible, also when the page does not know everything: the operator looks again', () => {
+    expect(said({})).toBeNull();
+    expect(said({ shared: 'unknown', upgrade: undefined, etcd: null, nodes: [] })).toBeNull();
+    expect(
+      said({ requests: [request('worker', 'Ready'), request('control', 'Failed')] })
+    ).toBeNull();
+  });
+
+  it.each<[string, Partial<ControlPlaneFacts>, RegExp]>([
+    ['no shared address', { shared: 'no' }, /^This cluster cannot .*belongs to one node/],
+    ['a request that waits', { requests: [request('control', 'Pending')] }, /request join-control/],
+    ['an open request', { requests: [request('control', 'Ready')] }, /one joins at a time/],
+    ['an upgrade', { upgrade: 'Progressing' }, /upgrade of the cluster is under way/],
+    ['a paused upgrade', { upgrade: 'Paused' }, /upgrade of the cluster is paused/],
+    ['a member that is away', { etcd: [member('a', false)] }, /the one on a is not Ready/],
+  ])('is not possible with %s', (_, more, words) => {
+    expect(said(more)).toMatch(words);
+  });
+
+  it.each(['Network', 'Baseboard', 'Other', undefined])(
+    'needs a boot media in the hands of somebody, not a start from %s',
+    startedFrom => {
+      expect(said({}, host([SSD], { startedFrom }))).toMatch(
+        /^This machine cannot become a control plane: It started .*wrote yourself, or add it as a worker/
+      );
+    }
+  );
+
+  it('knows a control plane without a member of etcd, and an etcd outside the cluster', () => {
+    const nodes = [node('a'), node('b'), node('w', false)];
+    expect(etcdAway([member('a')], nodes)).toEqual(['b']);
+    expect(etcdAway([member('a'), member('b', false)], nodes)).toEqual(['b']);
+    expect(etcdAway([member('a'), member('b')], nodes)).toEqual([]);
+    expect(etcdAway([], nodes)).toEqual([]);
+  });
+
+  it('has the one time that the operator takes', () => {
+    expect(machineTtl('control', '24h')).toBe('2h');
+    expect(machineTtl('worker', '24h')).toBe('24h');
+    expect(newMachineRequest('control', '2h', machineOf(host(), answers(host())))).toMatchObject({
+      metadata: { generateName: 'join-control-' },
+      spec: { role: 'control', ttl: '2h', form: 'machine' },
+    });
+  });
+
+  it('says what the number of control planes means, and refuses none', () => {
+    const words = (n: number) => countWords(['a', 'b', 'c', 'd'].slice(0, n).map(x => node(x)));
+    expect(words(0)).toContain('Have one control plane or three, not two');
+    expect(words(1)).toContain('1 control plane now, and 2 with this one. With two, it stops');
+    expect(words(2)).toBe('The cluster has 2 control planes now, and 3 with this one.');
+    expect(words(3)).toContain('an odd number is better');
   });
 });

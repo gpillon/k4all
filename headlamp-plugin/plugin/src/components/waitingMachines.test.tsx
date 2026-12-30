@@ -58,6 +58,14 @@ let cluster: {
   refuse?: Error;
   /** The served NodeJoinRequest has the form machine. */
   machine: boolean;
+  /** That form also makes a control plane. */
+  control: boolean;
+  /** controlPlaneEndpoint of kubeadm-config. */
+  shared: boolean;
+  /** The nodes whose member of etcd is Ready, or not. */
+  etcd: Record<string, boolean>;
+  /** The phase of the ClusterUpgrade. */
+  upgrade?: string;
   /** What the nodes run. */
   releases: string[];
   requests: NodeJoinRequestObject[];
@@ -98,9 +106,27 @@ async function server(url: string, init?: { method?: string; body?: string }): P
     return { spec: { versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema } }] } };
   }
   if (path.endsWith('/nodejoinrequests.k4all.magesgate.com')) {
-    const spec = { properties: cluster.machine ? { role: {}, machine: {} } : { role: {} } };
+    const spec = {
+      properties: cluster.machine ? { role: {}, machine: {} } : { role: {} },
+      'x-kubernetes-validations': [
+        { rule: 'self == oldSelf' },
+        ...(cluster.control ? [] : [{ rule: "self.form != 'machine' || self.role == 'worker'" }]),
+      ],
+    };
     const openAPIV3Schema = { properties: { spec } };
     return { spec: { versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema } }] } };
+  }
+  if (path.endsWith('/configmaps/kubeadm-config')) {
+    const endpoint = cluster.shared ? 'controlPlaneEndpoint: 192.0.2.10:6443' : '';
+    return { data: { ClusterConfiguration: `kind: ClusterConfiguration\n${endpoint}` } };
+  }
+  if (path.endsWith('/kube-system/pods')) {
+    return {
+      items: Object.entries(cluster.etcd).map(([nodeName, ready]) => ({
+        spec: { nodeName },
+        status: { conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }] },
+      })),
+    };
   }
   if (path === CC) {
     if (method !== 'PATCH') {
@@ -194,9 +220,12 @@ async function open() {
       spec: { components: cluster.component ? { 'cloister-boot': { version: 'v0.2.0' } } : {} },
     } as unknown as ReleaseManifestObject,
     extraClusterConfigs: [],
-    nodes: ['worker-1', 'worker-3'].map((name, i) => ({
-      metadata: { name },
-      status: { conditions: [{ type: 'Ready', status: i ? 'Unknown' : 'True' }] },
+    nodes: ['worker-1', 'worker-3', 'cp-1'].map(name => ({
+      metadata: {
+        name,
+        labels: name === 'cp-1' ? { 'node-role.kubernetes.io/control-plane': '' } : {},
+      },
+      status: { conditions: [{ type: 'Ready', status: name === 'worker-3' ? 'Unknown' : 'True' }] },
     })),
     nodeConfigs: [],
     loading: false,
@@ -204,7 +233,10 @@ async function open() {
     error: null,
   };
   live.cu = {
-    status: { nodes: cluster.releases.map((release, i) => ({ name: `n${i}`, release })) },
+    status: {
+      phase: cluster.upgrade,
+      nodes: cluster.releases.map((release, i) => ({ name: `n${i}`, release })),
+    },
   };
   render(<AddNodePage />);
   await pass(20);
@@ -226,6 +258,9 @@ beforeEach(() => {
     hosts: [],
     mayChange: true,
     machine: false,
+    control: false,
+    shared: true,
+    etcd: { 'cp-1': true },
     releases: ['v2.8.6'],
     requests: [],
     mayCreate: true,
@@ -681,6 +716,130 @@ describe('a machine that waits becomes a node of this cluster', () => {
     expect(machines()).toHaveLength(1);
     expect(button(MAKE)).toBeNull();
     expect(text()).toContain(words ?? 'use one of the ways above');
+  });
+
+  describe('as a control plane', () => {
+    const ROLE = /^Control plane:/;
+    const ADD = 'Add the machine';
+    const YES = 'Yes, make it a control plane';
+    const isOff = (name: string) => (button(name) as HTMLButtonElement).disabled;
+    beforeEach(() => {
+      cluster.control = true;
+    });
+
+    it('after two questions, each with an answer of its own', async () => {
+      await filled();
+      // a worker, if nobody says something else
+      expect(text()).toContain('This machine becomes a worker of this cluster:');
+      expect(asked('/kube-system/pods')).toBe(false);
+      choose(ROLE);
+      await pass(10);
+      expect(text()).toContain('This machine becomes a control plane of this cluster:');
+      expect(text()).toContain('For a control plane the join is open for 2 hours');
+      expect(screen.queryByRole('combobox', { name: /How long the join is open/ })).toBeNull();
+
+      await press(ADD);
+      const first = screen.getByRole('dialog', { name: 'Make this machine a control plane?' });
+      expect(first.textContent).toContain('It can reach everything in this cluster');
+      expect(first.textContent).toContain('all Secrets');
+      expect(first.textContent).toContain('Serial number: SN-a');
+      expect(first.textContent).toContain('1 control plane now, and 2 with this one.');
+      expect(button(ERASE)).toBeNull();
+      await press('Cancel');
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      await press(ADD);
+      await press(YES);
+      expect(sent).toEqual([]);
+      const second = screen.getByRole('dialog', { name: 'Erase this disk?' });
+      expect(second.textContent).toContain('joins this cluster as a control plane.');
+      await press('Cancel');
+      expect(sent).toEqual([]);
+
+      // no answer is kept for the next time
+      await press(ADD);
+      expect(button(ERASE)).toBeNull();
+      await press(YES);
+      await press(ERASE);
+      await pass(500);
+      expect(sent.map(r => [r.spec.role, r.spec.ttl, r.spec.form])).toEqual([
+        ['control', '2h', 'machine'],
+      ]);
+      expect(sent[0].spec.machine).not.toHaveProperty('allowNetworkStart');
+    });
+
+    it('is not offered by an operator that cannot do it', async () => {
+      cluster.control = false;
+      await filled();
+      expect(within(part()!).queryByRole('radio', { name: ROLE })).toBeNull();
+      await press(ADD);
+      expect(button(YES)).toBeNull();
+      await press(ERASE);
+      await pass(500);
+      expect(sent.map(r => r.spec.role)).toEqual(['worker']);
+    });
+
+    it.each<[string, () => void, string]>([
+      ['no shared address', () => (cluster.shared = false), 'Its API address belongs to one node.'],
+      [
+        'an upgrade',
+        () => (cluster.upgrade = 'Progressing'),
+        'An upgrade of the cluster is under way',
+      ],
+      [
+        'a member of etcd that is away',
+        () => (cluster.etcd = { 'cp-1': false }),
+        'on cp-1 is not Ready',
+      ],
+      [
+        'another request',
+        () =>
+          (cluster.requests = [
+            { metadata: { name: 'join-c', uid: 'c' }, spec: { role: 'control' }, status: {} },
+          ]),
+        'The request join-c for a control plane is open',
+      ],
+      [
+        'a start over the network',
+        () => (cluster.hosts = [ready({ startedFrom: 'Network' })]),
+        'It started over the network.',
+      ],
+    ])(
+      'is not possible with %s: the page says why, and the button is off',
+      async (_, so, words) => {
+        so();
+        await filled();
+        expect(text()).not.toContain(words);
+        expect(isOff(ADD)).toBe(false);
+        choose(ROLE);
+        await pass(10);
+        expect(text()).toContain(words);
+        expect(text()).not.toContain('I trust the network');
+        expect(isOff(ADD)).toBe(true);
+        // a worker can still be added
+        choose(/^Worker:/);
+        expect(isOff(ADD)).toBe(false);
+      }
+    );
+
+    it('the question goes when the cluster cannot take one any more', async () => {
+      await filled();
+      choose(ROLE);
+      await pass(10);
+      await press(ADD);
+      await press(YES);
+      cluster.etcd = { 'cp-1': false };
+      await pass(10100);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(text()).toContain('on cp-1 is not Ready');
+      expect(isOff(ADD)).toBe(true);
+      expect(sent).toEqual([]);
+      // and does not come back by itself
+      cluster.etcd = { 'cp-1': true };
+      await pass(10100);
+      expect(isOff(ADD)).toBe(false);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
   });
 
   it('not by a user who may not make a request', async () => {

@@ -9,6 +9,7 @@ import {
   NO_ANSWERS,
   profileOf,
   servesForm,
+  servesMachineControl,
 } from './nodeFile';
 import { DEFAULT_TTL, newJoinRequest, NodeJoinRequestObject, ttlChoices, ttlFor } from './nodeJoin';
 
@@ -137,6 +138,37 @@ describe('the file', () => {
     expect(servesForm(crd({ role: {} }), 'profile')).toBe(false);
     expect(servesForm(crd({ profile: {} }, 'v1'), 'profile')).toBe(false);
     expect(servesForm(null, 'profile')).toBe(false);
+  });
+
+  it('is asked whether a machine of Cloister can become a control plane', () => {
+    const crd = (rules: string[] | undefined, properties: object = { machine: {} }) => ({
+      spec: {
+        versions: [
+          {
+            name: 'v1alpha1',
+            schema: {
+              openAPIV3Schema: {
+                properties: {
+                  spec: {
+                    properties,
+                    ...(rules && { 'x-kubernetes-validations': rules.map(rule => ({ rule })) }),
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    });
+    const TTL = "self.form != 'machine' || duration(self.ttl) >= duration('2h')";
+    expect(servesMachineControl(crd(['self == oldSelf', TTL]))).toBe(true);
+    // the operator of the machine that becomes a worker and nothing else
+    expect(
+      servesMachineControl(crd([TTL, "self.form != 'machine' || self.role == 'worker'"]))
+    ).toBe(false);
+    expect(servesMachineControl(crd([TTL], { profile: {} }))).toBe(false);
+    expect(servesMachineControl(crd(undefined))).toBe(false);
+    expect(servesMachineControl(null)).toBe(false);
   });
 
   it('has a time in which an installation fits', () => {

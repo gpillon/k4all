@@ -11,7 +11,8 @@
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
 import { classifyError } from '../model/errors';
-import { decodeVolume, NodeProfile, servesForm } from '../model/nodeFile';
+import { EtcdPod } from '../model/machineJoin';
+import { decodeVolume, NodeProfile, servesForm, servesMachineControl } from '../model/nodeFile';
 import {
   decodeCode,
   JoinRole,
@@ -29,6 +30,8 @@ import { listItems, OPERATOR_NAMESPACE, Polled, usePolled } from './clusterObjec
 export const JOIN_PATH = `/apis/${K4ALL_GROUP_VERSION}/nodejoinrequests`;
 const CRD_PATH = `/apis/apiextensions.k8s.io/v1/customresourcedefinitions/nodejoinrequests.${K4ALL_GROUP}`;
 const KUBEADM_PATH = '/api/v1/namespaces/kube-system/configmaps/kubeadm-config';
+const ETCD_PATH =
+  '/api/v1/namespaces/kube-system/pods?labelSelector=component%3Detcd%2Ctier%3Dcontrol-plane';
 const ACCESS_PATH = '/apis/authorization.k8s.io/v1/selfsubjectaccessreviews';
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 
@@ -76,8 +79,8 @@ export const createJoinRequest = (role: JoinRole, ttl: string, profile?: NodePro
   post(newJoinRequest(role, ttl, profile));
 
 /** Erases a disk of the machine, as soon as Cloister gives it the installer. */
-export const createMachineRequest = (ttl: string, machine: NodeJoinMachine) =>
-  post(newMachineRequest(ttl, machine));
+export const createMachineRequest = (role: JoinRole, ttl: string, machine: NodeJoinMachine) =>
+  post(newMachineRequest(role, ttl, machine));
 
 /** Deletes the request; the operator then closes the join. One that is gone already is fine. */
 export async function deleteJoinRequest(r: NodeJoinRequestObject): Promise<void> {
@@ -125,14 +128,20 @@ export async function readJoinFile(ref: SecretName): Promise<Uint8Array> {
   return decodeVolume((await readSecret(ref, 'file'))['k4allnode.iso']);
 }
 
-const NO_FORMS = { profile: false, machine: false };
+export interface ServedForms {
+  profile: boolean;
+  machine: boolean;
+  /** The machine can also become a control plane. */
+  machineControl: boolean;
+}
+const NO_FORMS: ServedForms = { profile: false, machine: false, machineControl: false };
 
 /**
  * Whether the served NodeJoinRequest has the fields for a file, and for a
  * machine of Cloister: an operator without them would refuse the request.
  * Asked every 30 s; an answer stays when a later question fails.
  */
-export function useServedForms(): { profile: boolean; machine: boolean } {
+export function useServedForms(): ServedForms {
   const crd = usePolled(
     CRD_PATH,
     async () => {
@@ -140,6 +149,7 @@ export function useServedForms(): { profile: boolean; machine: boolean } {
       return {
         profile: servesForm(served, 'profile'),
         machine: servesForm(served, 'machine'),
+        machineControl: servesMachineControl(served),
       };
     },
     NO_FORMS
@@ -158,6 +168,12 @@ export function useSharedAddress(): SharedAddress {
     'unknown'
   );
   return cm.value ?? 'unknown';
+}
+
+/** Asked every 10 s while it is wanted: the members of etcd; null when they are not known. */
+export function useEtcdPods(wanted: boolean): EtcdPod[] | null {
+  const path = wanted ? ETCD_PATH : null;
+  return usePolled(path, () => listItems<EtcdPod>(ETCD_PATH), [], POLL_MS).value;
 }
 
 export interface JoinRights {
