@@ -43,6 +43,7 @@ import mdiDatabaseOutline from '@iconify/icons-mdi/database-outline';
 import mdiDatabasePlusOutline from '@iconify/icons-mdi/database-plus-outline';
 import mdiDatabaseRemoveOutline from '@iconify/icons-mdi/database-remove-outline';
 import mdiDeleteOutline from '@iconify/icons-mdi/delete-outline';
+import mdiDownload from '@iconify/icons-mdi/download';
 import mdiEthernet from '@iconify/icons-mdi/ethernet';
 import mdiEyeOutline from '@iconify/icons-mdi/eye-outline';
 import mdiFedora from '@iconify/icons-mdi/fedora';
@@ -52,6 +53,7 @@ import mdiFileQuestionOutline from '@iconify/icons-mdi/file-question-outline';
 import mdiFolderNetworkOutline from '@iconify/icons-mdi/folder-network-outline';
 import mdiFormatListNumbered from '@iconify/icons-mdi/format-list-numbered';
 import mdiHandBackLeftOutline from '@iconify/icons-mdi/hand-back-left-outline';
+import mdiHarddisk from '@iconify/icons-mdi/harddisk';
 import mdiHelpCircleOutline from '@iconify/icons-mdi/help-circle-outline';
 import mdiHelpNetworkOutline from '@iconify/icons-mdi/help-network-outline';
 import mdiHelpRhombusOutline from '@iconify/icons-mdi/help-rhombus-outline';
@@ -166,6 +168,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'database-plus-outline': mdiDatabasePlusOutline,
   'database-remove-outline': mdiDatabaseRemoveOutline,
   'delete-outline': mdiDeleteOutline,
+  download: mdiDownload,
   ethernet: mdiEthernet,
   'eye-outline': mdiEyeOutline,
   fedora: mdiFedora,
@@ -175,6 +178,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'folder-network-outline': mdiFolderNetworkOutline,
   'format-list-numbered': mdiFormatListNumbered,
   'hand-back-left-outline': mdiHandBackLeftOutline,
+  harddisk: mdiHarddisk,
   'help-circle-outline': mdiHelpCircleOutline,
   'help-network-outline': mdiHelpNetworkOutline,
   'help-rhombus-outline': mdiHelpRhombusOutline,

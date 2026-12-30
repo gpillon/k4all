@@ -8,6 +8,7 @@
 import yaml from 'js-yaml';
 import { atLeast } from './capabilities';
 import { Tone } from './components';
+import type { NodeProfile } from './nodeFile';
 import { compareSemver, parseSemver } from './semver';
 import { ClusterUpgradeStatus, K4ALL_GROUP_VERSION, ObjectMeta } from './types';
 
@@ -15,7 +16,13 @@ export type JoinRole = 'worker' | 'control';
 
 export interface NodeJoinRequestObject {
   metadata: ObjectMeta;
-  spec: { role: JoinRole | string; ttl?: string };
+  spec: {
+    role: JoinRole | string;
+    ttl?: string;
+    /** command (also when it is missing), or profile: a file for the new machine. */
+    form?: string;
+    profile?: NodeProfile;
+  };
   status?: {
     /** Pending, Ready, Joined, Expired or Failed; nothing before the operator's first look. */
     phase?: string;
@@ -37,32 +44,40 @@ export const ADD_NODE_DOCS_URL =
   'https://github.com/gpillon/k4all/blob/main/docs/add-and-remove-nodes.md';
 export const KUBE_VIP_DOCS_URL = 'https://github.com/gpillon/k4all/blob/main/docs/kube-vip.md';
 
-export const DEFAULT_TTL = '30m';
-const TTLS: { value: string; label: string; control: boolean }[] = [
-  { value: '15m', label: '15 minutes', control: true },
-  { value: '30m', label: '30 minutes', control: true },
-  { value: '1h', label: '1 hour', control: true },
-  { value: '2h', label: '2 hours', control: true },
-  { value: '8h', label: '8 hours', control: false },
-  { value: '24h', label: '24 hours', control: false },
+/** What a request makes: a code to type, or a file that installs the machine too. */
+export type JoinForm = 'command' | 'profile';
+
+/** A file is open for longer: the installation and the first start of the machine have to fit. */
+export const DEFAULT_TTL: Record<JoinForm, string> = { command: '30m', profile: '1h' };
+const TTLS: { value: string; label: string; control: boolean; file: boolean }[] = [
+  { value: '15m', label: '15 minutes', control: true, file: false },
+  { value: '30m', label: '30 minutes', control: true, file: false },
+  { value: '1h', label: '1 hour', control: true, file: true },
+  { value: '2h', label: '2 hours', control: true, file: true },
+  { value: '8h', label: '8 hours', control: false, file: true },
+  { value: '24h', label: '24 hours', control: false, file: true },
 ];
 
 /** How long a join can be open: the operator takes at most 2 hours for a control plane. */
-export function ttlChoices(role: JoinRole): { value: string; label: string }[] {
-  return TTLS.filter(t => role === 'worker' || t.control);
+export function ttlChoices(
+  role: JoinRole,
+  form: JoinForm = 'command'
+): { value: string; label: string }[] {
+  return TTLS.filter(t => (role === 'worker' || t.control) && (form === 'command' || t.file));
 }
 
-/** The time to keep when the role changes: the default when the role does not allow it. */
-export function ttlFor(role: JoinRole, ttl: string): string {
-  return ttlChoices(role).some(t => t.value === ttl) ? ttl : DEFAULT_TTL;
+/** The time that counts: the chosen one, or the default when there is none or it is not allowed. */
+export function ttlFor(role: JoinRole, chosen: string | null, form: JoinForm = 'command'): string {
+  return ttlChoices(role, form).find(t => t.value === chosen)?.value ?? DEFAULT_TTL[form];
 }
 
-export function newJoinRequest(role: JoinRole, ttl: string) {
+/** With a profile the operator makes a file. Without one the request is as every v0.9.0 knows it. */
+export function newJoinRequest(role: JoinRole, ttl: string, profile?: NodeProfile) {
   return {
     apiVersion: K4ALL_GROUP_VERSION,
     kind: 'NodeJoinRequest',
     metadata: { generateName: `join-${role}-` },
-    spec: { role, ttl },
+    spec: { role, ttl, ...(profile ? { form: 'profile', profile } : {}) },
   };
 }
 
@@ -76,7 +91,7 @@ export function isoName(role: string): string {
 }
 
 /**
- * The Secret with the code, only while there is a code to show: the phase
+ * The Secret with the code (and the file), only while the join is open: the phase
  * is Ready and nobody deleted the request.
  */
 export function codeSecret(

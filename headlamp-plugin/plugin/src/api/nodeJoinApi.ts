@@ -1,16 +1,17 @@
 /*
  * The Add node page's requests: the NodeJoinRequests (polled, a 404 means
- * that the operator does not have the kind), the code of one request, and
- * what the user may do.
+ * that the operator does not have the kind), the code or the file of one
+ * request, and what the user may do.
  *
- * The code is asked for once, when the page shows it, and is handed to the
- * caller only. An error of that request never carries what the API server
+ * The code is asked for once, when the page shows it, the file at each
+ * download, and both are handed to the caller only. An error of that request never carries what the API server
  * sent: a reader of the page, or of a log, must not find the code in it.
  */
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
 import { classifyError } from '../model/errors';
+import { decodeVolume, NodeProfile, servesProfile } from '../model/nodeFile';
 import {
   decodeCode,
   JoinRole,
@@ -24,6 +25,7 @@ import { K4ALL_GROUP, K4ALL_GROUP_VERSION } from '../model/types';
 import { listItems, OPERATOR_NAMESPACE, Polled, usePolled } from './clusterObjects';
 
 export const JOIN_PATH = `/apis/${K4ALL_GROUP_VERSION}/nodejoinrequests`;
+const CRD_PATH = `/apis/apiextensions.k8s.io/v1/customresourcedefinitions/nodejoinrequests.${K4ALL_GROUP}`;
 const KUBEADM_PATH = '/api/v1/namespaces/kube-system/configmaps/kubeadm-config';
 const ACCESS_PATH = '/apis/authorization.k8s.io/v1/selfsubjectaccessreviews';
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
@@ -49,10 +51,14 @@ export function useJoinRequests(fast: boolean): JoinRequests {
   return { ...list, refresh };
 }
 
-export function createJoinRequest(role: JoinRole, ttl: string): Promise<NodeJoinRequestObject> {
+export function createJoinRequest(
+  role: JoinRole,
+  ttl: string,
+  profile?: NodeProfile
+): Promise<NodeJoinRequestObject> {
   return ApiProxy.request(`${JOIN_PATH}?${writeQuery({})}`, {
     method: 'POST',
-    body: JSON.stringify(newJoinRequest(role, ttl)),
+    body: JSON.stringify(newJoinRequest(role, ttl, profile)),
     headers: JSON_HEADERS,
   }) as Promise<NodeJoinRequestObject>;
 }
@@ -71,25 +77,50 @@ export async function deleteJoinRequest(r: NodeJoinRequestObject): Promise<void>
   }
 }
 
-export async function readJoinCode(ref: { namespace: string; name: string }): Promise<string> {
-  let secret: { data?: Record<string, string> };
+type SecretName = { namespace: string; name: string };
+
+/** The data of a join's Secret. What went wrong is said in the page's own words. */
+async function readSecret(ref: SecretName, what: string): Promise<Record<string, string>> {
   try {
-    secret = await ApiProxy.request(
+    const secret: { data?: Record<string, string> } = await ApiProxy.request(
       `/api/v1/namespaces/${encodeURIComponent(ref.namespace)}/secrets/${encodeURIComponent(
         ref.name
       )}`
     );
+    return secret?.data ?? {};
   } catch (err) {
     const { kind } = classifyError(err);
     throw new Error(
       kind === 'notFound'
-        ? 'The code is not there any more: the join is closing.'
+        ? `The ${what} is not there any more: the join is closing.`
         : kind === 'forbidden'
         ? `Your user may not read Secrets in ${ref.namespace}.`
-        : 'The code could not be read. Try again.'
+        : `The ${what} could not be read. Try again.`
     );
   }
-  return decodeCode(secret?.data?.code);
+}
+
+export async function readJoinCode(ref: SecretName): Promise<string> {
+  return decodeCode((await readSecret(ref, 'code')).code);
+}
+
+/** The file for the new machine. The caller hands it to the browser and keeps nothing. */
+export async function readJoinFile(ref: SecretName): Promise<Uint8Array> {
+  return decodeVolume((await readSecret(ref, 'file'))['k4allnode.iso']);
+}
+
+/**
+ * Whether the served NodeJoinRequest has the fields for a file: an operator
+ * that has only the code would refuse the request. Asked every 30 s; an
+ * answer stays when a later question fails.
+ */
+export function useFileServed(): boolean {
+  const crd = usePolled<boolean>(
+    CRD_PATH,
+    async () => servesProfile(await ApiProxy.request(CRD_PATH)),
+    false
+  );
+  return crd.value ?? false;
 }
 
 /** Asked every 30 s: whether the control planes share an API address. */
@@ -109,7 +140,7 @@ export interface JoinRights {
   checking: boolean;
   create: boolean;
   delete: boolean;
-  /** Read the Secret with the code. */
+  /** Read the Secret with the code and the file. */
   readCode: boolean;
 }
 

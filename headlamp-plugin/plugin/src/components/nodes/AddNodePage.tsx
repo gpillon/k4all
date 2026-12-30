@@ -1,8 +1,10 @@
 /*
  * /k4all/add-node: one new node joins the cluster (NodeJoinRequest,
- * k4all-operator v0.9.0). The admin chooses the role and the time, the
- * operator makes a code, and the page shows what to type on the new
- * machine, the time that is left, and the node when it is there.
+ * k4all-operator v0.9.0). The admin chooses the role, the way and the time.
+ * The operator makes a code, and the page shows what to type on the new
+ * machine; or it makes a file, with which the machine installs itself
+ * (joinFile.tsx). Then the page shows the time that is left, and the node
+ * when it is there.
  *
  * The code opens the cluster. Only JoinCode (joinParts.tsx) has it, while it
  * is on the page. Which request is shown is state of this page too, not part
@@ -37,6 +39,7 @@ import { useClusterUpgrade, useK4allData } from '../../api/hooks';
 import {
   createJoinRequest,
   deleteJoinRequest,
+  useFileServed,
   useJoinRequests,
   useJoinRights,
   useSharedAddress,
@@ -49,10 +52,20 @@ import {
 } from '../../model/capabilities';
 import { classifyError } from '../../model/errors';
 import {
+  FileAnswers,
+  fileErrors,
+  fileWorks,
+  hasFile,
+  keyOf,
+  NO_ANSWERS,
+  NodeProfile,
+  profileOf,
+} from '../../model/nodeFile';
+import {
   ADD_NODE_DOCS_URL,
   codeSecret,
-  DEFAULT_TTL,
   isOpen,
+  JoinForm,
   JoinRole,
   KUBE_VIP_DOCS_URL,
   machineMessage,
@@ -65,6 +78,7 @@ import {
 } from '../../model/nodeJoin';
 import { Centered, K4allGate } from '../common/states';
 import { Mono, PageHeader, Panel, TonePill } from '../common/ui';
+import { FileFields, FileLater, FileWaits, focusError, JoinFile, WayChoice } from './joinFile';
 import {
   aNode,
   InstallFirst,
@@ -81,7 +95,11 @@ export function AddNodePage() {
   return (
     <Box sx={{ p: { xs: 1, md: 3 }, pb: 12, maxWidth: 1100 }}>
       <K4allGate data={data}>
-        <AddNodeView operator={operatorVersion(data.rm)} releases={nodeReleases(cu?.status)} />
+        <AddNodeView
+          operator={operatorVersion(data.rm)}
+          releases={nodeReleases(cu?.status)}
+          nodes={(cu?.status?.nodes ?? []).map(n => n.name)}
+        />
       </K4allGate>
     </Box>
   );
@@ -121,18 +139,24 @@ function NotServed({ operator }: { operator: string | null }) {
   );
 }
 
-/** What a code for a control plane can do, before there is one. */
-function ControlPlaneDialog(props: { ttl: string; onClose: () => void; onConfirm: () => void }) {
+/** What a code or a file for a control plane can do, before there is one. */
+function ControlPlaneDialog(props: {
+  what: string;
+  ttl: string;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const { what } = props;
   const time = ttlChoices('control').find(t => t.value === props.ttl)?.label;
   return (
     <Dialog open onClose={props.onClose} maxWidth="sm" fullWidth aria-labelledby="join-control">
-      <DialogTitle id="join-control">Make a code for a control plane?</DialogTitle>
+      <DialogTitle id="join-control">Make a {what} for a control plane?</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
           <Alert severity="warning">
-            <AlertTitle>Whoever gets this code can take over the whole cluster</AlertTitle>
+            <AlertTitle>Whoever gets this {what} can take over the whole cluster</AlertTitle>
             It opens the certificates of the cluster. Somebody who uses it in the next {time} has
-            full control of everything that runs here, and keeps it after the code has ended.
+            full control of everything that runs here, and keeps it after the {what} has ended.
           </Alert>
           <Typography>
             Give it only to the new machine. Do not send it in a chat or an e-mail, and do not leave
@@ -147,25 +171,48 @@ function ControlPlaneDialog(props: { ttl: string; onClose: () => void; onConfirm
       <DialogActions>
         <Button onClick={props.onClose}>Cancel</Button>
         <Button variant="contained" color="warning" onClick={props.onConfirm}>
-          I understand, make the code
+          I understand, make the {what}
         </Button>
       </DialogActions>
     </Dialog>
   );
 }
 
+/** The way with the file comes first: it is the one with nothing to type on the new machine. */
 function NewJoin(props: {
   releases: string[];
+  nodes: string[];
+  /** The page can make a file (fileWorks). */
+  file: boolean;
   shared: SharedAddress;
   readCode: boolean;
   busy: boolean;
   error: string | null;
-  onCreate: (role: JoinRole, ttl: string) => void;
+  onCreate: (role: JoinRole, ttl: string, profile?: NodeProfile) => void;
 }) {
   const [role, setRole] = React.useState<JoinRole>('worker');
-  const [ttl, setTtl] = React.useState(DEFAULT_TTL);
+  const [chosenWay, setWay] = React.useState<JoinForm>('profile');
+  const [chosenTtl, setTtl] = React.useState<string | null>(null);
+  const [answers, setAnswers] = React.useState<FileAnswers>(NO_ANSWERS);
+  const [tried, setTried] = React.useState(false);
   const [confirm, setConfirm] = React.useState(false);
   const refused = role === 'control' && props.shared === 'no';
+  const way: JoinForm = props.file ? chosenWay : 'command';
+  const what = way === 'profile' ? 'file' : 'code';
+  const ttl = ttlFor(role, chosenTtl, way);
+  const errors = way === 'profile' ? fileErrors(answers) : {};
+  const create = () =>
+    props.onCreate(role, ttl, way === 'profile' ? profileOf(answers) : undefined);
+  const submit = () => {
+    setTried(true);
+    if (Object.keys(errors).length > 0) {
+      focusError(errors);
+    } else if (role === 'control') {
+      setConfirm(true);
+    } else {
+      create();
+    }
+  };
   return (
     <Panel title="A new node" icon="mdi:server-network">
       <Stack spacing={2.5} alignItems="flex-start">
@@ -174,11 +221,7 @@ function NewJoin(props: {
           <RadioGroup
             aria-labelledby="join-role"
             value={role}
-            onChange={e => {
-              const next = e.target.value as JoinRole;
-              setRole(next);
-              setTtl(t => ttlFor(next, t));
-            }}
+            onChange={e => setRole(e.target.value as JoinRole)}
           >
             <FormControlLabel
               value="worker"
@@ -202,8 +245,23 @@ function NewJoin(props: {
             </a>
             . You can add workers.
           </Alert>
+        ) : way === 'profile' ? (
+          <>
+            <WayChoice way={way} onChange={setWay} />
+            <FileWaits releases={props.releases} />
+            <FileFields
+              answers={answers}
+              errors={errors}
+              tried={tried}
+              nodes={props.nodes}
+              onChange={setAnswers}
+            />
+          </>
         ) : (
-          <InstallFirst role={role} releases={props.releases} />
+          <>
+            {props.file && <WayChoice way={way} onChange={setWay} />}
+            <InstallFirst role={role} releases={props.releases} />
+          </>
         )}
         {!refused && (
           <TextField
@@ -211,11 +269,15 @@ function NewJoin(props: {
             label="How long a machine can join"
             value={ttl}
             onChange={e => setTtl(e.target.value)}
-            helperText="After that the code is worth nothing."
+            helperText={
+              way === 'profile'
+                ? 'The installation has to fit. After that the file is worth nothing.'
+                : 'After that the code is worth nothing.'
+            }
             size="small"
             sx={{ minWidth: { sm: 320 } }}
           >
-            {ttlChoices(role).map(t => (
+            {ttlChoices(role, way).map(t => (
               <MenuItem key={t.value} value={t.value}>
                 {t.label}
               </MenuItem>
@@ -225,14 +287,14 @@ function NewJoin(props: {
         {!props.readCode && (
           <Alert severity="warning">
             Your user may not read Secrets in <Mono>{OPERATOR_NAMESPACE}</Mono>, so this page could
-            not show you the code. Ask an administrator of the cluster to add the node.
+            not give you the {what}. Ask an administrator of the cluster to add the node.
           </Alert>
         )}
         {props.error && <Alert severity="error">{props.error}</Alert>}
         <Button
           variant="contained"
           disabled={props.busy || refused || !props.readCode}
-          onClick={() => (role === 'control' ? setConfirm(true) : props.onCreate(role, ttl))}
+          onClick={submit}
           startIcon={
             props.busy ? (
               <CircularProgress size={16} color="inherit" />
@@ -241,16 +303,18 @@ function NewJoin(props: {
             )
           }
         >
-          Make the code
+          Make the {what}
         </Button>
+        {!props.file && !refused && <FileLater />}
       </Stack>
       {confirm && (
         <ControlPlaneDialog
+          what={what}
           ttl={ttl}
           onClose={() => setConfirm(false)}
           onConfirm={() => {
             setConfirm(false);
-            props.onCreate(role, ttl);
+            create();
           }}
         />
       )}
@@ -261,6 +325,7 @@ function NewJoin(props: {
 /** How the shown request ended, or what it waits for. The open join itself is JoinCode. */
 function JoinState({ request: r }: { request: NodeJoinRequestObject }) {
   const status = r.status ?? {};
+  const what = keyOf(r);
   switch (status.phase) {
     case 'Joined':
       return (
@@ -270,16 +335,19 @@ function JoinState({ request: r }: { request: NodeJoinRequestObject }) {
             {status.nodeReady ? 'has joined and is Ready' : 'has joined, and is not Ready yet'}
           </AlertTitle>
           {status.nodeReady
-            ? `It is ${aNode(r.spec.role)} of this cluster. The code does not work any more.`
+            ? `It is ${aNode(r.spec.role)} of this cluster. The ${what} does not work any more.${
+                hasFile(r) ? ' Delete it, and erase the stick if you made one.' : ''
+              }`
             : status.message}
         </Alert>
       );
     case 'Expired':
       return (
         <Alert severity="info">
-          <AlertTitle>No machine used the code in time</AlertTitle>
-          The code does not work any more. The new machine did not change: make another code, and go
-          on with it.
+          <AlertTitle>No machine used the {what} in time</AlertTitle>
+          {hasFile(r)
+            ? 'The file does not work any more. If the new machine is not installed yet, make another file. If it is, make a code, and type the command on it.'
+            : 'The code does not work any more. The new machine did not change: make another code, and go on with it.'}
         </Alert>
       );
     case 'Failed':
@@ -293,7 +361,7 @@ function JoinState({ request: r }: { request: NodeJoinRequestObject }) {
       return (
         <Typography>
           {status.message ||
-            `k4all-operator makes the code. This takes some seconds. If nothing happens, look whether it runs: kubectl -n ${OPERATOR_NAMESPACE} get pods`}
+            `k4all-operator makes the ${what}. This takes some seconds. If nothing happens, look whether it runs: kubectl -n ${OPERATOR_NAMESPACE} get pods`}
         </Typography>
       );
   }
@@ -303,13 +371,13 @@ function JoinState({ request: r }: { request: NodeJoinRequestObject }) {
 function spoken(r: NodeJoinRequestObject): string {
   switch (r.status?.phase) {
     case 'Ready':
-      return `The code for ${aNode(r.spec.role)} is on the page.`;
+      return `The ${keyOf(r)} for ${aNode(r.spec.role)} is on the page.`;
     case 'Joined':
     case 'Expired':
     case 'Failed':
       return ''; // an alert, which is read out by itself
     default:
-      return 'The code is being made.';
+      return `The ${keyOf(r)} is being made.`;
   }
 }
 
@@ -329,6 +397,7 @@ function ShownJoin(props: {
   const open = isOpen(r);
   const over = props.unsure && !!secret && !timeLeft(r.status?.expiresAt, Date.now());
   const machine = machineMessage(r);
+  const what = keyOf(r);
   return (
     <Panel title={`Add ${aNode(r.spec.role)}`} icon="mdi:server-network">
       <Stack spacing={2}>
@@ -336,7 +405,7 @@ function ShownJoin(props: {
           {spoken(r)}
         </Box>
         {over ? (
-          <Typography>The cluster does not answer, and the time of this code is over.</Typography>
+          <Typography>The cluster does not answer, and the time of this {what} is over.</Typography>
         ) : secret ? (
           <>
             <Box>
@@ -344,21 +413,28 @@ function ShownJoin(props: {
             </Box>
             <Alert severity="warning">
               {r.spec.role === 'control'
-                ? 'Whoever has this code can take over the whole cluster, for good. Give it only to the new machine.'
-                : 'Whoever has this code can put a machine into your cluster while the join is open. Give it only to the new machine.'}
+                ? `Whoever has this ${what} can take over the whole cluster, for good. Give it only to the new machine.`
+                : `Whoever has this ${what} can put a machine into your cluster while the join is open. Give it only to the new machine.`}
             </Alert>
-            {props.readCode ? (
+            {!props.readCode ? (
+              <Typography>
+                Your user may not read Secrets in {OPERATOR_NAMESPACE}, so this page cannot give you
+                the {what}.
+              </Typography>
+            ) : hasFile(r) ? (
+              <JoinFile
+                key={r.metadata.uid}
+                request={r}
+                secret={secret}
+                releases={props.releases}
+              />
+            ) : (
               <JoinCode
                 key={r.metadata.uid}
                 secret={secret}
                 role={r.spec.role}
                 releases={props.releases}
               />
-            ) : (
-              <Typography>
-                Your user may not read Secrets in {OPERATOR_NAMESPACE}, so this page cannot show the
-                code.
-              </Typography>
             )}
           </>
         ) : (
@@ -373,7 +449,7 @@ function ShownJoin(props: {
           )}
           <Button variant={open ? 'text' : 'contained'} onClick={props.onAgain}>
             {r.status?.phase === 'Expired' || r.status?.phase === 'Failed'
-              ? 'Make another code'
+              ? `Make another ${what}`
               : 'Add another node'}
           </Button>
         </Stack>
@@ -382,12 +458,18 @@ function ShownJoin(props: {
   );
 }
 
-export function AddNodeView(props: { operator: string | null; releases: string[] }) {
+export function AddNodeView(props: {
+  operator: string | null;
+  releases: string[];
+  /** The names of the nodes that the cluster has. */
+  nodes: string[];
+}) {
   const { enqueueSnackbar } = useSnackbar();
   const [fast, setFast] = React.useState(false);
   const list = useJoinRequests(fast);
   const rights = useJoinRights();
   const shared = useSharedAddress();
+  const file = fileWorks(useFileServed(), props.releases);
   /** The request on the page: the one that was made or asked for here. */
   const [shown, setShown] = React.useState<NodeJoinRequestObject | null>(null);
   const seen = React.useRef(new Set<string>());
@@ -414,11 +496,11 @@ export function AddNodeView(props: { operator: string | null; releases: string[]
     setError(null);
     setTimeout(() => main.current?.focus(), 0);
   };
-  const create = async (role: JoinRole, ttl: string) => {
+  const create = async (role: JoinRole, ttl: string, profile?: NodeProfile) => {
     setCreating(true);
     setError(null);
     try {
-      go(await createJoinRequest(role, ttl));
+      go(await createJoinRequest(role, ttl, profile));
       list.refresh();
     } catch (err) {
       const c = classifyError(err);
@@ -431,7 +513,9 @@ export function AddNodeView(props: { operator: string | null; releases: string[]
     try {
       await deleteJoinRequest(r);
       enqueueSnackbar(
-        isOpen(r) ? 'The join is closed. Its code stops working in some seconds.' : 'Deleted.',
+        isOpen(r)
+          ? `The join is closed. Its ${keyOf(r)} stops working in some seconds.`
+          : 'Deleted.',
         { variant: 'success' }
       );
       if (r.metadata.uid === shownUid) {
@@ -451,7 +535,7 @@ export function AddNodeView(props: { operator: string | null; releases: string[]
     <PageHeader
       icon="mdi:plus"
       title="Add node"
-      subtitle="Let one new machine join this cluster, with a code that works for a limited time"
+      subtitle="Let one new machine join this cluster, for a limited time"
     />
   );
   if (list.missing) {
@@ -518,12 +602,14 @@ export function AddNodeView(props: { operator: string | null; releases: string[]
             <>
               {shown && (
                 <Alert severity="info" sx={{ mb: 2 }}>
-                  The request for {aNode(shown.spec.role)} was deleted. Its code does not work any
-                  more.
+                  The request for {aNode(shown.spec.role)} was deleted. Its {keyOf(shown)} does not
+                  work any more.
                 </Alert>
               )}
               <NewJoin
                 releases={props.releases}
+                nodes={props.nodes}
+                file={file}
                 shared={shared}
                 readCode={rights.readCode}
                 busy={creating}

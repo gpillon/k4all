@@ -1,7 +1,8 @@
 # Add and remove nodes
 
-A cluster starts with its bootstrap node. Others join it with a code: the console makes it, or a command on a control
-plane, and a command on the new node takes it.
+A cluster starts with its bootstrap node. The console adds others: with a file, from which the new machine installs
+itself and joins, or with a code, which you type on it. Without the console, a command on a control plane makes the
+code.
 
 ## Before the first one joins
 
@@ -30,29 +31,58 @@ You then start an upgrade in Headlamp: see [upgrades.md](upgrades.md).
 
 ## Add a node
 
-From k4all v2.8.6 the console does it: open **k4all > Add node** in Headlamp, as an administrator of the cluster.
+From k4all v2.8.6 the console does it: open **k4all > Add node** in Headlamp, as an administrator of the cluster. Choose
+what the node is for, a worker or a control plane. When the cluster cannot take a second control plane, the page says
+so. Then there are two ways.
 
-1. **Choose what the node is for**, a worker or a control plane. When the cluster cannot take a second control plane,
-   the page says so.
-2. **Install the machine** with the ISO that the page names: `k4all-worker` or `k4all-control`, of the release that your
+### With a file: nothing to type on the new machine
+
+The page offers it when every node runs k4all v2.8.6 or later, because the ISO of that release reads the file. **It
+erases the disk that you name, without a question.**
+
+1. **Fill in the form:** a name if you want one, the disk that is erased, the network (DHCP, or a fixed IPv4 address
+   with its gateway and DNS servers), and your public SSH key, with which you log in as the user `core`. The page says
+   at the field what is not right. [What is erased](join-volume.md#what-is-erased) tells how to find the name of the
+   disk.
+2. **Make the file and download it.** It is a disk image of 64 KiB, `join-NAME.iso`. A machine can join for one hour, if
+   you do not choose another time, and the installation has to fit into it. For a control plane the page asks once more.
+3. **Attach it to the new machine**, in a virtual machine as a second CD drive or disk. For a real machine, write it to
+   a USB stick of its own: [how to do it](join-volume.md#make-the-volume).
+4. **Start the machine from the ISO that the page names,** `k4all-attended` of exactly the release of your nodes. It
+   installs itself, restarts and joins. When it asks something, it did not find the file, and nothing is erased yet.
+   When it stops with a message, see [Install](join-volume.md#install).
+5. **Wait on the page** until it says that the node is `Ready`. Then delete the file, and erase the stick.
+
+The file is as secret as a code: who has it can put a machine into the cluster while the join is open, and the file of a
+control plane opens the certificates of the cluster.
+
+A network card of your choice, or a password in place of the SSH key, are not on the page: make the
+`NodeJoinRequest` [yourself](join-volume.md#make-the-volume) for them.
+
+### With a code: on a machine that is installed
+
+1. **Install the machine** with the ISO that the page names: `k4all-worker` or `k4all-control`, of the release that your
    nodes run. They ask nothing and erase the disk. `k4all-attended` with that role does the same and asks. The node
    restarts once more after the installation, and then waits. See [install.md](install.md) for the ISO and the first
    login.
-3. **Make the code.** A machine can join for 30 minutes, if you do not choose another time. For a control plane the page
+2. **Make the code.** A machine can join for 30 minutes, if you do not choose another time. For a control plane the page
    asks once more, because that code opens the certificates of the cluster.
-4. **Log in to the machine and type what the page shows.** From v2.8.3 that is a command that asks for the code, and
-   then the code. For an older ISO it is one line with the code in it. The page goes by the release of your nodes. For
-   an ISO of another release press **My ISO has another release**. The page asks by itself when it does not know the
-   release of your nodes, or when some are older than v2.8.3 and others are not.
-5. **Wait on the page.** It shows the node some seconds after it has joined, and says when it is `Ready`, which takes
+3. **Log in to the machine and type what the page shows.** From v2.8.3 that is a command that asks for the code, and
+   then the code: so it does not stay in the logs of the machine. For an older ISO it is one line with the code in it.
+   The page goes by the release of your nodes. For an ISO of another release press **My ISO has another release**. The
+   page asks by itself when it does not know the release of your nodes, or when some are older than v2.8.3 and others
+   are not.
+4. **Wait on the page.** It shows the node some seconds after it has joined, and says when it is `Ready`, which takes
    some minutes.
 
-The code is for one machine. It ends when a node has joined, when the time is over, and when you close the join on the
-page.
+### The requests
 
-**When the page says that more than one machine joined with the same code,** look at the nodes that it names. One that
-you do not know is a machine of somebody else: [remove it](#remove-a-node). The code of a control plane also gave it the
-certificates of the cluster, and they still work when the node is gone.
+A file or a code is for one machine. It ends when a node has joined, when the time is over, and when you close the join
+on the page.
+
+**When the page says that more than one machine joined with the same file or code,** look at the nodes that it names.
+One that you do not know is a machine of somebody else: [remove it](#remove-a-node). The one of a control plane also
+gave it the certificates of the cluster, and they still work when the node is gone.
 
 The page lists the open and the closed requests. They are objects of the kind `NodeJoinRequest`, so `kubectl get
 nodejoinrequests` shows them too.
@@ -81,8 +111,8 @@ error and prints a code that does not work.
 sudo /var/opt/k4all/bin/generate_join.sh worker      # or: control
 ```
 
-For a worker the command goes on running: it waits for the node, gives it the role `worker`, and deletes the token. Leave
-it open until it ends.
+For a worker the command goes on running: it waits for the node, gives it the role `worker`, and deletes the token.
+Leave it open until it ends.
 
 **4. Join**, on the new node:
 
@@ -121,7 +151,8 @@ A control plane takes your workloads as well: k4all removes the taint that would
 | What you see | What to do |
 |---|---|
 | `Not joining: see the error above about the API endpoint` | The node does not find the API address. A name has to resolve on each node: see [What to do](networking.md#what-to-do) |
-| the page says `Not used` | No machine used the code in time. Make another one. The machine did not change, so it does not have to be installed again |
+| the page says `Not used` | No machine used the code or the file in time. Make another one. A machine that is installed does not have to be installed again: a code is enough for it, also when a file installed it |
+| the installer stops with `K4ALL: THE INSTALLATION STOPPED` | It cannot use the file, and says why. Nothing is erased: see [Install](join-volume.md#install) |
 | five minutes without a word after `Running pre-flight checks`, then an error | The code has expired. Make a new one. The node did not change, so it does not have to be installed again |
 | a control plane whose join stopped halfway | Do not try again on top of it. The login prompt of the node says so: see [upgrades.md](upgrades.md) |
 
@@ -168,8 +199,8 @@ kubectl -n kube-system exec <etcd-pod> -- etcdctl \
 
 `member list` then has one line for each control plane that stays, all `started`.
 
-**3. Switch the machine off**, so that it does not go on with its old pods. With kube-vip it could otherwise still answer
-for the API address.
+**3. Switch the machine off**, so that it does not go on with its old pods. With kube-vip it could otherwise still
+answer for the API address.
 
 **4. Delete the Node:**
 

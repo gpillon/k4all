@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FILE_SINCE } from '../model/nodeFile';
 import { NodeJoinRequestObject } from '../model/nodeJoin';
 import { AddNodeView } from './nodes/AddNodePage';
 
@@ -27,6 +28,10 @@ vi.mock('notistack', () => ({ useSnackbar: () => snack }));
 vi.mock('../api/hooks', () => ({ useK4allData: vi.fn(), useClusterUpgrade: vi.fn() }));
 
 const CODE = btoa('kubeadm join 10.0.0.1:6443 --token abcdef.0123456789abcdef');
+/** A join volume: its descriptor, and a file with the token. */
+const VOLUME = `${'\0'.repeat(32768)}\x01CD001\x01\0${'LINUX'.padEnd(32)}${'K4ALLNODE'.padEnd(
+  32
+)}{"token":"abcdef.0123456789abcdef"}`;
 const JOINS = '/apis/k4all.magesgate.com/v1alpha1/nodejoinrequests';
 const NOW = Date.parse('2026-12-30T10:00:00Z');
 const status = (code: number, message = 'no') =>
@@ -40,6 +45,8 @@ let cluster: {
   denied: string[];
   kubeadm: string;
   secret: () => unknown;
+  /** The served kind has the fields for a file. */
+  profile: boolean;
 };
 let calls: string[];
 
@@ -80,6 +87,14 @@ async function server(url: string, init?: { method?: string; body?: string }): P
   if (path.endsWith('/kubeadm-config')) {
     return { data: { ClusterConfiguration: cluster.kubeadm } };
   }
+  if (path.includes('/customresourcedefinitions/')) {
+    const spec = { properties: { role: {}, ...(cluster.profile ? { profile: {} } : {}) } };
+    return {
+      spec: {
+        versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema: { properties: { spec } } } }],
+      },
+    };
+  }
   if (path.includes('/secrets/')) {
     return cluster.secret();
   }
@@ -111,7 +126,11 @@ const posts = () => calls.filter(c => c === `POST ${JOINS}`).length;
 
 async function open(props: { operator?: string; releases?: string[] } = {}) {
   const view = render(
-    <AddNodeView operator={props.operator ?? 'v0.9.0'} releases={props.releases ?? ['v2.8.3']} />
+    <AddNodeView
+      operator={props.operator ?? 'v0.9.0'}
+      releases={props.releases ?? ['v2.8.3']}
+      nodes={['kube-bootstrap']}
+    />
   );
   await pass(10);
   return view;
@@ -133,7 +152,8 @@ beforeEach(() => {
     requests: [],
     denied: [],
     kubeadm: 'controlPlaneEndpoint: 10.0.0.9:6443\n',
-    secret: () => ({ data: { code: btoa(CODE) } }),
+    secret: () => ({ data: { code: btoa(CODE), 'k4allnode.iso': btoa(VOLUME) } }),
+    profile: true,
   };
   http.request.mockImplementation(server);
   snack.enqueueSnackbar.mockClear();
@@ -216,6 +236,8 @@ describe('what to type', () => {
   ])('follows the nodes on %s, and asks nothing', async (releases, asks, has) => {
     await show(releases);
     expect([command(), line()]).toEqual([asks, has]);
+    // why the code is apart (gpillon/k4all#372)
+    expect(page().includes('does not stay in the logs of the machine')).toBe(!!asks);
     expect(question()).toBeNull();
     expect(other()?.getAttribute('aria-expanded')).toBe('false');
     expect(page()).toContain(
@@ -260,7 +282,7 @@ describe('what to type', () => {
   it('keeps what the admin chose when the nodes say something later', async () => {
     const view = await show([]);
     fireEvent.click(screen.getByLabelText('before v2.8.3'));
-    view.rerender(<AddNodeView operator="v0.9.0" releases={['v2.8.3']} />);
+    view.rerender(<AddNodeView operator="v0.9.0" releases={['v2.8.3']} nodes={[]} />);
     expect(line()).toBe(LINE);
     expect(question()).toBeTruthy();
     await press('My ISO has another release');
@@ -362,6 +384,247 @@ describe('the code', () => {
     await press('Copy command');
     expect(writeText).toHaveBeenCalledWith('sudo /var/opt/k4all/bin/join_cluster.sh');
     vi.unstubAllGlobals();
+  });
+});
+
+describe('a file for the new machine', () => {
+  const KEY = 'ssh-ed25519 AAAAC3Nza admin@example';
+  const SAVE = 'Download the file for the new machine';
+  const type = (label: string | RegExp, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const field = (label: string) => screen.getByLabelText(label);
+  /** What is said at a field: the help, or what is wrong. */
+  const saidAt = (label: string) =>
+    document.getElementById(field(label).getAttribute('aria-describedby') ?? '')?.textContent;
+  const FILE_READY = {
+    ...READY,
+    message: 'Waits for the new worker until 10:30. Start it from the ISO of k4all v2.8.7, with',
+  };
+  const fileJoin = (name: string, st: NodeJoinRequestObject['status'], role = 'worker') => {
+    const r = join(name, st, role);
+    r.spec.form = 'profile';
+    r.spec.profile = { name: 'worker-7', disk: '/dev/vda', user: { sshKeys: [KEY] } };
+    return r;
+  };
+  /** What the browser was given: name, content, and whether the address was let go. */
+  let saved: { name: string; url: string; file: Blob }[];
+  let released: string[];
+  beforeEach(() => {
+    saved = [];
+    released = [];
+    const files = new Map<string, Blob>();
+    URL.createObjectURL = vi.fn((file: Blob) => {
+      files.set(`blob:${files.size}`, file);
+      return `blob:${files.size - 1}`;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => void released.push(url));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      saved.push({ name: this.download, url: this.href, file: files.get(this.href)! });
+    });
+  });
+
+  it('is asked for with a name, a disk and a key, and is there until the node has joined', async () => {
+    await open({ releases: [FILE_SINCE] });
+    expect(screen.getByLabelText(/^Download a file/)).toHaveProperty('checked', true);
+    type('Name (optional)', 'worker-7');
+    type('Disk to erase', ' /dev/vda ');
+    type('Your public SSH key', `${KEY}\n`);
+    expect(screen.getByRole('combobox').textContent).toBe('1 hour');
+    await press('Make the file');
+    expect(cluster.requests[0].spec).toEqual({
+      role: 'worker',
+      ttl: '1h',
+      form: 'profile',
+      profile: { name: 'worker-7', disk: '/dev/vda', user: { sshKeys: [KEY] } },
+    });
+    expect(page()).toContain('k4all-operator makes the file');
+    await operatorSays(FILE_READY);
+    // the release that is in the file, not the one that the nodes say now
+    expect(page()).toContain('ISO k4all-attended of v2.8.7');
+    expect(page()).toContain('The whole disk /dev/vda of the new machine is erased, without a');
+    expect(page()).toContain('Whoever has this file can put a machine into your cluster');
+    expect(page()).not.toContain(CODE);
+    expect(secretReads()).toBe(0);
+    await press(SAVE);
+    expect(secretReads()).toBe(1);
+    expect(saved).toHaveLength(1);
+    expect(saved[0].name).toBe('join-worker-7.iso');
+    expect(saved[0].file.size).toBe(VOLUME.length);
+    expect(page()).toContain('Your browser saves it as join-worker-7.iso.');
+    await operatorSays({ phase: 'Joined', nodeName: 'worker-7', nodeReady: true });
+    expect(screen.queryByRole('button', { name: SAVE })).toBeNull();
+    expect(page()).toContain('worker-7 has joined and is Ready');
+    expect(page()).toContain('Delete it, and erase the stick');
+  });
+
+  it('can give the machine a fixed address', async () => {
+    await open({ releases: [FILE_SINCE] });
+    expect(screen.queryByLabelText('Gateway')).toBeNull();
+    fireEvent.click(screen.getByLabelText('A fixed address'));
+    type('Disk to erase', '/dev/sda');
+    type('Address', '192.0.2.20/24');
+    type('Gateway', '192.0.2.1');
+    type('DNS servers', '192.0.2.1, 192.0.2.2');
+    type('Your public SSH key', KEY);
+    await press('Make the file');
+    expect(cluster.requests[0].spec.profile).toEqual({
+      disk: '/dev/sda',
+      network: { address: '192.0.2.20/24', gateway: '192.0.2.1', dns: ['192.0.2.1', '192.0.2.2'] },
+      user: { sshKeys: [KEY] },
+    });
+  });
+
+  it('says at the field what is wrong, and makes no request before it is right', async () => {
+    await open({ releases: [FILE_SINCE] });
+    expect(field('Disk to erase').getAttribute('aria-invalid')).toBe('false');
+    await press('Make the file');
+    expect(posts()).toBe(0);
+    expect(document.activeElement).toBe(field('Disk to erase'));
+    expect(field('Disk to erase').getAttribute('aria-invalid')).toBe('true');
+    expect(saidAt('Disk to erase')).toBe('Say which disk k4all may erase.');
+    expect(saidAt('Your public SSH key')).toContain('nobody can log in');
+    type('Disk to erase', '/dev/sda');
+    expect(field('Disk to erase').getAttribute('aria-invalid')).toBe('false');
+    type('Your public SSH key', '-----BEGIN OPENSSH PRIVATE KEY-----');
+    expect(saidAt('Your public SSH key')).toContain('This is a private key');
+    await press('Make the file');
+    expect(posts()).toBe(0);
+    expect(document.activeElement).toBe(field('Your public SSH key'));
+  });
+
+  it('says it when one leaves a field that is not right, and not while it is empty', async () => {
+    await open({ releases: [FILE_SINCE] });
+    fireEvent.blur(field('Disk to erase'));
+    expect(field('Disk to erase').getAttribute('aria-invalid')).toBe('false');
+    type('Name (optional)', 'Worker 7');
+    expect(field('Name (optional)').getAttribute('aria-invalid')).toBe('false');
+    fireEvent.blur(field('Name (optional)'));
+    expect(saidAt('Name (optional)')).toContain('Only small letters');
+    type('Name (optional)', 'kube-bootstrap');
+    expect(saidAt('Name (optional)')).toContain('The cluster has a node with this name.');
+  });
+
+  it('never asks for a password', async () => {
+    await open({ releases: [FILE_SINCE] });
+    expect(document.querySelector('input[type=password]')).toBeNull();
+    expect(page().toLowerCase()).not.toContain('password');
+  });
+
+  it.each([
+    ['the operator does not know it', { profile: false, releases: [FILE_SINCE] }],
+    ['the nodes are older', { profile: true, releases: ['v2.8.5'] }],
+    ['one node is older', { profile: true, releases: ['v2.8.5', FILE_SINCE] }],
+    ['no release is known', { profile: true, releases: [] }],
+  ])('is not offered when %s, and one sentence says from when', async (_, c) => {
+    cluster.profile = c.profile;
+    await open({ releases: c.releases });
+    expect(screen.queryByRole('radiogroup', { name: 'How it joins' })).toBeNull();
+    expect(screen.queryByLabelText('Disk to erase')).toBeNull();
+    expect(page()).toContain('When all your nodes run k4all v2.8.6 or later');
+    await press('Make the code');
+    expect(cluster.requests[0].spec).toEqual({ role: 'worker', ttl: '30m' });
+  });
+
+  it('leaves the way with the command to who wants it', async () => {
+    await open({ releases: [FILE_SINCE] });
+    fireEvent.click(screen.getByLabelText(/^Type a command/));
+    expect(page()).toContain('Install the new machine first');
+    await press('Make the code');
+    expect(cluster.requests[0].spec).toEqual({ role: 'worker', ttl: '30m' });
+  });
+
+  it('waits for the end of an upgrade, as the operator does', async () => {
+    await open({ releases: [FILE_SINCE, 'v2.8.7'] });
+    expect(page()).toContain('more than one release (v2.8.6, v2.8.7)');
+    expect(page()).toContain('The file is made when the upgrade is over.');
+  });
+
+  it('for a control plane needs the same confirmation as a code', async () => {
+    await open({ releases: [FILE_SINCE] });
+    fireEvent.click(screen.getByLabelText(/^Control plane/));
+    type('Disk to erase', '/dev/sda');
+    await press('Make the file');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    type('Your public SSH key', KEY);
+    await press('Make the file');
+    expect(posts()).toBe(0);
+    expect(screen.getByRole('dialog').textContent).toContain(
+      'Whoever gets this file can take over'
+    );
+    await press('I understand, make the file');
+    await pass(500);
+    expect(cluster.requests[0].spec).toMatchObject({ role: 'control', ttl: '1h', form: 'profile' });
+    await operatorSays(FILE_READY);
+    expect(page()).toContain('Whoever has this file can take over the whole cluster, for good');
+  });
+
+  it('is read at each download, let go after it, and kept nowhere', async () => {
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m =>
+      vi.spyOn(console, m).mockImplementation(() => undefined)
+    );
+    const stored = vi.spyOn(Storage.prototype, 'setItem');
+    cluster.requests = [fileJoin('j', FILE_READY)];
+    await open({ releases: [FILE_SINCE] });
+    await press('Show the file of j');
+    await press(SAVE);
+    expect(released).toEqual([]);
+    await pass(10000);
+    expect(released).toEqual([saved[0].url]);
+    await press(SAVE);
+    expect(secretReads()).toBe(2);
+    for (const secret of ['abcdef.0123456789abcdef', btoa(VOLUME).slice(-40), CODE]) {
+      expect(document.documentElement.outerHTML).not.toContain(secret);
+      expect(window.location.href).not.toContain(secret);
+      expect(JSON.stringify([stored.mock.calls, logs.map(l => l.mock.calls)])).not.toContain(
+        secret
+      );
+    }
+    expect(saved[0].name).not.toContain('abcdef');
+  });
+
+  it('is not given out when the Secret has something else, and the page says so', async () => {
+    cluster.requests = [fileJoin('j', FILE_READY)];
+    cluster.secret = () => ({ data: { code: btoa(CODE), 'k4allnode.iso': btoa(CODE) } });
+    await open({ releases: [FILE_SINCE] });
+    await press('Show the file of j');
+    await press(SAVE);
+    expect(saved).toEqual([]);
+    expect(page()).toContain('The Secret has no file that a new machine can use.');
+    cluster.secret = () => {
+      throw new Error(`Unexpected token in "${CODE}"`);
+    };
+    await press(SAVE);
+    expect(page()).toContain('The file could not be read. Try again.');
+    expect(page()).not.toContain(CODE);
+  });
+
+  it('is not given out when the join closes while it is read', async () => {
+    cluster.requests = [fileJoin('j', FILE_READY)];
+    let answer: (v: unknown) => void = () => undefined;
+    cluster.secret = () => new Promise(resolve => (answer = resolve));
+    await open({ releases: [FILE_SINCE] });
+    await press('Show the file of j');
+    await press(SAVE);
+    await operatorSays({ phase: 'Expired' }, 'j');
+    answer({ data: { 'k4allnode.iso': btoa(VOLUME) } });
+    await pass(10);
+    expect(saved).toEqual([]);
+    expect(page()).toContain('No machine used the file in time');
+    expect(page()).toContain('make a code, and type the command on it');
+  });
+
+  it('is named in the list with its node, before and after', async () => {
+    cluster.requests = [
+      fileJoin('j', FILE_READY),
+      fileJoin('k', { phase: 'Joined', nodeName: 'worker-8', nodeReady: true }),
+    ];
+    await open({ releases: [FILE_SINCE] });
+    const [a, b] = screen.getAllByRole('listitem');
+    expect(a.textContent).toContain('with a file for worker-7');
+    expect(b.textContent).toContain('worker-8');
+    expect(b.textContent).not.toContain('with a file');
   });
 });
 

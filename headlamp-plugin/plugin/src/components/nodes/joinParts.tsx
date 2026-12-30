@@ -23,6 +23,7 @@ import {
 import React from 'react';
 import { useNow } from '../../api/clock';
 import { readJoinCode } from '../../api/nodeJoinApi';
+import { keyOf } from '../../model/nodeFile';
 import {
   ADD_NODE_DOCS_URL,
   asksForCode,
@@ -41,6 +42,7 @@ import {
   timeLeft,
 } from '../../model/nodeJoin';
 import { Panel, TonePill } from '../common/ui';
+import { ForNode } from './joinFile';
 
 export function NodeLinks(props: { names: string[] }) {
   return (
@@ -169,7 +171,11 @@ function WhyAsked({ releases }: { releases: string[] }) {
   );
 }
 
-/** The old and the new way to give the code, with the code in it. */
+/**
+ * The old and the new way to give the code, with the code in it. An
+ * argument stays in the journal of the machine, what one types at a question
+ * does not (gpillon/k4all#372).
+ */
 function TypeOnNode(props: { code: string; asks: boolean }) {
   return props.asks ? (
     <>
@@ -177,6 +183,10 @@ function TypeOnNode(props: { code: string; asks: boolean }) {
       <CopyLine label="Command for the new machine" what="command" text={JOIN_SCRIPT} />
       <Typography>When it asks for the code, paste this and press Enter:</Typography>
       <CopyLine label="Code" what="code" text={props.code} />
+      <Typography variant="body2" color="text.secondary">
+        You paste the code apart from the command, so that it does not stay in the logs of the
+        machine.
+      </Typography>
     </>
   ) : (
     <>
@@ -306,20 +316,22 @@ export function SharedCodeAlarm(props: { requests: NodeJoinRequestObject[] }) {
           sx={{ border: '2px solid', borderColor: 'error.main', fontSize: '1rem' }}
         >
           <AlertTitle sx={{ fontWeight: 700 }}>
-            More than one machine joined with the same code
+            More than one machine joined with the same {keyOf(r)}
           </AlertTitle>
           <Typography>
             Nodes: <NodeLinks names={nodesOfSharedCode(r)} />
           </Typography>
           <Typography sx={{ mt: 1 }}>
-            A code is for one machine. If you do not know one of these nodes, somebody else has used
-            your code:{' '}
+            A {keyOf(r)} is for one machine. If you do not know one of these nodes, somebody else
+            has used yours:{' '}
             <a href={`${ADD_NODE_DOCS_URL}#remove-a-node`} target="_blank" rel="noreferrer">
               remove that node
             </a>{' '}
             now.
             {r.spec.role === 'control' &&
-              ' This code also opened the certificates of the cluster: whoever has them keeps control of it, also when the node is gone.'}
+              ` This ${keyOf(
+                r
+              )} also opened the certificates of the cluster: whoever has them keeps control of it, also when the node is gone.`}
           </Typography>
           <Typography variant="body2" sx={{ mt: 1 }}>
             This warning stays until you delete the request {r.metadata.name} below.
@@ -360,6 +372,7 @@ function RequestRow(props: {
             <b>{r.spec.role === 'control' ? 'Control plane' : 'Worker'}</b>
             <TonePill {...phaseView(r)} />
             {r.status?.nodeName && <NodeLinks names={[r.status.nodeName]} />}
+            <ForNode request={r} />
           </Stack>
           <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}>
             {name}, {when(r.metadata.creationTimestamp)}
@@ -377,8 +390,12 @@ function RequestRow(props: {
         </Box>
         <Stack direction="row" spacing={1}>
           {open && !props.shown && !r.metadata.deletionTimestamp && (
-            <Button size="small" onClick={props.onShow} aria-label={`Show the code of ${name}`}>
-              Show the code
+            <Button
+              size="small"
+              onClick={props.onShow}
+              aria-label={`Show the ${keyOf(r)} of ${name}`}
+            >
+              Show the {keyOf(r)}
             </Button>
           )}
           {props.mayDelete && (

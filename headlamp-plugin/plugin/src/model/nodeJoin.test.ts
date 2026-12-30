@@ -31,6 +31,7 @@ describe('a join request', () => {
     expect(ttlChoices('worker').map(t => t.value)).toContain('24h');
     expect(ttlChoices('control').map(t => t.value)).toEqual(['15m', '30m', '1h', '2h']);
     expect(ttlFor('control', '24h')).toBe('30m');
+    expect(ttlFor('worker', null)).toBe('30m');
     expect(ttlFor('control', '2h')).toBe('2h');
     expect(newJoinRequest('worker', '1h')).toEqual({
       apiVersion: 'k4all.magesgate.com/v1alpha1',
