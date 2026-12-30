@@ -374,6 +374,14 @@ def test_a_page_of_main_comes_to_a_release_before_the_other_files():
         ("Made for k4all", ["addons/hangar"]), ("From other projects", ["addons/calico"])]
 
 
+def test_a_page_of_main_can_lead_to_a_folder_that_the_release_does_not_have():
+    main = Tag({**main_files(**{"addons/hangar": "# Hangar\n\n[all](../../examples)\n"}).files, "examples/one.json": ""},
+               "main")
+    made = made_with(take(), main=main)
+    assert made.dead == []
+    assert "[all](https://github.com/gpillon/k4all/tree/main/examples)" in made.pages["addons/hangar"][1]
+
+
 def test_a_page_takes_the_place_of_the_one_of_the_tag():
     made = made_with(take(pages=("networking", "addons/hangar", "addons/calico")))
     assert made.pages["networking"][0] == "New" and "](../addons/hangar/)" in made.pages["networking"][1]

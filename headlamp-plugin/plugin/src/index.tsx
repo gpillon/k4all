@@ -15,6 +15,7 @@ import { BackupSettingsPage } from './components/backup/BackupSettingsPage';
 import { ComponentDetailPage } from './components/components/ComponentDetailPage';
 import { ComponentsPage } from './components/components/ComponentsPage';
 import NetworkPage from './components/network/NetworkPage';
+import { AddNodePage } from './components/nodes/AddNodePage';
 import { NodeSection } from './components/nodes/NodeSection';
 import { NodeSettingsPage } from './components/nodes/NodeSettingsPage';
 import { OverviewPage } from './components/overview/OverviewPage';
@@ -66,6 +67,12 @@ registerSidebarEntry({
   name: 'k4all-settings-nodes',
   label: 'Node settings',
   url: '/k4all/settings/nodes',
+});
+registerSidebarEntry({
+  parent: 'k4all',
+  name: 'k4all-add-node',
+  label: 'Add node',
+  url: '/k4all/add-node',
 });
 registerSidebarEntry({
   parent: 'k4all',
@@ -154,6 +161,18 @@ registerRoute({
   component: () => (
     <K4allLive>
       <NodeSettingsPage />
+    </K4allLive>
+  ),
+});
+
+registerRoute({
+  path: '/k4all/add-node',
+  exact: true,
+  name: 'k4all-add-node',
+  sidebar: 'k4all-add-node',
+  component: () => (
+    <K4allLive>
+      <AddNodePage />
     </K4allLive>
   ),
 });
