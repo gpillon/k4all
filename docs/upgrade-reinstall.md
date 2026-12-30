@@ -103,9 +103,17 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   node's backups next to each other the newest. When that file is not good, the
   node takes no other one by itself, also not from the next folder. It does not
   look on USB drives and data partitions: choose a backup that is there in the
-  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
-  as places where the node finds it by itself; do not count on that
+  installer, under **K4All Storage & Backup**. Before v2.8.5 `k4all-backup.sh`
+  names both as places where the node finds it by itself: it does not
   ([#429](https://github.com/gpillon/k4all/issues/429)).
+- From v2.8.5 a file gets a backup's name only when it is whole. When the disk is
+  full or the script is stopped, `k4all-backup.sh` ends with
+  `No backup was made` and the reason, and leaves no such file. A file
+  `k4all-backup.*.part` is what a power loss left: the next backup in that folder
+  deletes it when it is an hour old. Before v2.8.5 a cut file with a backup's name
+  stays, and the first boot takes it for the newest one: delete it. `gzip -t FILE`
+  tells whether a file is whole
+  ([#428](https://github.com/gpillon/k4all/issues/428)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,

@@ -11,9 +11,9 @@
 #   - if it ends with .tar.gz: it is treated as the full archive path
 #
 # Note:
-#   Automatic restore discovery looks for files matching:
+#   The installer and the first boot take only files with such a name for backups:
 #     k4all-backup-*.tar.gz
-#   If you choose a custom filename not matching that pattern, auto-detection may not find it.
+#   The archive gets its name when it is whole. Until then it is a .part file.
 
 set -euo pipefail
 
@@ -38,7 +38,7 @@ output-path:
   - a directory: the backup is written there with an automatic file name
   - a path ending in .tar.gz: the archive itself
 
-Automatic restore looks for files named k4all-backup-*.tar.gz.
+The installer and the first boot look for files named k4all-backup-*.tar.gz.
 
 Options:
   -h, --help   show this help and exit
@@ -154,11 +154,21 @@ mkdir -p "$BACKUP_DIR"
 ARCHIVE_BASENAME="$(basename "$ARCHIVE_PATH")"
 if [[ ! "$ARCHIVE_BASENAME" =~ ^k4all-backup-.*\.tar\.gz$ ]]; then
     warn "Archive name '$ARCHIVE_BASENAME' does not match k4all-backup-*.tar.gz"
-    warn "Automatic restore detection may not find it"
+    warn "The installer and the first boot do not find it under this name"
 fi
 
 WORK_DIR="$(mktemp -d /tmp/k4all-backup.XXXXXX)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+PART=""     # the archive while it is not whole
+WHY=""      # what went wrong with it
+# Also when a signal ends the script. The last line is the one that a person
+# reads, and k4all-upgrade puts it into its HOLD: no colors.
+finish() {
+    rm -rf "$WORK_DIR"
+    [ -n "$PART" ] || return 0
+    rm -f "$PART"
+    echo "[k4all-backup ERROR] No backup was made: ${ARCHIVE_PATH}: ${WHY:-stopped before it was whole}" >&2
+}
+trap finish EXIT
 
 log "Starting K4All backup for ${NODE_TYPE} node '${HOSTNAME_VAL}'"
 
@@ -168,7 +178,13 @@ log "Starting K4All backup for ${NODE_TYPE} node '${HOSTNAME_VAL}'"
 
 mkdir -p "$WORK_DIR/metadata"
 
-K4ALL_VERSION="$(jq -r '.version // "unknown"' /etc/k4all-config.json 2>/dev/null || echo 'unknown')"
+# Only 1.x has its version in the JSON. A node of 2.x that was restored from a
+# backup of 1.x can have that file too.
+if [ -f /etc/k4all-release.yaml ]; then
+    K4ALL_VERSION="$(yq -r '.spec.osImage.imageTag // "unknown"' /etc/k4all-release.yaml 2>/dev/null || echo 'unknown')"
+else
+    K4ALL_VERSION="$(jq -r '.version // "unknown"' /etc/k4all-config.json 2>/dev/null || echo 'unknown')"
+fi
 KUBELET_VERSION="$(kubelet --version 2>/dev/null | awk '{print $2}' || echo 'unknown')"
 # The node's InternalIP: the restore pins kubelet to it (--node-ip).
 NODE_IP=""
@@ -455,14 +471,34 @@ done
 # Create archive
 # ============================================================================
 
+# packing COMMAND...: a step of it. The first line of its error is the reason.
+packing() {
+    local said rc=0
+    said="$("$@" 2>&1 >/dev/null)" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    WHY="$(awk 'NF && !n++' <<<"$said")"     # gzip begins with an empty line
+    WHY="${WHY:-$1 ended with $rc}"
+    exit 1
+}
+
 log "Creating backup archive: ${ARCHIVE_PATH}"
-tar -czf "$ARCHIVE_PATH" -C "$WORK_DIR" .
+# What a power loss left. tar writes all the time, so a file that is an hour old
+# is of no backup that runs now.
+find "$BACKUP_DIR/" -maxdepth 1 -type f -name 'k4all-backup.*.part' -mmin +60 -delete 2>/dev/null || true
+
+# In the same folder, so that the last step is only a new name.
+PART="${BACKUP_DIR}/k4all-backup.${HOSTNAME_VAL}-${TIMESTAMP}-$$.part"
+packing tar -czf "$PART" -C "$WORK_DIR" .
+packing sync "$PART"
+packing tar -tzf "$PART"
+packing mv -fT "$PART" "$ARCHIVE_PATH"
+PART=""
+sync "$BACKUP_DIR" || warn "The new name may not be on the disk yet"
 
 ARCHIVE_SIZE="$(du -h "$ARCHIVE_PATH" | cut -f1)"
 log "Backup complete: ${ARCHIVE_PATH} (${ARCHIVE_SIZE})"
 log ""
-log "To restore automatically, place this archive where the installer can find it:"
-log "  - /var/opt/k4all/restore/"
-log "  - a mounted USB drive"
-log "  - a mounted data partition"
-log "  - any location scanned by the restore script for k4all-backup-*.tar.gz"
+log "Copy it to another machine, a USB stick or a disk that the installation does not format."
+log "To restore it, install the node again:"
+log "  - with the installer: choose it under K4All Storage & Backup, which looks on every disk and USB stick"
+log "  - without the installer: put it into /var/opt/k4all/restore/ before the first boot"
