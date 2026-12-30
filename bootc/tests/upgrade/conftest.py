@@ -321,13 +321,27 @@ class FakeHost(ku.Host):
         self.kubelet_restart_rc = 0  # rc of `systemctl restart kubelet`
         if role != "worker":
             self.write("/etc/kubernetes/manifests/etcd.yaml", "fake\n")
-            # what kubeadm writes, as far as the tool reads it
-            self.write(ku.APISERVER_MANIFEST, json.dumps(
+            self.static_pods(kubernetes)
+        self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
+
+    def static_pods(self, version):
+        """What kubeadm writes, as far as the tool reads it."""
+        for path in ku.CONTROL_PLANE_MANIFESTS:
+            name = os.path.basename(path)[:-len(".yaml")]
+            self.write(path, json.dumps(
                 {"kind": "Pod", "metadata": {"annotations": {
                     ku.APISERVER_ENDPOINT_ANNOTATION: "192.0.2.11:6443"}},
-                 "spec": {"containers": [{"command": [
-                     "kube-apiserver", "--advertise-address=192.0.2.11"]}]}}))
-        self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
+                 "spec": {"containers": [{
+                     "command": [name, "--advertise-address=192.0.2.11"],
+                     "image": "registry.k8s.io/%s:v%s" % (name, version)}]}}))
+
+    def control_plane_of_a_backup(self, version):
+        """The etcd and the static pods come from a backup, the kubelet from
+        the image."""
+        self.apiserver = self.cluster_version = version
+        self.cluster_config["kubernetesVersion"] = "v" + version
+        self.kube_proxy = "registry.k8s.io/kube-proxy:v" + version
+        self.static_pods(version)
 
     # --- environment ---------------------------------------------------
     def now(self):
@@ -569,13 +583,19 @@ class FakeHost(ku.Host):
                 return Proc(fh.read().split()[-1] + "\n")
         if args[:2] == ["upgrade", "apply"]:
             target = args[2].lstrip("v")
+            if ku.minors_apart(self.apiserver, target) > 1:
+                return Proc(returncode=1, stderr='Specified version to upgrade to "v%s" is too '
+                            "high; kubeadm can upgrade only 1 minor version at a time" % target)
             self.apiserver = target
+            self.static_pods(target)
             self.cluster_version = target
             self.cluster_config["kubernetesVersion"] = "v" + target
             if self.kube_proxy:
                 self.kube_proxy = "registry.k8s.io/kube-proxy:v" + target
             return Proc()
         if args[:2] == ["upgrade", "node"]:
+            if self.exists(ku.APISERVER_MANIFEST):
+                self.static_pods(self.cluster_config["kubernetesVersion"].lstrip("v"))
             return Proc()
         if args[:2] == ["config", "migrate"]:
             new = args[args.index("--new-config") + 1]

@@ -390,6 +390,7 @@ def test_a_static_pod_that_names_no_address_leaves_the_one_in_admin_conf(
         os.unlink(host.path(ku.APISERVER_MANIFEST))
     else:
         host.write(ku.APISERVER_MANIFEST, text)
+    host.static_pods = lambda version: None     # and kubeadm leaves it like that
     host.address_elsewhere = "1.36.6"
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
     assert asked_for_its_version(host)[0] == ["--request-timeout=20s"]
