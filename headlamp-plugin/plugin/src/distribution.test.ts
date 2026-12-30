@@ -42,6 +42,10 @@ const ROLES = ['k4all-viewer', 'k4all-editor', 'k4all-upgrader'];
 const K4ALL = 'k4all.magesgate.com';
 
 describe('distribution/rbac.yaml', () => {
+  it('gives nobody a role when it is applied as it is', () => {
+    expect(docs.map(d => d.kind)).toEqual(ROLES.map(() => 'ClusterRole'));
+  });
+
   it.each(ROLES)('%s reads every k4all resource and the nodes', name => {
     const rules = role(name);
     for (const resource of [

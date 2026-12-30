@@ -897,10 +897,15 @@ roles for users other than admin (`galleria-viewer`, `galleria-installer`,
 The admin token can do everything. For other users there are three
 ClusterRoles in
 [`headlamp-plugin/distribution/rbac.yaml`](../headlamp-plugin/distribution/rbac.yaml).
-k4all does not install them: take the file, look at its end, and apply it.
-**The bindings at its end are examples, and they work at once**: they give
-`k4all-editor` and `k4all-upgrader` to every member of a group `k4all-ops`.
-Put your own group or user there, or take them out.
+k4all does not install them: take the file and apply it. It gives no role to
+anybody. The bindings at its end are examples in comments: to use one, copy it
+without the `# ` to a file of your own, put your group or user in it, and apply
+that file too.
+
+The file of v2.8.5 and before gives `k4all-editor` and `k4all-upgrader` to every
+member of a group `k4all-ops` when it is applied as it is. Those bindings stay
+until you delete them:
+`kubectl delete clusterrolebinding k4all-editor-ops k4all-upgrader-ops`.
 
 | Role | Can |
 |---|---|
