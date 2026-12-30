@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A node whose first boot is stopped takes no update by itself (#451), whoever
 asks for it: the timer, the plan that goes on after a reboot, the k4all-operator.
-A person can still start one."""
+Neither does one that waits for its first join. A person can still start one."""
 
 import datetime
 import os
@@ -144,3 +144,57 @@ def test_status_and_the_login_say_so(node, capsys):
     # the shell steps say it with the same words
     assert 'FIRST_BOOT_NO_UPDATES="%s"\n' % ku.FIRST_BOOT_NO_UPDATES \
         in read(BIN, "k4all-utils")
+
+
+# --- a worker or a control plane that waits for its first join -------------------
+JOINED = {"control": ku.ADMIN_KUBECONFIG, "worker": ku.KUBELET_KUBECONFIG}
+NO_CLUSTER = "this node is in no cluster yet"
+
+
+@pytest.fixture
+def not_joined(make_host):
+    def factory(role, version="v2.5.0", allow="minor"):
+        host = make_host(version=version, kubernetes="1.35.10", role=role)
+        write_graph(host, GRAPH)
+        host.write(ku.CONFIG_FILE, "mode: auto\nautoAllow: %s\n" % allow)
+        host.clock = WINDOW
+        os.remove(host.path(JOINED[role]))
+        return host
+    return factory
+
+
+@pytest.mark.parametrize("role", sorted(JOINED))
+@pytest.mark.parametrize("version,allow,to", [
+    ("v2.5.0", "minor", "v2.6.0"),      # Kubernetes 1.36, and the cluster has 1.35
+    ("v2.3.0", "patch", "v2.3.1"),
+])
+def test_a_node_that_is_to_join_does_not_go_ahead_of_its_cluster(not_joined, role, version, allow, to):
+    host = not_joined(role, version, allow)
+    assert run_cli(host, "auto") == 0
+    assert state(host) is None and nothing_started(host)
+    assert [m for m in host.logs if "no new plan: " + NO_CLUSTER in m]
+    host.write(JOINED[role], "fake\n")
+    assert run_cli(host, "auto") == 0
+    assert state(host)["hop"]["to"] == to
+
+
+@pytest.mark.parametrize("role", sorted(JOINED))
+def test_a_person_updates_a_node_that_is_to_join(not_joined, role):
+    host = not_joined(role)
+    assert run_cli(host, "run", "--to", "v2.6.0", "--yes") == 0
+    assert host.reboots == 1
+
+
+def test_status_says_that_the_node_waits_for_its_join(not_joined, capsys):
+    host = not_joined("worker")
+    capsys.readouterr()
+    assert run_cli(host, "status") == 0
+    assert "\nInstall:   waits for the join: " in capsys.readouterr().out
+    stop(host)      # a join that failed says so, and the updates once
+    assert run_cli(host, "status") == 0
+    out = capsys.readouterr().out
+    assert ku.FIRST_BOOT_NO_UPDATES in out and "waits for the join" not in out
+    os.remove(host.path(ku.FIRST_BOOT_ERROR_FILE))
+    host.write(ku.KUBELET_KUBECONFIG, "fake\n")
+    run_cli(host, "status")
+    assert "Install:" not in capsys.readouterr().out

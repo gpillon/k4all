@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A backup of k4all 1.x brings back the node's settings (#452).
+"""A backup of k4all 1.x brings back the node's settings (#452). A proxy that was
+given for the new installation wins over the backup's, also over one of 2.x.
 
 They are in the k4all-config.json of the backup, and the installer has written a
 k4all-config.yaml for the new installation. k4all-restore.sh and
@@ -44,12 +45,15 @@ V18 = {
 }
 
 
-def installer():
-    """What the installer writes when nobody changes anything but the proxy and
-    a setting that k4all 1.x did not have."""
+TYPED = "http://installer:pa55@installer.example:3128"
+
+
+def installer(proxy=""):
+    """What the installer writes when nobody changes anything but a setting that
+    k4all 1.x did not have, and the proxy."""
     with open(DEFAULT, encoding="utf-8") as fh:
         config = yaml.safe_load(fh)
-    config["spec"]["proxy"]["httpProxy"] = "http://installer.example:3128"
+    config["spec"]["proxy"]["httpProxy"] = proxy
     config["spec"]["ingress"]["traefik"]["dedicatedIP"] = "192.0.2.77"
     return config
 
@@ -151,7 +155,6 @@ def test_a_setting_that_the_backup_does_not_have_is_what_1x_did_without_it(node)
 }
 """})
     assert spec["proxy"] == {"httpProxy": "", "httpsProxy": "", "noProxy": ""}
-    assert "proxy.httpProxy: empty (instead of another one)" in out
     assert spec["cluster"]["customApiEndPoint"] == "api.example"
     assert spec["cluster"]["apiEndPointUseHostName"] is True
 
@@ -195,6 +198,52 @@ def test_with_a_backup_of_2x_its_yaml_wins_as_before(node):
     _, spec = first_boot(node, {"config/k4all-config.yaml": yaml.safe_dump(mine),
                                 **legacy(V18)})
     assert spec == mine["spec"]
+
+
+# --- the proxy ---------------------------------------------------------------------
+def backup_with(release, http="", https="", no=""):
+    """The files of a backup of 1.x or 2.x with this proxy."""
+    if release == "1.x":
+        return legacy({**V18, "proxy": {"http_proxy": http, "https_proxy": https, "no_proxy": no}})
+    config = installer()
+    config["spec"]["proxy"] = {"httpProxy": http, "httpsProxy": https, "noProxy": no}
+    return {"config/k4all-config.yaml": yaml.safe_dump(config)}
+
+
+@pytest.mark.parametrize("release", ["1.x", "2.x"])
+@pytest.mark.parametrize("typed,old,http", [
+    (TYPED, "", TYPED),
+    (TYPED, "http://old.example:3128", TYPED),
+    ("", "http://old.example:3128", "http://old.example:3128"),
+    ("", "", ""),
+], ids=["only typed", "both", "only in the backup", "none"])
+def test_a_proxy_that_was_typed_wins(node, release, typed, old, http):
+    (node.root / "etc/k4all-config.yaml").write_text(yaml.safe_dump(installer(typed)))
+    # noProxy was not typed: the networks of the cluster in it are the backup's
+    out, spec = first_boot(node, backup_with(release, old, old, "10.0.0.0/8,.example"))
+    assert spec["proxy"] == {"httpProxy": http, "httpsProxy": old, "noProxy": "10.0.0.0/8,.example"}
+    assert ("proxy.httpProxy: the one given for this installation" in out) == bool(typed)
+    assert "proxy.noProxy: the one given" not in out
+    assert "pa55" not in out, "no secret in the log"
+    assert "installer-config.yaml" not in os.listdir(node.root / "opt/k4all")
+
+
+@pytest.mark.parametrize("release", ["1.x", "2.x"])
+def test_the_proxy_of_an_earlier_try_was_not_typed(node, release):
+    node.backup(backup_with(release, "http://first.example:3128"), "bootstrap")
+    assert node.run(RESTORE).returncode == 1        # no etcd: it stops after the settings
+    _, spec = first_boot(node, backup_with(release, "http://second.example:3128"))
+    assert spec["proxy"]["httpProxy"] == "http://second.example:3128"
+
+
+@pytest.mark.parametrize("release", ["1.x", "2.x"])
+def test_a_typed_proxy_wins_at_the_second_try_too(node, release):
+    (node.root / "etc/k4all-config.yaml").write_text(yaml.safe_dump(installer(TYPED)))
+    node.backup(backup_with(release), "bootstrap")
+    assert node.run(RESTORE).returncode == 1
+    assert settings(node)["proxy"]["httpProxy"] == TYPED
+    _, spec = first_boot(node, backup_with(release))
+    assert spec["proxy"]["httpProxy"] == TYPED
 
 
 def test_without_a_restore_the_yaml_wins_as_before(node):

@@ -18,7 +18,8 @@ answer. The node has to be installed again to restore it.
 Before v2.8.3 the installer said nothing in these cases, and the node was set up
 as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
 of the backup on another machine or on a USB stick before you install a node
-again.
+again. From v2.8.5 only root can read a backup, so copy it from your machine with
+`ssh core@NODE sudo cat /var/opt/k4all/backups/FILE > FILE`.
 
 ## Which ISO to restore with
 
@@ -103,9 +104,17 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   node's backups next to each other the newest. When that file is not good, the
   node takes no other one by itself, also not from the next folder. It does not
   look on USB drives and data partitions: choose a backup that is there in the
-  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
-  as places where the node finds it by itself; do not count on that
+  installer, under **K4All Storage & Backup**. Before v2.8.5 `k4all-backup.sh`
+  names both as places where the node finds it by itself: it does not
   ([#429](https://github.com/gpillon/k4all/issues/429)).
+- From v2.8.5 a file gets a backup's name only when it is whole. When the disk is
+  full or the script is stopped, `k4all-backup.sh` ends with
+  `No backup was made` and the reason, and leaves no such file. A file
+  `k4all-backup.*.part` is what a power loss left: the next backup in that folder
+  deletes it when it is an hour old. Before v2.8.5 a cut file with a backup's name
+  stays, and the first boot takes it for the newest one: delete it. `gzip -t FILE`
+  tells whether a file is whole
+  ([#428](https://github.com/gpillon/k4all/issues/428)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
@@ -140,6 +149,9 @@ boot then does with them depends on the release of the ISO that you install with
 - **Its settings** are those of its ClusterConfig. The node's `/etc/k4all-config.yaml` is not applied to the cluster,
   also when you edited that file before the backup. It is for the node: its setup and its proxy. The settings of a
   cluster that runs change only in the ClusterConfig, so you need none of the commands below.
+- **The proxy of the node** is the one that you give for the new installation, in its
+  [kickstart](proxy.md#set-it-at-the-installation). A value of it that you leave out there is the one of the backup.
+  Before v2.8.5 all of it is the backup's.
 - **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
   components go forward to that release, but [Kubernetes does not](#which-iso-to-restore-with).
   `journalctl -u fck8s-operator-deploy` says which of the two was done.
@@ -195,7 +207,8 @@ k4all 1.x keeps the settings of a node in `/etc/k4all-config.json`. From v2.8.5 
 
 | Settings | From |
 | --- | --- |
-| The CNI, the firewall, Virtualization, Argo CD, the API address and its high availability, the proxy | the backup. One that the backup does not have is what 1.x did without it: no proxy section means no proxy |
+| The CNI, the firewall, Virtualization, Argo CD, the API address and its high availability | the backup. One that the backup does not have is what 1.x did without it |
+| The proxy | the [kickstart](proxy.md#set-it-at-the-installation) of the new installation. What you leave out there is the one of the backup |
 | The networks of the pods and the Services | the backup's `/etc/k8s-config.yaml`, where 1.x has them |
 | What 1.x has no setting for, such as the ingress, Rook and NFS | the new installation. Two defaults for new clusters are not applied to the cluster: `maxPods: 250` and the metadata service of the VMs |
 | The CNI of a control plane or a worker that joins | nowhere: it is the bootstrap node's choice |
