@@ -51,6 +51,7 @@ import {
   MachineAnswers,
   machineErrors,
   machineOf,
+  machineWords,
   networkStart,
   newAnswers,
 } from '../../model/machineJoin';
@@ -399,9 +400,7 @@ export function MachineForm(props: {
             label="How long the join is open"
             value={ttl}
             onChange={e => setTtl(e.target.value)}
-            helperText={`The machine has ${
-              MACHINE_TTLS.find(t => t.value === ttl)!.begin
-            } to begin. The rest is for the installation.`}
+            helperText="The end of this time is for the installation, and the machine has to begin before. The request says until when."
             size="small"
             sx={{ minWidth: { sm: 320 } }}
           >
@@ -462,6 +461,7 @@ export function MachineRequest({ request: r }: { request: NodeJoinRequestObject 
   }
   const state = r.status?.machine;
   const until = beginsUntil(r);
+  const words = machineWords(r);
   const next = afterwards(r);
   return (
     <>
@@ -470,6 +470,7 @@ export function MachineRequest({ request: r }: { request: NodeJoinRequestObject 
         <MuiLink href={clusterURL(hostPath(m.host))} underline="hover">
           {m.host}
         </MuiLink>
+        {words && ` (${words})`}
         {m.name && !r.status?.nodeName && (
           <>
             {' '}

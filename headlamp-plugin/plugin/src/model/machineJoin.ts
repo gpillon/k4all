@@ -26,15 +26,12 @@ export function machineHere(served: boolean, releases: string[]): HereFrom {
   return releases.length > 0 && releases.every(r => atLeast(r, MACHINE_SINCE)) ? 'yes' : 'later';
 }
 
-/** The end of a join is kept for the installation: a machine has to begin before. */
-const INSTALL_MS = 90 * 60000;
-
-/** How long a request is open, and how much of it the machine has to begin. */
+/** How long a request is open. The operator keeps the end of it for the installation. */
 export const MACHINE_TTLS = [
-  { value: '2h', label: '2 hours', begin: '30 minutes' },
-  { value: '3h', label: '3 hours', begin: '1 hour and a half' },
-  { value: '8h', label: '8 hours', begin: '6 hours and a half' },
-  { value: '24h', label: '24 hours', begin: '22 hours and a half' },
+  { value: '2h', label: '2 hours' },
+  { value: '3h', label: '3 hours' },
+  { value: '8h', label: '8 hours' },
+  { value: '24h', label: '24 hours' },
 ];
 export const MACHINE_TTL = '3h';
 
@@ -194,10 +191,14 @@ export const hasBegun = (r: NodeJoinRequestObject) => !!r.status?.machine?.fetch
 
 /** Until when the machine can begin; undefined when it has begun, or when it is not known. */
 export function beginsUntil(r: NodeJoinRequestObject): string | undefined {
-  const end = Date.parse(r.status?.expiresAt ?? '');
-  return r.status?.phase !== 'Ready' || hasBegun(r) || Number.isNaN(end)
-    ? undefined
-    : new Date(end - INSTALL_MS).toISOString();
+  return r.status?.phase !== 'Ready' || hasBegun(r) ? undefined : r.status.machine?.beginBefore;
+}
+
+/** "Dell Inc. OptiPlex 7060, serial number S1": the machine itself, or nothing. */
+export function machineWords(r: NodeJoinRequestObject): string {
+  const m = r.status?.machine;
+  const model = [m?.manufacturer, m?.product].filter(Boolean).join(' ');
+  return [model, m?.serialNumber && `serial number ${m.serialNumber}`].filter(Boolean).join(', ');
 }
 
 /**
