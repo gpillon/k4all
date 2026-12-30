@@ -1200,8 +1200,6 @@ cluster. The rules of the page:
   it is the one that asks, and erases nothing, when it does not find the
   file. The release is the one in the operator's message, which is in the
   file too, and not what the nodes run later.
-- Over plain http a browser can hold a download back. The page says so only
-  there.
 
 **What to type** follows the releases of the nodes (`nodeRelease` and
 `nodes[].release` in `ClusterUpgrade.status`, not `currentRelease`, which a

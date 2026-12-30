@@ -227,7 +227,7 @@ export function JoinFile(props: {
       // the join closed meanwhile: the file is worth nothing
       if (!gone.current) {
         save(file, name);
-        setSaid(`Your browser saves it as ${name}.`);
+        setSaid(`Your browser saves it as ${name}. If it holds the file back, choose to keep it.`);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -261,9 +261,6 @@ export function JoinFile(props: {
             sx={{ mt: 0.5, minHeight: '1.5em', wordBreak: 'break-word' }}
           >
             {said}
-            {said &&
-              !window.isSecureContext &&
-              ' This console has no https, so the browser may hold the file back: choose to keep it.'}
           </Typography>
           {error && <Alert severity="warning">{error}</Alert>}
         </li>

@@ -49,6 +49,7 @@ describe('what the admin typed', () => {
     ['no disk', { disk: ' ' }, 'disk'],
     ['a disk without its folder', { disk: 'sda' }, 'disk'],
     ['a way up', { disk: '/dev/../etc' }, 'disk'],
+    ['a way up further on', { disk: '/dev/disk/../sda' }, 'disk'],
     ['a line in the disk', { disk: '/dev/sda\nrm' }, 'disk'],
     ['a long path', { disk: `/dev/${'a'.repeat(251)}` }, 'disk'],
     ['no address', { address: '' }, 'address'],
