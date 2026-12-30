@@ -26,6 +26,8 @@ CR_NAME = "k4all-cluster-config"
 # File paths (relative to sysroot, without leading slash)
 K4ALL_CONFIG_PATH = "etc/k4all-config.yaml"
 K4ALL_NODE_TYPE_PATH = "etc/node-type"
+# A node without vg_data (--no-vg-data): setup-lvm.sh looks for this file.
+K4ALL_NO_VG_DATA_PATH = "etc/k4all/no-vg-data"
 K4ALL_JOIN_PATH = "etc/k4all/join.json"
 
 # Valid values for configuration options

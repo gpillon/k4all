@@ -85,6 +85,11 @@ the disk is erased**, with the attended installer too.
 If you make a layout of your own, make the volume group `vg_data` in it too. Without it the node has no TopoLVM volumes,
 unless k4all finds an empty Linux partition for it (number 5, 6, 7 or 4 of the first disk).
 
+**A node without `vg_data`:** the option `--no-vg-data` in a kickstart gives all of the disk to the system. In a layout of
+your own, k4all then takes no partition for `vg_data` either, also not at the first boot. TopoLVM makes no volumes on
+such a node: a pod with a volume of the class `topolvm-provisioner` cannot run there. The node works with volumes of
+another storage, such as NFS or Rook. A `vg_data` of an earlier k4all stays, and is used, with this option too.
+
 ### With a kickstart
 
 The settings of k4all are the section `%addon com_k4all_installer` of a kickstart. Its options, and the fields that it

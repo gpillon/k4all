@@ -16,6 +16,8 @@ over for good. Give it to nobody, and erase it after the installation.
 **All of the disk that the volume names**, without a question. One thing stays, as with every k4all ISO: a volume group
 `vg_data` of an earlier k4all, with the volumes of TopoLVM in it.
 
+The node always gets a `vg_data`. The option `--no-vg-data` of the installer is for a kickstart.
+
 The other disks are not touched. The installer stops before it writes anything when the disk is not in the machine, is
 the join volume, or is the stick that the installer runs from.
 

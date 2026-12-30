@@ -29,7 +29,7 @@ from com_k4all_installer.api_endpoint import api_endpoint_warning
 from com_k4all_installer import join_data
 from com_k4all_installer.backup_scan import copy_whole
 from com_k4all_installer.constants import (
-    K4ALL_CONFIG_PATH, K4ALL_JOIN_PATH, K4ALL_NODE_TYPE_PATH,
+    K4ALL_CONFIG_PATH, K4ALL_JOIN_PATH, K4ALL_NO_VG_DATA_PATH, K4ALL_NODE_TYPE_PATH,
     CR_API_VERSION, CR_KIND, CR_NAME,
     node_cluster_config,
 )
@@ -210,6 +210,12 @@ class K4AllInstallationTask(Task):
         storage_config = self._install_config.get("storage", {}).get("vg_data", {})
         if storage_config.get("enabled", "true") != "true":
             log.info("vg_data creation disabled in config")
+            # The first boot takes an empty partition for it otherwise.
+            path = joinpath(self._sysroot, K4ALL_NO_VG_DATA_PATH.lstrip("/"))
+            makedirs(dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("Installed with --no-vg-data: k4all makes no volume "
+                        "group vg_data on this node.\n")
             return
 
         result = subprocess.run(

@@ -178,12 +178,15 @@ class TestK4AllInstallationTask:
             if "vgdisplay" in str(c) or "vgcreate" in str(c) or "pvcreate" in str(c)
         ]
         assert len(vg_calls) == 0
+        assert os.path.exists(os.path.join(task._sysroot, "etc/k4all/no-vg-data")), \
+            "the first boot must know it too"
 
     def test_vg_data_already_exists_skips(self):
         task = self._make_task()
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             task.run()
+        assert not os.path.exists(os.path.join(task._sysroot, "etc/k4all/no-vg-data"))
 
         create_calls = [
             c for c in mock_run.call_args_list

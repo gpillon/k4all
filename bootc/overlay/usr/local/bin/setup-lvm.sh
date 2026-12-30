@@ -43,7 +43,14 @@ holds_nothing() {
 if vgdisplay vg_data &>/dev/null; then
     echo "Volume group vg_data already exists."
 else
-    # Check if vg_data is disabled in a legacy install config.
+    # The installer writes the first file with --no-vg-data. The second one is
+    # the install config of k4all 1.x.
+    if [ -e "$ROOT/etc/k4all/no-vg-data" ]; then
+        echo "This node was installed without vg_data (/etc/k4all/no-vg-data)."
+        mkdir -p "$ROOT/opt/k4all"
+        touch "$DONE_FILE"
+        exit 0
+    fi
     if [ -f "$ROOT/etc/k4all-config.json" ]; then
         VG_ENABLED=$(jq -r '.storage.vg_data.enabled // "true"' "$ROOT/etc/k4all-config.json")
         if [ "$VG_ENABLED" = "false" ]; then
