@@ -11,6 +11,7 @@ import { atLeast, CAPABILITY_RELEASE } from './capabilities';
 import { FileAnswers, fileErrors, FileField, NO_ANSWERS, profileOf } from './nodeFile';
 import type { NodeJoinMachine, NodeJoinRequestObject } from './nodeJoin';
 import { parseQuantity } from './nodeSettings';
+import type { NodeLike } from './types';
 import { CLOISTER_NAMESPACE, HostDisk, HostObject, isWaiting } from './waitingHosts';
 
 /** The first release whose files Cloister can give to a machine. */
@@ -146,8 +147,12 @@ export function answersFor(h: HostObject): Pick<MachineAnswers, 'disk' | 'card' 
 export const newAnswers = (h: HostObject): MachineAnswers => ({ ...NO_ANSWERS, ...answersFor(h) });
 
 /** What is wrong, by field, in the order of the form; empty when the request can be sent. */
-export function machineErrors(h: HostObject, a: MachineAnswers): MachineErrors {
-  const typed = fileErrors(a);
+export function machineErrors(
+  h: HostObject,
+  a: MachineAnswers,
+  nodes: NodeLike[] = []
+): MachineErrors {
+  const typed = fileErrors(a, nodes);
   const cards = cardChoices(h);
   const all: MachineErrors = {
     trusted: networkStart(h) && !a.trusted ? 'Without this the machine is refused.' : undefined,

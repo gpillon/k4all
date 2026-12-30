@@ -194,7 +194,10 @@ async function open() {
       spec: { components: cluster.component ? { 'cloister-boot': { version: 'v0.2.0' } } : {} },
     } as unknown as ReleaseManifestObject,
     extraClusterConfigs: [],
-    nodes: [],
+    nodes: ['worker-1', 'worker-3'].map((name, i) => ({
+      metadata: { name },
+      status: { conditions: [{ type: 'Ready', status: i ? 'Unknown' : 'True' }] },
+    })),
     nodeConfigs: [],
     loading: false,
     crdsMissing: false,
@@ -549,6 +552,19 @@ describe('a machine that waits becomes a node of this cluster', () => {
     expect(text()).toContain('It becomes a node of this cluster: see the requests below.');
     expect(requests()).toContain(`Machine a as worker-7, disk ${DISKS[0].byID}`);
     expect(calls.some(c => c.includes('/secrets/'))).toBe(false);
+  });
+
+  it('not with the name of a Ready node; with the one of a node that is not Ready', async () => {
+    await filled();
+    type('Name (optional)', 'worker-1');
+    await press('Add the machine');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(text()).toContain('The cluster has a node worker-1 already, and it is Ready');
+    expect(document.activeElement?.id).toBe('join-machine-name');
+    type('Name (optional)', 'worker-3');
+    expect(text()).toContain('Take the name only for the same machine, installed again.');
+    await press('Add the machine');
+    expect(screen.queryByRole('dialog')).not.toBeNull();
   });
 
   it('with a fixed address, for the card that reached Cloister', async () => {

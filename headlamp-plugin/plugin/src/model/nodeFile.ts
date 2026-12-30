@@ -8,7 +8,9 @@
  */
 
 import { atLeast } from './capabilities';
+import { findCondition } from './health';
 import type { NodeJoinRequestObject } from './nodeJoin';
+import type { NodeLike } from './types';
 
 /** The first release whose ISO reads the file. The one place that says it. */
 export const FILE_SINCE = 'v2.8.6';
@@ -188,10 +190,28 @@ function networkErrors(a: FileAnswers): FileErrors {
   return errors;
 }
 
+/**
+ * Whether a node has the name already. The operator refuses the name of a
+ * Ready one (nameTaken); one that is not Ready can be this machine, which is
+ * installed again.
+ */
+export function nameUse(name: string, nodes: NodeLike[]): 'ready' | 'notReady' | null {
+  const node = nodes.find(n => n.metadata.name === name);
+  if (!node) {
+    return null;
+  }
+  return findCondition(node.status?.conditions, 'Ready')?.status === 'True' ? 'ready' : 'notReady';
+}
+
 /** What is wrong, by field, in the order of the page; empty when a request can be made. */
-export function fileErrors(a: FileAnswers): FileErrors {
+export function fileErrors(a: FileAnswers, nodes: NodeLike[] = []): FileErrors {
+  const name = a.name.trim();
   const all: FileErrors = {
-    name: nameError(a.name.trim()),
+    name:
+      nameError(name) ||
+      (nameUse(name, nodes) === 'ready'
+        ? `The cluster has a node ${name} already, and it is Ready: choose another name.`
+        : undefined),
     disk: diskError(a.disk.trim()),
     ...(a.fixed ? networkErrors(a) : {}),
     sshKeys: keysError(a.sshKeys),

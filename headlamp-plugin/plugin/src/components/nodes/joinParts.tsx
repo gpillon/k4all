@@ -22,7 +22,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useNow } from '../../api/clock';
-import { readJoinCode } from '../../api/nodeJoinApi';
+import { readJoinCode, useNodeGone } from '../../api/nodeJoinApi';
 import { hasBegun } from '../../model/machineJoin';
 import { keyOf } from '../../model/nodeFile';
 import {
@@ -42,7 +42,8 @@ import {
   sortRequests,
   timeLeft,
 } from '../../model/nodeJoin';
-import { Panel, TonePill } from '../common/ui';
+import { NodeLike } from '../../model/types';
+import { Mono, Panel, TonePill } from '../common/ui';
 import { ForNode } from './joinFile';
 import { MachineRequest } from './machineJoin';
 
@@ -348,8 +349,18 @@ function when(iso: string | undefined): string {
   return iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
 }
 
+/** In place of "It is Ready", which the operator said last. */
+export function NodeGone({ name }: { name?: string }) {
+  return (
+    <>
+      The machine joined as <Mono>{name}</Mono>, and its Node is not in the cluster any more.
+    </>
+  );
+}
+
 function RequestRow(props: {
   request: NodeJoinRequestObject;
+  nodes: NodeLike[];
   shown: boolean;
   busy: boolean;
   mayDelete: boolean;
@@ -361,6 +372,7 @@ function RequestRow(props: {
   const name = r.metadata.name;
   const machine = !!r.spec.machine;
   const close = machine ? 'Take back' : 'Close the join';
+  const gone = useNodeGone(r, props.nodes);
   return (
     <Box
       component="li"
@@ -374,8 +386,8 @@ function RequestRow(props: {
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
             <b>{r.spec.role === 'control' ? 'Control plane' : 'Worker'}</b>
-            <TonePill {...phaseView(r)} />
-            {r.status?.nodeName && <NodeLinks names={[r.status.nodeName]} />}
+            <TonePill {...phaseView(r, gone)} />
+            {r.status?.nodeName && !gone && <NodeLinks names={[r.status.nodeName]} />}
             <ForNode request={r} />
           </Stack>
           <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}>
@@ -389,7 +401,7 @@ function RequestRow(props: {
           <MachineRequest request={r} />
           {!props.shown && r.status?.message && !codeSecret(r) && (
             <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
-              {r.status.message}
+              {gone ? <NodeGone name={r.status.nodeName} /> : r.status.message}
             </Typography>
           )}
         </Box>
@@ -422,6 +434,7 @@ function RequestRow(props: {
 
 export function RequestList(props: {
   requests: NodeJoinRequestObject[];
+  nodes: NodeLike[];
   shownUid: string | null;
   busyUid: string | null;
   mayDelete: boolean;
@@ -447,6 +460,7 @@ export function RequestList(props: {
             <RequestRow
               key={r.metadata.uid ?? r.metadata.name}
               request={r}
+              nodes={props.nodes}
               shown={r.metadata.uid === props.shownUid}
               busy={r.metadata.uid === props.busyUid}
               mayDelete={props.mayDelete}
