@@ -254,7 +254,7 @@ def test_a_join_that_is_really_over_is_said_from_the_first_try_on(control, role)
     end = ended_by_the_clock(days=1)
     join_data(control, role, expiresAt=end)
     # The endpoint's check takes the message away at each try, and kubeadm then
-    # waits for five minutes: what does the node say meanwhile?
+    # waits for half a minute: what does the node say meanwhile?
     seen = control.root / "tmp/seen"
     fake(control.root / "usr/local/bin", "k4all-upgrade", 'rm -f "%s" "%s"' % tuple(
         control.root / "run" / name for name in ("k4all/first-boot-error", "motd.d/k4all-first-boot")))
@@ -381,7 +381,8 @@ def kubeadm_got(node, role):
     want = {"apiVersion": "kubeadm.k8s.io/v1beta4", "kind": "JoinConfiguration",
             "discovery": {"bootstrapToken": {
                 "apiServerEndpoint": DATA["endpoint"], "token": DATA["token"],
-                "caCertHashes": DATA["caCertHashes"]}}}
+                "caCertHashes": DATA["caCertHashes"]}},
+            "timeouts": {"discovery": "30s"}}
     if role == "control":
         want["controlPlane"] = {"certificateKey": "c" * 64}
     assert config == want
@@ -469,7 +470,7 @@ def test_after_the_clean_up_the_join_is_the_admins(control):
     assert state(control) is None and control.stopped() is None
 
 
-WAITS = "kubeadm can wait up to five minutes without a word"
+WAITS = "kubeadm waits half a minute without a word"
 
 
 def role_joins(control, role):
@@ -489,6 +490,7 @@ def test_a_join_that_changed_nothing_says_what_to_do(control, role):
     assert proc.returncode == 1
     assert 0 <= proc.stdout.index(WAITS) < proc.stdout.index("KUBEADM RUNS"), \
         "said before the wait, not after it"
+    assert "Verif" not in proc.stdout, "a join that wrote nothing is not looked for, for a minute"
     said = proc.stderr.replace(str(control.root), "")
     said = said[said.index("ERROR: the join failed before it changed anything"):]
     assert "If the join command has expired (a control plane's after 2 hours, " \

@@ -182,8 +182,8 @@ A message goes away when its step succeeds.
 `join_cluster.sh` says so, with what to do, on a control plane and on a
 worker. A usual cause is a join command that has expired: a control plane's
 after 2 hours, a worker's after a day. With an expired token kubeadm waits
-five minutes without a word after `[preflight] Running pre-flight checks`,
-then fails. Make a new command on a control plane, with
+half a minute (five minutes on a node before v2.8.6) without a word after
+`[preflight] Running pre-flight checks`, then fails. Make a new command on a control plane, with
 `sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and use it on
 the node as below. That join changed nothing on the node, so it does not need to
 be installed again.

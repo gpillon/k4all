@@ -90,6 +90,13 @@ say_join_starts
 JOIN_FAILED=false
 sudo kubeadm join --config "$JOIN_DIR/join.yaml" || JOIN_FAILED=true
 
+# Nothing to verify, and nobody waits a minute for that: kubeadm wrote nothing.
+# The files of a worker's join are among those of a control plane's.
+if [ "$JOIN_FAILED" = true ] && [ -z "$(control_join_leftovers)" ]; then
+    say_join_changed_nothing worker
+    exit 1
+fi
+
 setup_kubeconfig_for_user "root" "/root" "kubelet.conf"
 setup_kubeconfig_for_user "core" "/home/core" "kubelet.conf"
 
@@ -138,10 +145,6 @@ if verify_join; then
     echo "You can now deploy applications and services to the cluster."
 else
     echo "Verification failed. Please check cluster status and node connectivity."
-    # The files of a worker's join are among those of a control plane's.
-    if [ "$JOIN_FAILED" = true ] && [ -z "$(control_join_leftovers)" ]; then
-        say_join_changed_nothing worker
-    fi
     exit 1
 fi
 

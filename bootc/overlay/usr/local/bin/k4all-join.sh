@@ -72,7 +72,7 @@ join_failed_text() {
 # join_is_over RC: after a try that failed with RC, is there nothing left to
 # try? A join by hand did it meanwhile (4, or its end deleted the data), or one
 # stopped halfway. If not, the node says at once why it is not in the cluster:
-# all the tries with a token that is over take half an hour. The endpoint's
+# all the tries with a token that is over take many minutes. The endpoint's
 # check in join_cluster.sh reports its own error, and removes it when the
 # endpoint is good.
 join_is_over() {

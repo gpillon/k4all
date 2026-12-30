@@ -32,6 +32,11 @@ HOST = re.compile(r"%s(?:\.%s)*" % (LABEL, LABEL))
 TOKEN = re.compile(r"[a-z0-9]{6}\.[a-z0-9]{16}")
 CA_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 CERTIFICATE_KEY = re.compile(r"[0-9a-f]{64}")
+# How long kubeadm asks the cluster for a token that it does not know: over,
+# deleted, or of another cluster. kubeadm's own five minutes are five minutes
+# in which the node does not say what is wrong, and in which the next join
+# waits. A good token is known at the first question.
+DISCOVERY_TIMEOUT = "30s"
 FIELDS = {"endpoint", "token", "caCertHashes", "certificateKey", "expiresAt"}
 # The flags of `kubeadm token create --print-join-command` and of
 # generate_join.sh. The three names of the token mean the same here.
@@ -156,6 +161,7 @@ def configuration(join, control):
             "token": join["token"],
             "caCertHashes": join["caCertHashes"],
         }},
+        "timeouts": {"discovery": DISCOVERY_TIMEOUT},
     }
     if control:
         config["controlPlane"] = {"certificateKey": join["certificateKey"]}

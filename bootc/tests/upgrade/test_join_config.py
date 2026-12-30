@@ -25,7 +25,9 @@ CONTROL = WORKER + " --control-plane --certificate-key " + KEY
 def config(control=False):
     made = {"apiVersion": "kubeadm.k8s.io/v1beta4", "kind": "JoinConfiguration",
             "discovery": {"bootstrapToken": {"apiServerEndpoint": "192.0.2.10:6443",
-                                             "token": TOKEN, "caCertHashes": [HASH]}}}
+                                             "token": TOKEN, "caCertHashes": [HASH]}},
+            # kubeadm waits five minutes for a token that is over.
+            "timeouts": {"discovery": "30s"}}
     if control:
         made["controlPlane"] = {"certificateKey": KEY}
     return made

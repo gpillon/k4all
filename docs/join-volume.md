@@ -101,7 +101,7 @@ API server of the cluster decides at the first boot whether the join is still op
 - When the message says that **the join is probably over**, make a new request with the form `command`, or a code with
   `generate_join.sh`, and give the code to `join_cluster.sh` on the node:
   see [add-and-remove-nodes.md](add-and-remove-nodes.md). The node does not have to be installed again. The message comes
-  after the first try, and kubeadm can wait five minutes for a join that is over.
+  after the first try, which takes half a minute for a join that is over.
 - The join data is in `/etc/k4all/join.json`, for root only, until the node has joined, with this data or with a new
   code. Then the node deletes it, together with `/root/original-ks.cfg`, the copy of the kickstart that the installer
   leaves. A control plane whose join stopped halfway deletes both too.
