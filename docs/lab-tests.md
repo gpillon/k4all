@@ -379,6 +379,9 @@ published ISO. The test is no lab test: it runs in one VM on a GitHub runner, an
    five minutes later: every field of the ClusterConfig and of the ReleaseManifest, the state and the version
    of each component, the workloads and their images, `maxPods` and the kubelet of the node, and the ConfigMap
    with its uid.
+6. It brings the restored cluster to a cluster patch that is newer than the ISO, and does steps 3, 4 and 5
+   again. The second look comes after two minutes. A candidate has no such cluster patch yet, so the test makes
+   one up, `vX.Y.999`: the release manifest of the image with another version.
 
 A red test names each thing that differs, with its value before and after:
 
@@ -391,19 +394,19 @@ get 15 minutes, because the operator may still work on them. When the test did n
 says that it says nothing about one.
 
 **Its result.** [`restore-test.yaml`](../.github/workflows/restore-test.yaml) starts when the build of a tag has
-ended, at the same time as the lab test, and takes about half an hour. The build does not wait for it. It leaves the
-artifact `check-result-restore`, in the form of the other results: the check, the release, the run, and the sha256 of
-the published files. The promotion takes the one of the newest run on `main` for that release. Without it the
-release waits, and the status page says "backup test missing" or "backup test failed". For a flake, choose
-"Re-run failed jobs". To start it by hand:
+ended, at the same time as the lab test, and takes about half an hour, less than the lab test. The build does
+not wait for it. It leaves the artifact `check-result-restore`, in the form of the other results: the check, the
+release, the run, and the sha256 of the published files. The promotion takes the one of the newest run on `main`
+for that release. Without it the release waits, and the status page says "backup test missing" or "backup test
+failed". For a flake, choose "Re-run failed jobs". To start it by hand:
 
 ```bash
 gh workflow run restore-test.yaml --ref main -f version=vX.Y.Z
 ```
 
-Which release needs it is in `bootc/upgrade/release_planner/restore_test.py`, and the first one is `SINCE` there. A
-cluster patch, an older release and a rehearsal need none. The ISO of any release, also of a rehearsal, can be tested without
-a result:
+Which release needs it is in `bootc/upgrade/release_planner/restore_test.py`, and the first one is `SINCE`
+there. A cluster patch, an older release and a rehearsal need none. The ISO of any release, also of a rehearsal,
+can be tested without a result:
 
 ```bash
 gh workflow run vm-test.yaml --ref main -f restore=true -f iso_source=release -f candidate_version=vX.Y.Z
@@ -417,8 +420,8 @@ without a build. Such a run says so, and says nothing about the release.
 - a cluster of several nodes, and how the other nodes join a restored one;
 - the data on the disks of virtual machines. The installation clears the disk of the node, so a backup does not have it;
 - the page of the installer where one chooses the backup;
-- a cluster on a cluster patch that is newer than the ISO, and a backup of an older release. The unit tests of
-  `deploy-operator.sh` have these cases;
+- a cluster patch with other versions of the components than the image: the made-up one has the same;
+- a backup of an older release. The unit tests of `deploy-operator.sh` have this case;
 - a backup of k4all 1.x.
 
 ## The install scenario
