@@ -11,15 +11,59 @@ from conftest import REPO
 
 SCRIPT = os.path.join(REPO, "bootc", "tests", "test-iso-install.sh")
 
-# The install (-kernel) fills the disk and ends, or hangs; the boot stays on.
+# The install (-kernel) fills the disk and ends, or hangs, or is INSTALLER; the boot stays on.
 QEMU = r"""
 echo $$ >>"$C/qemu.pids"
 echo "$*" >>"$C/qemu.log"
 case "$*" in
 *-kernel*) [ -z "${HANG:-}" ] || exec sleep 60
+           [ -z "${INSTALLER:-}" ] || exec "$C/installer" "$@"
            all="$*"; disk="${all#*file=}"; truncate -s 20M "${disk%%,*}" ;;
 *) exec sleep 60 ;;
 esac
+"""
+# An installer with a console and a monitor. INSTALLER says what it does: "still" waits for
+# ever at Switch Root, "busy" works for ever without a word, "slow" shows one sign of life at
+# a time and then ends well. With TASKS it answers the SysRq key.
+INSTALLER = r"""#!/usr/bin/env python3
+import os, socket, sys, threading, time
+args = dict(zip(sys.argv[1:], sys.argv[2:]))
+console = open(args["-serial"][len("file:"):], "ab", buffering=0)
+disk = args["-drive"][len("file="):].split(",")[0]
+console.write(b"[    1.0] first line\r\n         Starting \x1b[0;1;39minitrd-switch-root.service\x1b[0m"
+              b" - Switch Root...\r\r\r\n\x1b[18t\x1b7\x1b[32766;32766H\x1b[6n\x1b8")
+
+def monitor():
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(args["-monitor"][len("unix:"):].split(",")[0])
+    server.listen()
+    while True:
+        conn, _ = server.accept()
+        conn.sendall(b"QEMU 8.2.2 monitor - type 'help' for more information\r\n(qemu) ")
+        while True:
+            command = conn.recv(1000).decode().strip()
+            if not command:
+                break
+            open(os.path.join(os.environ["C"], "monitor.calls"), "a").write(command + "\n")
+            if command.startswith("screendump"):
+                open(command.split()[1], "w").write("a picture")
+            if command == "sendkey alt-sysrq-t" and "TASKS" in os.environ:
+                console.write(b"[  99.0] sysrq: Show State\r\n[  99.0] task:systemd state:S\r\n")
+            conn.sendall(command.encode() + b"\r\nRIP=ffffffff HLT=1\r\n(qemu) ")
+
+threading.Thread(target=monitor, daemon=True).start()
+mode, start = os.environ["INSTALLER"], time.monotonic()
+while mode == "still":
+    time.sleep(1)
+while mode == "busy" or time.monotonic() < start + 2:
+    pass
+while time.monotonic() < start + 4:
+    open(disk, "ab").write(b"x")
+    time.sleep(0.02)
+while time.monotonic() < start + 6:
+    console.write(b".")
+    time.sleep(0.02)
+os.truncate(disk, 20 << 20)
 """
 SSHPASS = r"""
 all="$*"; cmd="${all##*core@127.0.0.1 }"
@@ -52,6 +96,8 @@ def host(tmp_path):
         path.write_text("#!/bin/bash\n" + text)
         path.chmod(0o755)
     (tmp_path / "x.iso").touch()
+    (tmp_path / "installer").write_text(INSTALLER)
+    (tmp_path / "installer").chmod(0o755)
     return tmp_path
 
 
@@ -144,6 +190,64 @@ def test_an_install_that_hangs_leaves_no_vm(host):
     assert alive(host) == []
 
 
+# A look is a tenth of a second here, not 10 s: these are 5 looks.
+STALL = {"INSTALL_STALL_SECONDS": "50", "NODE_ROLE": "worker", "CLUSTER_TIMEOUT": "20"}
+
+
+@pytest.mark.parametrize("tasks", [True, False])
+def test_an_installer_that_stands_still_is_named_with_what_is_known_of_it(host, tasks):
+    (host / "work").mkdir()
+    kept = host / "work" / "evidence" / "install-stall"
+    proc = install(host, INSTALLER="still", INSTALL_TIMEOUT="3000", GITHUB_ACTIONS="true",
+                   **dict(STALL, **({"TASKS": "1"} if tasks else {})))
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "did not finish" not in proc.stdout
+    said = [line for line in proc.stdout.splitlines() if "the installer stood still for 50s" in line]
+    assert len(said) == 2 and all(
+        line.endswith("at:          Starting initrd-switch-root.service - Switch Root...") for line in said)
+    assert said[1].startswith("::error::No verdict on the candidate: ")
+    assert "This says nothing about the candidate" in proc.stdout
+    # the console as it was before the first key, which comes after all the rest
+    assert "Switch Root" in (kept / "console-end.log").read_text()
+    assert "sysrq" not in (kept / "console-end.log").read_text()
+    assert "HLT=1" in (kept / "monitor.log").read_text()
+    assert (kept / "screen.png").read_text() == "a picture"
+    calls = (host / "monitor.calls").read_text().splitlines()
+    first = [call.startswith("sendkey") for call in calls].index(True)
+    assert first == 5 and all(call.startswith("sendkey alt-sysrq-") for call in calls[first:])
+    assert ("task:systemd" in (kept / "tasks.log").read_text()) is tasks
+    assert ("no task dump: the guest did not accept the key" in proc.stdout) is not tasks
+    assert alive(host) == []
+
+
+def test_a_slow_installer_that_shows_one_sign_of_life_is_not_called_dead(host):
+    # only its CPU, only its disk, only its console: each for much longer than a stall may take
+    (host / "work").mkdir()
+    (host / "ready").touch()
+    proc = install(host, INSTALLER="slow", **STALL)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "stood still" not in proc.stdout and not (host / "work" / "evidence").exists()
+
+
+def test_an_installer_that_works_without_a_word_has_all_its_time(host):
+    (host / "work").mkdir()
+    proc = install(host, INSTALLER="busy", INSTALL_TIMEOUT="200", TASKS="1", **STALL)
+    assert proc.returncode == 1 and "did not finish within 200s" in proc.stdout, proc.stdout + proc.stderr
+    assert "stood still" not in proc.stdout
+    assert "task:systemd" in (host / "work" / "evidence" / "install-stall" / "tasks.log").read_text()
+    assert alive(host) == []
+
+
+def test_only_the_installer_has_a_monitor(host):
+    (host / "work").mkdir()
+    (host / "ready").touch()
+    proc = install(host, NODE_ROLE="worker", CLUSTER_TIMEOUT="20")
+    assert proc.returncode == 0 and "stood still" not in proc.stdout, proc.stdout + proc.stderr
+    setup, boot = (host / "qemu.log").read_text().splitlines()
+    assert setup.endswith(" -monitor unix:%s/monitor.sock,server=on,wait=off" % (host / "work"))
+    assert "-monitor" not in boot
+
+
 def test_the_installer_of_a_lab_has_a_monitor_and_nothing_else_changes(host):
     # lab-cluster.sh starts it so. Without the monitor no key reaches a stalled installer.
     (host / "ready").touch()
@@ -152,7 +256,7 @@ def test_the_installer_of_a_lab_has_a_monitor_and_nothing_else_changes(host):
                      "PATH": "%s:%s:%s" % (lab, host / "bin", os.environ["PATH"])}):
         (host / "work").mkdir(exist_ok=True)
         (host / "qemu.log").write_text("")
-        proc = install(host, NODE_ROLE="worker", CLUSTER_TIMEOUT="20", **env)
+        proc = install(host, NODE_ROLE="worker", CLUSTER_TIMEOUT="20", INSTALL_STALL_SECONDS="0", **env)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         logs.append((host / "qemu.log").read_text().splitlines())
     (setup, boot), (lab_setup, lab_boot) = logs
