@@ -239,6 +239,12 @@ PUBLISHED = ("published-kind-e2e", "published-vm-sync", "published-vm-test")
 # promotion.why_not_green(), with the reason of bootc/tests/refused.py.
 REFUSED = re.compile(r"the check (?P<check>\S+) is not green: failure: "
                      r"`refused download: (?P<what>[A-Za-z0-9._:/(), -]{1,300})` \(")
+# What it says of the restore test (k4all#572; promotion.read_results()). Its run is no
+# job of the build, so only the promotion says that it is missing or red.
+RESTORE = re.compile(r"(?P<missing>v\S+ has no result of the check restore )|"
+                     r"the check restore (is not green: |did not test the assets )")
+# Why the promotion holds back a release whose tests before that are green.
+HELD = ("held", "restore-missing", "restore-failed")
 EXPECTED = {"minor": ("code", "install", "upgrade"), "node": ("code", "install", "upgrade"),
             "cluster": ("code", "sync")}
 # The first release whose build had the tests in VMs. Before it a person did them,
@@ -1213,7 +1219,7 @@ class State:
             if stopped == "lab":
                 failed = self._failed_in_the_lab(version)
                 run = said and said.run or (_run_page(failed) if failed else LAB_RUNS)
-            elif stopped == "held":
+            elif stopped in HELD:
                 run = PROMOTION
         for older in self._overtaken(version):
             self._item("candidate-overtaken", "candidate:" + older, "%s/releases/tag/%s"
@@ -1329,7 +1335,7 @@ class State:
         if lab == "failed":
             return "lab", "lab", "stopped"
         if self.decision == "refuse":
-            return "waiting", "held", "stopped"
+            return "waiting", self._held(version), "stopped"
         if self.decision == "rejected":
             return "waiting", None, "candidate-rejected"    # whatever its results do now
         if self.lab_said and self.lab_said.again:
@@ -1354,10 +1360,19 @@ class State:
         if self.decision == "nothing" and self._is_early(version):
             return "waiting", None, "candidate-early"
         if self._issues_of("promotion"):
-            return "waiting", "held", "stopped"
+            return "waiting", self._held(version), "stopped"
         if given and self.decision is None:
             return "waiting", None, "candidate-runs"
         return "waiting", None, "candidate-not-known"
+
+    def _held(self, version):
+        """Which of HELD it is: the restore test only when nothing else is missing or red."""
+        found = self._optional(self._promotion)
+        others = _not_of_the_lab(found.red) if found and found.version == version else []
+        told = [RESTORE.match(reason) for reason in others]
+        if not told or not all(told):
+            return "held"
+        return "restore-missing" if all(each["missing"] for each in told) else "restore-failed"
 
     def _decided(self, version):
         """What the promotion does with ``version`` on its next day: promote;
@@ -1583,7 +1598,7 @@ class State:
         if key == "promotion":
             if self.decision == "promote":
                 return []
-            held = [item for item in self._of("stopped") if item["data"]["why"] == "held"]
+            held = [item for item in self._of("stopped") if item["data"]["why"] in HELD]
             for item in held:
                 item["link"] = link
             if held:

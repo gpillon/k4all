@@ -60,6 +60,8 @@
 #                   ignores its flushes: faster, for a disk nobody keeps.
 #   DATA_DISK       (default: none) a qcow2 file: a second disk of the installed
 #                    system. The installer does not see it
+#   BOOT_SMBIOS     (default: none) one -smbios argument of QEMU for the installed
+#                   system: systemd reads credentials from there. Not for the installer
 #   SMP             (default: 4)
 #   SSH_PORT        (default: 2222)
 #   HTTP_PORT       (default: random 8000-8999 — only used with KS_FILE)
@@ -462,6 +464,9 @@ DATA_ARGS=()
     -drive "file=${DATA_DISK},if=none,format=qcow2,id=data0${DISK_CACHE:+,cache=${DISK_CACHE}}"
     -device virtio-blk-pci,drive=data0)
 
+SMBIOS_ARGS=()
+[ -z "${BOOT_SMBIOS:-}" ] || SMBIOS_ARGS=(-smbios "$BOOT_SMBIOS")
+
 BOOT_LOG="$WORK_DIR/boot-serial.log"
 info "Serial log: $BOOT_LOG"
 
@@ -473,7 +478,7 @@ $QEMU_BIN \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     "${BOOT_NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
-    "${DATA_ARGS[@]}" \
+    "${DATA_ARGS[@]}" "${SMBIOS_ARGS[@]}" \
     -serial file:"$BOOT_LOG" \
     "${VNC_ARGS[@]}" -display none \
     &
