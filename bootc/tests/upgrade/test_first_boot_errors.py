@@ -8,6 +8,7 @@ test_no_keepalived.py), with fakes for kubeadm, kubectl and the join.
 
 import base64
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -283,9 +284,13 @@ def test_a_join_that_is_really_over_is_said_from_the_first_try_on(control, role)
 
 def test_a_worker_whose_kubelet_does_not_start_is_not_told_that_the_join_is_over(control):
     role_joins(control, "worker")
-    join_data(control, "worker")
+    ca, own = cluster_ca(control, "own")
+    join_data(control, "worker", caCertHashes=[own])
     kubeadm_join(control, 0, ["kubelet.conf"])
+    (control.root / "etc/kubernetes/pki").mkdir()
+    (control.root / "etc/kubernetes/pki/ca.crt").write_bytes(ca)
     assert control.run(JOIN).returncode == 1
+    assert joins(control) == 5, "in the same cluster the script goes on"
     assert "could not join" in control.stopped() and "over" not in control.stopped()
 
 
@@ -511,6 +516,49 @@ def test_a_control_plane_in_the_cluster_is_never_told_to_reset(control):
     proc = by_hand(control)
     assert proc.returncode == 4 and "in a cluster already" in proc.stderr
     assert joins(control) == 0 and state(control) is None and control.stopped() is None
+
+
+def cluster_ca(node, name):
+    """The CA of a cluster, and its hash as `kubeadm token create` prints it."""
+    ca = node.root / "tmp" / (name + ".crt")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=kubernetes",
+                    "-keyout", str(ca) + ".key", "-out", str(ca)], check=True, capture_output=True)
+    public = subprocess.run(["openssl", "x509", "-pubkey", "-noout", "-in", str(ca)],
+                            check=True, capture_output=True).stdout
+    der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=public,
+                         check=True, capture_output=True).stdout
+    return ca.read_bytes(), "sha256:" + hashlib.sha256(der).hexdigest()
+
+
+# #480: kubeadm refused, and the script said that the node had joined.
+@pytest.mark.parametrize("server", ["https://192.0.2.10:6443", "https://198.51.100.7:6443"],
+                         ids=["the same address", "another address"])
+@pytest.mark.parametrize("case", ["another cluster", "no CA", "this cluster"])
+def test_a_worker_in_a_cluster_is_told_in_which_one(control, monkeypatch, case, server):
+    role_joins(control, "worker")
+    fake(control.bin, "systemctl", "exit 0")        # its kubelet runs, and its API answers
+    fake(control.bin, "kubectl", "exit 0")
+    fake(control.root / "usr/local/bin", "k4all-upgrade", 'echo "k4all-upgrade $*" >> "%s"' % control.calls)
+    kubeadm_join(control, 1)                        # kubelet.conf already exists
+    _, wanted = cluster_ca(control, "wanted")
+    ca, own = cluster_ca(control, "own")
+    kubernetes = control.root / "etc/kubernetes"
+    (kubernetes / "pki").mkdir(parents=True, exist_ok=True)
+    if case != "no CA":
+        (kubernetes / "pki/ca.crt").write_bytes(ca)
+    (kubernetes / "kubelet.conf").write_text("clusters:\n- cluster:\n    server: %s\n" % server)
+    monkeypatch.setitem(globals(), "COMMAND", COMMAND.replace(
+        "sha256:" + "a" * 64, own if case == "this cluster" else wanted))
+    proc = by_hand(control)
+    if case == "this cluster":                      # k4all-join.sh asks again after a good join
+        assert proc.returncode == 0 and "successfully joined" in proc.stdout
+        return
+    assert proc.returncode == 4 and "successfully" not in proc.stdout
+    assert "this node is in another cluster already (%s, " % server in proc.stderr
+    assert "nothing was done" in proc.stderr
+    assert not control.ran(), "neither kubeadm nor the check of the endpoint"
+    assert not data_is_gone(control)
 
 
 def test_systemd_does_not_start_a_half_join_again():

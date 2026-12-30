@@ -51,6 +51,27 @@ else
     JOIN_ENDPOINT=$("$JOIN_CONFIG_TOOL" "$JOIN_DIR/join.yaml" <<<"$JOIN_CODE") || exit
 fi
 
+# in_this_cluster: is the CA of the cluster that this node is in the one of the
+# join data? The address does not say it: one cluster can have two, and a new
+# cluster can have the address of an old one.
+CLUSTER_CA="${CLUSTER_CA:-/etc/kubernetes/pki/ca.crt}"
+in_this_cluster() {
+    local hash
+    hash=$(set -o pipefail
+           openssl x509 -pubkey -noout -in "$CLUSTER_CA" 2>/dev/null \
+               | openssl pkey -pubin -outform der 2>/dev/null | sha256sum) || return 1
+    grep -q "\"sha256:${hash%% *}\"" "$JOIN_DIR/join.yaml"
+}
+
+# A node that is in another cluster stays there: kubeadm would refuse, and the
+# check at the end would find the node joined, in its old cluster. In this
+# cluster the script goes on: k4all-join.sh runs it again after a join that
+# worked. Exit status 4 as on a control plane.
+if [ -f "$KUBELET_CONF" ] && ! in_this_cluster; then
+    echo "ERROR: this node is in another cluster already ($(sed -n 's/^ *server: *//p' "$KUBELET_CONF" | head -n 1), in /etc/kubernetes/kubelet.conf): nothing was done. To move it, remove it from that cluster, install it again, and join it as a new node." >&2
+    exit 4
+fi
+
 # The cluster's API endpoint must resolve on this node as the cluster's pods
 # resolve it, to an address where the API server answers (#175). If it does
 # not, the join stops here, with the error in the journal, in `k4all-upgrade

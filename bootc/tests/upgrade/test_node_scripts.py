@@ -794,7 +794,9 @@ def worker_join(tmp_path):
         fake("sudo", 'echo "sudo $*" >> %s\n'
              '[ "$1 $2" = "/usr/local/bin/k4all-upgrade check-endpoint" ]'
              ' && exit %d\n'
-             'exit 0\n' % (log, 0 if endpoint_ok else 1))
+             '[ "$1 %s" != "kubeadm joined" ] || echo x > "%s"\n'
+             'exit 0\n' % (log, 0 if endpoint_ok else 1,
+                           "joined" if joined else "failed", kubelet_conf))
         fake("sleep", "exit 0\n")
         fake("id", "echo 0\n")
         fake("hostname", "echo Kube-Worker-26BKN\n")
@@ -809,8 +811,6 @@ def worker_join(tmp_path):
              "esac\n" % log)
         fake("openssl", ('echo "subject="; echo "    commonName = system:node:%s"\n'
                          % cert_name) if cert_name else "exit 1\n")
-        if joined:
-            kubelet_conf.write_text("x")
         env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ["PATH"]),
                    KUBELET_CONF=str(kubelet_conf),
                    KUBELET_CLIENT_CERT=str(tmp_path / "cert.pem"),
