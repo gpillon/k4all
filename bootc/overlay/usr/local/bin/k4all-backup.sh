@@ -491,7 +491,12 @@ log "Creating backup archive: ${ARCHIVE_PATH}"
 # is of no backup that runs now.
 find "$BACKUP_DIR/" -maxdepth 1 -type f -name 'k4all-backup.*.part' -mmin +60 -delete 2>/dev/null || true
 
-# Readable by root only. Not earlier: the files in the archive keep their modes.
+# Readable by root only, also the older ones in this folder: at the boot
+# k4all-migrate-config.sh looks only into k4all's own. A FAT stick has no modes.
+find "$BACKUP_DIR/" -maxdepth 1 -type f -name 'k4all-backup-*.tar.gz' \
+    \( ! -uid 0 -o ! -gid 0 -o -perm /7177 \) \
+    \( -exec chown -h root:root {} \; -o -true \) -exec chmod 0600 {} \; 2>/dev/null || true
+# Not earlier: the files in the archive keep their modes.
 umask 077
 # In the same folder, so that the last step is only a new name.
 PART="${BACKUP_DIR}/k4all-backup.${HOSTNAME_VAL}-${TIMESTAMP}-$$.part"
