@@ -403,6 +403,31 @@ def test_a_later_error_is_shown_without_secrets(tmp_path, monkeypatch, capsys):
     assert "INF" not in said
 
 
+def test_the_reason_of_an_error_is_shown_and_not_the_traceback(tmp_path, monkeypatch, capsys):
+    """As the installer wrote it when it could not fetch the image."""
+    monkeypatch.setattr(join_volume, "_consoles", lambda: [])
+    log = tmp_path / "anaconda.log"
+    log.write_text("""11:53:20,101 ERR storage: something before
+11:53:54,633 ERR ui.tui: The following error occurred while installing the payload.
+
+The command 'ostree container image deploy' exited with the code 1:
+error: Performing deployment: manifest unknown
+
+11:53:54,649 DBG ui.tui: The installation has finished.
+11:53:54,662 CRT exception: Traceback (most recent call last):
+
+  File "handler.py", line 133, in _signal_callback
+ValueError: no more
+""")
+    join_volume.failed(str(log))
+    said = capsys.readouterr().out
+    assert "exited with the code 1:" in said and "manifest unknown" in said
+    assert "something before" not in said and "Traceback" not in said and "ValueError" not in said
+    log.write_text("11:53:54,662 CRT exception: Traceback (most recent call last):\n  File \"x.py\"\nValueError: no disk\n")
+    join_volume.failed(str(log))
+    assert "ValueError: no disk" in capsys.readouterr().out
+
+
 # --- in a kickstart, and to the node ------------------------------------------------
 SECTION = {"version": 1, "release": "v2.8.6", "join": {
     key: value for key, value in volume()["join"].items() if key != "expiresAt"}}
