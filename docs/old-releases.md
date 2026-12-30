@@ -165,7 +165,8 @@ kubectl get releasemanifest k4all -o jsonpath='{.spec.components.cilium}{"\n"}'
   ```
 
 Go on when the first command says `v1.19.8`, `kubectl -n kube-system rollout status ds/cilium` ends without an error, and
-all nodes are Ready.
+all nodes are Ready. On a control plane `k4all-bridge.sh` checks the version too, in every namespace, and stops before it
+changes anything when that Cilium does not start on Linux 7.3; on a worker it only says that it did not check.
 
 **The nodes are on v2.2.4 or v2.3.0 already, and Cilium does not start?** The operator can be without a network too. So,
 when k4all manages Cilium, first run the `kubectl patch` above, and then in both cases the `helm` command. Without the
