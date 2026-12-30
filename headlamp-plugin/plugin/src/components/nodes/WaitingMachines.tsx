@@ -1,7 +1,7 @@
 /*
  * The machines that wait in Cloister, on the Add node page: they started
  * from its boot media and nobody approved them yet. One of them becomes a
- * worker of this cluster with the form of machineJoin.tsx; the approval for
+ * node of this cluster with the form of machineJoin.tsx; the approval for
  * a hosted cluster is on Cloister's own page. When the boot server is off,
  * this part says what it is for, and turns it on after a question. An
  * operator without the setting has no such part.
@@ -29,10 +29,11 @@ import {
   useCloisterConfig,
   useHosts,
   useMayTurnOn,
+  useNetworkStartServed,
 } from '../../api/waitingHostsApi';
 import { classifyError } from '../../model/errors';
 import { HereFrom, MACHINE_SINCE, machineHere, whyNotHere } from '../../model/machineJoin';
-import { isOpen, NodeJoinRequestObject } from '../../model/nodeJoin';
+import { isOpen, NodeJoinRequestObject, SharedAddress } from '../../model/nodeJoin';
 import { ClusterConfigObject, NodeLike, ReleaseManifestObject } from '../../model/types';
 import {
   BootServer,
@@ -58,6 +59,16 @@ const DESTINATION: Record<HereFrom, string> = {
   later: `Cloister gives an approved machine to a hosted cluster. When all your nodes run k4all ${MACHINE_SINCE} or later, you can also make it a node of this cluster here.`,
   yes: 'A machine has one destination: this cluster, with the button beside it, or a hosted cluster, with its approval in Cloister.',
 };
+
+/** Where the values for the own DHCP server are; nothing with a Cloister that does not have them. */
+function NetworkValues() {
+  return useNetworkStartServed() ? (
+    <Typography variant="body2" color="text.secondary">
+      A machine can also start from the network: set the values in your DHCP server by hand,{' '}
+      <a href={clusterURL(MEDIA_PATH)}>Cloister shows them at the boot media</a>.
+    </Typography>
+  ) : null;
+}
 
 /** What runs then, and what the machines need, before anything is turned on. */
 function TurnOnDialog(props: {
@@ -102,6 +113,7 @@ function TurnOnDialog(props: {
             New machines must reach the nodes of this cluster at port <Mono>30443</Mono>, and to
             start from the network at port <Mono>30080</Mono> too.
           </Typography>
+          <NetworkValues />
           <Typography>
             Nothing is installed on a machine, and nothing on it is erased, before somebody approves
             it. {DESTINATION[props.here]}
@@ -272,6 +284,11 @@ export function WaitingMachines(props: {
   rm: ReleaseManifestObject | null;
   /** The served NodeJoinRequest has the fields for a machine. */
   machineServed: boolean;
+  /** A machine can also become a control plane. */
+  controlServed: boolean;
+  shared: SharedAddress;
+  /** The phase of the ClusterUpgrade. */
+  upgrade?: string;
   releases: string[];
   /** The nodes that the cluster has. */
   nodes: NodeLike[];
@@ -319,7 +336,13 @@ export function WaitingMachines(props: {
       <MachineForm
         host={chosen}
         live={(hosts.value ?? []).find(h => h.metadata.name === chosen.metadata.name) ?? null}
-        nodes={props.nodes}
+        control={props.controlServed}
+        facts={{
+          shared: props.shared,
+          upgrade: props.upgrade,
+          requests: props.requests,
+          nodes: props.nodes,
+        }}
         releases={props.releases}
         onClose={() => choose(null)}
         onSent={() => {
@@ -374,6 +397,7 @@ export function WaitingMachines(props: {
         <Typography variant="body2" color="text.secondary">
           {DESTINATION[here]}
         </Typography>
+        <NetworkValues />
         <Button
           variant={waiting.length > 0 ? 'text' : 'outlined'}
           href={clusterURL(MEDIA_PATH)}

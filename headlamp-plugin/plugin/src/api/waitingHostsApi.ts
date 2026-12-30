@@ -1,6 +1,7 @@
 /*
  * What the Add node page reads of Cloister: whether the operator has the
- * setting of the boot server, Cloister's own settings and its Hosts. Plain
+ * setting of the boot server, whether Cloister has the values for a start from
+ * the network, Cloister's own settings and its Hosts. Plain
  * requests, polled; a 404 is an answer (Cloister is not there).
  */
 
@@ -13,11 +14,14 @@ import {
   CloisterConfigObject,
   HostObject,
   servesBootServer,
+  servesNetworkStart,
 } from '../model/waitingHosts';
 import { listItems, Polled, usePolled } from './clusterObjects';
 import { mayI } from './nodeJoinApi';
 
-const CRD_PATH = `/apis/apiextensions.k8s.io/v1/customresourcedefinitions/clusterconfigs.${K4ALL_GROUP}`;
+const CRDS = '/apis/apiextensions.k8s.io/v1/customresourcedefinitions';
+const CRD_PATH = `${CRDS}/clusterconfigs.${K4ALL_GROUP}`;
+const MEDIA_CRD_PATH = `${CRDS}/bootmedia.${CLOISTER_GROUP_VERSION.split('/')[0]}`;
 const CONFIG_PATH = `/apis/${CLOISTER_GROUP_VERSION}/cloisterconfigs/cloister`;
 const HOSTS_PATH = `/apis/${CLOISTER_GROUP_VERSION}/namespaces/${CLOISTER_NAMESPACE}/hosts`;
 
@@ -29,6 +33,17 @@ export function useBootServerServed(ask: boolean): boolean {
   const crd = usePolled<boolean>(
     ask ? CRD_PATH : null,
     async () => servesBootServer(await ApiProxy.request(CRD_PATH)),
+    false,
+    CRD_POLL_MS
+  );
+  return crd.value ?? false;
+}
+
+/** false also while it is not known, and when Cloister is not there. */
+export function useNetworkStartServed(): boolean {
+  const crd = usePolled<boolean>(
+    MEDIA_CRD_PATH,
+    async () => servesNetworkStart(await ApiProxy.request(MEDIA_CRD_PATH)),
     false,
     CRD_POLL_MS
   );

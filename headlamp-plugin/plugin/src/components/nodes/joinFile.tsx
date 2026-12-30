@@ -36,7 +36,7 @@ import {
   fileRelease,
   nameUse,
 } from '../../model/nodeFile';
-import { JoinForm, NodeJoinRequestObject } from '../../model/nodeJoin';
+import { JoinForm, JoinRole, KUBE_VIP_DOCS_URL, NodeJoinRequestObject } from '../../model/nodeJoin';
 import { NodeLike } from '../../model/types';
 import { Mono } from '../common/ui';
 
@@ -47,6 +47,41 @@ function FileDocs(props: { section: string; children: React.ReactNode }) {
     </a>
   );
 }
+
+/** What the new node is for: here, and for a machine that waits. id names the question. */
+export function RoleChoice(props: {
+  id: string;
+  role: JoinRole;
+  onChange: (role: JoinRole) => void;
+}) {
+  return (
+    <FormControl>
+      <FormLabel id={props.id}>What it is for</FormLabel>
+      <RadioGroup
+        aria-labelledby={props.id}
+        value={props.role}
+        onChange={e => props.onChange(e.target.value as JoinRole)}
+      >
+        <FormControlLabel
+          value="worker"
+          control={<Radio />}
+          label="Worker: runs your applications"
+        />
+        <FormControlLabel
+          value="control"
+          control={<Radio />}
+          label="Control plane: also runs the API and the database of the cluster"
+        />
+      </RadioGroup>
+    </FormControl>
+  );
+}
+
+export const SharedAddressLink = () => (
+  <a href={KUBE_VIP_DOCS_URL} target="_blank" rel="noreferrer">
+    how k4all does it
+  </a>
+);
 
 /** The two ways to join. Only when both work: see FileLater. */
 export function WayChoice(props: { way: JoinForm; onChange: (way: JoinForm) => void }) {

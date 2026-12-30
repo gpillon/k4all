@@ -80,6 +80,34 @@ export function servesForm(crd: unknown, form: 'profile' | 'machine'): boolean {
   );
 }
 
+/**
+ * Whether a machine of Cloister can also become a control plane. An operator
+ * that cannot do it has a rule in the kind that such a machine is a worker.
+ */
+export function servesMachineControl(crd: unknown): boolean {
+  type Schema = {
+    properties?: { spec?: { 'x-kubernetes-validations'?: { rule?: string }[] } };
+  };
+  const versions = (
+    crd as {
+      spec?: { versions?: { name?: string; schema?: { openAPIV3Schema?: Schema } }[] };
+    } | null
+  )?.spec?.versions;
+  if (!servesForm(crd, 'machine')) {
+    return false;
+  }
+  const rules =
+    versions?.find(v => v.name === 'v1alpha1')?.schema?.openAPIV3Schema?.properties?.spec?.[
+      'x-kubernetes-validations'
+    ] ?? [];
+  return (
+    rules.length > 0 &&
+    !rules.some(
+      ({ rule = '' }) => rule.includes("self.form != 'machine'") && rule.includes("'worker'")
+    )
+  );
+}
+
 const NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 const DISK = /^\/dev\/[A-Za-z0-9][A-Za-z0-9/_.:+=@-]*$/;
 const KEY = /^((ssh|ecdsa|sk-ssh|sk-ecdsa)-[A-Za-z0-9@.-]+ [A-Za-z0-9+/]+={0,3})( (.*))?$/;
