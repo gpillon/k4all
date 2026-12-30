@@ -795,6 +795,14 @@ class FakeHost(ku.Host):
                     "meta.helm.sh/release-namespace": owner}}}))
         if args[:1] == ["apply"]:
             doc = json.loads(input_text)
+            seen = (doc.get("metadata") or {}).pop("resourceVersion", None)
+            if seen not in (None, ((self.release_manifest or {}).get("metadata")
+                                   or {}).get("resourceVersion")):
+                return Proc(returncode=1, stderr="Error from server (Conflict): "
+                            "Operation cannot be fulfilled on "
+                            "releasemanifests.k4all.magesgate.com \"k4all\": the "
+                            "object has been modified; please apply your changes "
+                            "to the latest version and try again")
             self.applied_manifests.append(doc)
             manager = [a for a in args if a.startswith("--field-manager=")]
             self._server_side_apply(manager[0].split("=", 1)[1], doc)
@@ -804,6 +812,15 @@ class FakeHost(ku.Host):
                 return Proc(returncode=1, stderr="not found")
             kind = args[args.index("--type") + 1]
             body = json.loads(args[args.index("-p") + 1])
+            tag = (self.release_manifest["spec"].get("osImage") or {}).get(
+                "imageTag")
+            for op in body if kind == "json" else ():
+                if op["op"] == "test":
+                    assert op["path"] == "/spec/osImage/imageTag"
+                    if op["value"] != tag:
+                        return Proc(returncode=1, stderr="The request is invalid: "
+                                    "the server rejected our request due to an "
+                                    "error in our request")
             self.rm_patches.append((kind, body))
             self._update_manifest(kind, body)
             return Proc()
@@ -910,6 +927,8 @@ def _update_manifest(self, kind, body):
     comps, owners = _rm_owners(self)
     if kind == "json":
         for op in body:
+            if op["op"] == "test":      # checked by _kubectl
+                continue
             assert op["op"] == "add" and op["path"].startswith("/spec/components/")
             name = op["path"].rsplit("/", 1)[1]
             for key in set(comps.get(name, {})) - set(op["value"]):

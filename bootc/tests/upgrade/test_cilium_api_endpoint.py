@@ -192,11 +192,9 @@ def test_an_env_set_otherwise_is_replaced(make):
 @pytest.mark.parametrize("change", [
     "no cilium", "kube-proxy replacement off", "kube-proxy replacement unset",
     "no cilium-config", "the agent has the endpoint", "one node", "a worker",
-    "a control plane",
 ])
 def test_any_condition_false_changes_nothing(make, change):
     kw = {"role": "worker"} if change == "a worker" else \
-        {"role": "control"} if change == "a control plane" else \
         {"nodes": 1} if change == "one node" else {}
     host = make(**kw)
     if change == "no cilium":
@@ -301,7 +299,7 @@ def test_the_sync_phase_heals_cilium_before_the_operator_and_the_sync(make, monk
         ("resume", len(host.object_patches))))
     monkeypatch.setattr(up, "sync_manifest", lambda state=None: order.append(
         ("sync", len(host.object_patches))))
-    up.sync({"hop": {"syncManifest": True}})
+    up.sync({"phase": "SYNC", "hop": {"to": "v2.8.6", "syncManifest": True}})
     assert order == [("resume", 3), ("sync", 3)]
 
 

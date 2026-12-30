@@ -208,7 +208,7 @@ The intermediate versions a component must pass through, one per reconcile, on i
 _Avoid_: "path" alone (a path goes through releases), stepping
 
 **Manifest sync**:
-Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the bootstrap node does it before its hop to that release commits; for a cluster patch, the sync node does it, with no hop.
+Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the first control plane that finds the cluster on an older release does it before its hop to that release commits, which is the bootstrap node where there is one; for a cluster patch, the sync node does it, with no hop.
 _Avoid_: "sync" alone, resync (the operator re-applying a component)
 
 **Operator migration**:

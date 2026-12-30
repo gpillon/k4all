@@ -422,9 +422,10 @@ def test_the_manifest_is_synced_in_two_steps_as_a_hop_syncs_it(cluster):
     comps["hangar"] = {"version": "v0.3.0"}
     host._refresh_status()
     run_cli(host, "auto")
-    assert host.rm_patches == [("json", [{
-        "op": "add", "path": "/spec/components/k4all-operator",
-        "value": {"version": "v0.8.1"}}])]
+    assert host.rm_patches == [("json", [
+        {"op": "test", "path": "/spec/osImage/imageTag", "value": R},
+        {"op": "add", "path": "/spec/components/k4all-operator",
+         "value": {"version": "v0.8.1"}}])]
     assert len(host.applied_manifests) == 1
     applied = host.applied_manifests[0]["spec"]["components"]
     assert applied["traefik"] == {"version": "39.0.1", "custom": {"replicas": 3}}
@@ -1294,7 +1295,8 @@ def test_the_sync_of_a_hop_back_into_the_image_release_is_skipped(cluster):
     assert st["history"][-1]["result"] == "ok"
     assert cluster_release(host) == C
     assert not host.applied_manifests and not host.rm_patches
-    assert logged(host, "ReleaseManifest sync skipped: the cluster runs v2.8.1")
+    assert logged(host, "this node does not apply the manifest of v2.8.0: the "
+                        "cluster has it or a newer one")
 
 
 def test_a_cluster_patch_the_cluster_is_already_past_is_not_synced(cluster):

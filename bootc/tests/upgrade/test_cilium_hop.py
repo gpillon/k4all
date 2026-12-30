@@ -160,7 +160,7 @@ def test_the_sync_phase_restarts_cilium_when_the_operator_changed_it(make, monke
     def sync_manifest(state=None):
         host.cilium_data["cni-exclusive"] = "false"
     monkeypatch.setattr(up, "sync_manifest", sync_manifest)
-    up.sync({"hop": {"syncManifest": True}})
+    up.sync({"phase": "SYNC", "hop": {"to": "v2.8.6", "syncManifest": True}})
     assert host.deleted == ["k8s-app=cilium", "name=multus"]
 
 
@@ -306,7 +306,7 @@ def run_sync(host, hangar="v0.3.1", components_wait=True):
     if not components_wait:
         up._wait_components = lambda kc, state: []
     start = host.now()
-    up.sync({"hop": {"syncManifest": True}})
+    up.sync({"phase": "SYNC", "hop": {"to": "v2.8.6", "syncManifest": True}})
     return (host.now() - start).total_seconds()
 
 
