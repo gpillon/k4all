@@ -461,6 +461,13 @@ jobs:
           mv "$FINAL" "$VERSIONED"
           echo "Built: $VERSIONED ($(du -h "$VERSIONED" | cut -f1))"
 
+          # The files that a boot server needs to start the installer, as they
+          # are in this ISO. The bootstrap one: the VM test installs it.
+          if [ "$MODE" = unattended-bootstrap ]; then
+            python3 bootc/upgrade/installer-files.py take "$VERSIONED" \
+              --release "$VERSION" --arch "${{ matrix.bib_arch }}" --out installer
+          fi
+
           echo ""
           echo "=== Compressing ISO with zstd ==="
           MAX_SIZE=$((2000 * 1024 * 1024))
@@ -480,6 +487,16 @@ jobs:
         with:
           name: isos-${{ matrix.suffix }}-${{ matrix.arch }}
           path: output/k4all-*
+          retention-days: 3
+
+      - name: Upload the installer files
+        if: matrix.mode == 'unattended-bootstrap'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: installer-${{ matrix.arch }}
+          path: installer/
+          if-no-files-found: error
+          compression-level: 0    # they are compressed already
           retention-days: 3
 
   # ------------------------------------------------------------------
@@ -540,7 +557,7 @@ jobs:
   # (docs/releasing.md, "Promoting a candidate"). No job of this workflow does.
   release:
     # A tag is released only once its node passed the VM test (ADR-0012).
-    needs: [version, build-image, build-iso, release-pins, vm-test]
+    needs: [version, build-image, push-manifest, build-iso, release-pins, vm-test]
     if: needs.version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -588,6 +605,25 @@ jobs:
           path: isos
           pattern: isos-*
           merge-multiple: true
+
+      - name: Download the installer files
+        if: steps.published.outputs.published == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: isos
+          pattern: installer-*
+          merge-multiple: true
+
+      - name: List the installer files
+        # With their sha256, for boot servers (docs/releasing.md, "The files of
+        # the installer"). A file that is missing stops the release here.
+        if: steps.published.outputs.published == 'false'
+        env:
+          INDEX_DIGEST: ${{ needs.push-manifest.outputs.digest }}
+        run: |
+          python3 bootc/upgrade/installer-files.py list isos --release "$VERSION" \
+            --image "$IMAGE_NAME" --index-digest "$INDEX_DIGEST" \
+            -o isos/installer-files.json
 
       - name: Log in to GHCR
         if: steps.published.outputs.published == 'false'
@@ -683,6 +719,7 @@ jobs:
           overwrite_files: false
           files: |
             isos/k4all-*
+            isos/installer-files.json
             isos/upgrade-graph.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
