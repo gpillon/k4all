@@ -36,6 +36,7 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    single node is not drained.
    - While it drains, the node has the label `k4all.magesgate.com/draining=true`, so that the k4all-operator goes to another
      node.
+   - A control plane that has the API address [gives it to another one](kube-vip.md#before-a-reboot).
    - Then the kubelet stops, and the pods that are left: DaemonSets, or on a single node all of them,
      [VMs too](upgrade-drains.md#vms-on-a-single-node). Each pod gets its own `terminationGracePeriodSeconds`, at least 30 seconds and at most
      `podStopMaxSeconds`. The pods on the pod network stop first, then those on the host network. So the reboot waits at most
