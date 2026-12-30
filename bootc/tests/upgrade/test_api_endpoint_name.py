@@ -451,4 +451,4 @@ def test_the_other_nodes_check_before_kubeadm_join(role):
     checked = script.index(
         'sudo /usr/local/bin/k4all-upgrade check-endpoint --join "$JOIN_ENDPOINT"')
     assert checked < script.index('sudo /usr/local/bin/k4all-node-ip')
-    assert checked < script.index('sudo kubeadm join --config "$JOIN_DIR/join.yaml"')
+    assert checked < script.index('run_kubeadm_join "$JOIN_DIR/join.yaml"')

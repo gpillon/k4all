@@ -507,12 +507,12 @@ def test_a_control_plane_writes_kube_vip_after_its_join():
     with open(os.path.join(BIN, "overrides", "control", "join_cluster.sh"),
               encoding="utf-8") as fh:
         text = fh.read()
-    join = text.index('sudo kubeadm join --config "$JOIN_DIR/join.yaml"')
+    join = text.index('run_kubeadm_join "$JOIN_DIR/join.yaml"')
     write = text.index("k4all-upgrade kube-vip-manifest --write")
     assert join < write
     assert "kube-vip-manifest --write --save-ha" in text
     # Review 2: only after a join that worked
-    assert 'if sudo kubeadm join --config "$JOIN_DIR/join.yaml" && [ -f /etc/kubernetes/kubelet.conf ]' \
+    assert 'if run_kubeadm_join "$JOIN_DIR/join.yaml" && [ -f /etc/kubernetes/kubelet.conf ]' \
         in text
     failed = text.index('if [ "$JOINED" != true ]', join)
     assert failed < text.index("exit 1", failed) < write
