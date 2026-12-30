@@ -16,6 +16,7 @@ import {
   requestNfsProbe,
   restoreRemediation,
   retryClusterUpgrade,
+  retryNodeRollout,
   retryRemediation,
   setNodeRolloutPaused,
 } from './k4allApi';
@@ -65,6 +66,16 @@ describe('ClusterUpgrade writes', () => {
 
 describe('node-settings rollout pause', () => {
   beforeEach(() => request.mockReset());
+
+  it('is tried again with the retry annotation on the ClusterConfig only', async () => {
+    await retryNodeRollout('k4all-cluster-config');
+    const [url, init] = request.mock.calls[0] as [string, RequestInit];
+    expect(url).toMatch(/clusterconfigs\/k4all-cluster-config\?/);
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({
+      metadata: { annotations: { 'k4all.magesgate.com/retry': 'now' } },
+    });
+  });
 
   const cc = (generation: number, nodes?: unknown) => ({
     metadata: { name: 'k4all-cluster-config', generation },

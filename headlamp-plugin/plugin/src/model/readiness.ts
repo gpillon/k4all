@@ -675,7 +675,7 @@ export function upgradeBinding(
   return release ? { release } : undefined;
 }
 
-/** The retry annotation is on the ClusterUpgrade: k4all-operator has not read it yet. */
+/** The retry annotation is on the ClusterUpgrade, or on the ClusterConfig: k4all-operator has not read it yet. */
 export function retryPending(cu: { metadata: { annotations?: Record<string, string> } }): boolean {
   return cu.metadata.annotations?.[RETRY_ANNOTATION] !== undefined;
 }
@@ -1189,6 +1189,7 @@ export function withRetryRecordId(value: string | undefined, id: string): string
  *   with the record's id, that fix only; pending while the annotation names it;
  * - wide (an older operator): the retry annotation, which applies every
  *   failed fix of the node again; pending while it is there;
+ * - rollout: the node-settings rollout, whose panel has the button for all;
  * - none: perRecord, but no record of this fix in the hop under way. No
  *   Retry then, never the wide one, which would re-apply the node's other
  *   fixes (gpillon/k4all-operator#100).
@@ -1196,6 +1197,7 @@ export function withRetryRecordId(value: string | undefined, id: string): string
 export type CardRetry =
   | { kind: 'record'; id: string; pending: boolean }
   | { kind: 'wide'; pending: boolean }
+  | { kind: 'rollout' }
   | { kind: 'none' };
 
 export function cardRetry(
@@ -1217,7 +1219,8 @@ export function cardRetry(
 
 /**
  * What a failed-fix card says of its Retry, as the operator that reads it
- * behaves; retry undefined: the node-settings rollout, which has none.
+ * behaves; retry undefined: the node-settings rollout before operator v0.9.0,
+ * which has none.
  * Operator v0.7.1 retries the record only; a fix retried while another
  * failed fix holds its node waits for that one (gpillon/k4all-operator#110),
  * and a fix answered otherwise (an Accept, another option approved) is not
@@ -1233,6 +1236,8 @@ export function retryCaption(retry: CardRetry | undefined): string {
         'too, this one waits until that one is answered. A fix you accepted, or whose finding ' +
         'has another option approved, is not applied again: withdraw that answer first.'
       );
+    case 'rollout':
+      return 'Try again, above, applies this fix again. Or accept, or approve another fix.';
     case 'wide':
       return (
         'Retry applies it again (the retry annotation on the ClusterUpgrade; it also retries ' +

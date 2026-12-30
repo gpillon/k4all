@@ -12,6 +12,10 @@ import {
   Box,
   Button,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   LinearProgress,
   MenuItem,
   Select,
@@ -41,10 +45,12 @@ import {
   rolloutGuidance,
   RolloutNodeRow,
   RolloutPlan,
+  RolloutRetry,
+  rolloutRetry,
   RolloutView,
 } from '../../model/nodeSettings';
 import { getIn, setPruned } from '../../model/objects';
-import { Answer, FixRef } from '../../model/readiness';
+import { Answer, FixRef, refText, remediationTitle } from '../../model/readiness';
 import { NodeLike, NodeRolloutApproval } from '../../model/types';
 import { ApplyBadge, Mono, Panel, SettingRow, TonePill } from '../common/ui';
 import { FieldMessages, isChanged, SectionProps } from '../settings/common';
@@ -516,6 +522,51 @@ function DrainBlockAlert(props: { node: string; block: DrainBlock }) {
   return <GuidanceAlert guidance={{ node: props.node, retry: false, ...advice }} />;
 }
 
+/** What Try again does, before it does it. */
+function TryAgainDialog(props: { of: RolloutRetry; onClose: () => void; onConfirm: () => void }) {
+  const { rolledBack, failed } = props.of;
+  const one = rolledBack.length === 1;
+  return (
+    <Dialog open onClose={props.onClose} maxWidth="sm" fullWidth aria-labelledby="try-again">
+      <DialogTitle id="try-again">Try again?</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2}>
+          {rolledBack.length > 0 && (
+            <Typography>
+              <b>{rolledBack.join(', ')}</b> {one ? 'gets' : 'get, one after the other,'} all of the
+              node settings again: the pods on {one ? 'the node' : 'each node'} are moved away, and
+              it restarts. When the kernel arguments were the reason for the rollback, change the
+              settings first.
+            </Typography>
+          )}
+          {failed.length > 0 && (
+            <Box>
+              <Typography>k4all applies again what failed:</Typography>
+              <Box component="ul" sx={{ my: 0.5, pl: 3 }}>
+                {failed.map(({ node, fix }) => (
+                  <li key={`${node} ${fix.remediation} ${refText(fix.target)}`}>
+                    {remediationTitle(fix.remediation)} for {refText(fix.target)}, on {node}
+                  </li>
+                ))}
+              </Box>
+              <Typography>
+                When it works, the rollout goes on: the pods on the node are moved away, and it gets
+                the settings.
+              </Typography>
+            </Box>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={props.onClose}>Cancel</Button>
+        <Button variant="contained" onClick={props.onConfirm}>
+          Try again
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 /**
  * The rollout as status.nodes reports it, with Pause / Resume; with operator
  * v0.7.0 (readiness) what holds each node with its fixes (Apply fix and
@@ -537,9 +588,15 @@ export function RolloutPanel(props: {
   onAnswer?: (answer: Answer) => void;
   /** Another fix instead of one that failed; with onAnswer. */
   onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
+  /** Sets the retry annotation (operator v0.9.0), for a user who may patch the ClusterConfig. */
+  onTryAgain?: () => void;
+  /** The annotation is there: the operator has not read it yet. */
+  retryAsked?: boolean;
   now?: number;
 }) {
   const { view } = props;
+  const [ask, setAsk] = React.useState(false);
+  const again = props.onTryAgain ? rolloutRetry(view) : null;
   // The specific advice of a blocked drain says it all: no generic sentence then.
   const guidance =
     (view.drainBlock || (props.readiness && view.structured)) &&
@@ -598,6 +655,34 @@ export function RolloutPanel(props: {
             {guidance}
           </Alert>
         )}
+        {again && (
+          <Stack direction="row" spacing={1.5} alignItems="center">
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={props.busy || props.retryAsked}
+              startIcon={<Icon icon="mdi:replay" />}
+              onClick={() => setAsk(true)}
+            >
+              Try again
+            </Button>
+            {props.retryAsked && (
+              <Typography variant="body2" color="text.secondary">
+                Asked. k4all-operator has not picked it up yet.
+              </Typography>
+            )}
+          </Stack>
+        )}
+        {again && ask && !props.retryAsked && (
+          <TryAgainDialog
+            of={again}
+            onClose={() => setAsk(false)}
+            onConfirm={() => {
+              setAsk(false);
+              props.onTryAgain?.();
+            }}
+          />
+        )}
         {view.drainBlock && (
           <DrainBlockAlert node={view.drainBlock.node} block={view.drainBlock.block} />
         )}
@@ -610,6 +695,7 @@ export function RolloutPanel(props: {
             binding={binding}
             onAnswer={binding ? props.onAnswer : undefined}
             onInstead={binding ? props.onInstead : undefined}
+            retry={props.onTryAgain && { of: () => ({ kind: 'rollout' }), ask: () => undefined }}
             context={{ records: view.records, acceptStopsAuto: props.acceptStopsAuto }}
             busy={props.busy}
           />

@@ -230,16 +230,34 @@ export function getClusterUpgrade(): Promise<ClusterUpgradeObject> {
   ) as Promise<ClusterUpgradeObject>;
 }
 
-/** Sets one annotation on the ClusterUpgrade "k4all" (a merge patch on that key only). */
+/** Sets one annotation (a merge patch on that key only). */
+function annotate(path: string, key: string, value: string): Promise<unknown> {
+  return ApiProxy.request(`${path}?${writeQuery({ dryRun: false })}`, {
+    method: 'PATCH',
+    body: JSON.stringify(annotationMergePatch(key, value)),
+    headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+  });
+}
+
+/** Sets one annotation on the ClusterUpgrade "k4all". */
 function annotateClusterUpgrade(key: string, value: string): Promise<ClusterUpgradeObject> {
-  return ApiProxy.request(
-    `${apiPath('clusterupgrades', CLUSTER_UPGRADE_NAME)}?${writeQuery({ dryRun: false })}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(annotationMergePatch(key, value)),
-      headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
-    }
+  return annotate(
+    apiPath('clusterupgrades', CLUSTER_UPGRADE_NAME),
+    key,
+    value
   ) as Promise<ClusterUpgradeObject>;
+}
+
+/**
+ * Asks the operator (v0.9.0) to try the rollout of spec.nodes again: the same
+ * annotation, on the ClusterConfig. It removes it.
+ */
+export function retryNodeRollout(name: string): Promise<ClusterConfigObject> {
+  return annotate(
+    apiPath('clusterconfigs', name),
+    RETRY_ANNOTATION,
+    'now'
+  ) as Promise<ClusterConfigObject>;
 }
 
 /**
