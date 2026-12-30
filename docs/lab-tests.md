@@ -397,7 +397,7 @@ get 15 minutes, because the operator may still work on them. When the test did n
 says that it says nothing about one.
 
 **Its result.** [`restore-test.yaml`](../.github/workflows/restore-test.yaml) starts when the build of a tag has
-ended, at the same time as the lab test, and takes about half an hour, less than the lab test. The build does
+ended, at the same time as the lab test, and takes 35 to 40 minutes, less than the lab test. The build does
 not wait for it. It leaves the artifact `check-result-restore`, in the form of the other results: the check, the
 release, the run, and the sha256 of the published files. The promotion takes the one of the newest run on `main`
 for that release. Without it the release waits, and the status page says "backup test missing" or "backup test
