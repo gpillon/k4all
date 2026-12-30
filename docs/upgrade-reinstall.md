@@ -221,8 +221,8 @@ sudo bash k4all-backup.sh
 
 ### Components of k4all 1.x that need a hand
 
-**Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later**, which the ISOs from v2.8.0 have
-([cilium#48016](https://github.com/cilium/cilium/issues/48016)). Its log says `failed to probe helper`, and the first boot
+**Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later**, which the ISOs from v2.7.8 have, and maybe
+older ones ([cilium#48016](https://github.com/cilium/cilium/issues/48016)). Its log says `failed to probe helper`, and the first boot
 waits: `No node is Ready and schedulable`. Cilium 1.19.8 starts. On the restored node:
 
 ```bash
