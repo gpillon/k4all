@@ -146,6 +146,12 @@ export const CAPABILITY_SINCE = {
    * propose (gpillon/k4all-operator#131). Older CRDs do not have the field.
    */
   ingressDomain: 'v0.9.0',
+  /**
+   * The retry annotation on the ClusterConfig: a failed fix of the rollout of
+   * spec.nodes is applied again, and a node that was rolled back gets its
+   * settings again (gpillon/k4all-operator#286, #287). Older ones ignore it.
+   */
+  rolloutRetry: 'v0.9.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -174,6 +180,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   nodeJoin: 'v2.8.6',
   machineJoin: 'v2.8.6',
   ingressDomain: 'v2.8.6',
+  rolloutRetry: 'v2.8.6',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

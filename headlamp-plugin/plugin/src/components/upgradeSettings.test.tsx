@@ -13,6 +13,7 @@ import {
   clusterConfigV270,
   clusterUpgradeBlocked,
   cnpgFinding,
+  remediationFailedFinding,
 } from '../model/fixtures';
 import { rolloutView } from '../model/nodeSettings';
 import { buildSpecPatch } from '../model/patch';
@@ -272,6 +273,72 @@ describe('the node-settings rollout with blockers (operator v0.7.0)', () => {
     ).toBeTruthy();
     // The finding beside it has no fix.
     expect(screen.getByRole('button', { name: 'Accept Pod default/debug on w-1' })).toBeTruthy();
+  });
+
+  describe('what waits for a person (operator v0.9.0)', () => {
+    /** A node that lost its kernel arguments by a bootc rollback. */
+    const rolledBack = () => {
+      const cc = rolloutConfig();
+      cc.status!.conditions![0].reason = 'NodeRolledBack';
+      cc.status!.nodes!.perNode![0] = {
+        name: 'w-1',
+        phase: 'Pending',
+        message: 'other kernel arguments than its settings: intel_iommu=on is missing',
+      };
+      return cc;
+    };
+    const fixFailed = () => {
+      const cc = rolloutConfig();
+      cc.status!.nodes!.perNode![0].blockers = [remediationFailedFinding()];
+      return cc;
+    };
+    const panel = (cc: ClusterConfigObject, more = {}) => (
+      <RolloutPanel
+        view={rolloutView(cc)}
+        canPause
+        busy={false}
+        onPause={vi.fn()}
+        readiness
+        onAnswer={vi.fn()}
+        {...more}
+      />
+    );
+    const button = () =>
+      screen.queryByRole('button', { name: 'Try again' }) as HTMLButtonElement | null;
+
+    it.each([
+      ['a node was rolled back', rolledBack, /^w-1 gets all of the node settings again: .* moved away, and it restarts/],
+      ['a fix failed', fixFailed, /for Deployment shop\/web, on w-1$/],
+    ])('%s: Try again asks first, and says what happens', (_, cc, words) => {
+      const onTryAgain = vi.fn();
+      const { rerender } = render(panel(cc(), { onTryAgain }));
+      fireEvent.click(button()!);
+      const dialog = screen.getByRole('dialog', { name: 'Try again?' });
+      expect(
+        within(dialog).getByText((_text, el) => /^(P|LI)$/.test(el!.tagName) && words.test(el!.textContent!))
+      ).toBeTruthy();
+      expect(onTryAgain).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
+      expect(onTryAgain).toHaveBeenCalledTimes(1);
+      rerender(panel(cc(), { onTryAgain, retryAsked: true }));
+      expect(screen.getByText(/k4all-operator has not picked it up yet/)).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: 'Try again', hidden: true })).toHaveLength(1);
+      expect(
+        (screen.getByRole('button', { name: 'Try again', hidden: true }) as HTMLButtonElement)
+          .disabled
+      ).toBe(true);
+    });
+
+    it('is not offered without the right or the operator, nor when nothing waits for it', () => {
+      const { rerender } = render(panel(fixFailed()));
+      expect(button()).toBeNull();
+      expect(screen.getByText(/The node-settings rollout has no retry/)).toBeTruthy();
+      rerender(panel(rolloutConfig(), { onTryAgain: vi.fn() }));
+      expect(button()).toBeNull();
+      rerender(panel(fixFailed(), { onTryAgain: vi.fn() }));
+      expect(button()).not.toBeNull();
+      expect(screen.queryByText(/has no retry/)).toBeNull();
+    });
   });
 
   it('shows the blockers and records read-only to a viewer, and nothing new without the capability', () => {

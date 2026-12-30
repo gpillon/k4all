@@ -19,12 +19,13 @@ import { K4allData, useK4allData, useNow } from '../../api/hooks';
 import {
   addNodeRolloutApproval,
   replaceNodeRolloutApproval,
+  retryNodeRollout,
   setNodeRolloutPaused,
 } from '../../api/k4allApi';
 import { classifyError } from '../../model/errors';
 import { cpuManagerGateMissing } from '../../model/gates';
 import { nodeSettingsIssues, rolloutPlan, rolloutView } from '../../model/nodeSettings';
-import { Answer, FixRef, refText, remediationTitle, toApproval } from '../../model/readiness';
+import { Answer, FixRef, refText, remediationTitle, retryPending, toApproval } from '../../model/readiness';
 import { NodeRolloutApproval } from '../../model/types';
 import { hasErrors, Issue, validateSettings } from '../../model/validation';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
@@ -137,6 +138,18 @@ function NodeSettingsEditor({ data }: { data: K4allData }) {
       setPausing(false);
     }
   };
+  const tryAgain = async () => {
+    setPausing(true);
+    try {
+      await retryNodeRollout(latest.metadata.name);
+      enqueueSnackbar('Asked: k4all-operator tries again.', { variant: 'success' });
+    } catch (err) {
+      const e = classifyError(err);
+      enqueueSnackbar(`${e.hint} ${e.message}`, { variant: 'error' });
+    } finally {
+      setPausing(false);
+    }
+  };
   const canAnswer = !editor.disabled && caps.upgradeReadiness;
 
   return (
@@ -166,6 +179,8 @@ function NodeSettingsEditor({ data }: { data: K4allData }) {
             approvals={latest.spec?.nodes?.rollout?.approvals}
             onAnswer={canAnswer ? a => answer(a) : undefined}
             onInstead={canAnswer ? (failed, node, a) => answer(a, { failed, node }) : undefined}
+            onTryAgain={!editor.disabled && caps.rolloutRetry ? tryAgain : undefined}
+            retryAsked={retryPending(latest)}
             now={now}
           />
         )}
