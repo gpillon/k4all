@@ -570,6 +570,7 @@ finish() {
         # Moving the archive away is not enough: find_backup_archive then
         # takes one of the node's own backups.
         todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
+        FIRST_BOOT_NO_UPDATES=""    # it takes them: its first boot is long over
     elif [ -n "$REPORTED" ]; then
         return 0
     elif [ -n "$RESTORE_STARTED" ]; then

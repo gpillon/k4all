@@ -17,7 +17,7 @@ import textwrap
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import REPO, ku
 from test_restore_scripts import BIN, BOOTC, YQ, fake, read
 
 PH3 = os.path.join(BIN, "overrides", "bootstrap-control", "setup-k8s-ph3.sh")
@@ -86,7 +86,11 @@ class Node:
         if not any(p.exists() for p in texts):
             return None
         error, motd, issue = (p.read_text() for p in texts)
-        banner = "k4all: the first boot of this node is stopped:\n" + error
+        # A node in a cluster whose restore fails at every boot takes updates.
+        set_up = "The log: journalctl -u fck8s-restore" in error and any(
+            (self.root / "opt/k4all" / n).exists() for n in ("k8s-setup-init.done", "auto-join.done"))
+        banner = ("k4all: the first boot of this node is stopped:\n" + error
+                  + ("" if set_up else ku.FIRST_BOOT_NO_UPDATES + "\n"))
         assert motd == "\n" + banner + "\n"
         assert issue == banner.replace("\\", "\\\\") + "\n", "agetty's escapes"
         assert "agetty --reload" in self.ran()

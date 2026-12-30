@@ -55,8 +55,12 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
 - From v2.8.3 a node with a part of a backup on it does not become a new node when
   the archive is gone: the first boot stops again and says so. A node that is
   already set up goes on as it is.
-- Automatic updates do not know that the first boot is stopped. A node that waits
-  longer can take one, and reboot, in the upgrade window
+- From v2.8.5 a node whose first boot is stopped takes no automatic update, with
+  every `mode` of the updates: neither the timer nor the k4all-operator starts one,
+  so the node does not reboot for it. `k4all-upgrade status` and the login say so,
+  and `sudo k4all-upgrade run` still works. The node at the end of this section,
+  whose first boot is long over, takes updates. Before v2.8.5 a stopped node can
+  take one, and reboot, in the upgrade window
   ([#451](https://github.com/gpillon/k4all/issues/451)).
 - A backup of k4all 1.x: see
   [its settings](#the-settings-of-a-backup-of-k4all-1x).
