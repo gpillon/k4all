@@ -1607,10 +1607,11 @@ def test_a_release_job_ends_with_a_release_that_is_not_latest(name):
 
 
 def test_a_release_with_an_image_uploads_every_file_of_its_build():
-    # the ISOs, and what the job itself makes: the bridge script and the graph
+    # the ISOs, the installer files (test_installer_files.py), and what the job itself
+    # makes: their list, the bridge script and the graph
     job = workflow()["jobs"]["release"]
     assert step(job, "Create the release as a draft")["with"]["files"].split() == [
-        "isos/k4all-*", "isos/upgrade-graph.json"]
+        "isos/k4all-*", "isos/installer-files.json", "isos/upgrade-graph.json"]
     build = step(job, "Build upgrade graph and bridge script")["run"]
     assert set(re.findall(r"\bisos/[\w.-]+", build)) == {
         "isos/upgrade-graph.json", "isos/k4all-bridge.sh"}
