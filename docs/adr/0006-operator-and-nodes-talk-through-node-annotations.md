@@ -27,6 +27,25 @@ cordons nor drains the node for it. It asks only a node whose image release is
 v2.8.0 or later. An older tool would refuse the request with `TargetRejected`,
 and change nothing.
 
+## The image before the drain
+
+Amended on 2026-12-30. A node that is drained first and downloads its image
+after that is away for the download too: up to 451 s in the lab, long enough
+for Rook to replace a mon. So the operator first writes `upgrade-download:
+<release>`, the node downloads that image and answers in
+`upgrade-download-state`, and only then comes the cordon. `upgrade-target`
+keeps its meaning: the node is drained, run the hop.
+
+- The download is no phase of a hop. No state, no `upgrade-phase` and no
+  pause gate come with it, so an old operator, an old tool and a person who
+  runs the hop by hand meet nothing new: the hop finds the image staged, or
+  downloads it.
+- The operator asks only a node whose image release is v2.8.6 or later, and
+  goes on without the image after 5 minutes without an answer. So a tool that
+  does not know the request cannot hold an upgrade.
+- One node at a time, and none while another is in its hop: a download loads
+  the disk that etcd is on.
+
 ## Considered options
 
 - `NodeConfig.spec.upgrade.desired` and `NodeConfig.status.upgrade`, with a
