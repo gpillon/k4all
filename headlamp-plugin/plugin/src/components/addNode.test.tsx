@@ -25,6 +25,7 @@ vi.mock('@kinvolk/headlamp-plugin/lib/CommonComponents', () => ({
   ),
 }));
 vi.mock('notistack', () => ({ useSnackbar: () => snack }));
+vi.mock('../api/k4allApi', () => ({}));
 vi.mock('../api/hooks', () => ({ useK4allData: vi.fn(), useClusterUpgrade: vi.fn() }));
 
 const CODE = btoa('kubeadm join 10.0.0.1:6443 --token abcdef.0123456789abcdef');
@@ -130,6 +131,8 @@ async function open(props: { operator?: string; releases?: string[] } = {}) {
       operator={props.operator ?? 'v0.9.0'}
       releases={props.releases ?? ['v2.8.3']}
       nodes={['kube-bootstrap']}
+      cc={null}
+      rm={null}
     />
   );
   await pass(10);
@@ -282,7 +285,9 @@ describe('what to type', () => {
   it('keeps what the admin chose when the nodes say something later', async () => {
     const view = await show([]);
     fireEvent.click(screen.getByLabelText('before v2.8.3'));
-    view.rerender(<AddNodeView operator="v0.9.0" releases={['v2.8.3']} nodes={[]} />);
+    view.rerender(
+      <AddNodeView operator="v0.9.0" releases={['v2.8.3']} nodes={[]} cc={null} rm={null} />
+    );
     expect(line()).toBe(LINE);
     expect(question()).toBeTruthy();
     await press('My ISO has another release');
