@@ -6,42 +6,57 @@
 # command line to the journal (#372). So this script reads the code from its
 # standard input, and gives it to no sudo below. As an argument it still works,
 # but then the sudo in front of this script has written it down.
-if [ "$#" -gt 1 ]; then
+# --file: the join data that the installer wrote, for k4all-join.service.
+JOIN_FILE=""
+if [ "${1:-}" = --file ] && [ "$#" = 2 ]; then
+    JOIN_FILE="$2"
+    set -- -
+elif [ "$#" -gt 1 ]; then
     echo "Usage: $0                (reads the join code from standard input)"
     echo "       $0 '<join_code>'  (sudo then writes the code to the journal)"
     exit 1
 fi
-JOIN_CODE="${1:-}"
-if [ -z "$JOIN_CODE" ] || [ "$JOIN_CODE" = - ]; then
-    # "-": from this script itself, below
-    [ -n "$JOIN_CODE" ] || echo "Paste the join code that generate_join.sh printed, on one line, then press Enter:" >&2
-    read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || { echo "ERROR: no join code" >&2; exit 1; }
-fi
-# base64 wraps long lines, and a terminal can add a carriage return.
-JOIN_CODE=$(tr -d '[:space:]' <<<"$JOIN_CODE")
-# Not the start of a code, and not another line that was in the clipboard.
-if ! base64 -d <<<"$JOIN_CODE" 2>/dev/null | tr '\0\n' '  ' \
-        | grep -aE 'kubeadm join .* --(discovery-|config)' >/dev/null; then
-    echo "ERROR: this is not a whole join code: nothing was done. Make one on a control plane with generate_join.sh, and copy all of it as one line." >&2
-    exit 1
-fi
+if [ -z "$JOIN_FILE" ]; then
+    JOIN_CODE="${1:-}"
+    if [ -z "$JOIN_CODE" ] || [ "$JOIN_CODE" = - ]; then
+        # "-": from this script itself, below
+        [ -n "$JOIN_CODE" ] || echo "Paste the join code that generate_join.sh printed, on one line, then press Enter:" >&2
+        read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || { echo "ERROR: no join code" >&2; exit 1; }
+    fi
+    # base64 wraps long lines, and a terminal can add a carriage return.
+    JOIN_CODE=$(tr -d '[:space:]' <<<"$JOIN_CODE")
+    # Not the start of a code, and not another line that was in the clipboard.
+    if ! base64 -d <<<"$JOIN_CODE" 2>/dev/null | tr '\0\n' '  ' \
+            | grep -aE 'kubeadm join .* --(discovery-|config)' >/dev/null; then
+        echo "ERROR: this is not a whole join code: nothing was done. Make one on a control plane with generate_join.sh, and copy all of it as one line." >&2
+        exit 1
+    fi
 
-# As root: the files of the join are root's. As core, whose sudo asks nothing,
-# kubeadm worked and the steps after it did not.
-[ "$(id -u)" = 0 ] || exec sudo bash "$0" - <<<"$JOIN_CODE"
+    # As root: the files of the join are root's. As core, whose sudo asks nothing,
+    # kubeadm worked and the steps after it did not.
+    [ "$(id -u)" = 0 ] || exec sudo bash "$0" - <<<"$JOIN_CODE"
+fi
 
 source /usr/local/bin/k4all-utils
 # Until this script ends: the unit's try and a join by hand never overlap.
 control_join_lock
-JOIN_COMMAND=$(base64 -d <<<"$JOIN_CODE")
+
+# kubeadm gets a configuration made of the checked fields of the join data:
+# nothing of the data itself is run. Exit status 3: its time is over.
+JOIN_DIR=$(mktemp -d) || exit 1
+trap 'rm -rf "$JOIN_DIR"' EXIT
+JOIN_CONFIG_TOOL="${JOIN_CONFIG_TOOL:-/usr/local/bin/k4all-join-config}"
+if [ -n "$JOIN_FILE" ]; then
+    JOIN_ENDPOINT=$("$JOIN_CONFIG_TOOL" "$JOIN_DIR/join.yaml" --file "$JOIN_FILE") || exit
+else
+    JOIN_ENDPOINT=$("$JOIN_CONFIG_TOOL" "$JOIN_DIR/join.yaml" <<<"$JOIN_CODE") || exit
+fi
 
 # The cluster's API endpoint must resolve on this node as the cluster's pods
 # resolve it, to an address where the API server answers (#175). If it does
 # not, the join stops here, with the error in the journal, in `k4all-upgrade
 # status`, at SSH logins and at the console.
-JOIN_ENDPOINT=$(awk '{for (i = 1; i < NF; i++) if ($i == "join") {print $(i + 1); exit}}' <<<"$JOIN_COMMAND")
-if [ -n "$JOIN_ENDPOINT" ] \
-        && ! sudo /usr/local/bin/k4all-upgrade check-endpoint --join "$JOIN_ENDPOINT"; then
+if ! sudo /usr/local/bin/k4all-upgrade check-endpoint --join "$JOIN_ENDPOINT"; then
     echo "Not joining: see the error above about the API endpoint $JOIN_ENDPOINT."
     exit 1
 fi
@@ -53,7 +68,7 @@ sudo /usr/local/bin/k4all-node-ip || true
 # Not on a node that is joined already: kubeadm would refuse, and that is no
 # join that stopped halfway, which the message below says to reset. The state
 # of an earlier join may be out of date: a plain `kubeadm join` does not know
-# it. Exit status 4 tells auto-join.sh.
+# it. Exit status 4 tells k4all-join.sh.
 LAST_JOIN=$(cat "$CONTROL_JOIN_STATE" 2>/dev/null)
 if [ -n "$LAST_JOIN" ] && control_plane_is_joined; then
     rm -f "$CONTROL_JOIN_STATE"
@@ -65,15 +80,15 @@ if [ -z "$LAST_JOIN" ] && [ -f /etc/kubernetes/kubelet.conf ]; then
     exit 4
 fi
 
-# Run the join command, which sudo must not see on its command line
+# sudo writes its command line down: the name of the file, no secret
 echo started > "$CONTROL_JOIN_STATE"
 JOINED=false
 say_join_starts
-if sudo bash -s <<<"$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]; then
+if sudo kubeadm join --config "$JOIN_DIR/join.yaml" && [ -f /etc/kubernetes/kubelet.conf ]; then
     JOINED=true
 fi
 
-# A join that failed is not a join: the caller (auto-join.sh, or a user) must
+# A join that failed is not a join: the caller (k4all-join.sh, or a user) must
 # know. It may be tried again only when kubeadm wrote nothing.
 if [ "$JOINED" != true ]; then
     if control_join_is_half; then
@@ -88,6 +103,7 @@ if [ "$JOINED" != true ]; then
 fi
 rm -f "$CONTROL_JOIN_STATE"
 clear_first_boot_error
+forget_join_data
 
 setup_kubeconfig_for_user "root" "/root"
 setup_kubeconfig_for_user "core" "/home/core"

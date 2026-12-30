@@ -173,7 +173,6 @@ def test_the_second_try_gives_the_node_the_backups_role(node):
     ok(node.run(RESTORE))
     ok(node.run(DISPATCHER))
     assert "fck8s-operator-deploy.service" in enabled(node)
-    assert "fck8s-auto-join.service" not in enabled(node)
     assert (node.root / CONFIG).read_text() == own("bootstrap")
 
 
@@ -294,6 +293,21 @@ def test_later_boots_leave_the_file_alone(node):
     ok(node.run(RESTORE))
     assert "refreshing scripts" in ok(node.run(DISPATCHER))
     assert (node.root / CONFIG).read_text() == own("control") + "# edited\n"
+
+
+def test_what_an_older_image_left_of_its_automatic_join_goes(node):
+    """k4all-join.service took the place of fck8s-auto-join.service (#555)."""
+    ok(node.run(DISPATCHER))
+    script = node.root / "var/opt/k4all/bin/auto-join.sh"
+    wants = node.root / "etc/systemd/system/multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    script.write_text("old")
+    os.symlink("/etc/systemd/system/fck8s-auto-join.service", wants / "fck8s-auto-join.service")
+    os.symlink("/etc/systemd/system/k4all-join.service", wants / "k4all-join.service")
+    (node.root / "var/opt/k4all/role-dispatcher.overrides.sha256").write_text("an older image\n")
+    ok(node.run(DISPATCHER))
+    assert not script.exists() and os.listdir(wants) == ["k4all-join.service"]
+    assert (script.parent / "join_cluster.sh").exists()
 
 
 # --- the network of the backup (#493) -------------------------------------------

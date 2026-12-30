@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "release": "v2.8.6",
+  "role": "worker",
+  "name": "worker-7",
+  "disk": "/dev/disk/by-id/ata-EXAMPLE_1234",
+  "network": {
+    "interface": "52:54:00:12:34:56",
+    "address": "192.0.2.20/24",
+    "gateway": "192.0.2.1",
+    "dns": [
+      "192.0.2.1"
+    ]
+  },
+  "user": {
+    "sshKeys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample01 admin@example"
+    ]
+  },
+  "join": {
+    "endpoint": "192.0.2.10:6443",
+    "token": "abcdef.0123456789abcdef",
+    "caCertHashes": [
+      "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "expiresAt": "2030-01-31T12:00:00Z"
+  }
+}

@@ -13,7 +13,6 @@ contents = """
 text --non-interactive
 
 rootpw --lock
-user --name=core --groups=wheel --password=core --plaintext
 lang en_US.UTF-8
 keyboard us
 timezone UTC --utc
@@ -42,8 +41,16 @@ services --enabled=sshd
 }
 %end
 
+# With a join volume (K4ALLNODE, docs/join-volume.md) k4all-node.ks has all of
+# the node: its user, disk, network, role and join. Without one it has the
+# --default lines, and the disk layout is storage_layout.py's.
 %pre --interpreter=/bin/bash --log=/tmp/k4all-storage-layout.log
 set -euo pipefail
+rm -f /tmp/part-include
+python3 /usr/share/anaconda/addons/com_k4all_installer/join_volume.py \
+  --output /tmp/k4all-node.ks --layout /tmp/part-include --os-percent 80 \
+  --default 'user --name=core --groups=wheel --password=core --plaintext'
+[ -e /tmp/part-include ] || \
 python3 /usr/share/anaconda/addons/com_k4all_installer/storage_layout.py \
   --output /tmp/part-include --os-percent 80
 %end
@@ -57,4 +64,7 @@ echo "core ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/core
 %end
 
 reboot --eject
+
+# Last: what a join volume says counts more than the lines above.
+%include /tmp/k4all-node.ks
 """

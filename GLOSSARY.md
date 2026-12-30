@@ -263,6 +263,14 @@ _Avoid_: ingress address, cluster IP
 The DNS domain under which k4all and its consoles name their routes, as `<name>.<ingress domain>`. By default it is `<ingress IP>.nip.io`.
 _Avoid_: base domain, apps domain, nip.io host
 
+**Join data**:
+What a new node needs to join by itself: the address of the cluster, a token, the hash of its CA and, for a control plane, the key to its certificates. It opens the cluster while the join is open.
+_Avoid_: auto-join, join profile (that is the form of the request)
+
+**Join volume**:
+A small filesystem with the label `K4ALLNODE` that has the join data and the other answers of the installer. With it, a k4all ISO installs one node and asks nothing. The same join data can stand in a kickstart.
+_Avoid_: config drive, answer file
+
 ## Node settings
 
 **Node settings**:

@@ -26,6 +26,7 @@ CR_NAME = "k4all-cluster-config"
 # File paths (relative to sysroot, without leading slash)
 K4ALL_CONFIG_PATH = "etc/k4all-config.yaml"
 K4ALL_NODE_TYPE_PATH = "etc/node-type"
+K4ALL_JOIN_PATH = "etc/k4all/join.json"
 
 # Valid values for configuration options
 VALID_ROLES = ("bootstrap", "control", "worker")

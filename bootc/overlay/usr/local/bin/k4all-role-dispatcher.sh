@@ -31,8 +31,8 @@ echo "Node type: $NODE_TYPE"
 
 case "$NODE_TYPE" in
     bootstrap) ROLE_DIRS="bootstrap bootstrap-control" ;;
-    control)   ROLE_DIRS="control bootstrap-control control-worker" ;;
-    worker)    ROLE_DIRS="worker control-worker" ;;
+    control)   ROLE_DIRS="control bootstrap-control" ;;
+    worker)    ROLE_DIRS="worker" ;;
     *)
         echo "WARNING: Unknown node type '$NODE_TYPE'. No role-specific overrides applied."
         ROLE_DIRS=""
@@ -85,6 +85,9 @@ if [ -f "$DONE_FILE" ]; then
     for dir in $ROLE_DIRS; do
         copy_overrides "$OVERRIDES_BASE/$dir" scripts
     done
+    # What an image before v2.8.6 left here: k4all-join.service took its place.
+    rm -f "$K4ALL_BIN/auto-join.sh" \
+        /etc/systemd/system/multi-user.target.wants/fck8s-auto-join.service
     echo "$DIGEST" > "$STAMP_FILE"
     exit 0
 fi
@@ -103,10 +106,6 @@ case "$NODE_TYPE" in
     control)
         systemctl enable fck8s-taint-master-schedulable.service
         systemctl enable fck8s-node-ready-and-schedulable.service
-        systemctl enable fck8s-auto-join.service
-        ;;
-    worker)
-        systemctl enable fck8s-auto-join.service
         ;;
 esac
 

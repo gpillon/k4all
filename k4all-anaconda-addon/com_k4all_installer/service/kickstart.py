@@ -27,6 +27,7 @@ from com_k4all_installer.constants import (
     JOINING_ROLES, node_cluster_config, cluster_config_schema,
 )
 from com_k4all_installer.cluster_config import check_crd_rules
+from com_k4all_installer import join_data, join_volume
 
 log = logging.getLogger(__name__)
 
@@ -65,13 +66,23 @@ class K4AllData(AddonData):
       "features": {"virt": {"enabled": true}}
     }
     %end
+
+    The key joinNode of the body is not of the ClusterConfig: it is the join
+    data of a node that joins by itself (join_data.py). __str__ leaves it out,
+    because Anaconda keeps that text on the node.
     """
 
     def __init__(self):
         super().__init__()
+        self._join_in_earlier = False
+        self._from_volume = False
+        self._reset()
+
+    def _reset(self):
         self.role = ""
         self.cluster_config = copy.deepcopy(DEFAULT_CLUSTER_CONFIG)
         self.install_config = copy.deepcopy(DEFAULT_INSTALL_CONFIG)
+        self.join_node = None
         self._body_lines = []
         self._line_number = None
 
@@ -87,7 +98,14 @@ class K4AllData(AddonData):
         self.cluster_config = value
 
     def handle_header(self, args, line_number=None):
-        """Parse arguments from the %addon line."""
+        """Parse arguments from the %addon line.
+
+        The last section of a kickstart counts, whole: the one of a join
+        volume comes after the ISO's own.
+        """
+        if "joinNode" in "".join(self._body_lines):
+            self._join_in_earlier = True
+        self._reset()
         self._line_number = line_number
         for arg in args:
             option = arg.split("=", 1)[0]
@@ -144,9 +162,13 @@ class K4AllData(AddonData):
         op.add_argument("--api-control-endpoint-subnet", default="",
                          dest="api_control_endpoint_subnet", version=VERSION, help="")
 
+        op.add_argument("--from-join-volume", action="store_true", default=False,
+                         dest="from_join_volume", version=VERSION, help="")
+
         ns = op.parse_args(args=args, lineno=line_number)
 
         self.role = ns.role
+        self._from_volume = ns.from_join_volume
 
         # Cluster config (CRD spec fields)
         cfg = self.cluster_config
@@ -217,6 +239,10 @@ class K4AllData(AddonData):
                     "(YAML also works when PyYAML is installed)"
                 ) from parse_error
 
+            join_node = user_config.pop("joinNode", None)
+            if join_node is not None:
+                self._check_join_node(join_node)
+
             self._deep_merge(self.cluster_config, user_config)
             log.debug("Merged user config from kickstart body")
 
@@ -243,6 +269,19 @@ class K4AllData(AddonData):
         # The CRD refuses these too, but only when the node applies its
         # ClusterConfig at first boot: refuse them at install instead.
         check_crd_rules(self.cluster_config)
+
+    def _check_join_node(self, join_node):
+        """The join data, from the kickstart or from the volume, never both."""
+        if self._join_in_earlier or (
+                not self._from_volume and join_volume.find_volumes()):
+            raise ValueError(
+                "the join data is in the kickstart (joinNode) and on a volume "
+                f"{join_volume.LABEL}: keep one of them")
+        checked = join_data.check_kickstart(join_node, self.role)
+        if "release" in checked and not self._from_volume:
+            join_data.check_release(checked["release"],
+                                    join_data.installer_release())
+        self.join_node = checked["join"]
 
     def _normalize_and_validate_cluster_config(self, config, schema, path=()):
         """Validate against the built-in CRD shape and normalize legacy booleans.
