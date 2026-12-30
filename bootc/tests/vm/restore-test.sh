@@ -200,6 +200,10 @@ patch_cluster() {
         >"$EVIDENCE_DIR/graph-server.log" 2>&1 &
     GRAPH_SERVER=$!
     trap 'kill "$GRAPH_SERVER" 2>/dev/null || true' EXIT
+    # the node asks once: a server that does not listen yet would end the test
+    curl -fs -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused --max-time 60 \
+        "http://${GUEST_HOST_BIND:?}:$GRAPH_PORT/upgrade-graph.json" \
+        || { echo "✗ the server of the graph does not answer: this says nothing about a restore"; return 1; }
     printf 'mode: manual\ngraphUrl: %s/upgrade-graph.json\n' "$url" | vm "sudo tee /etc/k4all-upgrade.yaml" >/dev/null
     say "the cluster goes to $patch, a cluster patch that is newer than the ISO of $image"
     end=$((SECONDS + SETTLE_TIMEOUT))

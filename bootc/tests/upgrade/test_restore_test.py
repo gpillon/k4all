@@ -248,6 +248,11 @@ def free_port():
         return one.getsockname()[1]
 
 
+# Time for a machine with much to do. A test that waits for the end of it takes SHORT.
+ENOUGH = {"SETTLE_TIMEOUT": "100", "CHANGE_TIMEOUT": "100"}
+SHORT = {"SETTLE_TIMEOUT": "2", "CHANGE_TIMEOUT": "2"}
+
+
 class Steps:
     def __init__(self, path, after=CHANGED, changed=CHANGED, patched=PATCHED, later=()):
         self.path, self.world, self.evidence = path, path / "world", path / "evidence"
@@ -274,7 +279,7 @@ class Steps:
                 os.environ, PATH="%s:%s" % (self.path / "bin", os.environ["PATH"]), WORLD=str(self.world),
                 WORK_DIR=str(self.path / "work"), EVIDENCE_DIR=str(self.evidence), PAUSE="0", STILL_AFTER="0",
                 STILL_AFTER_PATCH="0", VM_GRAPH="the graph of the release", GRAPH_PORT=str(free_port()),
-                SETTLE_TIMEOUT="2", CHANGE_TIMEOUT="2", INSTALL=str(self.path / "vm" / "install"), **env))
+                INSTALL=str(self.path / "vm" / "install"), **{**ENOUGH, **env}))
         self.said = proc.stdout + proc.stderr
         return proc.returncode
 
@@ -332,7 +337,7 @@ def test_a_cluster_that_differs_is_red_and_says_what(tmp_path, after, said):
 def test_the_release_of_the_image_over_a_newer_cluster_patch_is_red(tmp_path):
     # k4all#562, and the first round does not see it
     test = Steps(tmp_path, patched=CHANGED)
-    assert test.run() == 1 and len(test.installs()) == 3
+    assert test.run() == 1 and len(test.installs()) == 3, test.said
     assert "✓ the first round: a cluster on the release of the ISO" in test.said
     assert test.said.rstrip().endswith(
         "✗ release osImage.imageTag: v2.8.999 before the backup, v2.8.5 after the restore")
@@ -342,7 +347,7 @@ def test_a_component_that_never_comes_back_is_red(tmp_path):
     after = copy.deepcopy(CHANGED)
     after["get clusterconfigs"]["items"].pop()
     test = Steps(tmp_path, after=after)
-    assert test.run() == 1
+    assert test.run(SETTLE_TIMEOUT="8") == 1
     assert "✗ workload Deployment kubevirt/virt-operator: virt-operator:v1.10.0 before the backup, not there" in test.said
 
 
@@ -417,15 +422,15 @@ def test_nobody_asks_for_kubevirt_where_it_is_not_installed(tmp_path):
 
 
 @pytest.mark.parametrize("changed, env, said, installed", [
-    (AS_INSTALLED, {}, "✗ the changes are not done after 2 s: this says nothing about a restore", 1),
+    (AS_INSTALLED, SHORT, "✗ the changes are not done after 2 s: this says nothing about a restore", 1),
     (CHANGED, {"INSTALL_FAILS": "1"}, "✗ the first installation failed: this says nothing about a restore", 1),
     (CHANGED, {"SYNC_FAILS": "1"}, "✗ the cluster did not get v2.8.999 (exit 1): this says nothing about a restore", 2),
-    (CHANGED, {"SYNC_FAILS": "3"}, "✗ the cluster did not get v2.8.999 (exit 3): this says nothing about a restore", 2),
+    (CHANGED, {"SYNC_FAILS": "3", "SETTLE_TIMEOUT": "8"}, "✗ the cluster did not get v2.8.999 (exit 3): this says nothing about a restore", 2),
     (CHANGED, {"RESTORES": "no"}, "✗ the node did not restore the backup", 2)])
 def test_a_test_that_did_not_get_so_far_is_red_and_says_so(tmp_path, changed, env, said, installed):
     test = Steps(tmp_path, changed=changed)
     assert test.run(**env) == 1
-    assert said in test.said and len(test.installs()) == installed
+    assert said in test.said and len(test.installs()) == installed, test.said
     assert "✗ the restore test failed: the reason is above" in test.said
 
 
