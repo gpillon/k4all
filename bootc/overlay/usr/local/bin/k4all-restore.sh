@@ -570,6 +570,7 @@ finish() {
         # Moving the archive away is not enough: find_backup_archive then
         # takes one of the node's own backups.
         todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
+        FIRST_BOOT_NO_UPDATES=""    # it takes them: its first boot is long over
     elif [ -n "$REPORTED" ]; then
         return 0
     elif [ -n "$RESTORE_STARTED" ]; then
@@ -678,6 +679,15 @@ if [ -d "$WORK_DIR/config" ]; then
         touch "$KUBEADM_CONFIG_RESTORED"
     fi
 
+    # k4all 1.x: its settings go into the installer's YAML (#452). After the
+    # kubeadm configuration, which has the networks of a 1.x cluster.
+    if [ -f "$WORK_DIR/config/k4all-config.json" ] && [ ! -f "$WORK_DIR/config/k4all-config.yaml" ]; then
+        /usr/local/bin/k4all-migrate-config.sh --restored
+        # Up to 1.3 the file has no version. deploy-operator.sh asks for a 1.x.
+        [ "$BACKUP_VERSION" != unknown ] || BACKUP_VERSION="1.x"
+        log "  + /etc/k4all-config.yaml, with the settings of k4all 1.x"
+    fi
+
     if [ -f "$WORK_DIR/config/hostname" ]; then
         cp -f "$WORK_DIR/config/hostname" /etc/hostname
         hostnamectl set-hostname "$(cat /etc/hostname)" 2>/dev/null \
@@ -760,7 +770,8 @@ restore_selinux_contexts
 
 mkdir -p /opt/k4all
 echo "$ARCHIVE" > /opt/k4all/restore-source.txt
-# deploy-operator.sh reads it: a cluster restored from 1.x keeps its components.
+# deploy-operator.sh reads it: a cluster restored from 1.x keeps its components,
+# and one of 2.x its ClusterConfig and its release.
 echo "$BACKUP_VERSION" > /opt/k4all/restored-from-version
 touch "$RESTORE_DONE"
 rm -f "$RESTORE_STARTED_FILE"
