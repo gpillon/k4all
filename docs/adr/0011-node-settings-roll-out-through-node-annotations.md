@@ -40,7 +40,13 @@ node has.
   upgrade.
 - k4all removes only the kernel arguments it added. Each node keeps their list
   in `/etc/k4all/node-settings.json`. Being in `/etc`, the list travels with
-  the ostree deployment, like the kernel arguments themselves.
+  the ostree deployment, like the kernel arguments themselves. The deployment
+  before keeps the file as it was at the reboot, so a change writes the lists
+  of both, and the agent takes the one that fits the arguments it finds.
+- After a `bootc rollback` by hand a node counts as having settings whose
+  kernel arguments it does not run with. The agent says so, and neither it nor
+  the operator puts them back: they can be the reason for the rollback. A
+  person asks for them again, or changes the settings.
 - A ClusterUpgrade and the rollout never change two nodes at once. The rollout
   starts no node during a ClusterUpgrade, and does not write `kubelet-config`
   then.

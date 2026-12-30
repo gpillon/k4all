@@ -181,7 +181,7 @@ approvals does not change the hash. The installer refuses approvals in a kicksta
 for that. The changes made for a node that is not in its step come back at once when the rollout is paused, waits for
 an upgrade or has settings that do not fit, when `spec.nodes` changes, and when the node is gone.
 
-**The rollout has no retry and no "Put back now"**, neither as an annotation nor in the addon:
+**For these fixes the rollout has no retry and no "Put back now"**, neither as an annotation nor in the addon:
 
 - a fix that could not be applied holds its node (`RemediationFailed`), until an Accept, or an approval of another fix of
   the same finding, or until you have repaired the cause yourself;
@@ -213,7 +213,8 @@ why not:
 | `Paused` | `spec.nodes.rollout.paused` is true |
 | `Invalid` | the settings do not fit a node: change them |
 | `UpgradeInProgress` | an upgrade runs, or has a change to put back. The rollout goes on after it |
-| `NodeRefused` | a node refuses the settings, or could not apply them. If it was drained, it stays cordoned. The message says why. Remove the cause: the node tries again within a minute, or after its next boot when it booted without the kernel arguments. Or change the settings: the operator then lets the node go |
+| `NodeRefused` | a node refuses the settings, or could not apply them. If it was drained, it stays cordoned. The message says why. Remove the cause: the node tries again within a minute. One that booted without the kernel arguments [tries once more at most](#bootc-rollback-after-a-change-of-the-kernel-arguments). Or change the settings: the operator then lets the node go |
+| `NodeRolledBack` | a node counts as having the settings, but runs without their kernel arguments, [as after `bootc rollback`](#bootc-rollback-after-a-change-of-the-kernel-arguments). It waits for you |
 | `DrainBlocked` | a finding that blocks has no fix that you can approve, or a fix failed. `perNode[].blockers` names it: [a budget](upgrade-drains.md#drains-that-never-end), [a pod that declares no controller](upgrade-drains.md#pods-that-declare-no-controller), a VM that must move live and cannot, or Ceph that is not healthy, which holds every node. Repair the cause, or let the node go on with an Accept, where the finding offers one |
 | `WaitingForApproval` | a fix waits for your answer in `spec.nodes.rollout.approvals` |
 | `Remediating` | a fix is applied before the drain |
@@ -227,7 +228,7 @@ On the node:
 
 ```bash
 kubectl get node <name> -o jsonpath='{.metadata.annotations}' | jq   # what it was asked for, and its message
-sudo cat /etc/k4all/node-settings.json                               # what k4all added on this node
+sudo cat /etc/k4all/node-settings.json                               # kargs: what k4all added on this node
 sudo rpm-ostree kargs                                                # the kernel arguments of the next boot
 ```
 
@@ -237,19 +238,44 @@ Kernel arguments belong to the deployment of the operating system. A new kernel 
 same release. So `bootc rollback` boots the **same release** with the previous kernel arguments, and the release before
 it cannot be reached by a rollback any more. The next hop keeps the kernel arguments.
 
-**k4all does not notice such a rollback.** The node still counts as `Done`, although it runs with the previous
-arguments. A later change that needs no drain, such as `maxPods`, stops at this node with `NodeRefused` when it lacks an
-argument. What to do:
+On a node that has had no hop since its installation, `bootc rollback` prints `Next boot: rollback deployment` and then
+ends with the error `Updating storage root mtime`. The rollback is set all the same: reboot the node. Do not run the
+command a second time, that takes the rollback back.
 
-1. Bring the node back in step first: drain it, run `sudo bootc rollback` once more, and reboot. The two deployments
-   change places again. This works only while the node got no new deployment since, by a hop or by another change of the
-   arguments.
-2. If you do not want the arguments on any node, take the setting out of `spec.nodes` after that.
+**From v2.8.6 the node says so.** After each boot the agent compares the kernel arguments that run with the ones of the
+settings that count as applied. When one is missing, or one that k4all added is left over, it writes it into
+`node-settings-message` and changes nothing: no argument, no reboot. The k4all-operator, from v0.9.0, then shows the node
+as `Pending` with that message, and the rollout is `Blocked` with the reason `NodeRolledBack`. No other node gets
+the settings meanwhile. The same is said of a node that was booted into the other deployment from the boot menu, or
+installed again under its old name.
 
-When the node must not boot with the new arguments again, leave out the first step and change `spec.nodes`. The node can
-then refuse with "set by hand", although k4all set the arguments. It is drained by then and stays cordoned. Remove the
-arguments that the message names, with `sudo rpm-ostree kargs --delete=...` on the node: it does the rest itself at its
-next look.
+k4all does not put the arguments back by itself, because they can be the reason for the rollback. You choose:
+
+- **Give the node its settings again.** The rollout then takes it like any other node, one at a time, with its drain and
+  its reboot:
+
+  ```bash
+  kubectl annotate clusterconfig k4all-cluster-config k4all.magesgate.com/retry=now
+  ```
+
+- **Change `spec.nodes`**, for example to take the setting out. That goes to every node. The node that was rolled back is
+  drained and rebooted for any change, also for `maxPods` alone, and gets **all** of the settings: the arguments come
+  back when they are still in `spec.nodes`.
+- **Boot the other deployment again**: drain the node, run `sudo bootc rollback` once more, and reboot. The message
+  goes by itself. This works only while the node got no new deployment since.
+
+**When the new arguments do not boot**, choose the entry before in the boot menu. The node comes up drained, and refuses
+the settings: `NodeRefused`, "booted without them". The agent does not try them again, also not after a
+`bootc rollback` and more reboots. Change `spec.nodes`, and the operator lets the node go. When the new deployment was
+not made at all, for example after a power loss, the agent tries once more after the next boot, and then stops too.
+
+A rollback to the release before, after a hop, is another thing: the arguments are the same in both deployments, and
+nothing is said here.
+
+With a node before v2.8.6 or an operator before v0.9.0, the node still counts as `Done` after a rollback. A later change
+that needs no drain, such as `maxPods`, then stops at this node with `NodeRefused` when it lacks an argument: boot the
+other deployment again first. A node before v2.8.6 can also refuse with "set by hand" what k4all set. Remove the arguments
+that the message names, with `sudo rpm-ostree kargs --delete=...` on the node: it does the rest at its next look.
 
 ## How the operator and a node talk
 
@@ -259,8 +285,8 @@ Through annotations on the Node, as for upgrades. Why that way:
 | Annotation (`k4all.magesgate.com/…`) | Written by | Meaning |
 |---|---|---|
 | `node-settings-target` | operator | hash of the settings that the node must apply, written once it is drained |
-| `node-settings-applied` | node | hash of the settings that it applied, once kubelet is Ready with them |
-| `node-settings-message` | node | why it waits (`waiting: …`) or refuses the settings (any other text) |
+| `node-settings-applied` | node | hash of the settings that it applied, once kubelet is Ready with them. `unknown`, from the operator: a node that was rolled back gets its settings again |
+| `node-settings-message` | node | why it waits (`waiting: …`) or refuses the settings (any other text). `waiting: other kernel arguments than its settings: …` next to a target that is applied: the node was rolled back |
 | `node-settings-step` | operator | the node is in its step, from the cordon to the uncordon (JSON) |
 | `draining` (a label) | operator | from the cordon to the uncordon, as in an upgrade |
 
