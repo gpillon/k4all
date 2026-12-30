@@ -28,6 +28,18 @@ CONFIG = {"features": {"virt": {"enabled": False}, "argocd": {}},
           "nodes": {"kubelet": {"maxPods": 250}}, "networking": {"cni": {"type": "calico"}}}
 
 
+def deployed(phase="Deployed", available="True", progressing="False"):
+    """The resource KubeVirt or CDI. Its operator has not looked at it yet when ``phase`` is None."""
+    return {"kind": "List", "items": [{"kind": "x", "metadata": {"namespace": "x", "name": "x"}, "status": phase and {
+        "phase": phase, "conditions": [{"type": "Available", "status": available, "message": "m"},
+                                       {"type": "Progressing", "status": progressing, "message": "m"}]}}]}
+
+
+def workload(space, name, image, kind="Deployment"):
+    return {"kind": kind, "metadata": {"namespace": space, "name": name},
+            "spec": {"template": {"spec": {"containers": [{"image": image}]}}}}
+
+
 def cluster(max_pods=250, virt=False, release="v2.8.5", operator="v0.8.4", kept=None):
     """What kubectl gives, by the first words of the command."""
     config = copy.deepcopy(CONFIG)
@@ -39,18 +51,19 @@ def cluster(max_pods=250, virt=False, release="v2.8.5", operator="v0.8.4", kept=
             "k4all-operator": {"version": operator}, "kubevirt": {"version": "v1.10.0"}}},
         "status": {"components": {"k4all-operator": {"state": "Installed", "installedVersion": operator},
                                   "kubevirt": kubevirt}}}
-    workloads = [("k4all-operator-system", "k4all-operator", "operator:" + operator)] + (
-        [("kubevirt", "virt-operator", "virt-operator:v1.10.0")] if virt else [])
+    workloads = [workload("k4all-operator-system", "k4all-operator", "operator:" + operator)] + (
+        [workload("kubevirt", "virt-operator", "virt-operator:v1.10.0")] if virt else [])
     return {
         "get clusterconfigs": {"kind": "List", "items": [
             {"kind": "ClusterConfig", "metadata": {"name": "k4all-cluster-config"}, "spec": config}, manifest,
             {"kind": "Node", "metadata": {"name": "node"}, "status": {
-                "capacity": {"pods": str(max_pods)}, "nodeInfo": {"kubeletVersion": "v1.36.8"}}}] + [
-            {"kind": "Deployment", "metadata": {"namespace": space, "name": name}, "spec": {"template": {
-                "spec": {"containers": [{"image": image}]}}}} for space, name, image in workloads]},
+                "capacity": {"pods": str(max_pods)}, "nodeInfo": {"kubeletVersion": "v1.36.8"}}}] + workloads},
         "get configmap": kept and {"kind": "ConfigMap", "data": {"written": "today"}, "metadata": {
             "namespace": "k4all-restore-test", "name": "kept", "uid": kept}},
-        "get releasemanifest": manifest, "get pods": {"kind": "List", "items": []}}
+        "get releasemanifest": manifest, "get pods": {"kind": "List", "items": []},
+        "get deployments": {"kind": "List", "items": workloads},
+        # kubectl fails on a kind that the cluster does not have
+        **({"get kubevirts": deployed()} if virt else {})}
 
 
 AS_INSTALLED, CHANGED = cluster(), cluster(211, True, kept="uid-1")
@@ -198,6 +211,10 @@ elif "create namespace" not in command:
             break
     else:
         sys.exit("unknown: " + command)
+    # after the changes of the user the cluster goes on with each look at its pods
+    later = sorted(name for name in os.listdir(world) if name.startswith("later-"))
+    if "get pods" in command and later and not os.path.exists(path("changed.json")):
+        os.replace(path(later[0]), path("now.json"))
 """ % sys.executable
 INSTALL = r"""#!/bin/bash
 # test-iso-install.sh: an installation is WORLD/now.json
@@ -232,7 +249,7 @@ def free_port():
 
 
 class Steps:
-    def __init__(self, path, after=CHANGED, changed=CHANGED, patched=PATCHED):
+    def __init__(self, path, after=CHANGED, changed=CHANGED, patched=PATCHED, later=()):
         self.path, self.world, self.evidence = path, path / "world", path / "evidence"
         for name in ("vm", "bin", "world"):
             (path / name).mkdir()
@@ -246,7 +263,8 @@ class Steps:
             (path / name).write_text(text)
             (path / name).chmod(0o755)
         for name, objects in (("now", AS_INSTALLED), ("changed", changed), ("after-restored", after),
-                              ("patched", PATCHED), ("patched-restored", patched)):
+                              ("patched", PATCHED), ("patched-restored", patched),
+                              *(("later-%d" % at, objects) for at, objects in enumerate(later))):
             (self.world / (name + ".json")).write_text(json.dumps(objects))
 
     def run(self, **env):
@@ -326,6 +344,76 @@ def test_a_component_that_never_comes_back_is_red(tmp_path):
     test = Steps(tmp_path, after=after)
     assert test.run() == 1
     assert "✗ workload Deployment kubevirt/virt-operator: virt-operator:v1.10.0 before the backup, not there" in test.said
+
+
+# A node after Virtualization was turned on (run 52666811728): kubevirt and cdi are Installed, and
+# every pod that is there is ready. virt-operator makes its workloads up to a minute later.
+CDI = [("Deployment", name) for name in ("cdi-operator", "cdi-apiserver", "cdi-deployment", "cdi-uploadproxy")]
+VIRT = [("Deployment", "virt-api"), ("Deployment", "virt-controller"), ("DaemonSet", "virt-handler"),
+        ("Deployment", "virt-exportproxy")]
+TEMPLATE = [("Deployment", "virt-template-apiserver"), ("Deployment", "virt-template-controller")]
+
+
+def moment(made, kubevirt, starting=()):
+    """The cluster when virt-operator has ``made`` these, of which ``starting`` are not ready."""
+    world = copy.deepcopy(CHANGED)
+    virt = [("Deployment", "virt-operator")] + made
+    more = [workload("cdi", name, name + ":v1.67.0", kind) for kind, name in CDI] + [
+        workload("kubevirt", name, name + ":v1.10.0", kind) for kind, name in made]
+    for words in ("get clusterconfigs", "get deployments"):
+        world[words]["items"] += more
+    world["get releasemanifest"]["status"]["components"]["cdi"] = {"state": "Installed"}
+    world["get pods"]["items"] = [
+        {"metadata": {"namespace": space, "name": name + "-x"}, "status": {
+            "phase": "Running", "containerStatuses": [{"ready": name not in starting}]}}
+        for space, names in (("cdi", CDI), ("kubevirt", virt)) for _, name in names]
+    return dict(world, **{"get kubevirts": kubevirt, "get cdis": deployed()})
+
+
+DONE = moment(VIRT + TEMPLATE, deployed())
+
+
+@pytest.mark.parametrize("moments, waited_for", [
+    ([moment([], deployed(None)), moment([], deployed("Deploying", "False", "True")),
+      moment(VIRT[:1], deployed("Deploying", "False", "True"), starting=["virt-api"])],
+     ["waiting for: KubeVirt is not begun, KubeVirt Available is not known (no reason given), ",
+      "waiting for: KubeVirt is Deploying, KubeVirt Available is False (m), KubeVirt Progressing is True (m)",
+      "waiting for: kubevirt/virt-api-x Running 0/1"]),
+    # and one that comes when KubeVirt says that it is done
+    ([moment(VIRT, deployed())], ["waiting for: the same workloads in two looks"])])
+def test_the_backup_waits_for_what_virt_operator_still_has_to_make(tmp_path, moments, waited_for):
+    test = Steps(tmp_path, after=DONE, changed=moments[0], later=moments[1:] + [DONE])
+    code = test.run()
+    before = json.loads((test.evidence / "before.json").read_text())
+    assert [name for kind, name in VIRT + TEMPLATE if "workload %s kubevirt/%s" % (kind, name) not in before] == []
+    assert code == 0, test.said
+    assert [text for text in waited_for if text not in test.said] == [], test.said
+    assert "at rest: every component final, every pod ready, the same 12 workloads in two looks" in test.said
+
+
+@pytest.mark.parametrize("words, answer, said", [
+    ("get kubevirts", deployed(None), "KubeVirt is not begun, "), ("get cdis", deployed("Deploying"), "CDI is Deploying"),
+    ("get kubevirts", deployed(available="False"), "KubeVirt Available is False (m)"),
+    ("get kubevirts", deployed(progressing="True"), "KubeVirt Progressing is True (m)"),
+    ("get cdis", {"kind": "List", "items": []}, "CDI is not there"), ("get cdis", None, "CDI cannot be read"),
+    ("get deployments", None, "the workloads cannot be read"),
+    ("get deployments", {"kind": "List", "items": []}, "the workloads cannot be read"),
+    ("get releasemanifest", None, "the workloads cannot be read"), ("get nothing", None, "")])
+def test_a_component_with_an_operator_of_its_own_is_there_when_that_one_says_so(tmp_path, words, answer, said):
+    world = dict(DONE, **{words: answer})
+    for name, asked in (("releasemanifest", "get releasemanifest"), ("kubevirts.kubevirt.io", "get kubevirts"),
+                        ("cdis.cdi.kubevirt.io", "get cdis"), ("deployments,daemonsets,statefulsets", "get deployments")):
+        (tmp_path / (name + ".json")).write_text(json.dumps(world[asked]) if world[asked] else "")
+    proc = checks("made", tmp_path)
+    assert (proc.returncode, proc.stderr) == (1 if said else 0, "") and said in proc.stdout
+    if not said:
+        assert "DaemonSet kubevirt/virt-handler: virt-handler:v1.10.0\n" in proc.stdout
+
+
+def test_nobody_asks_for_kubevirt_where_it_is_not_installed(tmp_path):
+    for name, asked in (("releasemanifest", "get releasemanifest"), ("deployments,daemonsets,statefulsets", "get deployments")):
+        (tmp_path / (name + ".json")).write_text(json.dumps(AS_INSTALLED[asked]))
+    assert checks("made", tmp_path).returncode == 0
 
 
 @pytest.mark.parametrize("changed, env, said, installed", [

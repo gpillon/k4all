@@ -370,8 +370,11 @@ the newest release or cluster patch, which is Latest.
 A node patch or a minor, from v2.8.5 on, is promoted only after a backup of a node was restored with its
 published ISO. The test is no lab test: it runs in one VM on a GitHub runner, and nobody has to start it.
 
-1. It installs a node from the bootstrap ISO, and waits until every component is Installed.
-2. It changes what a user changes: it turns Virtualization on, sets `maxPods`, and makes a ConfigMap.
+1. It installs a node from the bootstrap ISO, and waits until the cluster is at rest: every component is
+   Installed, every pod is ready, KubeVirt and CDI say that they are deployed, and two looks one after the
+   other find the same workloads.
+2. It changes what a user changes: it turns Virtualization on, sets `maxPods`, and makes a ConfigMap. Then it
+   waits until the cluster is at rest again.
 3. It runs `k4all-backup.sh` on the node, and takes the archive out of the VM.
 4. It installs the same ISO on an empty disk, and puts the archive where the installer puts the backup that
    somebody chose there.

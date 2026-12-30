@@ -70,16 +70,33 @@ facts() {
     return 1
 }
 
-# settled SECONDS: until every component is final and every pod ready
+# settled SECONDS: until two looks, one after the other, find the cluster at rest: every
+# component final, every pod ready, KubeVirt and CDI deployed, and the same workloads in both.
+# A component is Installed as soon as its own operator runs, and what that one still has to
+# make (virt-api, virt-handler, ...) has no pod yet that is not ready.
 settled() {
-    local end=$((SECONDS + $1)) said last="" dir="$WORK_DIR/settled"
+    local end=$((SECONDS + $1)) said last="" before="" kinds dir="$WORK_DIR/settled"
     mkdir -p "$dir"
     while :; do
         vm "$KC get releasemanifest k4all -o json" >"$dir/releasemanifest.json" 2>/dev/null || true
+        for kinds in deployments,daemonsets,statefulsets kubevirts.kubevirt.io cdis.cdi.kubevirt.io; do
+            vm "$KC get $kinds -A -o json" >"$dir/$kinds.json" 2>/dev/null || true
+        done
         vm "$KC get pods -A -o json" >"$dir/pods.json" 2>/dev/null || true
-        if said="$(python3 "$HERE/node-checks.py" settled "$dir" 2>&1)"; then
-            say "at rest: every component final, every pod ready"
-            return 0
+        if said="$(python3 "$HERE/node-checks.py" settled "$dir" 2>&1)" \
+                && said="$(checks made "$dir" 2>&1)"; then
+            if [ "$said" = "$before" ]; then
+                say "at rest: every component final, every pod ready, the same $(wc -l <<<"$said") workloads in two looks"
+                return 0
+            fi
+            if [ -z "$before" ]; then
+                before="$said"
+                sleep "$PAUSE"
+                continue
+            fi
+            before="$said" said="waiting for: the same workloads in two looks"
+        else
+            before=""
         fi
         [ "$said" = "$last" ] || say "$said"
         last="$said"

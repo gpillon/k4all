@@ -3,9 +3,16 @@
 """What a restore has to bring back, read from the cluster (k4all#572). Used by
 restore-test.sh.
 
+    restore-checks.py made DIR
     restore-checks.py facts < objects           {fact: value}, as JSON
     restore-checks.py changed INSTALLED BEFORE [FACT ...]
     restore-checks.py compare BEFORE AFTER
+
+made: exit 0 and print the workloads when the operators of KubeVirt and CDI have made
+theirs: the resource of each says that it is deployed and available. Else exit 1 and say
+what it waits for. DIR has releasemanifest.json, and KIND.json as kubectl gives it, for the
+kinds of OPERATORS and for WORKLOADS. Whoever wants to know that nobody makes another workload
+asks twice.
 
 facts: ``objects`` is what kubectl prints with -o json, one document after the other:
 the ClusterConfig, the ReleaseManifest, the nodes, the workloads, and the object
@@ -25,6 +32,7 @@ difference counts too, and all of them are one line, below the real ones.
 
 import argparse
 import json
+import os
 import sys
 
 # What the test changes before the backup (restore-test.sh, change()).
@@ -32,6 +40,10 @@ CHANGES = ("setting features.virt.enabled", "setting nodes.kubelet.maxPods", "co
            "object configmap k4all-restore-test/kept")
 # The facts that settle by themselves, by their first word.
 SETTLES = ("component", "workload", "node")
+# {component: (the kind that its own operator works on, its name)}. The component is Installed
+# when that operator runs, which is before it has made anything.
+OPERATORS = {"kubevirt": ("kubevirts.kubevirt.io", "KubeVirt"), "cdi": ("cdis.cdi.kubevirt.io", "CDI")}
+WORKLOADS = "deployments,daemonsets,statefulsets"
 GONE = "not there"
 NOT_SET = (GONE, "false", "", "{}", "[]")
 # In which order a person reads them, by their first word.
@@ -60,8 +72,8 @@ def flat(value, name):
     return found
 
 
-def facts_of(items):
-    """{fact: value}. ValueError without a ClusterConfig or a ReleaseManifest."""
+def facts_of(items, needs=("ClusterConfig", "ReleaseManifest")):
+    """{fact: value}. ValueError when a kind of ``needs`` is not there."""
     found, kinds = {}, set()
     for item in items:
         kind, meta = item["kind"], item["metadata"]
@@ -83,10 +95,48 @@ def facts_of(items):
         else:
             found["object %s %s" % (kind.lower(), place)] = "%s, uid %s" % (
                 json.dumps(item.get("data"), sort_keys=True), meta["uid"])
-    gone = {"ClusterConfig", "ReleaseManifest"} - kinds
+    gone = set(needs) - kinds
     if gone:
         raise ValueError("the cluster has no %s" % " and no ".join(sorted(gone)))
     return found
+
+
+def not_deployed(name, items):
+    """What the resource ``name`` in ``items`` still waits for, each as a text."""
+    if not items:
+        return ["%s is not there" % name]
+    found = []
+    for status in [item.get("status") or {} for item in items]:
+        if status.get("phase") != "Deployed":
+            found.append("%s is %s" % (name, status.get("phase") or "not begun"))
+        said = {each.get("type"): each for each in status.get("conditions") or []}
+        for kind, good in (("Available", "True"), ("Progressing", "False")):
+            now = said.get(kind) or {}
+            if now.get("status") != good:
+                found.append("%s %s is %s (%s)" % (name, kind, now.get("status") or "not known",
+                                                   now.get("message") or now.get("reason") or "no reason given"))
+    return found
+
+
+def cmd_made(args):
+    def items(kind):
+        return read(os.path.join(args.dir, kind + ".json"))["items"]
+    try:
+        states = read(os.path.join(args.dir, "releasemanifest.json"))["status"]["components"]
+        workloads = facts_of(items(WORKLOADS), needs=("Deployment",))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print("the workloads cannot be read: %s" % exc)
+        return 1
+    waits = []
+    for component, (kind, name) in OPERATORS.items():
+        if (states.get(component) or {}).get("state") == "Installed":
+            try:
+                waits += not_deployed(name, items(kind))
+            except (OSError, ValueError, KeyError, TypeError):
+                waits.append("%s cannot be read" % name)
+    print("waiting for: %s" % ", ".join(waits) if waits else
+          "\n".join("%s: %s" % each for each in sorted(workloads.items())))
+    return 1 if waits else 0
 
 
 def differences(before, after):
@@ -145,6 +195,9 @@ def cmd_compare(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    made = sub.add_parser("made")
+    made.add_argument("dir")
+    made.set_defaults(run=cmd_made)
     sub.add_parser("facts").set_defaults(run=cmd_facts)
     for name, first, second, run in (("changed", "installed", "before", cmd_changed),
                                      ("compare", "before", "after", cmd_compare)):
