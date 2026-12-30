@@ -45,7 +45,7 @@ Headlamp restarts with it, and **Hangar** is then in its sidebar. Two parts run 
 - **Live migration:** a disk that several nodes can reach, on [Ceph](rook-ceph.md) or [NFS](csi-driver-nfs.md). A disk on
   TopoLVM stays on its node.
 - **PCI devices:** the IOMMU of the hosts, in the firmware and in the
-  [node settings](../headlamp-plugin.md#node-settings-v270).
+  [node settings](../headlamp-plugin.md#node-settings).
 - **Files, guest details and Windows' remote desktop switch:** the QEMU guest agent in the VM.
 - **An address of its own for a VM:** a pool of addresses that you make in [MetalLB](metallb.md) or Cilium.
 
