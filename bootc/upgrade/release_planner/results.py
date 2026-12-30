@@ -5,14 +5,14 @@ jobs of build.yaml that test the published files."""
 
 import json
 
-from release_planner import code, lab_gate, one_line, promotion, release_notes
+from release_planner import code, lab_gate, one_line, promotion, release_notes, restore_test
 
 # Lint and unit tests read no published file, so no class needs their result.
 # Red, it counts as any other. It is there for "What was tested".
 LINT = "lint-and-test"
 
-# Which job of build.yaml each check is. The lab has none: it leaves its result
-# itself.
+# Which job of build.yaml each check is. The lab and the restore test have none: they
+# leave their results themselves.
 JOBS = {
     LINT: "test",
     "kind-e2e": "published-kind-e2e",
@@ -26,11 +26,14 @@ LEVELS = {
     "kind-e2e": ("kind", None),
     "vm-sync": ("vm", "the update of the components, without a reboot"),
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
+    restore_test.CHECK: ("vm", "a backup, restored on a new installation"),
     lab_gate.LAB: ("lab", None),
     lab_gate.CHECK[lab_gate.CILIUM]: ("lab", "with Cilium as the network"),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}
+# Nobody can say for which files: never green.
+NO_ASSETS = "the assets of the release could not be read"
 
 
 def _result(jobs, check, assets):
@@ -39,16 +42,16 @@ def _result(jobs, check, assets):
         return "not run: this build has no job %s" % JOBS[check]
     if job["result"] != "success":
         return job["result"]
-    # Nobody can say for which files: never green.
-    return promotion.PASSED if assets else "the assets of the release could not be read"
+    return promotion.PASSED if assets else NO_ASSETS
 
 
-def _reason(jobs, check, result):
-    """{"reason": why the check is red}, or {}: the output `reason` of its
-    workflow, which only knows of refused downloads (bootc/tests/refused.py)."""
+def reason_of(job, result):
+    """{"reason": why the check is red}, or {}: the output `reason` of the
+    workflow that ``job`` calls, which only knows of refused downloads
+    (bootc/tests/refused.py)."""
     if result == promotion.PASSED:
         return {}
-    reason = ((jobs.get(JOBS[check]) or {}).get("outputs") or {}).get("reason")
+    reason = ((job or {}).get("outputs") or {}).get("reason")
     return {"reason": one_line(reason)[:300]} if reason else {}
 
 
@@ -65,9 +68,25 @@ def of_build(jobs, run):
         found = [{"check": check, "version": version, "result": _result(jobs, check, assets),
                   "assets": assets, "run": run}
                  for check in [LINT] + sorted(promotion.CHECKS[kind])]
-        return [dict(one, **_reason(jobs, one["check"], one["result"])) for one in found]
+        return [dict(one, **reason_of(jobs.get(JOBS[one["check"]]), one["result"])) for one in found]
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError("cannot read the jobs of the build: %r" % exc) from None
+
+
+def of_restore(jobs, run):
+    """The result of the restore test, from ``jobs``, the `needs` of the job `result` of
+    restore-test.yaml. ValueError for what is not such a list."""
+    try:
+        look, job = jobs["look"]["outputs"], jobs["restore"]
+        version, assets = look["version"], json.loads(look["assets"])
+        if not version or not isinstance(assets, dict):
+            raise ValueError("no version, or the assets are not a mapping")
+        word = job["result"] if job["result"] != "success" else \
+            promotion.PASSED if assets else NO_ASSETS
+        return dict({"check": restore_test.CHECK, "version": version, "result": word,
+                     "assets": assets, "run": run}, **reason_of(job, word))
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError("cannot read the jobs of the restore test: %r" % exc) from None
 
 
 def table(found):

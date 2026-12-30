@@ -16,8 +16,8 @@ prerelease with a final name, LATEST the Latest release:
                            {"assets": [{name, state, digest, created_at}]}, as
                            GitHub's API gives them for the release
   TAG/upgrade-graph.json   the graph that the release publishes
-  TAG/results/CHECK.json   the check results that the build of TAG left; the
-                           directory is empty when it left none
+  TAG/results/CHECK.json   the check results that the build of TAG left, and the one of
+                           its restore test; the directory is empty when there is none
   LATEST/records/          the records of its promotions, when it has any
   nodes-graph.json         the graph that nodes download now, from the address of the Latest
                            release. It is not there when nobody could download it
@@ -57,7 +57,8 @@ One JSON file for each check of the published artifacts, named after it:
 The writer is the build of the tag (build.yaml), on a hosted runner: after the
 checks its job check-results writes the file of each one (`check-results`,
 results.py), also of one that failed, was cancelled or did not run, and uploads it
-as the artifact check-result-CHECK of that run. The other check there is
+as the artifact check-result-CHECK of that run. `restore` alone has another writer,
+restore-test.yaml (restore_test.py). The other check there is
 lint-and-test: it tests the tag and no published file, and its assets only say
 which release it belongs to. A file that is missing, cannot be read, or is about
 other assets is never green.
@@ -89,7 +90,7 @@ import os
 import re
 
 from release_planner import (approval, candidates, cluster_patches, code, lab_gate, older_stream,
-                             versions)
+                             restore_test, versions)
 from release_planner.facts import FactError
 
 TITLE = "Promotion"
@@ -132,9 +133,12 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 Release = collections.namedtuple("Release", "tag key draft prerelease latest published")
 
 
-def checks_of(entry):
-    """{check: what it tests} that the candidate of ``entry`` needs."""
-    return dict(CHECKS[entry.kind])
+def checks_of(version, entry):
+    """{check: what it tests} that the candidate ``version`` of ``entry`` needs."""
+    needed = dict(CHECKS[entry.kind])
+    if restore_test.needed(version, entry.kind):
+        needed[restore_test.CHECK] = restore_test.WHAT
+    return needed
 
 
 # --- the facts ------------------------------------------------------------------
@@ -306,11 +310,14 @@ def read_results(facts, version, entry, assets):
     [{check, result, run}]) of the candidate, from the build of its tag."""
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
-    missing, green, needed, found = [], [], checks_of(entry), _results(facts, version)
+    missing, green, needed, found = [], [], checks_of(version, entry), _results(facts, version)
+    found -= {restore_test.CHECK} - set(needed)     # not of a release that does not need it
     for check in sorted((set(needed) | found) - set(lab_gate.CHECK.values())):
         if check not in found:
-            missing.append("%s has no result of the check %s (%s)"
-                           % (version, check, needed[check]))
+            missing.append("%s has no result of the check %s (%s)%s"
+                           % (version, check, needed[check], "" if check != restore_test.CHECK else
+                              ". %s starts it when the build of the tag has ended. By hand: %s"
+                              % (restore_test.WORKFLOW, restore_test.by_hand(version))))
             continue
         try:
             result = facts.json("%s/results/%s.json" % (version, check))

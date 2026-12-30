@@ -1,0 +1,139 @@
+name: Restore test of the candidate
+
+# A backup of a node, restored on a new installation, with the published ISO of a
+# release that waits as a candidate (k4all#572). The promotion takes no node patch and no
+# minor from v2.8.5 on before this is green.
+#
+# Which release needs it, and from which one on, is in the release planner, not here
+# (release_planner/restore_test.py). The test is the job `restore` of vm-test.yaml, with the
+# steps in bootc/tests/vm/restore-test.sh.
+#
+# It runs when the build of a tag has ended, green or not, because then a candidate may be
+# there: so next to the lab test, which takes longer, and the build does not wait for it. A
+# build of anything else, a cluster patch and an older release start no test. By hand it
+# tests a release once more, or one whose run GitHub left out.
+#
+# The jobs:
+#   look     whether the release needs the test, and the sha256 of its published files
+#   restore  the test. Each file that it downloads must have the sha256 of `look`
+#   result   leaves the check result as the artifact check-result-restore, also of a test that
+#            failed or was cancelled. The promotion reads the one of the newest run on main with
+#            the title of the release (promote-facts.sh). "Re-run failed jobs" replaces it
+#
+# Never for a pull request, and with no code of the candidate: it has the code of main, and
+# takes nothing from that build. It can only read.
+
+run-name: Restore test of ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.workflow_run.head_branch }}
+
+on:
+  workflow_run:
+    workflows: [Build K4All]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The published release to test, vX.Y.Z"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  look:
+    name: look
+    # Of the builds only the one of a tag can publish a release. Its branch is the tag.
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+      # {"upgrade-graph.json": "sha256:...", ...}, or nothing: no test
+      assets: ${{ steps.look.outputs.assets }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # as lab-candidate.yaml: a re-run has the commit of its first run
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Does the release need the test?
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          NEEDED="$(python3 bootc/upgrade/release-planner.py restore-due "$VERSION" --needed)"
+          if [ "$NEEDED" != yes ]; then
+            say "\`${VERSION}\` needs no restore test."
+            exit 0
+          fi
+          for try in 1 2 3 4 5 6; do
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" \
+                > "$RUNNER_TEMP/release.json" 2> "$RUNNER_TEMP/error"; then
+              break
+            elif grep -q 'HTTP 404' "$RUNNER_TEMP/error"; then
+              say "${VERSION} has no published release: there is nothing to test."
+              exit 0
+            elif [ "$try" = 6 ]; then
+              cat "$RUNNER_TEMP/error"
+              echo "::error::GitHub does not give the release ${VERSION}. Re-run the failed jobs."
+              exit 1
+            fi
+            sleep 10
+          done
+          ASSETS="$(python3 bootc/upgrade/release-planner.py restore-due "$VERSION" < "$RUNNER_TEMP/release.json")"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "assets=${ASSETS}" | tee -a "$GITHUB_OUTPUT"
+
+  restore:
+    needs: look
+    if: ${{ needs.look.outputs.assets }}
+    uses: ./.github/workflows/vm-test.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      candidate_version: ${{ needs.look.outputs.version }}
+      assets: ${{ needs.look.outputs.assets }}
+      iso_source: release
+      restore: true
+      evidence_name: restore-test
+      graph_artifact: restore-test-graph
+
+  result:
+    name: result
+    needs: [look, restore]
+    if: ${{ always() && needs.look.outputs.assets }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: What the test found
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-planner.py restore-result --needs - --dir results \
+            --run "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            <<< "$NEEDS" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the result
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: check-result-restore
+          path: results/restore.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
