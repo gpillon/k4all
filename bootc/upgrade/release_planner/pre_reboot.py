@@ -18,6 +18,8 @@ import os
 import re
 import subprocess
 
+from release_planner import fragments
+
 TOOL = "bootc/overlay/usr/local/bin/k4all-upgrade"
 # What else runs, or is read, before the reboot.
 OTHER_FILES = (
@@ -268,6 +270,46 @@ def changed_since(repo, tag):
     did. LookupError without the tag, ValueError when a tool cannot be read."""
     return changes(fingerprint(files_at(repo, tag)),
                    fingerprint(files_in_tree(repo)))
+
+
+def _fragments_of(repo, old, new):
+    """[N] of the change fragments that say `preReboot: true` and that main lost between the
+    tags ``old`` and ``new``: the pull request of a release takes out the ones that it ships."""
+    def git(*args):
+        return subprocess.run(("git", "-C", repo) + args, capture_output=True,
+                              encoding="utf-8", check=True).stdout
+    between, found = "refs/tags/%s..refs/tags/%s" % (old, new), set()
+    for commit in git("log", "--first-parent", "-m", "--format=%H", "--diff-filter=D", between, "--",
+                      fragments.CHANGES).split():
+        for path in git("diff", "--name-only", "--no-renames", "--diff-filter=D", commit + "^", commit,
+                        "--", fragments.CHANGES).splitlines():
+            number = fragments.number_of(path)
+            try:
+                if number and fragments.parse(git("show", "%s^:%s" % (commit, path)),
+                                              path).pre_reboot:
+                    found.add(number)
+            except fragments.FragmentError:
+                found.add(number)       # nobody knows what it said
+    return sorted(found)
+
+
+def changed_by_release(repo, releases):
+    """{version: what it changed in the work before the reboot, as texts} of the patches of
+    the newest stream in ``releases``, the graph as the upgrade tool loads it, by the
+    detector and by the change fragments that each one shipped. No later release may skip one
+    that has something here. LookupError, ValueError."""
+    releases = [rel for rel in releases if not rel.blocked]
+    out = {}
+    for old, new in zip(releases, releases[1:]):
+        if new.key[:2] != releases[-1].key[:2] or new.key[2] == 0:
+            continue
+        out[new.version] = []
+        if new.version not in KNOWN_SKIPPABLE:
+            out[new.version] = changes(fingerprint(files_at(repo, old.version)),
+                                       fingerprint(files_at(repo, new.version))) + [
+                "the change fragment of #%d" % number
+                for number in _fragments_of(repo, old.version, new.version)]
+    return out
 
 
 def skippable_changes(releases, fingerprint_of, known=()):

@@ -990,6 +990,9 @@ elif method == "POST" and parts == ["git", "trees"]:
         git("read-tree", fields["base_tree"], **index)
         for each in fields["tree"]:
             assert each["type"] == "blob"
+            if each.get("sha", "") is None:     # so GitHub takes a file out
+                git("update-index", "--index-info", stdin="0 %040d\t%s\n" % (0, each["path"]), **index)
+                continue
             blob = git("hash-object", "-w", "--stdin", stdin=each["content"]).strip()
             git("update-index", "--add", "--cacheinfo",
                 "%s,%s,%s" % (each["mode"], blob, each["path"]), **index)

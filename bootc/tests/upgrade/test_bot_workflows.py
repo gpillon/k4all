@@ -283,6 +283,7 @@ def test_the_facts_are_of_the_branch_that_the_planner_names():
 
 def test_the_scripts_know_the_names_that_the_planner_gives():
     kinds = {"CLUSTER_BRANCHES": BRANCH, "RELEASE_BRANCHES": in_flight.BRANCH,
+             "NODE_BRANCHES": in_flight.BRANCHES["node"],
              "ANSWER_BRANCHES": answers.BRANCH, "UPDATE_BRANCHES": ready.PREFIX + "metallb"}
     assert BRANCH == bot_owned.BRANCH
     for name, first in kinds.items():

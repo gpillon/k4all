@@ -16,7 +16,7 @@ Releases make themselves, as far as the switches allow it. You look at one page,
 | ship an urgent fix while v2.9.0 waits for its click | Approve v2.9.0 and ship the fix as v2.9.1, or [give v2.9.0 up](#giving-up-a-minor) and ship it as v2.8.4 |
 | ship an urgent fix for v2.8 when v2.9.0 is bad | [Giving up a minor](#giving-up-a-minor) |
 | go on after the build of a tag failed | [When the build of a tag failed](#when-the-build-of-a-tag-failed) |
-| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor) |
+| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor), [the pull request of a node patch from the bot](#the-node-track-prepares-a-node-patch) |
 | make a release Latest | [Promoting a candidate](#promoting-a-candidate), [Approving a minor](#approving-a-minor) |
 | say yes or no to a bigger update of a component | [Updates that need the maintainer](#updates-that-need-the-maintainer) |
 | go on holiday | [When the maintainer is away](#when-the-maintainer-is-away) |
@@ -29,6 +29,7 @@ unless the text says something else.
 | When | What happens by itself | Where you see it |
 |---|---|---|
 | Monday, from 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
+| Monday, from 04:47, in January, April, July and October | The node track prepares the node patch of the quarter: one pull request, and the tests of its image in VMs. A person merges and tags | the pull request from `bot/node-track`, the run of "Node track" |
 | after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
 | several times a day | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
 | Thursday, from 00:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
@@ -45,7 +46,7 @@ next day, and from time to time not at all. That is no fault. So the promotion, 
 have more than one time on their day. The first run that finds its work does it. A later one of the promotion or
 the cluster track then has nothing to do, and the watch looks again. What you start by hand begins at once.
 
-**Most jobs that did not run are found**: the watch looks at the cluster track and the promotion, the cluster track
+**Most jobs that did not run are found**: the watch looks at the cluster track, the node track and the promotion, the cluster track
 looks at the watch, and the status page says after 26 hours that it is out of date. Nothing says it of the approval,
 the lab test of a candidate and the history. [GitHub's clock](release-automation.md#githubs-clock) says for each job
 what a run that is left out costs.
@@ -58,10 +59,12 @@ what it would do, and does nothing.
 |---|---|---|
 | `autoMerge` | `bot-owned` | the merge of the pull request with the small updates: [CONTRIBUTING.md](../CONTRIBUTING.md#when-the-release-bot-merges-by-itself) |
 | `autoCut` | `cluster-patch` | the cut of a cluster patch: [below](#the-cluster-track-cuts-a-cluster-patch) |
+| `nodeTrack` | `pull-request` | the pull request of a node patch: [below](#the-node-track-prepares-a-node-patch) |
 | `readyUpdates` | `pull-requests` | a pull request for each bigger update: [below](#updates-that-need-the-maintainer) |
 | `updateAnswers` | `merge` | your answers "Later" and "No" are written by the bot |
 
-A person cuts a node patch and a minor: writes the entry and the notes, and pushes the tag.
+A person cuts a node patch and a minor: merges the pull request with the entry and the notes, and pushes the tag. For
+a node patch the node track writes that pull request, with its switch on.
 
 More about the parts:
 
@@ -84,6 +87,7 @@ More about the parts:
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
 | A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |
 | The pull request with the small updates, when the bot does not merge it | with a merge, or with one of the stops below | its next run updates it |
+| The pull request of a node patch | read the notes, wait for the build of its branch, merge it, and tag the merge: ["The node track prepares a node patch"](#the-node-track-prepares-a-node-patch) | the node patch does not ship. The cluster track waits too |
 | A new minor or major version of a component | with a merge, "Later" or "No": ["Updates that need the maintainer"](#updates-that-need-the-maintainer) | it does not ship |
 
 ## How to stop it
@@ -110,6 +114,7 @@ gh run list --workflow promotion.yaml --limit 5    # does one run, or wait? See 
 | **A bigger update of one component** | the answer "Later" or "No" | it never ships by itself, with or without the answer |
 | **What a switch turns on** | `report-only` for that switch in `bump-policy.yaml` | after the merge. The bot reads the switch again before it writes |
 | **The whole cluster track** | `gh workflow disable cluster-track.yaml`, and cancel its runs, the one that waits first | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
+| **The whole node track** | `gh workflow disable node-track.yaml`, and cancel its runs, the one that waits first. It never merges and never tags, so what it left is one pull request at most | at once |
 | **The lab tests** | `gh workflow disable lab-candidate.yaml`. Then cancel its run: it waits for the end of the test, and starts the next one. Then cancel the run of `lab.yaml`. In another order one more test can start. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
 
 `gh workflow enable <the same file>` turns a workflow on again. `gh workflow list --all` shows those that
@@ -485,7 +490,8 @@ With v2.8.2 as the example. The build of the tag never makes a release Latest: i
 publishes a [candidate](#promoting-a-candidate), and tests its files.
 
 1. On main, in one pull request: the entry in `releases` of `releases.yaml`, and
-   `docs/release-notes/v2.8.2.md`. When another candidate waits, the same pull
+   `docs/release-notes/v2.8.2.md`. For a node patch
+   [the node track](#the-node-track-prepares-a-node-patch) writes it. When another candidate waits, the same pull
    request takes it over: see
    ["One candidate at a time"](#one-candidate-at-a-time). The pages in `docs/` say "from vX.Y.Z"
    for what comes with a release. Look whether that number is the one of this release:
@@ -546,6 +552,63 @@ nodes follow the tag and the graph has the digest. It only tests the published
 files again. No re-run uploads a file to a published release.
 
 A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
+
+## The node track prepares a node patch
+
+A node patch brings a new OS image: Fedora's updates, the newest patch of Kubernetes and of CRI-O, and what people
+changed on the nodes since the last image. Once in a quarter the node track (`.github/workflows/node-track.yaml`)
+prepares one. **It opens a pull request, and never merges or tags.**
+
+**The switch** is `nodeTrack` in `bootc/upgrade/bump-policy.yaml`. With `pull-request` the bot opens it. With
+`report-only` each run only shows the entry and the notes in its summary. So does a dry run, which a start by hand is:
+
+```bash
+gh workflow run node-track.yaml --repo gpillon/k4all                      # a dry run
+gh workflow run node-track.yaml --repo gpillon/k4all -f dry_run=false     # on any day, for real
+```
+
+It runs on the Mondays of January, April, July and October. The first one does the work. The later ones go on when
+something was in the way, and write the open pull request new, from `main` as it is then.
+
+What the pull request, from `bot/node-track`, changes:
+
+| It changes | How |
+|---|---|
+| `bootc/Containerfile` | Kubernetes and Helm to the newest patch of the same line that is seven days old |
+| the entry in `releases` | `minFrom` is the one of the node patch before, or that release itself when it changed the work before the reboot (the detector or a fragment says it). After a minor it is the minor. `syncManifest` is `true`, unless every release that a node can come from has the same release manifest |
+| `docs/release-notes/<version>.md` | what the nodes and the cluster get, with every pull request since the last image by the class of its fragment, and Fedora's packages, old and new |
+| the shared row of the automatic patches in [upgrades.md](upgrades.md#versions-minor-and-patch) | the version |
+| the [change fragments](../CONTRIBUTING.md#change-fragments) | those that this release ships go. One of an open pull request stays, and so does one that no merged pull request explains: the text of the pull request names it |
+
+Fedora's packages, the kernel, the patch of CRI-O and the base image have no line in the repository: each build takes
+the newest ones. The list in the notes compares the image of the last release with the newest one of `main`, so the
+build of the tag can have a newer package still.
+
+**What it never changes**: the minor of Kubernetes or of CRI-O, and the major of Fedora: these make a minor release.
+Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release manifest, which the cluster track moves.
+
+**What you do with it:**
+
+1. Read the notes. You may change the text on the branch: with a commit of a person on it, the bot does not write it
+   again, and its next run is red with that reason.
+2. Wait for the build of the branch. The track starts it, as [a rehearsal](#rehearsing-a-release): it builds the image
+   and the ISOs, and tests a fresh install and the hops in VMs. Its jobs are among the checks of the pull request.
+3. Merge it, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
+
+**When it opens none.** The summary of the run has the reason, and the status page shows the run:
+
+| Reason | What then |
+|---|---|
+| The quarter has a new OS image already, a minor too | nothing to do until the next quarter. An open pull request of the bot is closed |
+| A release is on its way: a candidate, a rehearsal, a draft, an entry without a tag, a release pull request, or a branch `release/…` | it waits: [one candidate at a time](#one-candidate-at-a-time) |
+| The newest build of `main` that passed or failed is one that failed | it waits for a green one |
+| A version that would move is held in `holds.yaml` | it waits for the end of the hold, or for a newer patch. The pull request and the summary have only the `public` sentence of a hold, never its reason |
+| `main` has a change of class `minor` | it waits: a person cuts the minor |
+| A fact cannot be read, a change of a person has no fragment, `main` has another minor of Kubernetes, or another major of Fedora | **red**. What it cannot read never counts as "nothing new" |
+| It still waits on the last Monday of the month | **red**, because no later run of the quarter comes by itself. Start it by hand when the way is free |
+
+A pull request with the label `hold`, a draft, and one with "changes requested" stay as they are. A red run opens the
+one issue of the track. The watch is red when the track did not run in its quarter.
 
 ## Cutting a cluster patch
 

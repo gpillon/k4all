@@ -34,7 +34,7 @@ open_pulls() {
 }
 
 # signed_commit PATH...
-# Commits the PATHs on HEAD, with the message in $WORK/message, through GitHub's
+# Commits the PATHs on HEAD, also one that is gone, with the message in $WORK/message, through GitHub's
 # API: GitHub signs what the App's token asks for, and names the bot. A
 # `git commit` of a script would have no signature, and with it the pull
 # request is not bot-owned.
@@ -44,9 +44,13 @@ signed_commit() {
   jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" '{base_tree: $base, tree: []}' \
     > "$WORK/tree.json"
   for path in "$@"; do
-    jq --arg path "$path" --rawfile content "$path" \
-      '.tree += [{$path, mode: "100644", type: "blob", $content}]' "$WORK/tree.json" \
-      > "$WORK/next.json"
+    if [ -e "$path" ]; then
+      jq --arg path "$path" --rawfile content "$path" \
+        '.tree += [{$path, mode: "100644", type: "blob", $content}]' "$WORK/tree.json"
+    else
+      jq --arg path "$path" '.tree += [{$path, mode: "100644", type: "blob", sha: null}]' \
+        "$WORK/tree.json"
+    fi > "$WORK/next.json"
     mv "$WORK/next.json" "$WORK/tree.json"
   done
   tree="$(gh api -X POST "repos/{owner}/{repo}/git/trees" --input - --jq .sha < "$WORK/tree.json")"
@@ -90,7 +94,8 @@ push() {
 # leaves its branch, and a commit of a person on it stays (release_planner/bot_branches.py).
 # shellcheck disable=SC2034 # for the scripts that source this
 UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$' \
-  CLUSTER_BRANCHES='^bot/cluster-track([.][0-9]+)?$' RELEASE_BRANCHES='^bot/release([.][0-9]+)?$'
+  CLUSTER_BRANCHES='^bot/cluster-track([.][0-9]+)?$' RELEASE_BRANCHES='^bot/release([.][0-9]+)?$' \
+  NODE_BRANCHES='^bot/node-track([.][0-9]+)?$'
 
 # pulls_from NAMES
 # Prints [{number, branch, author, title, body}]: the open pull requests into main from the

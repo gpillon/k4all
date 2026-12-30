@@ -21,6 +21,7 @@ FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "n
 AUTO_MERGE = {"report-only": False, "bot-owned": True}
 # The values of the switch autoCut, and whether the cluster track cuts releases.
 AUTO_CUT = {"report-only": False, "cluster-patch": True}
+NODE_TRACK = {"report-only": False, "pull-request": True}
 # Whether the release bot opens a pull request for each update that needs the maintainer.
 READY_UPDATES = {"report-only": False, "pull-requests": True}
 # Whether it writes the maintainer's "later" and "no" into holds.yaml.
@@ -188,6 +189,12 @@ def load_auto_cut(path):
     """Whether the cluster track cuts a cluster patch by itself: the switch
     ``autoCut``. PolicyError."""
     return _switch(path, "autoCut", AUTO_CUT)
+
+
+def load_node_track(path):
+    """Whether the node track opens the pull request of a node patch: the switch
+    ``nodeTrack`` (k4all#262). PolicyError."""
+    return _switch(path, "nodeTrack", NODE_TRACK)
 
 
 def load_ready_updates(path):

@@ -26,6 +26,8 @@ Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
 BRANCH = "bot/release"          # or bot/release.2 and so on: bot_branches.py
+# {track: the branch of its own release pull request}
+BRANCHES = {"cluster": BRANCH, "node": "bot/node-track"}
 # A branch with one of these names and a version is somebody's release: release/v2.8.3,
 # release-v2.8.3. One without a version (release-notes-typo) is not.
 OF_A_RELEASE = ("release/", "release-")
@@ -106,10 +108,20 @@ def entry(version, begun, when, now):
                 too_old(when, now), when)
 
 
-def is_the_bots(pull):
-    """Whether an open pull request is the release bot's own release pull request."""
+def of_a_track(version, track, when, now):
+    """The Hold of an entry on main without a tag that the release bot wrote, for the one of
+    another track, or of the node track itself. ValueError, TypeError."""
+    who = ("the node track prepared that release, and a person tags the merge of its pull request"
+           if track == "node" else "the cluster track began that release, and its next run tags it")
+    return Hold("releases.yaml on main lists %s, which has no tag: %s" % (version, who),
+                too_old(when, now), when)
+
+
+def is_the_bots(pull, branch=BRANCH):
+    """Whether an open pull request is the release bot's own release pull request, from
+    ``branch`` or a later name of it."""
     return (pull["sameRepo"] is True and bot_branches.is_the_bots(pull)
-            and bot_branches.is_one_of(BRANCH, pull["headRef"]))
+            and bot_branches.is_one_of(branch, pull["headRef"]))
 
 
 def _of_a_release(name, latest):
@@ -120,19 +132,22 @@ def _of_a_release(name, latest):
                for prefix in OF_A_RELEASE)
 
 
-def pulls(latest, on_main, found, now):
+def pulls(latest, on_main, found, now, branch=BRANCH):
     """([Hold], [line]) for the open release pull requests: a Hold for one of somebody who
     can write here, or of whom GitHub does not say it, and a line for one of a stranger,
     which is left out. One of a fork is none. Anybody can open both, and only we decide what
     stops the track. Once it is merged, its entry on main counts. on_main: the versions that
     releases.yaml of main lists. found: [({number, author, headRef, sameRepo, created,
     permission}, the versions of its releases.yaml, None when that cannot be read, or an
-    empty list when it does not change the file)]. KeyError, ValueError."""
+    empty list when it does not change the file)]. branch: of the track that asks: its own
+    pull request holds nothing, and the one of the other track does. KeyError, ValueError."""
     holds, left_out = [], []
     for pull, listed in found:
         permission = pull["permission"]
-        if is_the_bots(pull) or not pull["sameRepo"]:
+        if is_the_bots(pull, branch) or not pull["sameRepo"]:
             continue
+        if any(is_the_bots(pull, each) for each in BRANCHES.values()):
+            permission = "write"        # GitHub says it of no App
         new = sorted(set(listed or ()) - set(on_main), key=versions.tool().parse_version)
         if listed is None:
             why = "it changes releases.yaml, and its versions cannot be read"

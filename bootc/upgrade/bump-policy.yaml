@@ -38,7 +38,8 @@
 #   byHand     what a pull request with this update needs besides the pins, for
 #              an update that would fail the tests without it. The cluster
 #              track then leaves the entry's group to a human, and is red until
-#              somebody makes that pull request.
+#              somebody makes that pull request. The node track leaves it out
+#              too, and only says so: a node patch does not wait for it.
 #   final      a regular expression that the tag of a final version matches,
 #              for a project whose prereleases have ordinary numbers.
 #   variants   suffixes of the tags that must exist too, or the version does
@@ -103,6 +104,16 @@ autoMerge: report-only
 # there each time before it writes. The maintainer turns it on (k4all#260).
 # Change the line itself: with a second one nothing is cut, and the run is red.
 autoCut: report-only
+
+# nodeTrack: whether the node track opens the pull request of a node patch
+# (docs/releasing.md, "The node track prepares a node patch"):
+#   report-only   never: each run says which node patch it would prepare, with its
+#                 entry in releases.yaml and its notes, and changes nothing
+#   pull-request  when nothing is in the way, the release bot opens the pull
+#                 request, keeps it up to date, and starts the build of its image. A
+#                 person merges it, whatever autoMerge says, and tags the merge
+# What counts is the value on main at the moment of the change.
+nodeTrack: report-only
 
 # readyUpdates: whether the release bot opens a pull request for each update that needs
 # the maintainer (docs/releasing.md, "Updates that need the maintainer"):
@@ -408,9 +419,9 @@ components:
       - ARG CRIO_MINOR
       - bootc/overlay/etc/yum.repos.d/kubernetes.repo
 
-  # Its sha256 is in the workflows that run it (YQ_SHA256): a new version needs a new one.
   yq:
     source: github:mikefarah/yq
+    byHand: its sha256, YQ_SHA256 in the workflows that run it
     pins: [ARG YQ_VERSION]
 
   helm:

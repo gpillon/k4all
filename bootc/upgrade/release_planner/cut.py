@@ -108,20 +108,32 @@ def since(when):
 
 
 def _begun(doc):
-    """The versions whose entry the release bot made: only it writes `automatic: true`."""
-    return [versions.tool().normalize_version(row["version"])
-            for row in doc.get("clusterPatches") or [] if row.get("automatic") is True]
+    """{version: track} of the entries that the release bot made: only it writes
+    `automatic: true`."""
+    return {versions.tool().normalize_version(row["version"]): track
+            for name, track in (("clusterPatches", "cluster"), ("releases", "node"))
+            for row in doc.get(name) or [] if row.get("automatic") is True}
 
 
 def _is_the_bots(facts, doc, version):
     """Whether the release bot wrote the entry of ``version`` and its notes, and nobody
     changed them since."""
-    return version in _begun(doc) and \
+    return _begun(doc).get(version) == "cluster" and \
         facts.json("written-by.json").get(version) == [bot_owned.EMAIL]
 
 
-def read_world(facts, now):
-    """The World. now: a datetime, in UTC. FactError."""
+def _entry(version, begun, track, when, now):
+    """The Hold of an entry on main without a tag that ``track`` does not tag."""
+    if begun and (begun, track) != ("cluster", "cluster"):
+        return in_flight.of_a_track(version, begun, when, now)
+    return in_flight.entry(version, begun is not None, when, now)
+
+
+def read_world(facts, now, track="cluster"):
+    """The World, as ``track`` sees it: the release of the other one is somebody's. The node
+    track tags nothing, so ``mine`` is for the cluster track. now: a datetime, in UTC.
+    FactError."""
+    branch = in_flight.BRANCHES[track]
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
     tags = promotion.read_tags(facts, latest)
@@ -133,20 +145,20 @@ def read_world(facts, now):
         dates = facts.json("tag-dates.json")
         if set(tags) - set(dates):
             raise FactError("tag-dates.json does not have the tag %s" % min(set(tags) - set(dates)))
-        holds = [in_flight.Hold(bot_owned.held(release, latest.tag), release.hangs, release.since)
+        holds = [in_flight.Hold(bot_owned.held(release, latest.tag, track), release.hangs, release.since)
                  for release in in_flight.releases(latest.tag, dates, doc, now)]
         holds += in_flight.rehearsals(dates, now)
         holds += in_flight.drafts(latest.tag, [release.tag for release in releases
                                                if release.draft and release.tag not in tags])
         ready = in_flight.prepared(latest.tag, tags, listed)
         mine = [version for version in ready if _is_the_bots(facts, doc, version)]
-        if len(ready) != 1:
+        if len(ready) != 1 or track != "cluster":
             mine = []       # one of them is not the bot's, or a person has to choose
         listed_since = facts.json("listed-since.json")
-        holds += [in_flight.entry(version, version in _begun(doc), listed_since[version], now)
+        holds += [_entry(version, _begun(doc).get(version), track, listed_since[version], now)
                   for version in ready if version not in mine]
         pulls = _pulls(facts)
-        theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now)
+        theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now, branch)
         holds += theirs
         holds += in_flight.branches(latest.tag, _list(facts, "branches.json"), pulls,
                                     facts.json("branch-dates.json"), now)
@@ -155,7 +167,8 @@ def read_world(facts, now):
     return World(latest.tag, tags, releases,
                  {release.tag for release in releases if not release.draft},
                  promotion.was_latest(facts, releases, latest), doc, holds, (mine or [None])[0],
-                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull)), None),
+                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull, branch)),
+                      None),
                  left_out)
 
 
@@ -232,7 +245,7 @@ def wrong_version(world, version, image, doc):
 
 
 # --- the files -----------------------------------------------------------------------------
-def _moves(facts):
+def moves_of(facts):
     """(the Moves since the Latest release, the pinned operator, red reasons)."""
     from release_planner.policy import POLICY, load_policy
     old, new = [load_components(path) for path in (
@@ -248,7 +261,7 @@ def make(facts, world, version, ships, sections):
     """(the image release, {path: text}, red reasons): the files that main has to have
     before ``version`` is tagged. sections: of the notes. FactError."""
     try:
-        moves, operator, red = _moves(facts)
+        moves, operator, red = moves_of(facts)
         image = entry.image_release(world.doc, version)
         texts = [read_text(facts.repo_path(path))
                  for path in (cluster_patches.RELEASES, ladder.DOCS)]

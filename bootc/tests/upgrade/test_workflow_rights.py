@@ -81,6 +81,8 @@ RIGHTS = {
     ("history.yaml", "write"): "contents: write",
     ("lab-candidate.yaml", "start"): "contents: read, actions: write",
     ("lab-candidate.yaml", "next"): "contents: read, actions: write",
+    ("node-track.yaml", "candidate"): "actions: write",
+    ("node-track.yaml", "report"): "contents: read, issues: write",
     ("promotion.yaml", "promote"): "contents: write, actions: read",
     ("promotion.yaml", "report"): "contents: read, issues: write",
     ("ready-updates.yaml", "report"): "contents: read, issues: write",
