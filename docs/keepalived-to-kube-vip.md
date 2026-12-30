@@ -10,7 +10,7 @@ address stays the same. A cluster with kube-vip, or without HA, has nothing to d
 - kube-vip holds the API address: a static pod on every control plane, in place of the node's keepalived service. One of them, the leader, has the address. When that node goes away, another control plane takes it.
 - The address does not change. The API server certificates and every kubeconfig name the address, not the program that holds it, so no certificate and no kubeconfig is made again. Workers are not touched.
 - If Traefik has a dedicated IP, kube-vip announces that address too, in place of MetalLB: see [metallb.md](metallb.md). The ingress does not answer on it for some minutes during the move ([step 3](#3-traefik-with-a-dedicated-ip-make-its-service-again)).
-- A bridge on the main interface of the control planes, which the [Network page](headlamp-plugin.md#network-v277) refuses with keepalived, is no longer refused once the HA type is kube-vip with `interface: auto`. If such a NetworkBridge waits (`kubectl get networkbridges`), k4all applies it after the move: delete it first if you do not want that now.
+- A bridge on the main interface of the control planes, which the [Network page](headlamp-plugin.md#network) refuses with keepalived, is no longer refused once the HA type is kube-vip with `interface: auto`. If such a NetworkBridge waits (`kubectl get networkbridges`), k4all applies it after the move: delete it first if you do not want that now.
 
 The examples use these addresses:
 

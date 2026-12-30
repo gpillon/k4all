@@ -1,6 +1,8 @@
 # Contributing
 
-The words used here are in [GLOSSARY.md](GLOSSARY.md). The tests and linters
+The parts of k4all, and the way of a change into a release, are in
+[docs/how-k4all-is-built.md](docs/how-k4all-is-built.md). The words used here
+are in [GLOSSARY.md](GLOSSARY.md). The tests and linters
 that every pull request must pass are in
 [`.github/workflows/checks.yaml`](.github/workflows/checks.yaml).
 
