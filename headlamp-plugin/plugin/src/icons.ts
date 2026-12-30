@@ -24,6 +24,7 @@ import mdiCheckCircle from '@iconify/icons-mdi/check-circle';
 import mdiCheckCircleOutline from '@iconify/icons-mdi/check-circle-outline';
 import mdiChevronDown from '@iconify/icons-mdi/chevron-down';
 import mdiChevronRight from '@iconify/icons-mdi/chevron-right';
+import mdiChevronUp from '@iconify/icons-mdi/chevron-up';
 import mdiChip from '@iconify/icons-mdi/chip';
 import mdiClipboardCheckOutline from '@iconify/icons-mdi/clipboard-check-outline';
 import mdiClipboardListOutline from '@iconify/icons-mdi/clipboard-list-outline';
@@ -146,6 +147,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'check-circle-outline': mdiCheckCircleOutline,
   'chevron-down': mdiChevronDown,
   'chevron-right': mdiChevronRight,
+  'chevron-up': mdiChevronUp,
   chip: mdiChip,
   'clipboard-check-outline': mdiClipboardCheckOutline,
   'clipboard-list-outline': mdiClipboardListOutline,
