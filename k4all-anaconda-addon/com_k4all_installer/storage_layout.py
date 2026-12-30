@@ -18,6 +18,7 @@ import subprocess
 # Where Anaconda has the kickstart of this installation.
 KICKSTART = "/run/install/ks.cfg"
 DEFAULT_OS_PERCENT = 80
+ROOT_VG = "rootvg"
 MIN_OS_MIB = 8192
 MIN_DISK_MIB = 10240
 BOOT_MIB = 1024
@@ -315,19 +316,22 @@ def _root_disk_name(inventory, device):
     return _device_name((node or {}).get("kname") or (node or {}).get("name"))
 
 
-def _existing_vg_data_pvs():
+def lvm_pvs():
+    """(device, volume group, tags of the group) of each PV of the machine."""
     data = _run_json([
         "pvs", "--reportformat", "json", "--units", "b", "--nosuffix",
-        "--options", "pv_name,vg_name",
+        "--options", "pv_name,vg_name,vg_tags",
     ])
-    pvs = []
-    for report in data.get("report", []):
-        for pv in report.get("pv", []):
-            if str(pv.get("vg_name", "")).strip() == "vg_data":
-                name = str(pv.get("pv_name", "")).strip()
-                if name:
-                    pvs.append(name)
-    return _unique(pvs)
+    return [
+        (str(pv.get("pv_name", "")).strip(), str(pv.get("vg_name", "")).strip(),
+         str(pv.get("vg_tags", "")).strip().split(","))
+        for report in data.get("report", []) for pv in report.get("pv", [])
+    ]
+
+
+def _existing_vg_data_pvs():
+    return _unique([
+        name for name, group, _tags in lvm_pvs() if name and group == "vg_data"])
 
 
 def discover_unattended_layout(disk_name=""):

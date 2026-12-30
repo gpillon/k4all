@@ -278,6 +278,8 @@ class K4AllData(AddonData):
                 "the join data is in the kickstart (joinNode) and on a volume "
                 f"{join_volume.LABEL}: keep one of them")
         checked = join_data.check_kickstart(join_node, self.role)
+        if not self._from_volume:       # join_volume.py did it for a volume
+            join_volume.check_first_use(checked["join"], "kickstart")
         if "release" in checked and not self._from_volume:
             join_data.check_release(checked["release"],
                                     join_data.installer_release())

@@ -147,7 +147,8 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(join_volume, "read_volume", lambda device: machine.data)
     monkeypatch.setattr(join_data, "installer_release", lambda: "v2.8.6")
     monkeypatch.setattr(storage_layout, "_block_inventory", lambda: machine.disks)
-    monkeypatch.setattr(storage_layout, "_existing_vg_data_pvs", lambda: [])
+    machine.pvs = []
+    monkeypatch.setattr(storage_layout, "lvm_pvs", lambda: machine.pvs)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
     monkeypatch.setattr(os.path, "realpath", lambda path: machine.links.get(path, path))
     monkeypatch.setattr(join_volume, "NET", str(tmp_path / "net"))
@@ -234,6 +235,67 @@ def test_a_volume_that_does_not_fit_stops_before_anything(machine, change, said)
 CLOCKS = pytest.mark.parametrize("ended", [
     datetime.timedelta(minutes=30), datetime.timedelta(hours=13, minutes=30),
     datetime.timedelta(days=30)], ids=["1 h ahead", "14 h ahead", "really over"])
+
+
+# --- a machine that starts from the installer again -----------------------------------
+MARK = "k4all-join-abcdef"          # the public half of the examples' token
+
+
+@pytest.mark.parametrize("role", ["worker", "control"])
+def test_the_same_volume_never_erases_its_own_node(machine, role):
+    machine.data = volume(role)
+    assert "--failed --mark=%s\n" % MARK in machine.run()
+    machine.output.unlink()
+    machine.disks.append(lsblk("sda3", "part", parent="sda"))
+    machine.pvs = [("/dev/sda3", "rootvg", ["own", MARK]), ("/dev/sda4", "vg_data", [""])]
+    with pytest.raises(Stopped) as stopped:
+        machine.run()
+    said = str(stopped.value)
+    assert "installed with this join volume already, and its system is on /dev/sda3" in said
+    assert "Take the join volume and the installer's medium out" in said
+    assert "make a new join volume" in said and not any(s in said for s in SECRETS)
+    assert machine.output.read_text() == "user default\n", "no kickstart of the volume"
+
+
+def test_the_same_volume_stops_also_when_its_node_is_on_another_disk(machine):
+    machine.disks += [lsblk("sdc"), lsblk("sdc3", "part", parent="sdc")]
+    machine.pvs = [("/dev/sdc3", "rootvg", [MARK])]
+    with pytest.raises(Stopped, match="its system is on /dev/sdc3"):
+        machine.run()
+
+
+@pytest.mark.parametrize("tags", [[""], ["k4all-join-ghijkl"]], ids=["no mark", "an older one"])
+def test_a_new_volume_erases_an_old_node(machine, tags):
+    machine.disks.append(lsblk("sda3", "part", parent="sda"))
+    machine.pvs = [("/dev/sda3", "rootvg", tags)]
+    assert "clearpart --all --initlabel --disklabel=gpt --drives=sda" in machine.run()
+
+
+def test_what_cannot_be_read_has_no_mark(monkeypatch):
+    def broken():
+        raise subprocess.CalledProcessError(5, "pvs")
+    monkeypatch.setattr(storage_layout, "lvm_pvs", broken)
+    join_volume.check_first_use(volume()["join"], "join volume")
+
+
+def test_two_old_systems_never_meet(machine):
+    machine.disks += [lsblk("sdc"), lsblk("sdc3", "part", parent="sdc")]
+    machine.pvs = [("/dev/sdc3", "rootvg", [""])]
+    with pytest.raises(Stopped) as stopped:
+        machine.run()
+    assert "the disk /dev/sdc has an old system" in str(stopped.value)
+    assert "installs on /dev/sda" in str(stopped.value)
+    machine.pvs = [("/dev/sdc3", "vg_data", [""]), ("/dev/sda3", "rootvg", [""])]
+    machine.disks.append(lsblk("sda3", "part", parent="sda"))
+    assert "ignoredisk --only-use=sda,sdc" in machine.run(), "data on another disk is no system"
+
+
+def test_the_marks_are_read_from_lvm(monkeypatch):
+    monkeypatch.setattr(storage_layout, "_run_json", lambda command: {"report": [{"pv": [
+        {"pv_name": "/dev/sda3", "vg_name": "rootvg", "vg_tags": "own," + MARK},
+        {"pv_name": "/dev/sdb1", "vg_name": "", "vg_tags": ""}]}]})
+    assert storage_layout.lvm_pvs() == [("/dev/sda3", "rootvg", ["own", MARK]),
+                                        ("/dev/sdb1", "", [""])]
 
 
 def ended_by_the_clock(ended):
@@ -332,7 +394,10 @@ def test_a_later_error_is_shown_without_secrets(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(join_volume, "_consoles", lambda: [])
     log = tmp_path / "anaconda.log"
     log.write_text("INF fine\nERR storage: no space, abcdef.0123456789abcdef\n")
-    join_volume.failed(str(log))
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **k: ran.append(command))
+    join_volume.failed(str(log), MARK)
+    assert ran == [["vgchange", "--deltag", MARK, "rootvg"]], "the volume may be used again"
     said = capsys.readouterr().out
     assert "ERR storage: no space, (hidden)" in said and "partly written" in said
     assert "INF" not in said
@@ -343,10 +408,11 @@ SECTION = {"version": 1, "release": "v2.8.6", "join": {
     key: value for key, value in volume()["join"].items() if key != "expiresAt"}}
 
 
-def addon(*sections, volumes=(), monkeypatch):
+def addon(*sections, volumes=(), pvs=(), monkeypatch):
     """K4AllData after (header, body) sections."""
     from com_k4all_installer.service.kickstart import K4AllData
     monkeypatch.setattr(join_volume, "find_volumes", lambda: list(volumes))
+    monkeypatch.setattr(storage_layout, "lvm_pvs", lambda: list(pvs))
     monkeypatch.setattr(join_data, "installer_release", lambda: "v2.8.6")
     data = K4AllData()
     for header, body in sections:
@@ -371,6 +437,15 @@ def test_the_clock_alone_never_stops_a_kickstart(monkeypatch, caplog, ended):
     data = addon(("--role=worker", {"joinNode": section}), monkeypatch=monkeypatch)
     assert data.join_node == section["join"], "the first boot tries it"
     assert both_times(caplog.text, end)
+
+
+def test_the_same_kickstart_never_erases_its_own_node(monkeypatch):
+    from pykickstart.errors import KickstartParseError
+    with pytest.raises(KickstartParseError, match="installed with this kickstart already"):
+        addon(("--role=worker", {"joinNode": SECTION}), pvs=[("/dev/sda3", "rootvg", [MARK])],
+              monkeypatch=monkeypatch)
+    addon(("--role=worker", {"joinNode": SECTION}), pvs=[("/dev/sda3", "rootvg", ["k4all-join-x"])],
+          monkeypatch=monkeypatch)
 
 
 def test_a_section_without_join_data_is_as_before(monkeypatch):
@@ -430,7 +505,13 @@ def test_a_volume_and_join_data_in_the_kickstart_stop(monkeypatch, sections):
 def login(monkeypatch):
     """The kickstart's users, and what the task sets."""
     from com_k4all_installer.service import installation
-    login = SimpleNamespace(users=[], set=[])
+    login = SimpleNamespace(users=[], set=[], ran=[], rc=0)
+
+    def run(command, **_):
+        login.ran.append(command)
+        return SimpleNamespace(returncode=login.rc, stdout="", stderr="no such group")
+
+    monkeypatch.setattr(installation.subprocess, "run", run)
     monkeypatch.setattr(installation, "USERS", SimpleNamespace(
         get_proxy=lambda: SimpleNamespace(Users=login.users)))
     monkeypatch.setattr(installation, "set_user_password",
@@ -477,8 +558,16 @@ def test_the_node_gets_the_join_data_for_root_only(tmp_path, login):
     assert SECRETS[0] not in (tmp_path / "etc/k4all-config.yaml").read_text()
 
 
-def test_a_node_without_join_data_gets_no_file(tmp_path):
-    assert not install(tmp_path, None).exists()
+@pytest.mark.parametrize("rc", [0, 5])
+def test_the_system_gets_the_mark_of_its_join_data(tmp_path, login, caplog, rc):
+    login.rc = rc
+    assert install(tmp_path, SECTION["join"]).exists(), "a layout without rootvg installs too"
+    assert login.ran == [["vgchange", "--addtag", MARK, "rootvg"]]
+    assert ("has no mark of its join data" in caplog.text) == bool(rc)
+
+
+def test_a_node_without_join_data_gets_no_file(tmp_path, login):
+    assert not install(tmp_path, None).exists() and not login.ran
 
 
 def test_the_service_gives_the_data_to_the_task_and_not_to_dbus(monkeypatch):

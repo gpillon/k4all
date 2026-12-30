@@ -19,7 +19,9 @@ over for good. Give it to nobody, and erase it after the installation.
 The node always gets a `vg_data`. The option `--no-vg-data` of the installer is for a kickstart.
 
 The other disks are not touched. The installer stops before it writes anything when the disk is not in the machine, is
-the join volume, or is the stick that the installer runs from.
+the join volume, or is the stick that the installer runs from. It also stops when **another disk has an old k4all system**
+(a volume group `rootvg`), because LVM starts neither of two groups with one name. The message names both disks. Take the
+other one out, or erase it: from a live system, `sudo vgremove rootvg`. A volume group `vg_data` on another disk may stay.
 
 A name such as `/dev/sda` can mean another disk after the next start, also because of the sticks. On a real machine use a
 name below `/dev/disk/by-id/`. A live system or an earlier installation shows them with `ls -l /dev/disk/by-id/`. In a
@@ -77,13 +79,21 @@ Start the machine from an ISO of the release that `status.message` names, with t
 ISOs does it: the role comes from the volume. The machine restarts by itself several times, and is a node of the cluster
 after that.
 
+**The disk stands before USB, CD and network in the boot order**, or you take both sticks out at the first restart. A
+machine that starts from the ISO again installs nothing a second time with the same volume: the installer finds the mark
+of this join on the installed system, and stops. A new volume (a new request) has another mark, so it erases the old
+system. The installer finds the mark only when it can read the volume group `rootvg` of the old system: on a damaged disk,
+and in a disk layout of your own without a `rootvg`, it finds none and installs again without a question.
+
 When something is not right, the installer says so on the screen and on the serial console, under `K4ALL: THE INSTALLATION
 STOPPED`, and does not go on. Nothing was written to a disk then. The reasons:
 
 - the disk or the network card of the volume is not in the machine: the message lists the disks that are there;
 - the ISO installs another release than the cluster has: the message names the one to take;
 - a field is missing or not valid. A volume without the hash of the cluster's CA is refused;
-- there is more than one join volume, or the kickstart has join data too.
+- there is more than one join volume, or the kickstart has join data too;
+- this machine was installed with this volume already: take the volume and the installer's medium out;
+- another disk has an old k4all system.
 
 An error after that, while the system is written, is shown with `The disk can be partly written`: install again.
 
@@ -98,7 +108,11 @@ API server of the cluster decides at the first boot whether the join is still op
   characters, and the domain that the DHCP server gives.
 - `k4all-join.service` joins the cluster. When it cannot, the login prompt and `k4all-upgrade status` say why, and it
   goes on trying, also at every boot.
-- When the message says that **the join is probably over**, make a new request with the form `command`, or a code with
+- The message has the reason that kubeadm gave. When **the cluster has a node with this name already**, and that one is
+  Ready, give this machine another name with `sudo hostnamectl set-hostname NAME`: the next try takes it. Before each try
+  a worker takes away the first files of a join that stopped (`kubeadm reset`), but only when it was never in a cluster.
+  When that is not certain, the message has the command.
+- When the message says that **the join is over**, make a new request with the form `command`, or a code with
   `generate_join.sh`, and give the code to `join_cluster.sh` on the node:
   see [add-and-remove-nodes.md](add-and-remove-nodes.md). The node does not have to be installed again. The message comes
   after the first try, which takes half a minute for a join that is over.
@@ -142,6 +156,9 @@ network --bootproto=dhcp --device=link --activate --onboot=on --hostname=worker-
   refused value on the console before it writes to a disk. The warning about the clock is only in its log.
 - `release` can be left out. With it, the installer refuses to install another release.
 - A kickstart with `joinNode` and a join volume in the same machine stop the installer: keep one.
+- The same kickstart installs a machine once, as a volume does: a machine that starts from the network again keeps its
+  node. To install it again, take a new token. That counts also after an installation that failed in its last steps.
+  An old k4all system on another disk is not looked for.
 - Keep `text --non-interactive` in it. Without that, an error waits at a question for ever.
 
 **This kickstart is a secret for as long as the join is open.** Do not put it on a plain HTTP server, where everybody in

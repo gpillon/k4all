@@ -28,6 +28,7 @@ from pyanaconda.modules.common.task import Task
 from com_k4all_installer.api_endpoint import api_endpoint_warning
 from com_k4all_installer import join_data
 from com_k4all_installer.backup_scan import copy_whole
+from com_k4all_installer.storage_layout import ROOT_VG
 from com_k4all_installer.constants import (
     K4ALL_CONFIG_PATH, K4ALL_JOIN_PATH, K4ALL_NO_VG_DATA_PATH, K4ALL_NODE_TYPE_PATH,
     CR_API_VERSION, CR_KIND, CR_NAME,
@@ -171,6 +172,9 @@ class K4AllInstallationTask(Task):
 
         self._setup_vg_data()
 
+        if self._join_node:
+            self._mark_system()
+
         # Last, because it can raise: the person may choose to go on.
         if self._restore_enabled:
             self._copy_backup_for_restore()
@@ -204,6 +208,20 @@ class K4AllInstallationTask(Task):
             json.dump({"version": join_data.VERSION, "role": self._role,
                        "join": self._join_node}, f)
         log.info("K4All: this node joins the cluster at its first boot")
+
+    def _mark_system(self):
+        """Mark the system as installed with this join data.
+
+        An LVM tag, which the installer reads without a mount: with the same
+        volume or kickstart it does not erase this system
+        (join_volume.check_first_use).
+        """
+        result = subprocess.run(
+            ["vgchange", "--addtag", join_data.mark(self._join_node), ROOT_VG],
+            capture_output=True, text=True)
+        if result.returncode != 0:
+            log.warning("K4All: this system has no mark of its join data. The "
+                        "same data would erase it again: %s", result.stderr)
 
     def _setup_vg_data(self):
         """Create vg_data volume group if enabled in install config."""
