@@ -271,11 +271,12 @@ def test_a_missing_ingress_section_is_the_one_of_the_image(migrate, traefik, key
 
 
 # --- update-routes.sh ----------------------------------------------------------
-# kubectl for one Ingress (headlamp/headlamp), the redirect Middleware and the
-# IngressClasses (None: the API cannot be reached), kept in a JSON file; JSON
-# patches are applied like the apiserver does.
+# kubectl for one Ingress (headlamp/headlamp), the redirect Middleware, the
+# ClusterConfig and the IngressClasses (the last two None: the API cannot be
+# reached), kept in a JSON file; JSON patches are applied like the apiserver
+# does.
 FAKE_KUBECTL = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 state_path = os.environ["FAKE_KUBE_STATE"]
 with open(state_path) as fh:
     state = json.load(fh)
@@ -299,6 +300,18 @@ if args[:2] == ["get", "ingressclasses.networking.k8s.io"]:
         sys.exit(1)
     print(json.dumps({"apiVersion": "v1", "kind": "List",
                       "items": state["ingressclasses"]}))
+    sys.exit(0)
+if args[:3] == ["get", "clusterconfigs.k4all.magesgate.com", "k4all-cluster-config"]:
+    if state["clusterconfig"] is None:
+        print("The connection to the server was refused", file=sys.stderr)
+        sys.exit(1)
+    def value(found):
+        doc = state["clusterconfig"]
+        for key in found.group(1).split(".")[1:]:
+            doc = doc.get(key, {})
+        return doc or ""
+    template = args[args.index("-o") + 1][len("jsonpath="):]
+    print(re.sub(r"\{([^}]*)\}", value, template), end="")
     sys.exit(0)
 if args[:2] == ["get", "middlewares.traefik.io"]:
     sys.exit(0 if state["middleware"] else 1)
@@ -375,6 +388,13 @@ def traefik_config(ip="198.51.100.201", is_default=False, key="traefik"):
             % (key, ip, "true" if is_default else "false"))
 
 
+def cluster_config(chosen=None, published="198.51.100.201.nip.io"):
+    """The ingress part of the ClusterConfig: the domain the admin chose, and
+    the one the operator published."""
+    return {"spec": {"ingress": {"domain": chosen} if chosen else {}},
+            "status": {"ingress": {"domain": published}} if published else {}}
+
+
 @pytest.fixture
 def routes(tmp_path):
     if shutil.which("jq") is None:
@@ -396,16 +416,19 @@ def routes(tmp_path):
     log_path = tmp_path / "kubectl.log"
 
     def run(config, ingress, middleware=True, traefik="Managed",
-            classes=TRAEFIK_CLASSES):
+            classes=TRAEFIK_CLASSES, clusterconfig=cluster_config()):
         (root / "etc/k4all-config.yaml").write_text(config)
         (root / "usr/local/share/k4all-release.yaml").write_text(
             _release_manifest(traefik))
         state_path.write_text(json.dumps({"ingress": ingress,
                                           "middleware": middleware,
-                                          "ingressclasses": classes}))
+                                          "ingressclasses": classes,
+                                          "clusterconfig": clusterconfig}))
         return again()
 
-    def again():
+    def again(**changed):
+        state_path.write_text(json.dumps(
+            dict(json.loads(state_path.read_text()), **changed)))
         log_path.write_text("")
         proc = _run(UPDATE_ROUTES, root, bin_dir,
                     {"FAKE_KUBE_STATE": str(state_path),
@@ -507,6 +530,66 @@ def test_a_missing_ingress_is_not_an_error(routes):
     assert ingress is None and patches(calls) == []
     assert "does not exist yet" in proc.stdout
     assert routes.login_data.exists()
+
+
+# --- the ingress domain that the admin chose (k4all-operator#131) -----------
+OLD_NAMES = (" - FQDN Route: https://dashboard.k4all-1.lab.example/\n"
+             " - nip.io Route: https://dashboard.198.51.100.201.nip.io/\n")
+CHOSEN = " - Ingress Domain Route: https://dashboard.apps.example.com/\n"
+
+
+def test_the_login_message_has_the_chosen_domain_and_the_old_names_stay(routes):
+    # The operator's hook has moved its rule to the chosen domain.
+    ingress = hook_ingress()
+    ingress["spec"]["rules"] = [rule("dashboard.apps.example.com")]
+    proc, ingress, _ = routes(traefik_config(), ingress, clusterconfig=cluster_config(
+        "apps.example.com", "apps.example.com"))
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert routes.login_data.read_text() == CHOSEN + OLD_NAMES
+    assert [r["host"] for r in ingress["spec"]["rules"]] == [
+        "dashboard.apps.example.com", "dashboard.k4all-1.lab.example",
+        "dashboard.198.51.100.201.nip.io"]
+
+
+def test_the_rule_of_the_chosen_domain_is_the_operators_alone(routes):
+    _, ingress, _ = routes(traefik_config(), hook_ingress(), clusterconfig=cluster_config(
+        "apps.example.com", "apps.example.com"))
+    assert "dashboard.apps.example.com" not in \
+        [r["host"] for r in ingress["spec"]["rules"]]
+
+
+@pytest.mark.parametrize("clusterconfig", [
+    cluster_config(),
+    cluster_config(published=None),
+    cluster_config("apps.example.com"),
+    cluster_config("apps.example.com", None),
+    cluster_config("198.51.100.201.nip.io"),
+    cluster_config("k4all-1.lab.example", "k4all-1.lab.example"),
+], ids=["none", "nothing published", "not published yet", "no ingress IP",
+        "the nip.io name", "the name of the node"])
+def test_the_login_message_has_only_names_that_answer_and_each_once(
+        routes, clusterconfig):
+    proc, _, _ = routes(traefik_config(), hook_ingress(), clusterconfig=clusterconfig)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert routes.login_data.read_text() == OLD_NAMES
+
+
+def test_the_login_message_keeps_the_last_domain_while_the_api_is_away(routes):
+    chosen = cluster_config("apps.example.com", "apps.example.com")
+    routes(traefik_config(), hook_ingress(), clusterconfig=chosen)
+    for _ in range(2):
+        routes.again(clusterconfig=None, ingressclasses=None)
+        assert routes.login_data.read_text() == CHOSEN + OLD_NAMES
+
+    # The API is back, and the admin has taken the domain away.
+    routes.again(clusterconfig=cluster_config(), ingressclasses=TRAEFIK_CLASSES)
+    assert routes.login_data.read_text() == OLD_NAMES
+
+
+def test_the_login_message_has_the_old_names_when_no_domain_was_ever_read(routes):
+    routes(traefik_config(), hook_ingress(), classes=None, clusterconfig=None)
+    assert routes.login_data.read_text() == OLD_NAMES
 
 
 # --- the dashboard class follows the cluster (k4all#156) -------------------

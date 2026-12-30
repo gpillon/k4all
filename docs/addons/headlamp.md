@@ -5,8 +5,8 @@ Kubernetes. k4all adds a section of its own, to upgrade the cluster and to chang
 the features that are on: [Hangar](hangar.md), [Cairn](cairn.md), [Cellar](cellar.md), [Cloister](cloister.md) and
 [Galleria](galleria.md).
 
-It answers on `dashboard.<name of the node>`, on `dashboard.<IP>.nip.io`, and on port 32323 of each node. The token to
-sign in:
+It answers on `dashboard.<name of the node>`, on `dashboard.<IP>.nip.io`, and on port 32323 of each node, and with an
+[ingress domain of your own](../networking.md#ingress-traefik) on `dashboard.<ingress domain>`. The token to sign in:
 
 ```bash
 kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d

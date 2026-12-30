@@ -2,7 +2,10 @@
 # K4All - dashboard routes. fck8s-update-routes.timer runs this on the
 # bootstrap node: the Headlamp Ingress (headlamp/headlamp) gets a rule for
 # dashboard.<FQDN> and one for dashboard.<ingress IP>.nip.io, and
-# /etc/login_data lists both.
+# /etc/login_data lists both, after dashboard.<ingress domain> when the admin
+# chose the domain (spec.ingress.domain). The rule for that name is the
+# operator's alone: written here too, it would stay behind when the domain
+# changes.
 #
 # Rules are found by host, never by index: from k4all-operator v0.4.2 (v0.5.0
 # is pinned from k4all v2.4.0) the headlamp hook writes its own
@@ -29,12 +32,40 @@ REDIRECT_NAMESPACE=traefik
 REDIRECT_NAME=redirect-https
 REDIRECT_REF="${REDIRECT_NAMESPACE}-${REDIRECT_NAME}@kubernetescrd"
 
+DOMAIN_LABEL=" - Ingress Domain Route: "
+
+# domain_line: the line of /etc/login_data for the ingress domain that the
+# admin chose, once the operator has published it (until then nothing answers
+# there). Nothing when there is none, or when one of the other two lines has
+# it. While the API does not answer it is the line of the last run.
+domain_line() {
+    local fqdn_host=$1 nip_host=$2 domains chosen published
+    if ! domains=$(kubectl --kubeconfig="$KUBECONFIG" get clusterconfigs.k4all.magesgate.com \
+            k4all-cluster-config --ignore-not-found --request-timeout=5s \
+            -o jsonpath='{.spec.ingress.domain}|{.status.ingress.domain}'); then
+        grep -s "^$DOMAIN_LABEL" "$LOGIN_DATA" || true
+        return 0
+    fi
+    IFS='|' read -r chosen published <<< "$domains"
+    if [ -n "$chosen" ] && [ "$chosen" = "$published" ] \
+            && [ "$chosen" != "$fqdn_host" ] && [ "$chosen" != "$nip_host" ]; then
+        echo "${DOMAIN_LABEL}https://dashboard.$chosen/"
+    fi
+}
+
 # Function to update the MOTD
 update_motd() {
     local fqdn_host=$1
     local nip_host=$2
+    local chosen_line
+    # Before the file is emptied: it has the line of the last run, and a login
+    # reads the file only.
+    chosen_line=$(domain_line "$fqdn_host" "$nip_host")
 
     truncate -s 0 "$LOGIN_DATA"
+    if [ -n "$chosen_line" ]; then
+        echo "$chosen_line" | tee -a "$LOGIN_DATA"
+    fi
     echo " - FQDN Route: https://dashboard.$fqdn_host/" | tee -a "$LOGIN_DATA"
     echo " - nip.io Route: https://dashboard.$nip_host/" | tee -a "$LOGIN_DATA"
 }

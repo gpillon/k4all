@@ -194,30 +194,33 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]
----
-# Example bindings.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: k4all-editor-ops
-subjects:
-  - kind: Group
-    name: k4all-ops
-    apiGroup: rbac.authorization.k8s.io
-roleRef:
-  kind: ClusterRole
-  name: k4all-editor
-  apiGroup: rbac.authorization.k8s.io
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: k4all-upgrader-ops
-subjects:
-  - kind: Group
-    name: k4all-ops
-    apiGroup: rbac.authorization.k8s.io
-roleRef:
-  kind: ClusterRole
-  name: k4all-upgrader
-  apiGroup: rbac.authorization.k8s.io
+
+# Example bindings, which do nothing as they are: to use one, copy it without
+# the "# " to a file of your own, put your group or user in place of
+# <your-group>, and apply that file after this one.
+#
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata:
+#   name: k4all-editor-ops
+# subjects:
+#   - kind: Group
+#     name: <your-group>
+#     apiGroup: rbac.authorization.k8s.io
+# roleRef:
+#   kind: ClusterRole
+#   name: k4all-editor
+#   apiGroup: rbac.authorization.k8s.io
+# ---
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata:
+#   name: k4all-upgrader-ops
+# subjects:
+#   - kind: Group
+#     name: <your-group>
+#     apiGroup: rbac.authorization.k8s.io
+# roleRef:
+#   kind: ClusterRole
+#   name: k4all-upgrader
+#   apiGroup: rbac.authorization.k8s.io
