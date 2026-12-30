@@ -927,8 +927,8 @@ spec:
           port: 4466
           nodePort: 32323
         # The dashboard route is the Ingress of the operator's headlamp hook
-        # (class traefik and the redirect Middleware, k4all-operator v0.4.2
-        # and later), plus the FQDN rule of update-routes.sh: the chart's own
+        # (class traefik, the redirect Middleware and all the dashboard's
+        # names, k4all-operator v0.9.0 and later): the chart's own
         # Ingress stays off. Turned on through componentOverrides, it uses
         # Traefik too.
         ingress:

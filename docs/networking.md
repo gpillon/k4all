@@ -229,13 +229,18 @@ and with Virtualization CDI's upload proxy. The dashboard answers on
 or without one the address of a control plane, the bootstrap node's first.
 
 With an ingress domain of your own (`spec.ingress.domain`, from v2.8.6; **k4all >
-Settings** has it too) the dashboard is `dashboard.<ingress domain>`, and the login
-message of the bootstrap node shows that address first. The two other names go on
-answering. The operator writes the rule of the ingress domain on the Ingress
-`headlamp/headlamp`. The timer `fck8s-update-routes` on the bootstrap node adds
-the two others every ten minutes: after a change of the domain
-`dashboard.<IP>.nip.io` can be away for that long. While the API server does not
-answer, the login message keeps the domain that it read last.
+Settings** has it too) the dashboard is `dashboard.<ingress domain>`, and the two
+other names go on answering. With kube-vip and Traefik on the control planes' own
+ports, `dashboard.<API address>.nip.io` answers too.
+
+The operator writes all these names on the Ingress `headlamp/headlamp`, and looks at
+them every five minutes at the latest: they follow a new address, and come back when
+somebody deletes them. `<FQDN>` is the name that the bootstrap node has in the cluster,
+or without that node the first control plane's. Names that you add there stay.
+
+The login message of every control plane shows the names on that Ingress, first the one
+under the ingress domain. While the API server does not answer, it shows those of the
+last login. On a new cluster they come when the operator installs Headlamp.
 
 ### An Ingress of the class `nginx`
 

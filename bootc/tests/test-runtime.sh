@@ -343,10 +343,7 @@ else
     info "5n. custom-manifests-setup"
     run_svc fck8s-custom-manifests-setup.service "custom-manifests-setup" 60 || true
 
-    info "5o. update-routes"
-    run_svc fck8s-update-routes.service "update-routes" 60 || true
-
-    info "5p. k4all-join"
+    info "5o. k4all-join"
     skip "k4all-join (only on a worker or a control plane with join data)"
 fi
 

@@ -174,7 +174,6 @@ RUN systemctl enable fck8s-first-boot.service && \
     # Does nothing without /etc/k4all/join.json, which the installer writes.
     systemctl enable k4all-join.service && \
     # systemctl enable fck8s-operator-deploy.service && \
-    # systemctl enable fck8s-update-routes.timer && \
     systemctl enable fck8s-migrate.service && \
     # Pins the kubelet's --node-ip before it starts (k4all-utils).
     systemctl enable k4all-node-ip.service && \
