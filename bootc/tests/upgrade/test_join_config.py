@@ -139,5 +139,10 @@ def test_nothing_of_k4all_1_is_left_of_the_automatic_join():
         for name in names:
             with open(os.path.join(folder, name), "rb") as fh:
                 text = fh.read()
+            if name == "k4all-role-dispatcher.sh":
+                # It takes the link of the old unit away from a node that is upgraded.
+                old = b"/etc/systemd/system/multi-user.target.wants/fck8s-auto-join.service"
+                assert text.count(old) == 1
+                text = text.replace(old, b"")
             assert b"autoJoin" not in text and b"fck8s-auto-join" not in text, name
     assert not os.path.exists(os.path.join(BOOTC, "systemd", "fck8s-auto-join.service"))
