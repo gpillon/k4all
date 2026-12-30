@@ -31,6 +31,7 @@ import {
   clusterUpgradeRetryWaits,
   clusterUpgradeWithReadiness,
   cnpgFinding,
+  lostVmFinding,
   node,
   pdbFinding,
   releaseManifestV270,
@@ -545,6 +546,37 @@ describe('live blockers', { timeout: 20000 }, () => {
       target: etcd,
       decision: 'Accept',
       node: 'cp-2',
+    });
+  });
+
+  it('says that a VM that nothing makes again is lost, and accepts that one', () => {
+    const f = lostVmFinding('u-2');
+    const { remediation, target } = f.remediations![0];
+    const approvals = [{ remediation, target, decision: 'Accept', uid: 'u-1', release: 'v2.6.0' }];
+    const onAnswer = vi.fn();
+    render(
+      <NodeBlockers
+        node="cp-2"
+        blockers={[f]}
+        onAnswer={onAnswer}
+        approvals={approvals}
+        binding={{ release: 'v2.6.0' }}
+      />
+    );
+    expect(screen.getByText(/it is for another one, which had this name before/)).toBeTruthy();
+    expect(screen.getByText(/the drain would lose it for good/)).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Accept VirtualMachineInstance default/ci on cp-2' })
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Go on without a fix?' });
+    expect(within(dialog).getByText(/The VM is lost/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept and drain' }));
+    expect(onAnswer).toHaveBeenCalledWith({
+      remediation,
+      target,
+      decision: 'Accept',
+      node: 'cp-2',
+      uid: 'u-2',
     });
   });
 

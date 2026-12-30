@@ -405,6 +405,20 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
     advice:
       'The drain shuts the guest down (evictionStrategy None, or it cannot move live). The message says where it ' +
       'starts again.',
+    adviceFor: f =>
+      vmIsLost(f)
+        ? 'Nothing makes this VM again after the drain, so the drain would lose it for good. Go on to let the drain ' +
+          'shut it down, or move it live to another node, or stop it yourself.'
+        : undefined,
+    commands: f =>
+      vmIsLost(f)
+        ? [
+            {
+              command: `virtctl migrate -n ${f.object.namespace || 'default'} ${f.object.name}`,
+              where: 'with virtctl, when it can migrate live',
+            },
+          ]
+        : [],
   },
   CNPGSwitchover: {
     label: 'CloudNativePG switches over',
@@ -614,6 +628,7 @@ export interface AnyApproval {
   target: ObjectRef;
   node?: string;
   decision?: ApprovalDecision | string;
+  uid?: string;
   release?: string;
   settingsHash?: string;
 }
@@ -686,6 +701,7 @@ export function approvalKey(a: AnyApproval): string {
     refKey(a.target),
     a.node ?? '',
     effectiveDecision(a),
+    a.uid ?? '',
     a.release ?? '',
     a.settingsHash ?? '',
   ].join('|');
@@ -698,6 +714,8 @@ export interface Answer {
   decision: ApprovalDecision;
   /** Accept is written for the node's drain only; Apply for every node of the operation. */
   node?: string;
+  /** The object that the person saw, when its drain loses it for good (Finding.uid). */
+  uid?: string;
 }
 
 /** The answer as an approval with its binding. */
@@ -710,6 +728,9 @@ export function toApproval(answer: Answer, binding: Binding): AnyApproval {
   };
   if (answer.node) {
     a.node = answer.node;
+  }
+  if (answer.uid) {
+    a.uid = answer.uid;
   }
   return a;
 }
@@ -763,9 +784,22 @@ export function findingChoices(f: Finding): FindingChoices {
   return choices;
 }
 
+/** A VM that nothing makes again after the drain, which holds the node (operator v0.9.0). */
+export function vmIsLost(f: Finding): boolean {
+  return f.kind === 'VMShutdown' && f.severity === 'Blocks';
+}
+
 export function acceptAnswer(f: Finding, node: string): Answer | null {
   const o = findingChoices(f).accept;
-  return o ? { remediation: o.remediation, target: o.target, decision: 'Accept', node } : null;
+  return o
+    ? {
+        remediation: o.remediation,
+        target: o.target,
+        decision: 'Accept',
+        node,
+        ...(f.uid ? { uid: f.uid } : {}),
+      }
+    : null;
 }
 
 /**
@@ -834,16 +868,18 @@ export interface FindingAnswers {
    * Why an approval that names the finding is not its Accept, as
    * k4all-operator decides from v0.8.5 (ledger.accepts). decision: it lets
    * go of something that blocks, and has no `decision: Accept`. older: the pod
-   * was made after it, under the name of the one that was accepted. Absent when
-   * accepted, or when there is no such approval.
+   * was made after it, under the name of the one that was accepted. another: it
+   * has the uid of another object (from v0.9.0). Absent when accepted, or when
+   * there is no such approval.
    */
-  refused?: 'decision' | 'older';
+  refused?: 'decision' | 'older' | 'another';
 }
 
 /**
  * What the operator adds to the message of a bare pod that holds its node
- * when the pod is newer than its Accept (ledger.answer). Only the operator
- * knows: it compares the pod with the last change of the approvals.
+ * (or a VM that nothing makes again) when the pod is newer than its Accept
+ * (ledger.answer). Only the operator knows: it compares the pod with the last
+ * change of the approvals. With a uid the page knows it too.
  */
 const ACCEPT_OLDER = /\bthe Accept of \S+ is older than this pod\b/;
 
@@ -869,13 +905,18 @@ export function findingAnswers(
   const applied = changes
     .filter(o => !!existingApproval(approvals, o, binding, node, 'Apply', nodeOnly))
     .map(o => o.remediation);
-  const named = options.some(
-    o => !!existingApproval(approvals, o, binding, node, acceptDecision(o), nodeOnly)
-  );
-  const older = named && f.kind === 'BarePod' && ACCEPT_OLDER.test(f.message ?? '');
+  const names = (list: AnyApproval[]) =>
+    options.some(o => !!existingApproval(list, o, binding, node, acceptDecision(o), nodeOnly));
+  const all = approvals ?? [];
+  // An Accept with a uid is for that object, and for no other one of its name.
+  const exact = !!f.uid && names(all.filter(a => a.uid === f.uid));
+  const named = exact || names(all.filter(a => !a.uid || !f.uid));
+  const another = !named && names(all);
+  const older = named && !exact && ACCEPT_OLDER.test(f.message ?? '');
   const accepted = named && !older;
   const undecided =
     !named &&
+    !another &&
     options.some(
       o => isAnswer(o) && !!existingApproval(approvals, o, binding, node, undefined, nodeOnly)
     );
@@ -895,7 +936,7 @@ export function findingAnswers(
           options.flatMap(o => otherFors(approvals, o, binding, node, acceptDecision(o), nodeOnly))
         ),
       ].sort();
-  const refused = older ? 'older' : undecided ? 'decision' : undefined;
+  const refused = older ? 'older' : another ? 'another' : undecided ? 'decision' : undefined;
   return { applied, accepted, appliedOther, acceptedOther, ...(refused ? { refused } : {}) };
 }
 
@@ -910,7 +951,7 @@ export function findingAnswers(
  * it from the last change of the approvals (from v0.8.5), and a patch that
  * changes nothing leaves that time as it is. So the same Accept is written once
  * more, or, when it is there more than once, all but one are taken out: the
- * list changes either way, in one write.
+ * list changes either way, in one write. One with a uid needs none of it.
  */
 export function addApprovalOps(
   obj: Versioned & { spec?: unknown },
@@ -922,7 +963,8 @@ export function addApprovalOps(
     const same = (list as AnyApproval[]).flatMap((a, i) =>
       approvalKey(a) === approvalKey(approval) ? [i] : []
     );
-    const ofPod = effectiveDecision(approval) === 'Accept' && approval.target.kind === 'Pod';
+    const ofPod =
+      effectiveDecision(approval) === 'Accept' && approval.target.kind === 'Pod' && !approval.uid;
     if (same.length > 0 && !ofPod) {
       return [];
     }
@@ -1563,6 +1605,7 @@ export function mergePreApproval(
         a.remediation === ans.remediation &&
         sameRef(a.target, ans.target) &&
         effectiveDecision(a) === ans.decision &&
+        a.uid === ans.uid &&
         (!a.node || !ans.node || a.node === ans.node)
     );
     const approval = (same ?? toApproval(ans, binding)) as RemediationApproval;

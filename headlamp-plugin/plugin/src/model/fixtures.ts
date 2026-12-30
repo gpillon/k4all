@@ -746,6 +746,26 @@ export function barePodFinding(): Finding {
   };
 }
 
+/** A VM that no VirtualMachine makes again: it blocks from operator v0.9.0, which writes its uid. */
+export function lostVmFinding(uid = 'u-1'): Finding {
+  const vmi: ObjectRef = {
+    group: 'kubevirt.io',
+    kind: 'VirtualMachineInstance',
+    namespace: 'default',
+    name: 'ci',
+  };
+  return {
+    severity: 'Blocks',
+    kind: 'VMShutdown',
+    object: vmi,
+    uid,
+    message:
+      'a drain would shut the VM down for good: no VirtualMachine and no other controller makes it again; ' +
+      'migrate it live, stop it yourself, or accept that it is lost',
+    remediations: [{ remediation: 'acknowledge', target: vmi, mode: 'ask', risk: 'Downtime' }],
+  };
+}
+
 /**
  * Ceph not healthy: it blocks every node; its one option is the gate
  * ceph-wait-health, which the operator writes in mode ask because the API
