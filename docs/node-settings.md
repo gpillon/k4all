@@ -181,11 +181,13 @@ approvals does not change the hash. The installer refuses approvals in a kicksta
 for that. The changes made for a node that is not in its step come back at once when the rollout is paused, waits for
 an upgrade or has settings that do not fit, when `spec.nodes` changes, and when the node is gone.
 
-**For these fixes the rollout has no retry and no "Put back now"**, neither as an annotation nor in the addon:
+**When a fix fails, or cannot be put back:**
 
 - a fix that could not be applied holds its node (`RemediationFailed`), until an Accept, or an approval of another fix of
-  the same finding, or until you have repaired the cause yourself;
-- a put-back that failed holds the rollout (`RestoreFailed`). Fix the cause: the operator tries again by itself.
+  the same finding, or until you have repaired the cause yourself. From v2.8.6 you can also have it applied again: with
+  **Try again** in the addon, or with the annotation `k4all.magesgate.com/retry=now` on the ClusterConfig;
+- a put-back that failed holds the rollout (`RestoreFailed`). Fix the cause: the operator tries again by itself. The
+  rollout has no "Put back now".
 
 An upgrade and the rollout also wait for each other's changes to be put back. The message of the one that waits names the
 change, and says what to do.
@@ -248,7 +250,7 @@ installed again under its old name.
 k4all does not put the arguments back by itself, because they can be the reason for the rollback. You choose:
 
 - **Give the node its settings again.** The rollout then takes it like any other node, one at a time, with its drain and
-  its reboot:
+  its reboot. In the addon: **Try again** on the page Node settings. Or:
 
   ```bash
   kubectl annotate clusterconfig k4all-cluster-config k4all.magesgate.com/retry=now

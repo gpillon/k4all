@@ -205,8 +205,9 @@ with what it waits for (any fix k4all would apply for the node while
 something else holds it is listed so). The other fixes of the
 finding it was for are offered too: **Apply instead** withdraws your
 approval of the failed fix, since k4all applies the first approved fix in
-the order offered. **Accept** lets the node go without it. The node-settings
-rollout has no retry: Accept, or another fix.
+the order offered. **Accept** lets the node go without it. For the
+node-settings rollout the button is **Try again** on its own page (from
+v2.8.6); before, there is only Accept, or another fix.
 
 Headlamp runs one replica: when the node that runs it drains, this page is
 gone for a while (for the whole hop if Headlamp is pinned to that node), and
@@ -333,6 +334,12 @@ the next node (the one in progress finishes), **Resume** goes on. It never
 runs during a cluster upgrade. When it is held (a node refuses the settings,
 a drain cannot evict a pod, nodes still on an older release), the page says
 why and what to do.
+
+**Try again** (from v2.8.6, k4all-operator v0.9.0) is there when the rollout
+waits for you: a fix that failed is applied again, and a node that runs
+without its kernel arguments, as after `bootc rollback`, gets all of its
+settings again. That node is drained and restarts. The page asks first. The
+button needs the right to patch the ClusterConfig.
 
 ## Storage (v2.7.0)
 

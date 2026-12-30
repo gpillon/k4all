@@ -281,6 +281,10 @@ node drains already, the drain goes on until its timeout. You have three ways:
 
   From k4all v2.7.3 you can name a record, and a fix whose finding you answered in another way is not tried again.
 
+  For a fix of the rollout of the node settings, set the same annotations on the ClusterConfig `k4all-cluster-config`
+  (from v2.8.6), or use **Try again** on the page Node settings of the addon. The records are in
+  `status.nodes.remediations`.
+
 **A change that cannot be put back** stops the upgrade: the node is `Failed` with `RestoreFailed`, the upgrade is `Failed`,
 and no other node is cordoned. Fix the cause, then use `k4all.magesgate.com/retry`, or `k4all.magesgate.com/restore` as
 below.
@@ -329,7 +333,8 @@ The metrics of the operator have three gauges:
 
 - `k4all_upgrade_findings{node,severity}`: the findings of the last check. Those of the cluster have `node=""`;
 - `k4all_upgrade_node_blocked{node,reason}`: 1 while the upgrade waits for that node;
-- `k4all_remediations_active`: the changes that are not back yet. Those of the node settings are not counted.
+- `k4all_remediations_active{operation}`: the changes that are not back yet. `operation` is empty for an upgrade, and
+  `node-settings` for the rollout of the node settings, which is counted from v2.8.6.
 
 Two conditions of the ClusterUpgrade: `Blocked` is True while a finding holds a node, while a fix is applied or a change
 goes back, when that failed, and while a cluster patch waits. `RulesInvalid` is

@@ -551,6 +551,7 @@ function FailedFixBody(props: {
       {act?.retry &&
         retry &&
         retry.kind !== 'none' &&
+        retry.kind !== 'rollout' &&
         (retry.pending ? (
           <Tooltip title={retryPendingTitle(retry)}>
             <Chip size="small" variant="outlined" color="info" label="retry asked" />

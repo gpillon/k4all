@@ -16,6 +16,7 @@
 import { DrainBlock, parseDrainBlock } from './drainBlock';
 import { findCondition, nodeRows } from './health';
 import { getIn, jsonEqual, setPruned } from './objects';
+import { failedFix, FixRef } from './readiness';
 import { compareSemver, parseSemver } from './semver';
 import {
   ClusterConfigObject,
@@ -537,6 +538,8 @@ export interface RolloutNodeRow {
 
 const NEXT_PREFIX = 'next: ';
 const NODE_WAITING_PREFIX = 'waiting: ';
+/** A node that was rolled back (k4all-operator otherKargsPrefix). */
+const OTHER_KARGS_PREFIX = 'other kernel arguments than its settings: ';
 
 export interface RolloutView {
   phase: string;
@@ -643,6 +646,10 @@ const ROLLOUT_GUIDANCE: Record<string, string> = {
     'kube-system/kubelet-config is missing: kubeadm keeps the kubelet settings of every node there. Restore it (kubeadm init phase upload-config kubelet).',
   KubeletConfigUnreadable:
     'kube-system/kubelet-config cannot be read as a KubeletConfiguration (the message says why): fix it by hand first.',
+  // operator v0.9.0
+  NodeRolledBack:
+    'The node runs without the kernel arguments of these settings, as after bootc rollback. k4all does not put them back ' +
+    'by itself, because they can be the reason for the rollback. Change the settings, or give them to the node again.',
   // operator v0.7.0
   WaitingForApproval:
     'The next node waits for an answer: apply a fix, or go on without it (Accept), in the list of what holds it. ' +
@@ -659,6 +666,28 @@ const ROLLOUT_GUIDANCE: Record<string, string> = {
 export function rolloutGuidance(view: RolloutView): string | undefined {
   const reason = view.condition?.reason;
   return reason ? ROLLOUT_GUIDANCE[reason] : undefined;
+}
+
+/** What the retry annotation on the ClusterConfig starts (operator v0.9.0); null: nothing waits for it. */
+export interface RolloutRetry {
+  /** They run without the kernel arguments of the settings: they get all settings again. */
+  rolledBack: string[];
+  /** The fixes that failed, and hold their node. */
+  failed: { node: string; fix: FixRef }[];
+}
+
+export function rolloutRetry(view: RolloutView): RolloutRetry | null {
+  const failed = view.nodes.flatMap(n =>
+    n.blockers.flatMap(f => {
+      const of = failedFix(f, n.name, { records: view.records });
+      return of ? [{ node: n.name, fix: of.fix }] : [];
+    })
+  );
+  const rolledBack =
+    view.condition?.reason === 'NodeRolledBack'
+      ? view.nodes.filter(n => n.message?.startsWith(OTHER_KARGS_PREFIX)).map(n => n.name)
+      : [];
+  return failed.length + rolledBack.length > 0 ? { rolledBack, failed } : null;
 }
 
 /** The spec with spec.nodes.rollout.paused set (true) or removed (false), no empty object left. */
