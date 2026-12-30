@@ -314,8 +314,9 @@ export interface ClusterConfigSpec {
     /**
      * Cloister, its engine (Cluster API, Kamaji) and its console (operator
      * v0.7.4). A pointer in Go: absent on clusters without Cloister.
+     * bootServer: its boot server, with or without hosted clusters.
      */
-    cloister?: { enabled?: boolean };
+    cloister?: { enabled?: boolean; bootServer?: { enabled?: boolean } };
     /**
      * Galleria's plugin in Headlamp (operator v0.7.4); no component of its
      * own. A pointer in Go: absent on clusters without Galleria.

@@ -4,7 +4,8 @@
  * The operator makes a code, and the page shows what to type on the new
  * machine; or it makes a file, with which the machine installs itself
  * (joinFile.tsx). Then the page shows the time that is left, and the node
- * when it is there.
+ * when it is there. Below are the machines that wait in Cloister
+ * (WaitingMachines.tsx).
  *
  * The code opens the cluster. Only JoinCode (joinParts.tsx) has it, while it
  * is on the page. Which request is shown is state of this page too, not part
@@ -76,6 +77,7 @@ import {
   ttlChoices,
   ttlFor,
 } from '../../model/nodeJoin';
+import { ClusterConfigObject, ReleaseManifestObject } from '../../model/types';
 import { Centered, K4allGate } from '../common/states';
 import { Mono, PageHeader, Panel, TonePill } from '../common/ui';
 import { FileFields, FileLater, FileWaits, focusError, JoinFile, WayChoice } from './joinFile';
@@ -88,6 +90,7 @@ import {
   SharedCodeAlarm,
   TimeLeft,
 } from './joinParts';
+import { WaitingMachines } from './WaitingMachines';
 
 export function AddNodePage() {
   const data = useK4allData();
@@ -99,6 +102,8 @@ export function AddNodePage() {
           operator={operatorVersion(data.rm)}
           releases={nodeReleases(cu?.status)}
           nodes={(cu?.status?.nodes ?? []).map(n => n.name)}
+          cc={data.cc}
+          rm={data.rm}
         />
       </K4allGate>
     </Box>
@@ -463,6 +468,8 @@ export function AddNodeView(props: {
   releases: string[];
   /** The names of the nodes that the cluster has. */
   nodes: string[];
+  cc: ClusterConfigObject | null;
+  rm: ReleaseManifestObject | null;
 }) {
   const { enqueueSnackbar } = useSnackbar();
   const [fast, setFast] = React.useState(false);
@@ -619,6 +626,7 @@ export function AddNodeView(props: {
             </>
           )}
         </Box>
+        <WaitingMachines cc={props.cc} rm={props.rm} />
         <RequestList
           requests={requests}
           shownUid={current ? shownUid : null}
