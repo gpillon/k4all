@@ -163,6 +163,9 @@ WHY=""      # what went wrong with it
 # Also when a signal ends the script. The last line is the one that a person
 # reads, and k4all-upgrade puts it into its HOLD: no colors.
 finish() {
+    # A second signal would end bash here, half way: a terminal that closes can
+    # send two. rm gets this too.
+    trap '' HUP INT TERM
     rm -rf "$WORK_DIR"
     [ -n "$PART" ] || return 0
     rm -f "$PART"
@@ -472,9 +475,11 @@ done
 # ============================================================================
 
 # packing COMMAND...: a step of it. The first line of its error is the reason.
+# With exec there is no bash between this one and COMMAND: at a SIGHUP it would
+# send one more to the whole process group, so also to this script in finish.
 packing() {
     local said rc=0
-    said="$("$@" 2>&1 >/dev/null)" || rc=$?
+    said="$(exec "$@" 2>&1 >/dev/null)" || rc=$?
     [ "$rc" -ne 0 ] || return 0
     WHY="$(awk 'NF && !n++' <<<"$said")"     # gzip begins with an empty line
     WHY="${WHY:-$1 ended with $rc}"
