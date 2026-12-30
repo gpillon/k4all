@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import textwrap
+import time
 
 import pytest
 
@@ -55,6 +56,9 @@ FAKE_KUBECTL = textwrap.dedent("""\
     # Fake kubectl: get secret NAME answers from $FAKE_SECRETS/NAME, get
     # ingress from the files host (the annotation) and hosts (the rules).
     echo "$*" >> "$FAKE_SECRETS/../kubectl.log"
+    if [ -f "$FAKE_SECRETS/../api-silent" ]; then
+      exec sleep 25
+    fi
     if [ -f "$FAKE_SECRETS/../api-away" ]; then
       echo "Unable to connect to the server" >&2
       exit 1
@@ -119,6 +123,10 @@ def node(tmp_path):
         @staticmethod
         def api_away():
             (tmp_path / "api-away").touch()
+
+        @staticmethod
+        def api_silent():
+            (tmp_path / "api-silent").touch()
 
         @staticmethod
         def run(*args):
@@ -210,6 +218,17 @@ def test_a_login_keeps_its_names_for_when_the_api_is_away(node):
     assert names(proc) == lines(DOMAIN, NIP)
     assert "Using this token" not in proc.stdout and proc.stderr == ""
     assert len(log.read_text().splitlines()) == 1, "one wait for an API server that is away"
+
+
+def test_a_silent_api_server_does_not_hold_up_the_login(node):
+    """kubectl v1.32 against a port that takes the connection and says nothing:
+    25 s with --request-timeout=5s, five looks for the kinds."""
+    node.login_data.write_text(OLD_LOGIN_DATA)
+    node.api_silent()
+    began = time.monotonic()
+    proc = node.run()
+    assert time.monotonic() - began < 15
+    assert names(proc) == OLD_LOGIN_DATA and proc.stderr == ""
 
 
 def test_a_new_cluster_says_that_the_names_come(node):
