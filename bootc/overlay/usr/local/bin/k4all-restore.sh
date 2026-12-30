@@ -683,6 +683,8 @@ if [ -d "$WORK_DIR/config" ]; then
     # kubeadm configuration, which has the networks of a 1.x cluster.
     if [ -f "$WORK_DIR/config/k4all-config.json" ] && [ ! -f "$WORK_DIR/config/k4all-config.yaml" ]; then
         /usr/local/bin/k4all-migrate-config.sh --restored
+        # Up to 1.3 the file has no version. deploy-operator.sh asks for a 1.x.
+        [ "$BACKUP_VERSION" != unknown ] || BACKUP_VERSION="1.x"
         log "  + /etc/k4all-config.yaml, with the settings of k4all 1.x"
     fi
 

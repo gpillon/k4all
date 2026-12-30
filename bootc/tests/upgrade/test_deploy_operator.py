@@ -214,14 +214,15 @@ def test_a_release_that_cannot_be_compared_stays_and_the_log_says_so(node, relea
     assert "cannot be compared" in proc.stdout and "sync-manifest" in proc.stdout
 
 
+@pytest.mark.parametrize("backup", ["1.8.0", "1.x"])
 @pytest.mark.parametrize("crd", [False, True])
-def test_a_restored_cluster_without_a_release_manifest_gets_all_of_it(node, crd):
+def test_a_restored_cluster_without_a_release_manifest_gets_all_of_it(node, crd, backup):
     # k4all 1.x had none.
-    cluster(node, None, "1.8.0", crd=crd)
+    cluster(node, None, backup, crd=crd)
     proc = node.run(DEPLOY)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert applied(node) == NEW_CLUSTER and synced(node) == [] and done(node)
-    assert "Cluster restored from a k4all 1.8.0 backup" in proc.stdout
+    assert "Cluster restored from a k4all %s backup" % backup in proc.stdout
 
 
 def test_a_new_installation_that_was_interrupted_is_not_a_restore(node):

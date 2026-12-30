@@ -125,6 +125,8 @@ def node(tmp_path):
     ("config/k4all-config.yaml", config("keepalived")),
     ("config/k4all-config.json", '{"cluster": {"ha": {"type": "keepalived"}}}'),   # 1.x
     ("config/k4all-config.json", '{"node": {"ha": {"type": "keepalived"}}}'),   # up to 1.6.0
+    ("config/k4all-config.json",        # 1.x allowed comment lines
+     '{\n  // the API address\n"cluster": {"ha": {"type": "keepalived"}}}'),
 ])
 def test_a_backup_with_the_ha_type_keepalived_is_refused(node, node_type, name, text):
     (node.root / "etc/k4all-config.yaml").write_text(config("none"))    # the installer's

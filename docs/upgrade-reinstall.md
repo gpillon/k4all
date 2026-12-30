@@ -20,6 +20,26 @@ as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
 of the backup on another machine or on a USB stick before you install a node
 again.
 
+## Which ISO to restore with
+
+Take the ISO of the minor release that the backup is from, in its newest patch, and upgrade from there:
+
+| The backup is from | Install with the ISO of | Why |
+| --- | --- | --- |
+| v2.8 | v2.8.5 or later of v2.8 | an older one [takes the settings back](#the-settings-of-the-cluster-after-a-restore) |
+| an older 2.x | the newest patch of the same minor, and do [the steps before the backup](#the-settings-of-the-cluster-after-a-restore) | a newer ISO jumps over the minor releases in between, and each of them changes something. A cluster of v2.3 with the ISO of v2.8.5, for example, keeps the ingress-nginx that v2.4.0 takes out, next to Traefik |
+| k4all 1.x | v2.8.5 or later | an older one does not read [the settings of 1.x](#the-settings-of-a-backup-of-k4all-1x) |
+
+**Kubernetes does not go forward in a restore.** The control plane comes from the backup and keeps its version, the kubelet has
+the one of the ISO: v2.2.4 to v2.5.0 have Kubernetes 1.35, the releases from v2.6.0 have 1.36. `kubectl version` on the old
+cluster shows what the backup has, k4all 1.8.2 for example 1.35.
+
+- **One minor apart**, as with a backup of 1.35 and the ISO of v2.8.5: the cluster runs, but Kubernetes does not support a kubelet
+  that is newer than the API server. From v2.8.5 the next upgrade to a node release brings the control plane up, and until then
+  `sudo k4all-upgrade status` has a `Warning:`. No command does it at once. More is in [When an upgrade
+  stops](upgrade-stopped.md), under "The control plane is older than the kubelet".
+- **Two minors apart or more:** do not restore with that ISO. No upgrade can bring that control plane up.
+
 ## A restore that fails (from v2.8.0)
 
 A restore that fails for any reason stops the first boot: the bootstrap node
@@ -121,7 +141,8 @@ boot then does with them depends on the release of the ISO that you install with
   also when you edited that file before the backup. It is for the node: its setup and its proxy. The settings of a
   cluster that runs change only in the ClusterConfig, so you need none of the commands below.
 - **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
-  cluster goes forward to that release. `journalctl -u fck8s-operator-deploy` says which of the two was done.
+  components go forward to that release, but [Kubernetes does not](#which-iso-to-restore-with).
+  `journalctl -u fck8s-operator-deploy` says which of the two was done.
 
 A backup of k4all 1.x has no ClusterConfig: the first boot makes it, from the settings below.
 
@@ -135,8 +156,8 @@ release of its image. A cluster that has changed since its installation goes bac
   components are `Failed` with `not downgrading`. `k4all-upgrade status` shows the older release and no error. The patch
   comes back in the next maintenance window.
 
-So install with the ISO of v2.8.5 or later when you can. With an older one, write the cluster's settings into the file
-that the backup takes along, **before the backup**. On the bootstrap node:
+So restore a cluster of v2.8 with the ISO of v2.8.5 or later. For [an older ISO](#which-iso-to-restore-with), write the
+cluster's settings into the file that the backup takes along, **before the backup**. On the bootstrap node:
 
 ```bash
 sudo -i
@@ -184,6 +205,7 @@ k4all 1.x keeps the settings of a node in `/etc/k4all-config.json`. From v2.8.5 
   The disk is the one of the new installation, and the network comes from the backup's NetworkManager connections.
 - **`autoJoin` is left out too:** join the node with `join_cluster.sh` and a new code.
 - **A `k4all-config.json` that cannot be read** leaves the settings of the installer, with a `WARNING` in the log.
+- **Kubernetes stays the one of the backup** until [the next upgrade](#which-iso-to-restore-with).
 - The components that the cluster already runs stay `Unmanaged`: the operator does not touch them. Two of them need a hand:
   [below](#components-of-k4all-1x-that-need-a-hand).
 

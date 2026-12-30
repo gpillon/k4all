@@ -202,3 +202,15 @@ def test_without_a_restore_the_yaml_wins_as_before(node):
     proc = node.run(MIGRATE)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert settings(node) == installer()["spec"]
+
+
+@pytest.mark.parametrize("written,name,release", [
+    ("1.8.0", "config/k4all-config.json", "1.8.0"),
+    ("unknown", "config/k4all-config.json", "1.x"),     # up to k4all 1.3 its file has no version
+    ("unknown", "config/k4all-config.yaml", "unknown"),     # as every backup of 2.x
+])
+def test_deploy_operator_is_told_that_the_cluster_is_of_1x(node, written, name, release):
+    text = json.dumps(V18) if name.endswith(".json") else yaml.safe_dump(installer())
+    first_boot(node, {name: text, "metadata/backup-info.json": json.dumps({
+        "marker": "K4ALL_BACKUP_V2", "hostname": "old-1", "node_type": "bootstrap", "k4all_version": written})})
+    assert (node.root / "opt/k4all/restored-from-version").read_text() == release + "\n"

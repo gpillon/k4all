@@ -174,8 +174,9 @@ refuse_keepalived() {
     local where="$1" todo="$2" config="${3:-$K4ALL_CONFIG_FILE}" ha_type="" message
     [ -f "$config" ] || return 0
     case "$config" in
-        # "node" up to k4all 1.6.0
-        *.json) ha_type=$(jq -r '.cluster.ha.type // .node.ha.type // ""' "$config" 2>/dev/null) || true ;;
+        # As k4all 1.x read it: without the comment lines, and "node" up to 1.6.0.
+        *.json) ha_type=$(sed '/^[[:space:]]*\/\//d' "$config" |
+                    jq -r '.cluster.ha.type // .node.ha.type // ""' 2>/dev/null) || true ;;
         *) ha_type=$(yq e '.spec.cluster.ha.type // ""' "$config" 2>/dev/null) || true ;;
     esac
     [ "$ha_type" = "keepalived" ] || return 0
