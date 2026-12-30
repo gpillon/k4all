@@ -5,7 +5,8 @@
  * machine; or it makes a file, with which the machine installs itself
  * (joinFile.tsx). Then the page shows the time that is left, and the node
  * when it is there. Below are the machines that wait in Cloister
- * (WaitingMachines.tsx).
+ * (WaitingMachines.tsx): one of them becomes a worker with nothing to type
+ * and no file (machineJoin.tsx).
  *
  * The code opens the cluster. Only JoinCode (joinParts.tsx) has it, while it
  * is on the page. Which request is shown is state of this page too, not part
@@ -40,9 +41,10 @@ import { useClusterUpgrade, useK4allData } from '../../api/hooks';
 import {
   createJoinRequest,
   deleteJoinRequest,
-  useFileServed,
   useJoinRequests,
   useJoinRights,
+  useNodeGone,
+  useServedForms,
   useSharedAddress,
 } from '../../api/nodeJoinApi';
 import {
@@ -77,7 +79,7 @@ import {
   ttlChoices,
   ttlFor,
 } from '../../model/nodeJoin';
-import { ClusterConfigObject, ReleaseManifestObject } from '../../model/types';
+import { ClusterConfigObject, NodeLike, ReleaseManifestObject } from '../../model/types';
 import { Centered, K4allGate } from '../common/states';
 import { Mono, PageHeader, Panel, TonePill } from '../common/ui';
 import { FileFields, FileLater, FileWaits, focusError, JoinFile, WayChoice } from './joinFile';
@@ -85,6 +87,7 @@ import {
   aNode,
   InstallFirst,
   JoinCode,
+  NodeGone,
   NodeLinks,
   RequestList,
   SharedCodeAlarm,
@@ -101,7 +104,7 @@ export function AddNodePage() {
         <AddNodeView
           operator={operatorVersion(data.rm)}
           releases={nodeReleases(cu?.status)}
-          nodes={(cu?.status?.nodes ?? []).map(n => n.name)}
+          nodes={data.nodes}
           cc={data.cc}
           rm={data.rm}
         />
@@ -186,7 +189,7 @@ function ControlPlaneDialog(props: {
 /** The way with the file comes first: it is the one with nothing to type on the new machine. */
 function NewJoin(props: {
   releases: string[];
-  nodes: string[];
+  nodes: NodeLike[];
   /** The page can make a file (fileWorks). */
   file: boolean;
   shared: SharedAddress;
@@ -205,7 +208,7 @@ function NewJoin(props: {
   const way: JoinForm = props.file ? chosenWay : 'command';
   const what = way === 'profile' ? 'file' : 'code';
   const ttl = ttlFor(role, chosenTtl, way);
-  const errors = way === 'profile' ? fileErrors(answers) : {};
+  const errors = way === 'profile' ? fileErrors(answers, props.nodes) : {};
   const create = () =>
     props.onCreate(role, ttl, way === 'profile' ? profileOf(answers) : undefined);
   const submit = () => {
@@ -328,12 +331,17 @@ function NewJoin(props: {
 }
 
 /** How the shown request ended, or what it waits for. The open join itself is JoinCode. */
-function JoinState({ request: r }: { request: NodeJoinRequestObject }) {
+function JoinState({ request: r, nodes }: { request: NodeJoinRequestObject; nodes: NodeLike[] }) {
+  const gone = useNodeGone(r, nodes);
   const status = r.status ?? {};
   const what = keyOf(r);
   switch (status.phase) {
     case 'Joined':
-      return (
+      return gone ? (
+        <Alert severity="info">
+          <NodeGone name={status.nodeName} />
+        </Alert>
+      ) : (
         <Alert severity={status.nodeReady ? 'success' : 'info'}>
           <AlertTitle>
             {status.nodeName ? <NodeLinks names={[status.nodeName]} /> : 'The node'}{' '}
@@ -392,6 +400,7 @@ function ShownJoin(props: {
   readCode: boolean;
   mayDelete: boolean;
   busy: boolean;
+  nodes: NodeLike[];
   /** The last look at the requests failed: the phase is an old one. */
   unsure: boolean;
   onClose: () => void;
@@ -443,7 +452,7 @@ function ShownJoin(props: {
             )}
           </>
         ) : (
-          <JoinState request={r} />
+          <JoinState request={r} nodes={props.nodes} />
         )}
         {machine && <Alert severity="info">{machine}</Alert>}
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
@@ -466,8 +475,8 @@ function ShownJoin(props: {
 export function AddNodeView(props: {
   operator: string | null;
   releases: string[];
-  /** The names of the nodes that the cluster has. */
-  nodes: string[];
+  /** The nodes that the cluster has; empty also when they could not be read. */
+  nodes: NodeLike[];
   cc: ClusterConfigObject | null;
   rm: ReleaseManifestObject | null;
 }) {
@@ -476,7 +485,8 @@ export function AddNodeView(props: {
   const list = useJoinRequests(fast);
   const rights = useJoinRights();
   const shared = useSharedAddress();
-  const file = fileWorks(useFileServed(), props.releases);
+  const served = useServedForms();
+  const file = fileWorks(served.profile, props.releases);
   /** The request on the page: the one that was made or asked for here. */
   const [shown, setShown] = React.useState<NodeJoinRequestObject | null>(null);
   const seen = React.useRef(new Set<string>());
@@ -484,6 +494,7 @@ export function AddNodeView(props: {
   const [creating, setCreating] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const main = React.useRef<HTMLDivElement>(null);
+  const below = React.useRef<HTMLDivElement>(null);
 
   const requests = list.value ?? [];
   requests.forEach(r => r.metadata.uid && seen.current.add(r.metadata.uid));
@@ -520,9 +531,11 @@ export function AddNodeView(props: {
     try {
       await deleteJoinRequest(r);
       enqueueSnackbar(
-        isOpen(r)
-          ? `The join is closed. Its ${keyOf(r)} stops working in some seconds.`
-          : 'Deleted.',
+        !isOpen(r)
+          ? 'Deleted.'
+          : r.spec.machine
+          ? 'Taken back. If the machine shows the installer on its screen, it had begun already: switch it off.'
+          : `The join is closed. Its ${keyOf(r)} stops working in some seconds.`,
         { variant: 'success' }
       );
       if (r.metadata.uid === shownUid) {
@@ -597,6 +610,7 @@ export function AddNodeView(props: {
           {current ? (
             <ShownJoin
               request={current}
+              nodes={props.nodes}
               releases={props.releases}
               readCode={rights.readCode}
               mayDelete={rights.delete}
@@ -626,15 +640,32 @@ export function AddNodeView(props: {
             </>
           )}
         </Box>
-        <WaitingMachines cc={props.cc} rm={props.rm} />
-        <RequestList
+        <WaitingMachines
+          cc={props.cc}
+          rm={props.rm}
+          machineServed={served.machine}
+          releases={props.releases}
+          nodes={props.nodes}
           requests={requests}
-          shownUid={current ? shownUid : null}
-          busyUid={busyUid}
-          mayDelete={rights.delete}
-          onShow={go}
-          onDelete={remove}
+          onSent={() => {
+            enqueueSnackbar('The request is made. The list of the requests shows how far it is.', {
+              variant: 'success',
+            });
+            list.refresh();
+            below.current?.focus();
+          }}
         />
+        <Box ref={below} tabIndex={-1} sx={{ outline: 'none' }}>
+          <RequestList
+            requests={requests}
+            nodes={props.nodes}
+            shownUid={current ? shownUid : null}
+            busyUid={busyUid}
+            mayDelete={rights.delete}
+            onShow={go}
+            onDelete={remove}
+          />
+        </Box>
       </Stack>
     </>
   );

@@ -1,9 +1,10 @@
 /*
  * The machines that wait in Cloister, on the Add node page: they started
- * from its boot media and nobody approved them yet. The approval is on
- * Cloister's own page. When the boot server is off, this part says what it
- * is for, and turns it on after a question. An operator without the setting
- * has no such part.
+ * from its boot media and nobody approved them yet. One of them becomes a
+ * worker of this cluster with the form of machineJoin.tsx; the approval for
+ * a hosted cluster is on Cloister's own page. When the boot server is off,
+ * this part says what it is for, and turns it on after a question. An
+ * operator without the setting has no such part.
  */
 
 import { Icon } from '@iconify/react';
@@ -30,36 +31,39 @@ import {
   useMayTurnOn,
 } from '../../api/waitingHostsApi';
 import { classifyError } from '../../model/errors';
-import { ClusterConfigObject, ReleaseManifestObject } from '../../model/types';
+import { HereFrom, MACHINE_SINCE, machineHere, whyNotHere } from '../../model/machineJoin';
+import { isOpen, NodeJoinRequestObject } from '../../model/nodeJoin';
+import { ClusterConfigObject, NodeLike, ReleaseManifestObject } from '../../model/types';
 import {
   BootServer,
   bootServer,
   cloisterWanted,
-  diskWords,
   hostedClusters,
   HostObject,
   hostPath,
-  lastSeen,
-  machineModel,
   MEDIA_PATH,
-  nicWords,
   showsBootServer,
   waitingHosts,
 } from '../../model/waitingHosts';
 import { clusterURL } from '../common/nav';
 import { Mono, Panel } from '../common/ui';
+import { MachineFacts, MachineForm } from './machineJoin';
 
 const PURPOSE =
   'With the boot server of Cloister, a new machine starts from one ISO or from the network, and ' +
   'waits here with its hardware until somebody approves it.';
-/** Cloister has no other destination for a machine (gpillon/k4all#560 brings this cluster). */
-const DESTINATION =
-  'Cloister gives an approved machine to a hosted cluster. To add it to this cluster, use one of the ways above.';
+/** What becomes of a machine. An older operator cannot bring it into this cluster. */
+const DESTINATION: Record<HereFrom, string> = {
+  no: 'Cloister gives an approved machine to a hosted cluster. To add it to this cluster, use one of the ways above.',
+  later: `Cloister gives an approved machine to a hosted cluster. When all your nodes run k4all ${MACHINE_SINCE} or later, you can also make it a node of this cluster here.`,
+  yes: 'A machine has one destination: this cluster, with the button beside it, or a hosted cluster, with its approval in Cloister.',
+};
 
 /** What runs then, and what the machines need, before anything is turned on. */
 function TurnOnDialog(props: {
   name: string;
   hosted: boolean;
+  here: HereFrom;
   onClose: () => void;
   onDone: (cc: ClusterConfigObject) => void;
 }) {
@@ -100,7 +104,7 @@ function TurnOnDialog(props: {
           </Typography>
           <Typography>
             Nothing is installed on a machine, and nothing on it is erased, before somebody approves
-            it in Cloister. {DESTINATION}
+            it. {DESTINATION[props.here]}
           </Typography>
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
@@ -117,19 +121,28 @@ function TurnOnDialog(props: {
   );
 }
 
-function Facts(props: { label: string; values: string[] }) {
-  return (
-    <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
-      <Box component="span" sx={{ color: 'text.secondary' }}>
-        {props.label}:
-      </Box>{' '}
-      {props.values.join('; ') || 'not reported'}
+/** What an admin can do with a machine for this cluster. */
+function ToThisCluster(props: { host: HostObject; asked: boolean; onChoose: () => void }) {
+  const why = whyNotHere(props.host);
+  const words = props.asked ? 'It becomes a node of this cluster: see the requests below.' : why;
+  return words ? (
+    <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 320 }}>
+      {words}
     </Typography>
+  ) : (
+    <Button
+      size="small"
+      variant="outlined"
+      onClick={props.onChoose}
+      aria-label={`Make it a node of this cluster: ${props.host.metadata.name}`}
+    >
+      Make it a node of this cluster
+    </Button>
   );
 }
 
-function Machine({ host: h, now }: { host: HostObject; now: number }) {
-  const inventory = h.status?.inventory;
+function Machine(props: { host: HostObject; now: number } & Choice) {
+  const { host: h, here } = props;
   return (
     <Box
       component="li"
@@ -141,33 +154,42 @@ function Machine({ host: h, now }: { host: HostObject; now: number }) {
         alignItems={{ xs: 'flex-start', sm: 'center' }}
       >
         <Box sx={{ flex: 1, minWidth: 0 }}>
-          <b>{machineModel(h) || h.metadata.name}</b>
-          <Facts
-            label="Serial number"
-            values={inventory?.serialNumber ? [inventory.serialNumber] : []}
-          />
-          <Facts label="Network cards" values={(inventory?.nics ?? []).map(nicWords)} />
-          <Facts label="Disks" values={(inventory?.disks ?? []).map(diskWords)} />
-          <Facts label="Last seen" values={[lastSeen(h, now)]} />
+          <MachineFacts host={h} now={props.now} disks start={here !== 'no'} />
         </Box>
-        <Button
-          size="small"
-          href={clusterURL(hostPath(h.metadata.name))}
-          aria-label={`Review in Cloister: ${h.metadata.name}`}
-        >
-          Review in Cloister
-        </Button>
+        <Stack spacing={1} alignItems={{ xs: 'flex-start', sm: 'flex-end' }}>
+          {here === 'yes' && (
+            <ToThisCluster
+              host={h}
+              asked={props.asked.includes(h.metadata.name)}
+              onChoose={() => props.onChoose(h)}
+            />
+          )}
+          <Button
+            size="small"
+            href={clusterURL(hostPath(h.metadata.name))}
+            aria-label={`Review in Cloister: ${h.metadata.name}`}
+          >
+            Review in Cloister
+          </Button>
+        </Stack>
       </Stack>
     </Box>
   );
 }
 
-function Machines({ hosts }: { hosts: HostObject[] }) {
+interface Choice {
+  here: HereFrom;
+  /** The machines that an open request is for. */
+  asked: string[];
+  onChoose: (host: HostObject) => void;
+}
+
+function Machines({ hosts, ...choice }: { hosts: HostObject[] } & Choice) {
   const now = useNow(10000);
   return (
     <Box component="ul" aria-label="Machines that wait" sx={{ m: 0, p: 0 }}>
       {hosts.map(h => (
-        <Machine key={h.metadata.uid ?? h.metadata.name} host={h} now={now} />
+        <Machine key={h.metadata.uid ?? h.metadata.name} host={h} now={now} {...choice} />
       ))}
     </Box>
   );
@@ -187,7 +209,11 @@ const NoRight = () => (
   </Alert>
 );
 
-function Off(props: { cc: ClusterConfigObject; onDone: (cc: ClusterConfigObject) => void }) {
+function Off(props: {
+  cc: ClusterConfigObject;
+  here: HereFrom;
+  onDone: (cc: ClusterConfigObject) => void;
+}) {
   const may = useMayTurnOn(true);
   const [ask, setAsk] = React.useState(false);
   return (
@@ -206,6 +232,7 @@ function Off(props: { cc: ClusterConfigObject; onDone: (cc: ClusterConfigObject)
         <TurnOnDialog
           name={props.cc.metadata.name}
           hosted={hostedClusters(props.cc)}
+          here={props.here}
           onClose={() => setAsk(false)}
           onDone={props.onDone}
         />
@@ -243,9 +270,19 @@ function NotThere({ boot }: { boot: Exclude<BootServer, { state: 'on' | 'off' }>
 export function WaitingMachines(props: {
   cc: ClusterConfigObject | null;
   rm: ReleaseManifestObject | null;
+  /** The served NodeJoinRequest has the fields for a machine. */
+  machineServed: boolean;
+  releases: string[];
+  /** The nodes that the cluster has. */
+  nodes: NodeLike[];
+  requests: NodeJoinRequestObject[];
+  /** A request for a machine was made. */
+  onSent: () => void;
 }) {
   /** The answer to the change stands in until the live ClusterConfig has it. */
   const [made, setMade] = React.useState<ClusterConfigObject | null>(null);
+  /** The machine of the form, as it was when its button was pressed. */
+  const [chosen, setChosen] = React.useState<HostObject | null>(null);
   const part = React.useRef<HTMLDivElement>(null);
   const cc =
     made && (props.cc?.metadata.generation ?? 0) < (made.metadata.generation ?? 0)
@@ -261,9 +298,37 @@ export function WaitingMachines(props: {
     return null;
   }
   const waiting = waitingHosts(hosts.value ?? []);
+  const here = machineHere(props.machineServed, props.releases);
+  /** The form and the list take the place of each other: the keyboard goes along. */
+  const choose = (host: HostObject | null) => {
+    setChosen(host);
+    setTimeout(() => part.current?.focus(), 0);
+  };
+  const machines = (
+    <Machines
+      hosts={waiting}
+      here={here}
+      asked={props.requests.filter(isOpen).flatMap(r => r.spec.machine?.host ?? [])}
+      onChoose={choose}
+    />
+  );
 
   let body: React.ReactNode;
-  if (boot.state === 'off' && hostedClusters(cc) && !config.value && !config.missing) {
+  if (chosen) {
+    body = (
+      <MachineForm
+        host={chosen}
+        live={(hosts.value ?? []).find(h => h.metadata.name === chosen.metadata.name) ?? null}
+        nodes={props.nodes}
+        releases={props.releases}
+        onClose={() => choose(null)}
+        onSent={() => {
+          setChosen(null);
+          props.onSent();
+        }}
+      />
+    );
+  } else if (boot.state === 'off' && hostedClusters(cc) && !config.value && !config.missing) {
     // An admin may have added a boot server beside the hosted clusters: only Cloister knows.
     if (!config.error) {
       return null;
@@ -273,6 +338,7 @@ export function WaitingMachines(props: {
     body = (
       <Off
         cc={cc}
+        here={here}
         onDone={now => {
           setMade(now);
           setTimeout(() => part.current?.focus(), 0);
@@ -283,7 +349,7 @@ export function WaitingMachines(props: {
     body = (
       <Stack spacing={2}>
         <NotThere boot={boot} />
-        {waiting.length > 0 && <Machines hosts={waiting} />}
+        {waiting.length > 0 && machines}
       </Stack>
     );
   } else if (hosts.missing) {
@@ -298,9 +364,7 @@ export function WaitingMachines(props: {
     body = (
       <Stack spacing={2} alignItems="flex-start">
         {waiting.length > 0 ? (
-          <Box sx={{ width: '100%' }}>
-            <Machines hosts={waiting} />
-          </Box>
+          <Box sx={{ width: '100%' }}>{machines}</Box>
         ) : (
           <Typography>
             No machine waits. Make a boot media in Cloister and start a machine from it, with 4 GiB
@@ -308,7 +372,7 @@ export function WaitingMachines(props: {
           </Typography>
         )}
         <Typography variant="body2" color="text.secondary">
-          {DESTINATION}
+          {DESTINATION[here]}
         </Typography>
         <Button
           variant={waiting.length > 0 ? 'text' : 'outlined'}

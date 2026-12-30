@@ -48,6 +48,8 @@ let cluster: {
   secret: () => unknown;
   /** The served kind has the fields for a file. */
   profile: boolean;
+  /** What the API server says of the Node of that name, in place of the Node. */
+  noNode?: number;
 };
 let calls: string[];
 
@@ -84,6 +86,12 @@ async function server(url: string, init?: { method?: string; body?: string }): P
   }
   if (cluster.down) {
     throw status(503);
+  }
+  if (path.startsWith('/api/v1/nodes/')) {
+    if (cluster.noNode) {
+      throw status(cluster.noNode);
+    }
+    return {};
   }
   if (path.endsWith('/kubeadm-config')) {
     return { data: { ClusterConfiguration: cluster.kubeadm } };
@@ -125,12 +133,17 @@ const press = async (name: string | RegExp) => {
 const secretReads = () => calls.filter(c => c.includes('/secrets/')).length;
 const posts = () => calls.filter(c => c === `POST ${JOINS}`).length;
 
+const node = (name: string, ready = true) => ({
+  metadata: { name },
+  status: { conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }] },
+});
+
 async function open(props: { operator?: string; releases?: string[] } = {}) {
   const view = render(
     <AddNodeView
       operator={props.operator ?? 'v0.9.0'}
       releases={props.releases ?? ['v2.8.3']}
-      nodes={['kube-bootstrap']}
+      nodes={[node('kube-bootstrap'), node('worker-3', false)]}
       cc={null}
       rm={null}
     />
@@ -507,8 +520,23 @@ describe('a file for the new machine', () => {
     expect(field('Name (optional)').getAttribute('aria-invalid')).toBe('false');
     fireEvent.blur(field('Name (optional)'));
     expect(saidAt('Name (optional)')).toContain('Only small letters');
+  });
+
+  it('refuses the name of a Ready node, and takes the one of a node that is not Ready', async () => {
+    await open({ releases: [FILE_SINCE] });
+    type('Disk to erase', '/dev/sda');
+    type('Your public SSH key', KEY);
     type('Name (optional)', 'kube-bootstrap');
-    expect(saidAt('Name (optional)')).toContain('The cluster has a node with this name.');
+    await press('Make the file');
+    expect(posts()).toBe(0);
+    expect(document.activeElement).toBe(field('Name (optional)'));
+    expect(saidAt('Name (optional)')).toBe(
+      'The cluster has a node kube-bootstrap already, and it is Ready: choose another name.'
+    );
+    type('Name (optional)', 'worker-3');
+    expect(saidAt('Name (optional)')).toContain('it is not Ready. Take the name only for the same');
+    await press('Make the file');
+    expect(posts()).toBe(1);
   });
 
   it('never asks for a password', async () => {
@@ -630,6 +658,39 @@ describe('a file for the new machine', () => {
     expect(a.textContent).toContain('with a file for worker-7');
     expect(b.textContent).toContain('worker-8');
     expect(b.textContent).not.toContain('with a file');
+  });
+});
+
+describe('a node that joined, and is not in the list of the Nodes', () => {
+  const READY_NODE = {
+    phase: 'Joined',
+    nodeName: 'worker-8',
+    nodeReady: true,
+    message: 'The node worker-8 joined. It is Ready.',
+  };
+  const entry = () => screen.getByRole('listitem').textContent;
+
+  it('is said to be gone, in the list and in the request on the page', async () => {
+    cluster.noNode = 404;
+    cluster.requests = [join('j', READY_NODE)];
+    await open();
+    expect(entry()).toContain('Joined, Node gone');
+    expect(entry()).toContain(
+      'The machine joined as worker-8, and its Node is not in the cluster any more.'
+    );
+    expect(entry()).not.toContain('It is Ready');
+    expect(screen.queryByRole('link', { name: 'worker-8' })).toBeNull();
+    await press('Make the code');
+    await operatorSays(READY_NODE);
+    expect(screen.getByRole('alert').textContent).toContain('is not in the cluster any more');
+  });
+
+  it.each([undefined, 403, 503])('is not gone when the API server says %s', async code => {
+    cluster.noNode = code;
+    cluster.requests = [join('j', READY_NODE)];
+    await open();
+    expect(entry()).toContain('Joined, Ready');
+    expect(entry()).toContain('It is Ready');
   });
 });
 

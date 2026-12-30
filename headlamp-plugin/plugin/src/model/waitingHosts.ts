@@ -27,12 +27,21 @@ export interface HostDisk {
   model?: string;
   /** NVMe, SSD, HDD or Virtual. */
   kind?: string;
+  /** Its name under /dev/disk/by-id, and the others there and under /dev/disk/by-path. */
+  byID?: string;
+  aliases?: string[];
+  serial?: string;
+  removable?: boolean;
+  /** It has partitions or a file system. */
+  hasData?: boolean;
 }
 
 export interface HostNic {
   name: string;
   mac?: string;
   addresses?: string[];
+  /** The machine reached Cloister through this card. */
+  uplink?: boolean;
 }
 
 /** Cloister's Host, as far as the page reads it. */
@@ -43,6 +52,12 @@ export interface HostObject {
     phase?: string;
     lastSeen?: string;
     claimedBy?: object;
+    /** The machine becomes a node of this cluster, or is one. */
+    k4all?: { step?: string };
+    /** Names this start of the machine: every start has another one. */
+    start?: string;
+    /** Media, Network or Baseboard. */
+    startedFrom?: string;
     inventory?: {
       manufacturer?: string;
       product?: string;
@@ -139,16 +154,18 @@ export function bootServer(
   return rm && !rm.spec?.components?.[BOOT_COMPONENT] ? { state: 'newer' } : { state: 'off' };
 }
 
-/** The machines that nobody approved and nothing uses, the one that came last first. */
+/** Nobody approved the machine and nothing uses it. */
+export const isWaiting = (h: HostObject) =>
+  h.status?.phase === 'Discovered' &&
+  !h.spec?.approved &&
+  !h.status.claimedBy &&
+  (!h.status.k4all || h.status.k4all.step === 'Failed') &&
+  !h.metadata.deletionTimestamp;
+
+/** The machines that wait, the one that came last first. */
 export function waitingHosts(hosts: HostObject[]): HostObject[] {
   return hosts
-    .filter(
-      h =>
-        h.status?.phase === 'Discovered' &&
-        !h.spec?.approved &&
-        !h.status.claimedBy &&
-        !h.metadata.deletionTimestamp
-    )
+    .filter(isWaiting)
     .sort(
       (a, b) =>
         (b.metadata.creationTimestamp ?? '').localeCompare(a.metadata.creationTimestamp ?? '') ||

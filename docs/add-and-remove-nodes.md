@@ -1,7 +1,8 @@
 # Add and remove nodes
 
 A cluster starts with its bootstrap node. The console adds others: with a file, from which the new machine installs
-itself and joins, or with a code, which you type on it. Without the console, a command on a control plane makes the
+itself and joins, or with a code, which you type on it. With the boot server of Cloister, a machine that started from
+its boot media also becomes a worker with a few clicks. Without the console, a command on a control plane makes the
 code.
 
 ## Before the first one joins
@@ -90,10 +91,11 @@ nodejoinrequests` shows them too.
 ### Machines that wait in Cloister
 
 Below the two ways, the page shows the machines that started from a boot media of [Cloister](cloister.md) and that
-nobody has approved: the serial number, the network cards, the disks, and when the machine was last seen. **Review in
-Cloister** opens the page where you approve one. Nothing is installed on a machine, and nothing on it is erased, before
-that. Cloister gives an approved machine to a hosted cluster, not to this one: for this cluster, use one of the two
-ways.
+nobody has approved: the serial number, the network cards, the disks, and when the machine was last seen. Nothing is
+installed on a machine, and nothing on it is erased, before somebody approves it. A machine has one destination:
+
+- **this cluster**, as a worker: [Make it a node of this cluster](#make-a-machine-that-waits-a-node-of-this-cluster);
+- **a hosted cluster:** **Review in Cloister** opens the page where you approve it for that.
 
 The machines need Cloister's boot server. It runs with hosted clusters or without them, and hosted clusters alone do not
 start it. To turn it on, press **Turn on the boot server** on the page, or:
@@ -118,6 +120,73 @@ It needs 4 GiB of memory. Make the boot media in Cloister, under **Hosts**: the 
 its ISO or from the network, and it appears on the page by itself.
 
 When the page says that your user may not see the machines, it does not know whether one waits: ask an administrator.
+
+### Make a machine that waits a node of this cluster
+
+Nobody types anything on the machine, and there is no file. It becomes a worker, never a control plane. Every node of
+the cluster has to run k4all v2.8.6 or later.
+
+**Start the machine from a boot media that you made, downloaded and wrote yourself.** What runs on it gets the join data
+of this cluster, so whoever had the media in their hands can read them. Cloister refuses a boot media that was changed
+after it was made, and one with SSH keys.
+
+1. **Press Make it a node of this cluster** at the machine. Compare the serial number at the top of the form with the
+   one on the machine.
+2. **Choose the disk.** The form shows each disk with its model, size and serial number. With one disk it is chosen
+   already. When two disks look the same, the form names them by their place in the machine.
+3. **Fill in the rest:** a name if you want one, the network (DHCP, or a fixed IPv4 address for one of the network
+   cards), and your public SSH key, with which you log in as the user `core`. The join is open for three hours, if you do
+   not choose another time. The last hour and a half of it is for the installation: the machine has to begin before.
+4. **Press Add the machine**, look at the machine and the disk in the question once more, and press **Erase the disk and
+   add the machine**.
+5. **Follow it under Requests.** The machine gets the installer, restarts from its disk and joins. The request is done
+   when it says `Joined, Ready`.
+
+**What is erased:** the whole disk that you chose, and no other one. One thing stays on it: a volume group `vg_data` of an
+earlier k4all. The installer looks at the size and the serial number of the disk again before it writes, and stops when
+they are others.
+
+**A machine that started over the network,** or through its baseboard controller, has a warning, and the form asks you to
+tick a box. Nobody can tell whether somebody on the way changed what such a machine runs. Tick it only when you trust that
+network.
+
+**When the machine starts again** while the form is open, the form says so and sends nothing: its disks can be others.
+Press **Look at it again**, and choose the disk again.
+
+**To take a request back, press Take back.** That works until the machine has its data, and nothing is erased until then.
+After that the page says that it cannot be taken back any more. To stop the installation, switch the machine off.
+
+What the request says, beside the message of the operator:
+
+| It says | It means |
+| --- | --- |
+| Getting ready | The operator checks the request, or waits for something, such as the end of an upgrade of the nodes. Nothing is erased |
+| Waits for Cloister | Cloister has not looked at it yet |
+| Refused for now | Cloister does not give the machine yet, and the message has the reason. It looks again until the machine cannot begin any more. Nothing is erased |
+| Accepted | The machine is kept for this cluster and fetches the installer |
+| Installing | The machine has its data, and the disk is being erased and written |
+| Installed, not joined yet | The disk is written. The machine starts from it and joins by itself. After ten minutes without a node the message says where to look |
+| Joined | The node is in the cluster. It is Ready some minutes later |
+| Time is over | The machine did not begin in time, or no node joined in time |
+| Failed | The message has the reason, and the page says what to do with the machine |
+
+After `Failed` or `Time is over`:
+
+- **Nothing was erased:** make a new request when the machine waits on the page again.
+- **The installation had begun:** the disk can be partly written. Start the machine from its boot media again, and make
+  a new request when it waits.
+- **The disk was written, and no node joined:** look at the screen of the machine first. To install it again, delete it in
+  Cloister with `kubectl -n cloister-system delete host NAME`, and then start it from its boot media.
+
+When a message says that a node used the join data and that somebody else had them, take that machine off the network and
+[remove its node](#remove-a-node).
+
+The machine stays in the list of Cloister as long as its node is in the cluster. An hour after you
+[remove the node](#remove-a-node) for good, it goes from that list, and it waits for a decision again when it starts from
+a boot media.
+
+Without the console, make a `NodeJoinRequest` with `form: machine`:
+[the fields](https://github.com/gpillon/k4all-operator/blob/main/docs/node-join-request.md#a-machine-that-waits-in-cloister).
 
 ## Add a node without the console
 

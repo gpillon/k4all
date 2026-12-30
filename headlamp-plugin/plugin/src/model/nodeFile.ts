@@ -8,7 +8,9 @@
  */
 
 import { atLeast } from './capabilities';
+import { findCondition } from './health';
 import type { NodeJoinRequestObject } from './nodeJoin';
+import type { NodeLike } from './types';
 
 /** The first release whose ISO reads the file. The one place that says it. */
 export const FILE_SINCE = 'v2.8.6';
@@ -22,8 +24,16 @@ export interface NodeProfile {
   /** The disk that is erased. */
   disk: string;
   /** Without it, DHCP. */
-  network?: { address: string; gateway: string; dns: string[] };
+  network?: NodeNetwork;
   user: { sshKeys: string[] };
+}
+
+export interface NodeNetwork {
+  /** The card, by its name or its MAC address. */
+  interface?: string;
+  address: string;
+  gateway: string;
+  dns: string[];
 }
 
 /** The answers as they are typed. */
@@ -57,15 +67,15 @@ export function fileWorks(served: boolean, releases: string[]): boolean {
   return served && releases.length > 0 && releases.every(r => atLeast(r, FILE_SINCE));
 }
 
-/** Whether a NodeJoinRequest of this CustomResourceDefinition can have a profile. */
-export function servesProfile(crd: unknown): boolean {
+/** Whether a NodeJoinRequest of this CustomResourceDefinition can have a profile, or a machine. */
+export function servesForm(crd: unknown, form: 'profile' | 'machine'): boolean {
   type Schema = { properties?: Record<string, Schema> };
   const versions = (crd as { spec?: { versions?: unknown } } | null)?.spec?.versions;
   return (
     Array.isArray(versions) &&
     versions.some(
       (v: { name?: string; schema?: { openAPIV3Schema?: Schema } }) =>
-        v?.name === 'v1alpha1' && !!v.schema?.openAPIV3Schema?.properties?.spec?.properties?.profile
+        v?.name === 'v1alpha1' && !!v.schema?.openAPIV3Schema?.properties?.spec?.properties?.[form]
     )
   );
 }
@@ -180,10 +190,28 @@ function networkErrors(a: FileAnswers): FileErrors {
   return errors;
 }
 
+/**
+ * Whether a node has the name already. The operator refuses the name of a
+ * Ready one (nameTaken); one that is not Ready can be this machine, which is
+ * installed again.
+ */
+export function nameUse(name: string, nodes: NodeLike[]): 'ready' | 'notReady' | null {
+  const node = nodes.find(n => n.metadata.name === name);
+  if (!node) {
+    return null;
+  }
+  return findCondition(node.status?.conditions, 'Ready')?.status === 'True' ? 'ready' : 'notReady';
+}
+
 /** What is wrong, by field, in the order of the page; empty when a request can be made. */
-export function fileErrors(a: FileAnswers): FileErrors {
+export function fileErrors(a: FileAnswers, nodes: NodeLike[] = []): FileErrors {
+  const name = a.name.trim();
   const all: FileErrors = {
-    name: nameError(a.name.trim()),
+    name:
+      nameError(name) ||
+      (nameUse(name, nodes) === 'ready'
+        ? `The cluster has a node ${name} already, and it is Ready: choose another name.`
+        : undefined),
     disk: diskError(a.disk.trim()),
     ...(a.fixed ? networkErrors(a) : {}),
     sshKeys: keysError(a.sshKeys),
@@ -215,8 +243,9 @@ export function hasFile(r: NodeJoinRequestObject): boolean {
   return r.spec.form === 'profile';
 }
 
-/** What the join of a request opens with, in the words of the page. */
-export const keyOf = (r: NodeJoinRequestObject) => (hasFile(r) ? 'file' : 'code');
+/** What the join of a request opens with, in the words of the page. A machine gets it by itself. */
+export const keyOf = (r: NodeJoinRequestObject) =>
+  hasFile(r) ? 'file' : r.spec.machine ? 'request' : 'code';
 
 /** The name of the file on the admin's computer: it names the node, or the request. */
 export function fileName(r: NodeJoinRequestObject): string {

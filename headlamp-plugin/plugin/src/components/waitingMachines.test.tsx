@@ -1,18 +1,20 @@
 /*
  * "Machines that wait" on the Add node page, against a small API server:
- * the boot server off, on its way, on; what an admin sees of a machine; and
- * the clusters and the users for which there is nothing to show.
+ * the boot server off, on its way, on; what an admin sees of a machine; how
+ * a machine becomes a node of this cluster; and the clusters and the users
+ * for which there is nothing to show.
  */
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NodeJoinRequestObject } from '../model/nodeJoin';
 import { ClusterConfigObject, Condition, ReleaseManifestObject } from '../model/types';
-import { HostObject } from '../model/waitingHosts';
+import { HostDisk, HostObject } from '../model/waitingHosts';
 import { AddNodePage } from './nodes/AddNodePage';
 
 const http = vi.hoisted(() => ({ request: vi.fn() }));
-const live = vi.hoisted(() => ({ data: {} as Record<string, unknown> }));
+const live = vi.hoisted(() => ({ data: {} as Record<string, unknown>, cu: {} as unknown }));
 
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
@@ -24,16 +26,18 @@ vi.mock('../api/resources', () => ({
   apiPath: (resource: string, name: string) =>
     `/apis/k4all.magesgate.com/v1alpha1/${resource}/${name}`,
 }));
-vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: vi.fn() }) }));
+const snack = vi.hoisted(() => ({ enqueueSnackbar: vi.fn() }));
+vi.mock('notistack', () => ({ useSnackbar: () => snack }));
 vi.mock('../api/hooks', () => ({
   useK4allData: () => live.data,
-  useClusterUpgrade: () => ({ cu: null }),
+  useClusterUpgrade: () => ({ cu: live.cu }),
 }));
 
 const NOW = Date.parse('2026-12-30T10:00:00Z');
 const CC = '/apis/k4all.magesgate.com/v1alpha1/clusterconfigs/k4all-cluster-config';
 const CLOISTER = '/apis/cloister.magesgate.com/v1alpha1';
 const HOSTS = `${CLOISTER}/namespaces/cloister-system/hosts`;
+const JOINS = '/apis/k4all.magesgate.com/v1alpha1/nodejoinrequests';
 const CONFIG = `${CLOISTER}/cloisterconfigs/cloister`;
 const failed = (status: number, message = 'no') => Object.assign(new Error(message), { status });
 
@@ -52,8 +56,15 @@ let cluster: {
   hosts: HostObject[] | Error;
   mayChange: boolean;
   refuse?: Error;
+  /** The served NodeJoinRequest has the form machine. */
+  machine: boolean;
+  /** What the nodes run. */
+  releases: string[];
+  requests: NodeJoinRequestObject[];
+  mayCreate: boolean;
 };
 let calls: string[];
+let sent: NodeJoinRequestObject[];
 let patches: { op: string; path: string; value: unknown }[][];
 
 const clusterConfig = (generation = 1): ClusterConfigObject =>
@@ -73,13 +84,21 @@ async function server(url: string, init?: { method?: string; body?: string }): P
   calls.push(`${method} ${path}`);
   if (path.endsWith('/selfsubjectaccessreviews')) {
     const a = JSON.parse(init!.body!).spec.resourceAttributes;
-    return { status: { allowed: a.resource !== 'clusterconfigs' || cluster.mayChange } };
+    const no =
+      (a.resource === 'clusterconfigs' && !cluster.mayChange) ||
+      (a.resource === 'nodejoinrequests' && a.verb === 'create' && !cluster.mayCreate);
+    return { status: { allowed: !no } };
   }
   if (path.endsWith('/clusterconfigs.k4all.magesgate.com')) {
     const cloister = {
       properties: { enabled: {}, ...(cluster.setting ? { bootServer: {} } : {}) },
     };
     const spec = { properties: { features: { properties: { cloister } } } };
+    const openAPIV3Schema = { properties: { spec } };
+    return { spec: { versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema } }] } };
+  }
+  if (path.endsWith('/nodejoinrequests.k4all.magesgate.com')) {
+    const spec = { properties: cluster.machine ? { role: {}, machine: {} } : { role: {} } };
     const openAPIV3Schema = { properties: { spec } };
     return { spec: { versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema } }] } };
   }
@@ -107,8 +126,27 @@ async function server(url: string, init?: { method?: string; body?: string }): P
     const conditions = cluster.config ? [{ type: 'BootServerReady', ...cluster.config }] : [];
     return { metadata: { name: 'cloister' }, status: { conditions } };
   }
-  if (path.endsWith('/nodejoinrequests')) {
-    return { items: [] };
+  if (path.startsWith(`${HOSTS}/`)) {
+    const found = (cluster.hosts as HostObject[]).find(h => path.endsWith(`/${h.metadata.name}`));
+    if (found) {
+      return found;
+    }
+  }
+  if (path === JOINS) {
+    if (method !== 'POST') {
+      return { items: cluster.requests };
+    }
+    if (cluster.refuse) {
+      throw cluster.refuse;
+    }
+    const made = { ...JSON.parse(init!.body!), metadata: { name: 'join-1', uid: 'j1' } };
+    sent.push(made);
+    cluster.requests = [made];
+    return made;
+  }
+  if (method === 'DELETE' && path.startsWith(`${JOINS}/`)) {
+    cluster.requests = [];
+    return {};
   }
   throw failed(404);
 }
@@ -156,23 +194,43 @@ async function open() {
       spec: { components: cluster.component ? { 'cloister-boot': { version: 'v0.2.0' } } : {} },
     } as unknown as ReleaseManifestObject,
     extraClusterConfigs: [],
-    nodes: [],
+    nodes: ['worker-1', 'worker-3'].map((name, i) => ({
+      metadata: { name },
+      status: { conditions: [{ type: 'Ready', status: i ? 'Unknown' : 'True' }] },
+    })),
     nodeConfigs: [],
     loading: false,
     crdsMissing: false,
     error: null,
   };
+  live.cu = {
+    status: { nodes: cluster.releases.map((release, i) => ({ name: `n${i}`, release })) },
+  };
   render(<AddNodePage />);
   await pass(20);
   // The page itself is there in every case.
-  expect(screen.getByRole('button', { name: 'Make the code' })).toBeTruthy();
+  if (cluster.mayCreate) {
+    expect(screen.getByRole('button', { name: 'Make the code' })).toBeTruthy();
+  }
 }
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
   calls = [];
   patches = [];
-  cluster = { cloister: undefined, setting: true, component: true, hosts: [], mayChange: true };
+  sent = [];
+  cluster = {
+    cloister: undefined,
+    setting: true,
+    component: true,
+    hosts: [],
+    mayChange: true,
+    machine: false,
+    releases: ['v2.8.6'],
+    requests: [],
+    mayCreate: true,
+  };
+  snack.enqueueSnackbar.mockClear();
   http.request.mockImplementation(server);
 });
 afterEach(() => {
@@ -396,5 +454,311 @@ describe('nothing is said that the page does not know', () => {
     cluster.hosts = failed(404);
     await open();
     expect(part()).toBeNull();
+  });
+});
+
+describe('a machine that waits becomes a node of this cluster', () => {
+  const KEY = 'ssh-ed25519 AAAAC3Nza admin@example';
+  const DISKS: HostDisk[] = [
+    {
+      name: 'nvme0n1',
+      size: '500107862016',
+      model: 'Samsung 980',
+      kind: 'NVMe',
+      serial: 'S980-1',
+      byID: '/dev/disk/by-id/nvme-Samsung_980_S980-1',
+      hasData: true,
+    },
+    { name: 'sda', size: '4Ti', kind: 'HDD', byID: '/dev/disk/by-id/ata-HDD_1' },
+  ];
+  /** A machine of a Cloister that can give it to this cluster. */
+  function ready(more: Partial<HostObject['status']> = {}, disks = DISKS): HostObject {
+    const h = host('a');
+    const inventory = { ...h.status!.inventory, disks };
+    const status = { ...h.status, start: 'start-1', startedFrom: 'Media', inventory, ...more };
+    return { ...h, status };
+  }
+  const MAKE = 'Make it a node of this cluster: a';
+  const ERASE = 'Erase the disk and add the machine';
+  const type = (name: string, value: string) =>
+    fireEvent.change(within(part()!).getByRole('textbox', { name }), { target: { value } });
+  const choose = (name: RegExp) => {
+    fireEvent.click(within(part()!).getByRole('radio', { name }));
+  };
+  const requests = () => screen.getByRole('list', { name: 'Requests' }).textContent ?? '';
+
+  beforeEach(() => {
+    on();
+    cluster.machine = true;
+    cluster.hosts = [ready()];
+  });
+
+  async function filled() {
+    await open();
+    await press(MAKE);
+    choose(/Samsung 980/);
+    type('Your public SSH key', KEY);
+  }
+
+  it('after the form and one question, with the disk and the machine in it', async () => {
+    await open();
+    expect(text()).toContain('this cluster, with the button beside it, or a hosted cluster');
+    await press(MAKE);
+    expect(document.activeElement).toBe(part());
+    // which machine it is stands on top
+    expect(text()).toMatch(
+      /This machine becomes a worker of this cluster:Dell Inc. OptiPlex 7060Serial number: SN-a/
+    );
+    expect(text()).toContain('466 GiB NVMe, serial number S980-1, holds data');
+    // several disks: none is chosen, and nothing goes on without one
+    expect(screen.getAllByRole('radio', { name: /disk\/by-id/, checked: false })).toHaveLength(2);
+    await press('Add the machine');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(text()).toContain('Choose the disk that k4all may erase.');
+    expect(document.activeElement?.id).toBe('join-machine-disk');
+
+    choose(/Samsung 980/);
+    type('Name (optional)', 'worker-7');
+    type('Your public SSH key', KEY);
+    await press('Add the machine');
+    const dialog = screen.getByRole('dialog', { name: 'Erase this disk?' });
+    expect(dialog.textContent).toContain(
+      'Everything on this disk is erasednvme0n1: Samsung 980, 466 GiB NVMe, serial number S980-1'
+    );
+    expect(dialog.textContent).toContain('Serial number: SN-a');
+    expect(sent).toEqual([]);
+    await press('Cancel');
+    expect(sent).toEqual([]);
+    await press('Add the machine');
+    await press(ERASE);
+    await pass(500);
+    expect(sent.map(r => r.spec)).toEqual([
+      {
+        role: 'worker',
+        ttl: '3h',
+        form: 'machine',
+        machine: {
+          host: 'a',
+          start: 'start-1',
+          disk: { path: DISKS[0].byID, serial: 'S980-1', size: '500107862016' },
+          name: 'worker-7',
+          user: { sshKeys: [KEY] },
+        },
+      },
+    ]);
+    // back at the list, where the machine cannot be asked for twice
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(button(MAKE)).toBeNull();
+    expect(text()).toContain('It becomes a node of this cluster: see the requests below.');
+    expect(requests()).toContain(`Machine a as worker-7, disk ${DISKS[0].byID}`);
+    expect(calls.some(c => c.includes('/secrets/'))).toBe(false);
+  });
+
+  it('not with the name of a Ready node; with the one of a node that is not Ready', async () => {
+    await filled();
+    type('Name (optional)', 'worker-1');
+    await press('Add the machine');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(text()).toContain('The cluster has a node worker-1 already, and it is Ready');
+    expect(document.activeElement?.id).toBe('join-machine-name');
+    type('Name (optional)', 'worker-3');
+    expect(text()).toContain('Take the name only for the same machine, installed again.');
+    await press('Add the machine');
+    expect(screen.queryByRole('dialog')).not.toBeNull();
+  });
+
+  it('with a fixed address, for the card that reached Cloister', async () => {
+    const h = ready();
+    h.status!.inventory!.nics![1].uplink = true;
+    cluster.hosts = [h];
+    await filled();
+    choose(/A fixed address/);
+    expect(text()).toContain('eno2: a4:bb:6d:00:11:23, through which it reached Cloister');
+    type('Address', '192.0.2.20/24');
+    type('Gateway', '192.0.2.1');
+    type('DNS servers', '192.0.2.1');
+    await press('Add the machine');
+    await press(ERASE);
+    expect(sent[0].spec.machine?.network).toEqual({
+      interface: 'a4:bb:6d:00:11:23',
+      address: '192.0.2.20/24',
+      gateway: '192.0.2.1',
+      dns: ['192.0.2.1'],
+    });
+  });
+
+  it('that started over the network: only after a box is ticked', async () => {
+    cluster.hosts = [ready({ startedFrom: 'Network' })];
+    await open();
+    expect(machines()[0].textContent).toContain('Started: over the network');
+    await press(MAKE);
+    expect(text()).toContain('This machine started over the network');
+    expect(text()).toContain('Nobody can tell whether somebody on the way changed what it runs');
+    choose(/Samsung 980/);
+    type('Your public SSH key', KEY);
+    await press('Add the machine');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const box = screen.getByRole('checkbox', { name: 'I trust the network that it started from' });
+    expect(document.activeElement).toBe(box);
+    fireEvent.click(box);
+    await press('Add the machine');
+    await press(ERASE);
+    expect(sent[0].spec.machine?.allowNetworkStart).toBe(true);
+  });
+
+  it('not when it started again since the page showed it', async () => {
+    await filled();
+    cluster.hosts = [ready({ start: 'start-2' })];
+    await pass(10100);
+    expect(text()).toContain('The machine started again since you opened this form');
+    expect(button('Add the machine')).toBeNull();
+    // the disk is chosen again, the rest stays
+    await press('Look at it again');
+    await press('Add the machine');
+    expect(text()).toContain('Choose the disk that k4all may erase.');
+    choose(/Samsung 980/);
+    await press('Add the machine');
+    await press(ERASE);
+    expect(sent[0].spec.machine).toMatchObject({ start: 'start-2', user: { sshKeys: [KEY] } });
+  });
+
+  it.each<[string, () => HostObject[], string]>([
+    ['started again', () => [ready({ start: 'start-2' })], 'The machine started again'],
+    ['is gone', () => [], 'This machine does not wait any more'],
+  ])('not when it %s while the question was open', async (_, now, words) => {
+    await filled();
+    await press('Add the machine');
+    cluster.hosts = now(); // the list of the page is up to 10 s old
+    await press(ERASE);
+    expect(sent).toEqual([]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(text()).toContain(words);
+  });
+
+  it('and a refusal of the API server is said in the form, which keeps the answers', async () => {
+    cluster.refuse = failed(422, 'spec.machine: no');
+    await filled();
+    await press('Add the machine');
+    await press(ERASE);
+    expect(text()).toContain('spec.machine: no');
+    expect(
+      (within(part()!).getByRole('textbox', { name: 'Your public SSH key' }) as HTMLInputElement)
+        .value
+    ).toBe(KEY);
+  });
+
+  it('two disks that look the same are told apart by their place', async () => {
+    const twin = (n: number): HostDisk => ({
+      name: `nvme0n${n}`,
+      size: '1Ti',
+      serial: 'X',
+      byID: '/dev/disk/by-id/nvme-X',
+      aliases: n < 3 ? [`/dev/disk/by-path/pci-0-nvme-${n}`] : [],
+    });
+    cluster.hosts = [ready({}, [twin(1), twin(2), twin(3)])];
+    await open();
+    await press(MAKE);
+    expect(text()).toContain('known by its place in the machine: /dev/disk/by-path/pci-0-nvme-2');
+    const third = screen.getByRole('radio', { name: /nvme0n3/ }) as HTMLInputElement;
+    expect(third.disabled).toBe(true);
+  });
+
+  it.each<[string, () => void, string | null]>([
+    ['the operator has no such field', () => (cluster.machine = false), null],
+    [
+      'a node is older than v2.8.6',
+      () => (cluster.releases = ['v2.8.5', 'v2.8.6']),
+      'When all your nodes run k4all v2.8.6 or later',
+    ],
+    [
+      'Cloister does not say its start',
+      () => (cluster.hosts = [ready({ start: undefined })]),
+      'Cloister does not say how this machine started',
+    ],
+  ])('not when %s', async (_, change, words) => {
+    change();
+    await open();
+    expect(machines()).toHaveLength(1);
+    expect(button(MAKE)).toBeNull();
+    expect(text()).toContain(words ?? 'use one of the ways above');
+  });
+
+  it('not by a user who may not make a request', async () => {
+    cluster.mayCreate = false;
+    await open();
+    expect(part()).toBeNull();
+    expect(button(MAKE)).toBeNull();
+  });
+
+  describe('its request', () => {
+    const FETCHED = '2026-12-30T09:50:00Z';
+    function request(
+      phase: string,
+      message: string,
+      machine?: NonNullable<NodeJoinRequestObject['status']>['machine'],
+      more: NodeJoinRequestObject['status'] = {}
+    ) {
+      const spec = {
+        host: 'a',
+        start: 'start-1',
+        disk: { path: '/dev/disk/by-id/x', serial: 'S', size: '1' },
+        user: { sshKeys: [KEY] },
+      };
+      cluster.requests = [
+        {
+          metadata: { name: 'join-1', uid: 'j1', creationTimestamp: '2026-12-30T09:45:00Z' },
+          spec: { role: 'worker', ttl: '3h', form: 'machine', machine: spec },
+          status: { phase, message, machine, expiresAt: '2026-12-30T12:45:00Z', ...more },
+        },
+      ];
+    }
+
+    it('can be taken back until the machine has its data', async () => {
+      const message = 'Cloister does not give the machine a yet: it has SSH keys.';
+      request('Ready', message, {
+        phase: 'Refused',
+        beginBefore: '2026-12-30T11:05:00Z',
+        manufacturer: 'Dell Inc.',
+        product: 'OptiPlex 7060',
+        serialNumber: 'SN-a',
+      });
+      await open();
+      expect(requests()).toContain('Refused for now');
+      expect(requests()).toContain(message);
+      expect(requests()).toContain(
+        'Machine a (Dell Inc. OptiPlex 7060, serial number SN-a), disk /dev/disk/by-id/x, serial number S'
+      );
+      expect(requests()).toContain(
+        'Nothing is erased yet. The machine can begin for another 1 h 04 min.'
+      );
+      expect(button('Show the request of join-1')).toBeNull();
+      await press('Take back join-1');
+      expect(calls).toContain(`DELETE ${JOINS}/join-1`);
+      expect(snack.enqueueSnackbar.mock.calls[0][0]).toContain('Taken back.');
+    });
+
+    it('cannot after that: the page says so, with how far it is', async () => {
+      const message = 'The machine is being installed (40 %). Writes the image.';
+      request('Ready', message, { phase: 'Installing', progress: 40, fetchedAt: FETCHED });
+      await open();
+      expect(requests()).toContain('Installing');
+      expect(requests()).toContain(message);
+      expect(requests()).toContain('It cannot be taken back any more');
+      const bar = screen.getByRole('progressbar', { name: 'Installation of a' });
+      expect(bar.getAttribute('aria-valuenow')).toBe('40');
+      expect(button('Take back join-1')).toBeNull();
+    });
+
+    it('says what to do after a failure, and can be deleted', async () => {
+      const message = 'The installation failed: no space. Make a new request.';
+      request('Failed', message, { phase: 'Failed', fetchedAt: FETCHED });
+      await open();
+      expect(requests()).toContain(message);
+      expect(requests()).toContain('The disk can be partly written. Start the machine from its');
+      expect(requests()).not.toContain('cannot be taken back');
+      expect(button('Delete join-1 from the list')).not.toBeNull();
+      // the machine waits again, and can be asked for again
+      expect(button(MAKE)).not.toBeNull();
+    });
   });
 });
