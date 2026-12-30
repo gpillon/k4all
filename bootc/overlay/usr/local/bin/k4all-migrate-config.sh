@@ -245,6 +245,24 @@ migrate_release_manifest() {
 }
 
 # =========================================================================
+# Backups: readable by root only
+# =========================================================================
+# As k4all-backup.sh and the installer make them from v2.8.5. This is for the
+# older ones, in the folders that k4all puts them into. No link is followed, and
+# nothing here stops the boot. A folder of the admin's own: k4all-backup.sh.
+close_backups() {
+    local dir
+    for dir in "$ROOT/var/opt/k4all/backups" "$ROOT/var/opt/k4all/restore" \
+               "$ROOT/var/lib/k4all/upgrade/backup"; do
+        [ -d "$dir" ] || continue
+        find "$dir" -maxdepth 3 -type f -name 'k4all-backup-*.tar.gz' \
+            \( ! -uid 0 -o ! -gid 0 -o -perm /7177 \) \
+            \( -exec chown -h root:root {} \; -o -true \) \
+            -exec chmod 0600 {} \; -printf 'Readable by root only: %p\n' || true
+    done
+}
+
+# =========================================================================
 # Main
 # =========================================================================
 
@@ -262,6 +280,9 @@ if [ "${1:-}" = "--restored" ]; then
     fi
     exit 0
 fi
+
+# First: a configuration that cannot be read ends the script.
+close_backups
 
 echo "K4All configuration migration starting..."
 

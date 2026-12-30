@@ -107,6 +107,84 @@ def test_only_root_can_read_a_backup(node, tmp_path):
     assert "Only root can read it" in proc.said
 
 
+def older(folder):
+    """What can be in a folder with an older backup, all of it open to everybody.
+    Returns the backup, and what is not k4all's to change."""
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o777)
+    backup, target = folder / "k4all-backup-worker-n-1.tar.gz", folder.parent / "elsewhere.tar.gz"
+    others = [target] + [folder / n for n in (
+        "photos.tar.gz", "k4all-backup-notes.txt", "my-k4all-backup-1.tar.gz")]
+    for path in [backup, *others]:
+        path.write_text("content")
+        path.chmod(0o644)
+        if os.geteuid() == 0:
+            os.chown(path, 1000, 1000)
+    link, inside = folder / "k4all-backup-link.tar.gz", folder / "k4all-backup-dir.tar.gz"
+    link.symlink_to(target)
+    inside.mkdir()
+    inside.chmod(0o755)
+    return backup, [folder, link, inside, *others]
+
+
+def owned(paths):
+    return {p: (p.lstat().st_mode, p.lstat().st_uid, p.lstat().st_ctime_ns) for p in paths}
+
+
+@pytest.fixture
+def chowned(node):
+    """chown says what it was asked for: the tests may not run as root."""
+    calls = node.root.parent / "chowned"
+    fake(node.bin, "chown", 'echo "$*" >> "%s"; exit 1' % calls)
+    return lambda: calls.read_text().splitlines() if calls.exists() else []
+
+
+@pytest.mark.parametrize("folder", [
+    "var/opt/k4all/backups", "var/opt/k4all/restore",
+    "var/lib/k4all/upgrade/backup/v2.8.3-v2.8.4"])
+def test_the_boot_closes_the_older_backups_of_the_node(node, chowned, folder):
+    """Before the configuration, which can end the script; a chown that fails
+    does not keep the mode."""
+    backup, others = older(node.root / folder)
+    before = owned(others)
+    (node.root / "etc/k4all-config.json").write_text("no JSON")
+    proc = node.run(os.path.join(BIN, "k4all-migrate-config.sh"))
+    assert "Readable by root only: %s\n" % backup in proc.stdout, proc.stderr
+    assert proc.stdout.count("Readable by root only") == 1
+    assert mode(backup) == 0o600 and backup.read_text() == "content"
+    assert chowned() == ["-h root:root %s" % backup]
+    assert owned(others) == before
+
+
+def test_the_boot_follows_no_link_to_a_folder(node, chowned):
+    backup, _ = older(node.root.parent / "disk")
+    node.backups.symlink_to(backup.parent)
+    node.run(os.path.join(BIN, "k4all-migrate-config.sh"))
+    assert mode(backup) == 0o644 and chowned() == []
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root: a file of root's own")
+def test_the_boot_leaves_a_closed_backup_alone(node):
+    node.backups.mkdir()
+    path = node.backups / "k4all-backup-worker-n-1.tar.gz"
+    path.write_text("content")
+    path.chmod(0o600)
+    before = owned([path])
+    proc = node.run(os.path.join(BIN, "k4all-migrate-config.sh"))
+    assert "Readable by root only" not in proc.stdout and owned([path]) == before
+
+
+def test_a_backup_closes_the_older_ones_in_its_folder(node, chowned, tmp_path):
+    path, others = older(tmp_path / "disk")
+    before = owned(others[1:])      # not the folder: it gets a file
+    proc = backup(node, path.parent)
+    assert proc.returncode == 0, proc.errors
+    assert mode(path) == 0o600 and path.read_text() == "content"
+    assert chowned() == ["-h root:root %s" % path] and mode(path.parent) == 0o777
+    assert owned(others[1:]) == before
+    assert proc.errors == ""
+
+
 # --- a disk that is full -------------------------------------------------------
 def test_no_file_stays_when_the_disk_is_full(node):
     packs_with(node, 'head -c 100000 /dev/zero; exec "$GZIP_" > /dev/full')

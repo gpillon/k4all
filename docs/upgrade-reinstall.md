@@ -21,6 +21,14 @@ of the backup on another machine or on a USB stick before you install a node
 again. From v2.8.5 only root can read a backup, so copy it from your machine with
 `ssh core@NODE sudo cat /var/opt/k4all/backups/FILE > FILE`.
 
+That is so for older backups too. Every boot sets the ones in k4all's own folders
+(`/var/opt/k4all/backups`, `/var/opt/k4all/restore` and
+`/var/lib/k4all/upgrade/backup`) to root and the mode 0600, and `k4all-backup.sh`
+does it for the ones in the folder that it writes to, also when that is one of
+your own. Only files named `k4all-backup-*.tar.gz` change. The installer's copy
+on the new node is readable by root only as well; the file on the stick or the
+disk that it came from stays as it is.
+
 ## Which ISO to restore with
 
 Take the ISO of the minor release that the backup is from, in its newest patch, and upgrade from there:
