@@ -25,6 +25,8 @@ import {
   buildRows,
   ComponentRow,
   needsAttention,
+  RELEASE_NOT_SEEN,
+  releaseNotSeen,
   stateTitle,
   summarize,
   visibleRows,
@@ -87,8 +89,10 @@ function ComponentsContent({ data }: { data: K4allData }) {
         title="Components"
         subtitle={
           <>
-            ReleaseManifest <Mono>{rm.metadata.name}</Mono> · {summary.installed} of{' '}
-            {summary.active} active components installed
+            ReleaseManifest <Mono>{rm.metadata.name}</Mono> ·{' '}
+            {releaseNotSeen(rm)
+              ? RELEASE_NOT_SEEN
+              : `${summary.installed} of ${summary.active} active components installed`}
           </>
         }
         actions={

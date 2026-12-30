@@ -141,6 +141,11 @@ export const CAPABILITY_SINCE = {
    * every node has to run: the machine is installed with the nodes' own.
    */
   machineJoin: 'v0.9.0',
+  /**
+   * ingress.domain: the domain of the dashboard and of the routes the consoles
+   * propose (gpillon/k4all-operator#131). Older CRDs do not have the field.
+   */
+  ingressDomain: 'v0.9.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -168,6 +173,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   clusterPatches: 'v2.8.0',
   nodeJoin: 'v2.8.6',
   machineJoin: 'v2.8.6',
+  ingressDomain: 'v2.8.6',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

@@ -99,6 +99,23 @@ describe('describeChanges', () => {
     }
   });
 
+  it('says where the dashboard moves with the ingress domain', () => {
+    const chosen = setIn(base(), ['ingress', 'domain'], 'apps.example.com');
+    const [set, ...more] = describeChanges(base(), chosen, components());
+    expect(more).toEqual([]);
+    expect(set).toMatchObject({
+      label: 'Ingress domain',
+      from: '<ingress IP>.nip.io',
+      to: 'apps.example.com',
+      severity: 'warning',
+    });
+    expect(set.consequence).toContain('moves to dashboard.apps.example.com');
+    expect(set.consequence).toContain('make the DNS record first');
+    const [cleared] = describeChanges(chosen, base(), components());
+    expect(cleared.consequence).toContain('moves to dashboard.<ingress IP>.nip.io');
+    expect(cleared.consequence).not.toContain('DNS record');
+  });
+
   it('describes a Traefik address change once', () => {
     const items = describeChanges(
       base(),

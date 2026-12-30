@@ -10,6 +10,7 @@ import { useSnackbar } from 'notistack';
 import React from 'react';
 import { useKubeVirt, useStorageClasses, useStorageProfiles } from '../../api/clusterObjects';
 import { K4allData, useK4allData } from '../../api/hooks';
+import { releaseNotSeen } from '../../model/components';
 import { gateIssues, kubevirtVersion } from '../../model/gates';
 import { findCondition } from '../../model/health';
 import { CONDITION_KUBEVIRT_SETTINGS, CONDITION_METADATA_SERVICE } from '../../model/types';
@@ -122,7 +123,7 @@ function VirtualizationEditor({ data }: { data: K4allData }) {
             <HangarSection
               {...newProps}
               components={editor.components}
-              statuses={data.rm?.status?.components}
+              statuses={releaseNotSeen(data.rm) ? undefined : data.rm?.status?.components}
             />
           </Grid>
         </Grid>

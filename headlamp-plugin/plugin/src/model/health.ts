@@ -3,7 +3,14 @@
  * explain it.
  */
 
-import { componentNotices, ComponentRow, groupNotices, summarize } from './components';
+import {
+  componentNotices,
+  ComponentRow,
+  groupNotices,
+  RELEASE_NOT_SEEN,
+  releaseNotSeen,
+  summarize,
+} from './components';
 import {
   ClusterConfigObject,
   Condition,
@@ -87,7 +94,10 @@ export function clusterHealth({ rm, cc, rows, nodes, now }: HealthInput): Health
   }
 
   const upgrades = nodeUpgrades(nodes);
-  const ready = findCondition(rm.status?.conditions, 'Ready');
+  const written = findCondition(rm.status?.conditions, 'Ready');
+  // A status for the release before says nothing of this one.
+  const notSeen = releaseNotSeen(rm);
+  const ready = notSeen ? undefined : written;
   const summary = summarize(rows);
 
   if (upgrades.length > 0) {
@@ -99,6 +109,17 @@ export function clusterHealth({ rm, cc, rows, nodes, now }: HealthInput): Health
         upgrades
           .map(u => (u.from && u.to ? `${u.node}: ${u.from} → ${u.to}` : `${u.node}: ${u.raw}`))
           .join('; ') + '. k4all-operator pauses component changes until the hop is committed.',
+    });
+  }
+
+  if (notSeen) {
+    banners.push({
+      id: 'notSeen',
+      severity: 'info',
+      title: RELEASE_NOT_SEEN,
+      detail:
+        `Its last status is for generation ${written?.observedGeneration} of the ReleaseManifest, which is at ` +
+        `${rm.metadata.generation}. The state of the components shows here as soon as it writes a new one.`,
     });
   }
 
@@ -144,7 +165,7 @@ export function clusterHealth({ rm, cc, rows, nodes, now }: HealthInput): Health
   // a removal refused because the operator does not manage the component
   // (state Unmanaged, gpillon/k4all-operator#104), which waits on you.
   // A held group (#96) carries one message on every member: name it once.
-  const notices = componentNotices(rm);
+  const notices = notSeen ? [] : componentNotices(rm);
   const banner = (
     id: string,
     list: typeof notices,

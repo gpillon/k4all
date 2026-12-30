@@ -18,20 +18,21 @@ import { FieldMessages, firstError, isChanged, SectionProps } from './common';
  * A text field that edits locally and commits on every keystroke, so
  * validation and the "changed" marker follow typing.
  */
-function IPField(props: {
+function AddressField(props: {
   id: string;
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
   error?: string;
   label: string;
+  placeholder?: string;
 }) {
   return (
     <TextField
       id={props.id}
       size="small"
       value={props.value}
-      placeholder="node address"
+      placeholder={props.placeholder ?? 'node address'}
       disabled={props.disabled}
       error={!!props.error}
       onChange={e => props.onChange(e.target.value.trim())}
@@ -89,7 +90,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
           badge={<ApplyBadge mode="live" />}
           changed={before.dedicatedIP !== current.dedicatedIP}
           control={
-            <IPField
+            <AddressField
               id="k4all-ingress-ip"
               label={`${name} dedicated IP`}
               value={current.dedicatedIP}
@@ -100,6 +101,29 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
           }
           messages={<FieldMessages issues={issues} field="traefikIP" />}
         />
+        {(props.caps.ingressDomain || draft.ingress?.domain) && (
+          <SettingRow
+            label={FIELDS.ingressDomain.label}
+            htmlFor="k4all-ingress-domain"
+            help={FIELDS.ingressDomain.help}
+            badge={<ApplyBadge mode="live" />}
+            changed={isChanged(props, FIELDS.ingressDomain.path)}
+            control={
+              <AddressField
+                id="k4all-ingress-domain"
+                label={FIELDS.ingressDomain.label}
+                placeholder={FIELDS.ingressDomain.fallback}
+                value={draft.ingress?.domain ?? ''}
+                disabled={disabled}
+                error={firstError(issues, 'ingressDomain')}
+                onChange={domain =>
+                  update(d => setIn(d, FIELDS.ingressDomain.path, domain || undefined))
+                }
+              />
+            }
+            messages={<FieldMessages issues={issues} field="ingressDomain" />}
+          />
+        )}
         <SettingRow
           label={FIELDS.traefikDefault.label}
           htmlFor="k4all-ingress-default"
@@ -147,7 +171,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
             changed={isChanged(props, FIELDS.ciliumIngressIP.path)}
             last
             control={
-              <IPField
+              <AddressField
                 id="k4all-cilium-ip"
                 label="Cilium ingress dedicated IP"
                 value={ciliumIP}

@@ -9,6 +9,8 @@ import {
   installedVersionText,
   installedView,
   needsAttention,
+  NOT_SEEN_STATE,
+  releaseNotSeen,
   releaseVersion,
   removalBlockers,
   stateTitle,
@@ -376,6 +378,32 @@ describe('buildRows and summarize', () => {
     const r = buildRows(rm, calico());
     expect(r.find(x => x.name === 'traefik')!.resyncPending).toBe(true);
     expect(r.find(x => x.name === 'headlamp')!.resyncPending).toBe(false);
+  });
+
+  // gpillon/k4all-operator#216: the first minute of a cluster patch.
+  it('shows no state of the generation before as the state of this release', () => {
+    const rm = releaseManifest();
+    rm.metadata.generation = 8;
+    const ready = rm.status!.conditions![0];
+    expect(releaseNotSeen(rm)).toBe(false); // an operator that writes no number
+    ready.observedGeneration = 8;
+    expect(releaseNotSeen(rm)).toBe(false);
+    expect(buildRows(rm, calico())).toEqual(rows);
+
+    ready.observedGeneration = 7;
+    rm.status!.components!.metallb = { state: 'Failed', message: 'of the release before' };
+    expect(releaseNotSeen(rm)).toBe(true);
+    const old = buildRows(rm, calico());
+    const at = (name: string) => old.find(r => r.name === name)!;
+    for (const name of ['calico', 'metallb', 'cert-manager', 'traefik']) {
+      expect(at(name).state, name).toBe(NOT_SEEN_STATE);
+      expect(stateTitle(at(name))).toBe('The operator has not looked at this release yet.');
+    }
+    expect(at('metallb').status?.message).toBeUndefined();
+    expect(at('kubevirt').state.label).toBe('Off');
+    expect(at('ingress-nginx').state.label).toBe('Removed');
+    expect(at('calico').installedVersion).toBe('v3.33.1');
+    expect(summarize(old)).toMatchObject({ installed: 0, failed: 0, busy: 0 });
   });
 });
 
