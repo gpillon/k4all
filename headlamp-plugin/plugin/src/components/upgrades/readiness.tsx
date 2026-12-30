@@ -86,6 +86,7 @@ import {
   Selection,
   SEVERITY_TEXT,
   standingApprovals,
+  vmIsLost,
   WaitingFix,
   waitingText,
 } from '../../model/readiness';
@@ -336,6 +337,12 @@ function AcceptConfirm(props: {
               <Mono>{props.node}</Mono> is cordoned and drained: the drain deletes{' '}
               {refText(props.finding.object)}, and nothing recreates it.
             </Typography>
+          ) : vmIsLost(props.finding) ? (
+            <Typography>
+              <Mono>{props.node}</Mono> is cordoned and drained: the drain shuts down{' '}
+              {refText(props.finding.object)}, and nothing makes it again. The VM is lost, with
+              everything that is not on a volume of its own.
+            </Typography>
           ) : props.finding.kind === 'EtcdMemberAway' ? (
             <Typography>
               <Mono>{props.node}</Mono> is cordoned, drained and restarted. etcd then loses its
@@ -402,6 +409,9 @@ function acceptLabel(f: Finding, select: boolean): string {
   if (f.severity === 'Blocks') {
     if (f.kind === 'BarePod') {
       return select ? 'Go on: the drain deletes it' : 'go on: the drain deletes it';
+    }
+    if (vmIsLost(f)) {
+      return select ? 'Go on: the VM is lost' : 'go on: the VM is lost';
     }
     if (f.kind === 'EtcdMemberAway') {
       const stops = 'the Kubernetes API stops until enough etcd members are back';
@@ -793,6 +803,12 @@ export function FindingView(props: FindingViewProps) {
         <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>
           An approval names it, but without the decision Accept. From k4all-operator v0.8.5 that
           does not let the drain go on: accept it again.
+        </Typography>
+      )}
+      {answers?.refused === 'another' && !f.message?.includes('had this name before') && (
+        <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>
+          An Accept names it, but it is for another one, which had this name before: accept this
+          one.
         </Typography>
       )}
       {advice.advice && (

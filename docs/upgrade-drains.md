@@ -97,6 +97,23 @@ later with the same name holds its node again.
 A ClusterUpgrade then goes on by itself, and so does a HOLD in PREFLIGHT at its next check. On a single node nothing is
 drained, and the pod starts again after the reboot.
 
+### A VM without a VirtualMachine
+
+A running VirtualMachineInstance that no VirtualMachine and no other controller makes again is the same case: a drain that
+shuts it down loses it for good. From v2.8.6 a ClusterUpgrade, and a change of the node settings, does not cordon its node.
+The message says so, and names the VirtualMachineInstance, not its `virt-launcher` pod.
+
+- When its eviction strategy lets it move live, and it can, the drain moves it. It holds nothing.
+- When it could move but its strategy is `None`, move it yourself: `virtctl migrate <name>`.
+- Else stop it yourself (`kubectl delete vmi -n <namespace> <name>`), or choose **Accept**: the drain shuts it down. Only
+  what is on a volume of its own stays.
+
+One that ends by itself holds its node no longer. `k4all-upgrade` on a control plane has the same HOLD as long as the
+`Readiness:` of the operator is fresh, but it takes no Accept: move the VM or stop it. Without a fresh answer, and with
+`kubectl drain`, nothing holds it: the VM is shut down.
+
+On a single node nothing is drained and nothing asks: such a VM is lost at the reboot.
+
 ## VMs on a single node
 
 A single node is not drained, so its VMs run until the reboot and then shut down. The pod of a VM gets the VM's own

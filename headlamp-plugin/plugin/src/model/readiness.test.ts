@@ -6,6 +6,7 @@ import {
   clusterUpgradeRetryWaits,
   clusterUpgradeWithReadiness,
   cnpgFinding,
+  lostVmFinding,
   pdbFinding,
   remediationFailedFinding,
   SEED_FINDING_KINDS as SEED_KINDS,
@@ -46,6 +47,7 @@ import {
   shownOptions,
   sortFindings,
   standingApprovals,
+  toApproval,
   upgradeBinding,
   waitingFixes,
   waitingText,
@@ -544,6 +546,48 @@ describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFo
       refused: 'older',
     });
     expect(findingAnswers([], held, b, 'cp-2').refused).toBeUndefined();
+  });
+
+  it('writes the uid that the finding shows, and counts an Accept with a uid for that object only', () => {
+    const b = { release: 'v2.6.0' };
+    for (const f of [{ ...barePodFinding(), uid: 'u-1' }, lostVmFinding('u-1')]) {
+      const accept = toApproval(acceptAnswer(f, 'cp-2')!, b);
+      expect(accept.uid).toBe('u-1');
+      const none = { applied: [], accepted: false, appliedOther: {}, acceptedOther: [] };
+      expect(findingAnswers([accept], f, b, 'cp-2')).toEqual({ ...none, accepted: true });
+      const now = { ...f, uid: 'u-2' };
+      expect(findingAnswers([accept], now, b, 'cp-2')).toEqual({ ...none, refused: 'another' });
+      // One without a uid (an older page, or by hand) counts until the operator says that it is older.
+      const byName = toApproval({ ...acceptAnswer(f, 'cp-2')!, uid: undefined }, b);
+      expect(findingAnswers([accept, byName], now, b, 'cp-2').accepted).toBe(true);
+      const older = {
+        ...now,
+        message: `${f.message}; the Accept of acknowledge is older than this pod and its VirtualMachineInstance: approve it again`,
+      };
+      expect(findingAnswers([byName], older, b, 'cp-2').refused).toBe('older');
+      expect(findingAnswers([byName, { ...accept, uid: 'u-2' }], older, b, 'cp-2').accepted).toBe(
+        true
+      );
+
+      // It is written once, beside the one of the object before; the start review takes it over.
+      const cu = clusterUpgrade();
+      cu.spec = { targetRelease: 'v2.6.0', approvals: [accept as RemediationApproval] };
+      const path = ['spec', 'approvals'];
+      expect(addApprovalOps(cu, path, accept)).toEqual([]);
+      const next = toApproval(acceptAnswer(now, 'cp-2')!, b);
+      expect(addApprovalOps(cu, path, next)).toEqual([
+        { op: 'add', path: '/spec/approvals/-', value: next },
+      ]);
+      expect(
+        mergePreApproval([accept as RemediationApproval], {
+          release: 'v2.6.0',
+          answers: [acceptAnswer(now, 'cp-2')!],
+          shown: [{ node: 'cp-2', remediation: 'acknowledge', target: f.object }],
+        })
+      ).toEqual([next]);
+    }
+    // An operator before v0.9.0 shows none: nothing is written that it would not know.
+    expect(toApproval(acceptAnswer(barePodFinding(), 'cp-2')!, b)).not.toHaveProperty('uid');
   });
 
   it('counts an Accept of an etcd member that is away for the node it names', () => {

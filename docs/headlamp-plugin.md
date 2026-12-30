@@ -178,7 +178,9 @@ the drain, the node is drained anyway, up to the drain timeout; a pod that
 declares no controller is deleted by the drain). An approval that you wrote
 by hand for something that stops the drain counts only with
 `decision: Accept` (from vNEXT). Without it, or when the pod was made after
-the Accept, the card says so and has **Accept** again. **What k4all changed**
+the Accept, the card says so and has **Accept** again. **Accept** is for the pod
+that the card shows, and for no later one of its name (from v2.8.6), and a VM
+that nothing makes again has a card of its own. **What k4all changed**
 lists every fix k4all applied and puts back once the node is done; **Put
 back now** restores one at once, for a node that is not coming back. On a
 node still waiting for its drain, the fix's standing approval applies it

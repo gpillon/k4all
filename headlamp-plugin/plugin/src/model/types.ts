@@ -830,6 +830,8 @@ export interface Finding {
   /** PDBNeverAllows, CNPGSingleInstance, VMShutdown, ...: no enum, kinds come with rules. */
   kind: string;
   object: ObjectRef;
+  /** The object's uid, when its drain loses it for good (operator v0.9.0): for the uid of its Accept. */
+  uid?: string;
   message?: string;
   remediations?: RemediationOption[];
   /** Objects folded into an aggregated finding (Info). */
@@ -880,6 +882,8 @@ export interface RemediationApproval {
   /** Only for this node's drain; empty: every node of the upgrade. */
   node?: string;
   decision?: ApprovalDecision | string;
+  /** The object that an Accept is for, and no other one of its name (operator v0.9.0). */
+  uid?: string;
   /** The targetRelease it was given for. */
   release: string;
 }
@@ -890,6 +894,7 @@ export interface NodeRolloutApproval {
   target: ObjectRef;
   node?: string;
   decision?: ApprovalDecision | string;
+  uid?: string;
   /** 16 hex digits: the status.nodes.settingsHash it was given for. */
   settingsHash: string;
 }

@@ -133,7 +133,9 @@ its `runStrategy` says so, such as `Always`, and only on its own node when its d
 
 The check before the upgrade lists each VM and what will happen to it. To move a VM live before the drain, approve the
 fix `vm-migrate-first` for it, or set that fix to `auto`. **An upgrade does not wait for your answer**: without one the
-VM shuts down. For a VM that holds its node there is `vm-stop-start`. See
+VM shuts down. Only a VirtualMachineInstance that nothing would make again holds its node until you answer (from v2.8.6):
+see [A VM without a VirtualMachine](upgrade-drains.md#a-vm-without-a-virtualmachine).
+For a VM that holds its node there is `vm-stop-start`. See
 [upgrade-checks.md](upgrade-checks.md#the-fixes).
 
 **On a single node** nothing drains. The VMs shut down at the reboot. Each has its own grace period, but at most

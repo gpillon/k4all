@@ -71,7 +71,8 @@ Two of them can have either of the two lower severities:
 
 With more nodes, a VM with `VMShutdown` is often one that could move live. It shuts down because it has no
 `evictionStrategy`: see [VMs in an upgrade](virtualization.md#vms-in-an-upgrade). On a single node every VM shuts down,
-whatever its `evictionStrategy` is.
+whatever its `evictionStrategy` is. `VMShutdown` blocks for one kind of VM: one that nothing would make again (from v2.8.6), see
+[A VM without a VirtualMachine](upgrade-drains.md#a-vm-without-a-virtualmachine).
 
 ### Ceph
 
@@ -143,7 +144,7 @@ A finding offers its fixes in the order of this table.
 | `cnpg-disable-pdb` | `CNPGSingleInstance` | `spec.enablePDB: false` on the CloudNativePG Cluster, so the drain can evict the database | `enablePDB` as it was | the database is down until its pod runs again: seconds on network storage, the whole reboot on a volume of this node | yes |
 | `cnpg-maintenance-window` | `CNPGSingleInstance` | `spec.nodeMaintenanceWindow: {inProgress: true, reusePVC: true}`: the pod waits for its node and its volume | `nodeMaintenanceWindow` as it was | the database is down until the node is back, on network storage too | yes |
 | `cnpg-add-replica` | `CNPGSingleInstance`, unless a node selector or an affinity ties it to this node | `spec.instances: 2`, and waits up to 30 minutes for the replica on another node | `instances: 1`. The primary may stay where it went | no downtime. It needs room for a second volume, and time to copy the database | no |
-| `vm-migrate-first` | `VMShutdown`, when the VM could move live, and another node has a fitting CPU and room for it. Not for a VM with the clipboard hook | moves the VM live before the drain | nothing: the VM stays where it went | nothing | yes |
+| `vm-migrate-first` | `VMShutdown`, when the VM could move live, and another node has a fitting CPU and room for it. Not for a VM with the clipboard hook, or without a VirtualMachine | moves the VM live before the drain | nothing: the VM stays where it went | nothing | yes |
 | `vm-stop-start` | `VMShutdown`, `VMNotMigratable`, `SingleNodeShortStop`, for a VM with `runStrategy: Always` or `RerunOnFailure`, or `running: true` | stops the VM cleanly before the drain | its run strategy: it starts again. On its own node only when a volume or a device ties it there | the VM is down for the hop | yes |
 | `pdb-scale-up` | `PDBNeverAllows` of a Deployment, StatefulSet or ReplicaSet, when the budget would let a pod go with one replica more, and that one fits on another node | `spec.replicas` plus one | the count as it was | nothing | no |
 | `pdb-relax-for-node` | `PDBNeverAllows` and `PDBExhausted`, for a budget without an owner that is not Rook's | sets `maxUnavailable` to the number of its pods on this node, and removes `minAvailable` | the budget as it was | the budget protects nothing during the hop | no |
@@ -202,6 +203,7 @@ spec:
     - remediation: acknowledge
       target: {kind: Pod, namespace: tools, name: debug}
       decision: Accept
+      uid: 4f0c2f5e-8f0e-4c55-9d1c-6b1f0f3a7d21   # that pod and no later one of its name (optional, from v2.8.6)
       node: worker-2              # only this node's drain; left out: every node
       release: v2.8.0
 ```
@@ -219,6 +221,14 @@ spec:
   an Accept of its own, because the drain would delete that one too. k4all compares the pod with the last change of the
   approvals, so accept again in the addon, or take the old entry out and write it once more: saving the same list again
   changes nothing. Take an entry out when its pod is gone.
+- **With `uid`, an Accept is for that one object** (from v2.8.6): the pod, or the virtual machine below, that you saw. The
+  finding shows its `uid`, and the addon writes it. When another one has the name by now, the Accept does not count, and the
+  message says that it is for another one. An entry without `uid` works as above.
+- **A virtual machine that nothing makes again holds its node** (from v2.8.6): a VirtualMachineInstance that no
+  VirtualMachine and no other controller makes again, when the drain would shut it down. Its `VMShutdown` then blocks, and
+  the answer is `acknowledge` with
+  `target: {group: kubevirt.io, kind: VirtualMachineInstance, namespace: <namespace>, name: <name>}`: see
+  [A VM without a VirtualMachine](upgrade-drains.md#a-vm-without-a-virtualmachine).
 - **`NodeNotReady`, and Ceph with `HEALTH_ERR` or without a health, cannot be accepted.** The upgrade waits until that is
   over.
 - An answer counts only while its `release` is `spec.targetRelease`. It never carries over to the next upgrade.
