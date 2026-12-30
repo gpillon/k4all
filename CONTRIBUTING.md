@@ -26,7 +26,8 @@ The exact paths are in
 pull request needs no fragment.
 
 Open the pull request first, then add `bootc/upgrade/changes/<number>.yaml`,
-named after its number:
+named after its number. Until the file is there, the check `change-fragment` is
+red:
 
 ```yaml
 class: node
@@ -85,16 +86,22 @@ For whoever cuts the releases:
 - A script uses the exit code of `classify` (0: a cluster patch may be cut), not
   the file of `--verdict`: that looks green when the track only waits.
 
-The `change-fragment` check says what is missing or does not match the diff:
-`class: cluster` with a host change, or `preReboot: true` without one. It
-only warns.
+The `change-fragment` check fails when the fragment is missing, is not valid, or
+does not match the diff: `class: cluster` with a host change, or `preReboot: true`
+without one. The summary of its run says which, and has a file to copy.
+
+No label turns the check off, because the release needs the same answer. When the
+author cannot add the file, a maintainer does: in the branch of the pull request,
+or in a separate pull request that brings the file with the first one's number to
+`main`. After the second, close and reopen the pull request, and the check runs
+again.
 
 If a pull request was merged without a fragment, or with a wrong one, add or
 fix the file with its number in a new pull request.
 
 Do not delete fragments. The release commit of a node patch or a minor release
-deletes those of the changes it ships; a cluster patch keeps them, because the
-next node patch still reads them.
+deletes those of the changes it ships, but not the one of its own pull request; a
+cluster patch keeps them all, because the next node patch still reads them.
 
 ## Run the tests on your machine
 
@@ -179,8 +186,8 @@ down in [`bootc/upgrade/acceptances.yaml`](bootc/upgrade/acceptances.yaml).
 In the pull request that moves the version:
 
 1. Give it a change fragment with `class: minor`. With another class, or
-   without a fragment, the entry is refused. Only the pull request that adds
-   the minor to `releases.yaml` needs none (see below).
+   without a fragment, the entry is refused. Only in the pull request that adds
+   the minor to `releases.yaml` the entry does not depend on it (see below).
 2. Copy the entry that the red check prints in its summary into
    `acceptances.yaml`. It lists every such change of the move.
 3. Look at each change: who uses the field, and what happens to objects that

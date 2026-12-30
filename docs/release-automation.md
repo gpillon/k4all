@@ -41,7 +41,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | `chart-pins.yaml` | what a new chart changes in CRDs, values and images | yes |
 | `coupled-pins.yaml` | that versions which belong together move together | yes |
 | `next-release.yaml` | whether the release that it prepares may be tagged | no |
-| `change-fragment.yaml` | the [change fragment](../CONTRIBUTING.md#change-fragments). It only warns | no |
+| `change-fragment.yaml` | the [change fragment](../CONTRIBUTING.md#change-fragments) | no |
 | `release-pins.yaml` | that each pinned image, chart and URL exists. It only warns | no |
 
 **For a release**
