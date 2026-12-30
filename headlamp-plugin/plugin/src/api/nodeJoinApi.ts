@@ -23,7 +23,7 @@ import {
   sharedAddress,
 } from '../model/nodeJoin';
 import { writeQuery } from '../model/patch';
-import { K4ALL_GROUP, K4ALL_GROUP_VERSION } from '../model/types';
+import { K4ALL_GROUP, K4ALL_GROUP_VERSION, NodeLike } from '../model/types';
 import { listItems, OPERATOR_NAMESPACE, Polled, usePolled } from './clusterObjects';
 
 export const JOIN_PATH = `/apis/${K4ALL_GROUP_VERSION}/nodejoinrequests`;
@@ -51,6 +51,18 @@ export function useJoinRequests(fast: boolean): JoinRequests {
   );
   const refresh = React.useCallback(() => setNonce(n => n + 1), []);
   return { ...list, refresh };
+}
+
+/**
+ * Whether the Node of a machine that joined is not in the cluster any more.
+ * Only the API server's 404 for that name says so: the live list can be old,
+ * or not there.
+ */
+export function useNodeGone(r: NodeJoinRequestObject, nodes: NodeLike[]): boolean {
+  const name = r.status?.phase === 'Joined' ? r.status.nodeName : undefined;
+  const look = !!name && !nodes.some(n => n.metadata.name === name);
+  const path = `/api/v1/nodes/${encodeURIComponent(name ?? '')}`;
+  return usePolled(look ? path : null, () => ApiProxy.request(path), null).missing && look;
 }
 
 const post = (request: object) =>

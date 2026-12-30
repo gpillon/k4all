@@ -56,6 +56,7 @@ import {
   newAnswers,
 } from '../../model/machineJoin';
 import { isOpen, NodeJoinRequestObject, timeLeft } from '../../model/nodeJoin';
+import { NodeLike } from '../../model/types';
 import {
   diskWords,
   HostDisk,
@@ -275,7 +276,7 @@ export function MachineForm(props: {
   host: HostObject;
   /** The same one in the last list; null when it is not there. */
   live: HostObject | null;
-  nodes: string[];
+  nodes: NodeLike[];
   releases: string[];
   onClose: () => void;
   onSent: () => void;
@@ -294,7 +295,7 @@ export function MachineForm(props: {
   const latest = asked === undefined ? props.live : asked;
   const change = changeOf(host, latest);
 
-  const errors = machineErrors(host, answers);
+  const errors = machineErrors(host, answers, props.nodes);
   const chosen = diskChoices(host).find(c => c.path && c.path === answers.disk)?.disk;
   const set = (more: Partial<MachineAnswers>) => setAnswers(a => ({ ...a, ...more }));
   const over = networkStart(host);

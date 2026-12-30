@@ -34,8 +34,10 @@ import {
   FileField,
   fileName,
   fileRelease,
+  nameUse,
 } from '../../model/nodeFile';
 import { JoinForm, NodeJoinRequestObject } from '../../model/nodeJoin';
+import { NodeLike } from '../../model/types';
 import { Mono } from '../common/ui';
 
 function FileDocs(props: { section: string; children: React.ReactNode }) {
@@ -95,7 +97,7 @@ export function FileFields(props: {
   /** The admin pressed the button: an empty field is an error too. */
   tried: boolean;
   /** The nodes that the cluster has. */
-  nodes: string[];
+  nodes: NodeLike[];
   onChange: (answers: FileAnswers) => void;
   /** Another form than the one of the file. It has a question of its own for the disk. */
   form?: string;
@@ -123,14 +125,13 @@ export function FileFields(props: {
       />
     );
   };
-  const taken = props.nodes.includes(a.name.trim());
   return (
     <Stack spacing={2.5} sx={{ width: '100%', maxWidth: 640 }}>
       {field(
         'name',
         'Name (optional)',
-        taken
-          ? 'The cluster has a node with this name. Take another one, if this is not the same machine.'
+        nameUse(a.name.trim(), props.nodes)
+          ? 'The cluster has a node with this name, and it is not Ready. Take the name only for the same machine, installed again.'
           : 'How the node is called in the cluster. Without one, k4all makes it.',
         'worker-7'
       )}

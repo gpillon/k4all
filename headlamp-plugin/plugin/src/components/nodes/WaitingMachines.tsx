@@ -33,7 +33,7 @@ import {
 import { classifyError } from '../../model/errors';
 import { HereFrom, MACHINE_SINCE, machineHere, whyNotHere } from '../../model/machineJoin';
 import { isOpen, NodeJoinRequestObject } from '../../model/nodeJoin';
-import { ClusterConfigObject, ReleaseManifestObject } from '../../model/types';
+import { ClusterConfigObject, NodeLike, ReleaseManifestObject } from '../../model/types';
 import {
   BootServer,
   bootServer,
@@ -273,8 +273,8 @@ export function WaitingMachines(props: {
   /** The served NodeJoinRequest has the fields for a machine. */
   machineServed: boolean;
   releases: string[];
-  /** The names of the nodes that the cluster has. */
-  nodes: string[];
+  /** The nodes that the cluster has. */
+  nodes: NodeLike[];
   requests: NodeJoinRequestObject[];
   /** A request for a machine was made. */
   onSent: () => void;

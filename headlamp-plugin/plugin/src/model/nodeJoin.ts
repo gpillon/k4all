@@ -253,7 +253,11 @@ function machineView(phase: string | undefined): { label: string; tone: Tone; bu
   }
 }
 
-export function phaseView(r: NodeJoinRequestObject): {
+/** gone: the Node of a machine that joined is not in the cluster any more. */
+export function phaseView(
+  r: NodeJoinRequestObject,
+  gone = false
+): {
   label: string;
   tone: Tone;
   busy?: boolean;
@@ -271,6 +275,9 @@ export function phaseView(r: NodeJoinRequestObject): {
         ? machineView(r.status.machine?.phase)
         : { label: 'Open', tone: 'info' };
     case 'Joined':
+      if (gone) {
+        return { label: 'Joined, Node gone', tone: 'neutral' };
+      }
       return r.status?.nodeReady
         ? { label: 'Joined, Ready', tone: 'success' }
         : { label: 'Joined, not Ready yet', tone: 'info', busy: true };
