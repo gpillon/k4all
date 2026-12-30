@@ -5184,10 +5184,11 @@ class Upgrader:
             if not staged:
                 self._download(image)
         except UpgradeError as exc:
-            record.update(reason=str(exc),
+            host.log(str(exc))          # with the command and all bootc said
+            record.update(reason=bootc_reason(str(exc)),
                           failedAt=host.now().isoformat(timespec="seconds"))
             save_download(host, record)
-            raise
+            raise UpgradeError(record["reason"]) from exc
         record["took"] = {where: max(0, free - host.free_gib(where))
                           for where, free in record["free"].items()}
         save_download(host, record)
@@ -9483,6 +9484,20 @@ def kube_vip_interface_pass(host, upgrader, state):
 DOWNLOAD_FILE = STATE_DIR + "/download.json"
 # After a download that failed: the next try. bootc keeps the layers it has.
 DOWNLOAD_RETRY = datetime.timedelta(minutes=10)
+
+
+def bootc_reason(text):
+    """Why bootc failed, short enough for the status of a ClusterUpgrade: the
+    end of its last `error:` line. bootc names the cause last, after each step
+    that led to it, and Host.run puts the whole command before."""
+    errors = [line for line in text.splitlines() if line.startswith("error: ")]
+    if not errors:
+        return text
+    steps = errors[-1].split(": ")[1:]
+    reason = steps.pop()
+    while steps and len(steps[-1]) + 2 + len(reason) <= 150:
+        reason = steps.pop() + ": " + reason
+    return reason
 
 
 def load_download(host):

@@ -110,6 +110,26 @@ def test_a_failed_download_says_why_and_is_tried_again_later(node, monkeypatch):
     assert node.annotations[STATE] == "v2.5.0 Done"
 
 
+def test_what_bootc_says_last_is_the_reason(node, monkeypatch):
+    # What Host.run raises on a node whose registry does not answer: the
+    # command alone is longer than the line of a ClusterUpgrade.
+    image = "ghcr.io/gpillon/k4all-bootc@sha256:" + "b9" * 32
+    failing_switch(node, monkeypatch, stderr=(
+        "systemd-run --wait --collect --quiet --unit k4all-bootc-switch-1 -- "
+        "/usr/bin/bootc switch --download-only %s failed (rc=1): Started.\n"
+        "error: Switching: Switching (ostree): Preparing import: Fetching "
+        "manifest: failed to invoke method OpenImage: fetching manifest in "
+        "%s: pinging container registry ghcr.io: Get \"https://ghcr.io/v2/\": "
+        "dial tcp 192.0.2.1:443: i/o timeout\n"
+        "k4all-bootc-switch-1.service: Failed with result 'exit-code'."
+        % (image, image)))
+    ask(node)
+    agent(node)
+    assert node.annotations[STATE] == (
+        "v2.5.0 Failed: pinging container registry ghcr.io: Get "
+        "\"https://ghcr.io/v2/\": dial tcp 192.0.2.1:443: i/o timeout")
+
+
 def test_a_power_loss_in_the_download_goes_on_after_the_boot(node, monkeypatch):
     class PowerLoss(BaseException):
         pass
