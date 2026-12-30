@@ -240,6 +240,11 @@ KUBE_VIP_LEASE = "plndr-cp-lock"
 # KUBE_VIP_SETTLED: then it looks no more until the next boot.
 KUBE_VIP_LOOK = "/run/k4all/kube-vip-interface"
 KUBE_VIP_SETTLED = "settled"
+# Where kube-vip's manifest waits while another control plane takes the API
+# address (Upgrader.give_api_address): not a directory the kubelet reads, and
+# the filesystem of the manifest, so that each move is one rename.
+KUBE_VIP_ASIDE = "/etc/kubernetes/kube-vip.yaml.k4all-aside"
+API_ADDRESS_SECONDS = 15
 # The last steps of the bootstrap node's first boot: deploy-operator.sh is
 # through, and no pod is left on the bridge CRI-O lent (k4all-utils).
 OPERATOR_DEPLOYED = "/opt/k4all/operator-deployed.done"
@@ -5525,11 +5530,13 @@ class Upgrader:
         the reboot. The reboot waits at most twice podStopMaxSeconds."""
         host = self.host
         most = pod_stop_max_seconds(self.cfg)
+        self.give_api_address()
         host.log("stopping kubelet and the pods (each within its grace "
                  "period: at least %d s, at most %d s)" % (POD_STOP_SECONDS, most))
         # Best effort: the reboot is decided. Whatever fails here is logged,
         # and the reboot goes on.
         self._best_effort(["systemctl", "stop", "kubelet"], 120)
+        put_kube_vip_back(host)     # nothing starts it before the next boot
         plan = self._pod_stop_plan(most)
         if not plan:
             return
@@ -5555,6 +5562,81 @@ class Upgrader:
                 "".join("%d %s\n" % (seconds, pod) for seconds, pod, _, _ in group))
             if got is not None:
                 self._report_pod_stops(group, got.stdout)
+
+    def give_api_address(self):
+        """Before a reboot: give the API address to another control plane,
+        so that it is away for about a second. kube-vip that stops together
+        with this node's API server cannot give its lease up, and the others
+        wait until that runs out (k4all#375).
+
+        kube-vip gives it up when the kubelet stops its pod, so its manifest
+        goes aside until another node answers at the address. stop_pods then
+        stops the kubelet and puts the manifest back. After a power loss in
+        between, `resume` at boot or the agent does. Best effort, as all of
+        stop_pods: it never stops the reboot."""
+        try:
+            why = self._give_api_address()
+        except Exception as exc:  # pylint: disable=broad-except
+            why = short_message(exc)[-200:]
+        if why:
+            self.host.log("before the reboot: the API address is not given to "
+                          "another control plane: %s" % why)
+
+    def _give_api_address(self):
+        """None when another control plane has the address, else why not."""
+        host = self.host
+        if not host.exists(KUBE_VIP_MANIFEST):
+            return "no kube-vip on this node"
+        kc, me = self._kubeconfig(), self._node_name()
+        mine = load_yaml_file(host, KUBE_VIP_MANIFEST)
+        address = kube_vip_env_value(mine, "address")
+        if not address:
+            return "%s names no address" % KUBE_VIP_MANIFEST
+
+        def read(*what):
+            return json.loads(kubectl(host, kc, [
+                "-n", "kube-system", "get"] + list(what)
+                + ["-o", "json", "--request-timeout=5s"]).stdout)
+        holder = (read("lease", KUBE_VIP_LEASE).get("spec")
+                  or {}).get("holderIdentity")
+        if holder != me:
+            return "%s has it" % (holder or "no node")
+        others = [node for node in self._cluster_nodes() or []
+                  if LABEL_CONTROL_PLANE in (node["metadata"].get("labels") or {})
+                  and node["metadata"]["name"] != me]
+        if not others:
+            return "there is no other one"
+        running = {pod["metadata"]["name"] for pod in read("pods")["items"]
+                   if node_ready(pod)}
+        if not any(node_ready(node) and "kube-vip-" + node["metadata"]["name"]
+                   in running for node in others):
+            return "no other one is Ready and runs kube-vip"
+        os.replace(host.path(KUBE_VIP_MANIFEST), host.path(KUBE_VIP_ASIDE))
+        began = host.now()
+        while not self._answers_elsewhere(
+                kc, address, kube_vip_env_value(mine, "port") or "6443"):
+            if (host.now() - began).total_seconds() >= API_ADDRESS_SECONDS:
+                return "none answers at %s after %d s" % (address,
+                                                          API_ADDRESS_SECONDS)
+            host.sleep(0.5)
+        host.log("before the reboot: another control plane has the API address "
+                 "%s" % address)
+        return None
+
+    def _answers_elsewhere(self, kc, address, port):
+        """An API server answers at ``address``, and this node does not have
+        that address."""
+        here = self.host.run(["ip", "-o", "addr", "show", "to", address],
+                             check=False)
+        if here.returncode != 0 or here.stdout.strip():
+            return False
+        # The name is in the certificate of every API server; the address is
+        # not where the endpoint of the cluster is a name.
+        return kubectl(self.host, kc, [
+            "get", "--raw", "/readyz", "--server", "https://%s:%s"
+            % ("[%s]" % address if ":" in address else address, port),
+            "--tls-server-name", "kubernetes", "--request-timeout=2s"],
+            check=False).returncode == 0
 
     def _pod_networks(self, pods):
         """{pod id: NODE or POD}, the network namespace of each pod sandbox
@@ -9067,6 +9149,7 @@ def cmd_resume(host, cfg, args, upgrader):
     the hop ran with the tool of the release it left (ADR-0004)."""
     if args.boot:
         heal_kubelet_cri_endpoint(host)
+    put_kube_vip_back(host)
     state = load_state(host)
     reboot_hold_is_over(host, state)    # the one HOLD that ends by itself
     if not _active(state):
@@ -9361,6 +9444,22 @@ def agent_interrupted_sync(host, upgrader, state, target):
     return outcome
 
 
+def put_kube_vip_back(host):
+    """kube-vip's manifest, set aside by Upgrader.give_api_address, back in
+    its place. One that was written there meanwhile stays."""
+    if not host.exists(KUBE_VIP_ASIDE):
+        return
+    try:
+        if host.exists(KUBE_VIP_MANIFEST):
+            os.remove(host.path(KUBE_VIP_ASIDE))
+        else:
+            os.replace(host.path(KUBE_VIP_ASIDE), host.path(KUBE_VIP_MANIFEST))
+        host.log("kube-vip: %s is back in its place" % KUBE_VIP_MANIFEST)
+    except OSError as exc:
+        host.log("WARNING: kube-vip: %s cannot go back to %s: %s"
+                 % (KUBE_VIP_ASIDE, KUBE_VIP_MANIFEST, exc))
+
+
 def kube_vip_interface_pass(host, upgrader, state):
     """The agent's look at kube-vip's interface, until it is right once in
     this boot (follow_main_interface): a later change of the network is made
@@ -9393,6 +9492,7 @@ def cmd_agent(host, cfg, args, upgrader):
     outside the window. Without a target it never starts anything.
     """
     role = node_role(host)
+    put_kube_vip_back(host)     # this pass has the lock: no hop is at it
     if not upgrader._kubeconfig():
         return 0
     if kube_vip_interface_pass(host, upgrader, load_state(host)):

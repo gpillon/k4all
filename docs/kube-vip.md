@@ -48,8 +48,11 @@ On the node that has it, `ip -4 -o addr show | grep 192.0.2.10/` shows the addre
 
 ## When the address does not answer
 
-**For 15 to 20 seconds** that is normal, when the control plane that had it restarts or stops. The lease has to run out
-before another one takes the address.
+**For about a second** that is normal in an upgrade: before the control plane that has the address reboots, it gives it to
+another one, see [Before a reboot](#before-a-reboot).
+
+**For 15 to 20 seconds** that is normal, when the control plane that had it stops in another way: a reboot by hand, a
+fault. The lease has to run out before another one takes the address.
 
 **For longer:** each control plane still answers on its own address. On one of them:
 
@@ -120,6 +123,22 @@ What it changes:
 - a file that cannot be read stays as it is. The hop goes on and says so in
   `upgrade-message`;
 - the old file goes to `/var/lib/k4all/upgrade/backup/`.
+
+### Before a reboot
+
+`k4all-upgrade` of v2.8.6 or later gives the API address to another control plane before it reboots the one that has it:
+in a hop, in the rollback of a hop, and for the kernel arguments of the [node settings](node-settings.md). It moves
+`kube-vip.yaml` to `/etc/kubernetes/kube-vip.yaml.k4all-aside`, waits until another node answers at the address, stops the
+kubelet, and moves the file back for the next boot. A hop is done by the release that the node leaves, so a hop **from** a
+release before v2.8.6 does not do it.
+
+The reboot goes on without it, and the address is away for 15 to 20 seconds, when
+
+- there is no other control plane, or none that is Ready and runs kube-vip;
+- no other node answers at the address within 15 seconds.
+
+The log of the hop says which, in the line `before the reboot: the API address is not given to another control plane`.
+After a power loss in that moment the file is moved back after the next boot, within about a minute.
 
 ### The interface of the API address
 
