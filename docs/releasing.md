@@ -497,7 +497,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    VMs: a fresh install, and the hops from the release before and from `minFrom`. A
    red test stops here, with nothing published:
    ["When the build of a tag failed"](#when-the-build-of-a-tag-failed) says how to go on.
-4. The job `release` makes a draft with all the files, compares their sha256 with
+4. The job `release` makes a draft with all the files, the
+   [files of the installer](#the-files-of-the-installer) too, compares their sha256 with
    the ones of the build, and publishes it as a prerelease, not as Latest. The
    text of the release says that clusters do not take it yet. The summary of the
    run prints the commands of steps 6 and 7.
@@ -547,6 +548,51 @@ files again. No re-run uploads a file to a published release.
 
 A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
+## The files of the installer
+
+A boot server starts the installer of k4all on a machine without its ISO. From v2.8.6 on,
+each release with an OS image publishes what it needs, about 1.2 GB for each architecture
+(`x86_64` and `aarch64`):
+
+| Asset | In the ISO |
+|---|---|
+| `k4all-installer-VERSION-ARCH-vmlinuz` | `images/pxeboot/vmlinuz` |
+| `k4all-installer-VERSION-ARCH-initrd.img` | `images/pxeboot/initrd.img` |
+| `k4all-installer-VERSION-ARCH-install.img` | `images/install.img` |
+| `k4all-installer-VERSION-ARCH-product.img` | `images/product.img` |
+| `k4all-installer-VERSION-ARCH-k4all_updates.img` | `images/k4all_updates.img` |
+
+They are the bytes of the bootstrap ISO of the same build, the one that the VM test installs
+(on x86_64). The kickstart is not in them. The job `build-iso` copies them out of the ISO, and
+the job `release` uploads them like the ISOs.
+
+**A boot server reads `installer-files.json` first**, an asset of the same release:
+
+```json
+{"schema": 1, "release": "v2.8.6", "image": "ghcr.io/gpillon/k4all-bootc", "indexDigest": "sha256:...",
+ "files": [{"name": "k4all-installer-v2.8.6-x86_64-vmlinuz", "architecture": "x86_64",
+            "path": "images/pxeboot/vmlinuz", "size": 19024232, "sha256": "..."}]}
+```
+
+`path` is the place of the file below the address in `inst.stage2`. `indexDigest` is the OS
+image of the release, as in `upgrade-graph.json`. The files have no signature, like the ISOs:
+their sha256 is the check, in this list and in GitHub's API.
+
+**Which release to ask** depends on the OS image of the cluster. For a cluster patch it is its
+image release: `upgrade-graph.json` of the cluster patch names it.
+
+```bash
+V=v2.8.7        # the release of the cluster
+curl -fsSL "https://github.com/gpillon/k4all/releases/download/$V/upgrade-graph.json" |
+  jq -r --arg v "$V" 'first(.clusterPatches[] | select(.version == $v) | .imageRelease) // $v'
+```
+
+A release before v2.8.6 has no `installer-files.json`. Its files are only in its ISOs.
+
+A file that is missing, in the ISO or in the draft, stops the build before anything is
+published. After that they are assets like the others: when one is gone or has another sha256
+than in the tests, [the promotion](#promoting-a-candidate) does not take the release.
+
 ## Cutting a cluster patch
 
 This is how a person cuts one. The release automation can do steps 1 and 2 by itself:
@@ -563,6 +609,9 @@ The release of a cluster patch has three assets:
   version. The upgrade graph pins it by its sha256;
 - `upgrade-graph.json`, with the new entry of `clusterPatches`;
 - `k4all-bridge.sh`, as in every release.
+
+It has no [files of the installer](#the-files-of-the-installer): those of its image release
+count.
 
 The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
