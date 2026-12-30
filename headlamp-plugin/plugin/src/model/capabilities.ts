@@ -128,6 +128,12 @@ export const CAPABILITY_SINCE = {
    * (gpillon/k4all-operator#231). Before, k4all applied them all the same.
    */
   acceptStopsAuto: 'v0.8.3',
+  /**
+   * NodeJoinRequest (k4all v2.8.6): one new node joins with a code that the
+   * operator makes. The Add node page asks the API server whether the kind
+   * is served and uses this only to say when it comes.
+   */
+  nodeJoin: 'v0.9.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -153,6 +159,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   galleria: 'v2.7.6',
   nodeNetwork: 'v2.7.7',
   clusterPatches: 'v2.8.0',
+  nodeJoin: 'v2.8.6',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

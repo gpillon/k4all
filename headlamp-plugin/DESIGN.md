@@ -97,7 +97,7 @@ Non-goals (and why):
 
 Sidebar (cluster scope): `k4all` (icon `mdi:hexagon-multiple-outline`) with
 Overview, Upgrades, Network, Settings, Virtualization, Node settings,
-Storage, Components. Routes, all cluster-prefixed by Headlamp:
+Add node, Storage, Components. Routes, all cluster-prefixed by Headlamp:
 
 | Route name | Path | Screen |
 |---|---|---|
@@ -107,6 +107,7 @@ Storage, Components. Routes, all cluster-prefixed by Headlamp:
 | `k4all-settings` | `/k4all/settings?tab=features\|ingress\|networking\|install` | Settings |
 | `k4all-settings-virtualization` | `/k4all/settings/virtualization` (anchors `#feature-gates`, `#vm-state`, `#metadata`) | Virtualization (3.8) |
 | `k4all-settings-nodes` | `/k4all/settings/nodes` | Node settings (3.9) |
+| `k4all-add-node` | `/k4all/add-node` | Add node (3.13) |
 | `k4all-settings-storage` | `/k4all/settings/storage` | Storage (3.10) |
 | `k4all-components` | `/k4all/components` | Components |
 | `k4all-component` | `/k4all/components/:name` | Component detail |
@@ -1160,6 +1161,83 @@ applying, waits for confirmation or a test runs; a write refreshes them at
 once. NodeNetworkStates are asked only when a node lacks the operator's
 inventory, the Advanced tab's objects only while that tab is open.
 
+### 3.13 Add node (k4all v2.8.6)
+
+`/k4all/add-node`: the operator's `NodeJoinRequest` (v0.9.0), one request
+per new node. `src/model/nodeJoin.ts` and `nodeFile.ts`,
+`src/api/nodeJoinApi.ts`, `src/components/nodes/AddNodePage.tsx`,
+`joinParts.tsx` and `joinFile.tsx`.
+
+**Two ways.** With a file (`form: profile`) a k4all ISO installs the machine
+and joins it, and nothing is typed on it. With a command the admin installs
+the machine first. The file is first and chosen, because it has fewer steps
+and cannot be typed wrong. It cannot erase a disk by accident: the form has
+no disk until the admin writes one. The choice is on the page only when both
+ways work (`fileWorks`): the served CustomResourceDefinition has
+`spec.profile`, and every node runs `FILE_SINCE` (v2.8.6) or later, whose
+ISO reads the file. Else the page has the command, and one quiet sentence
+says from which release the file works. Nodes on several releases that all
+read it: the operator waits for the end of the upgrade, and the form says so.
+
+**The form of the file** has the name (optional), the disk, DHCP or a fixed
+IPv4 address, and SSH keys. The checks (`fileErrors`) are the ones of the
+operator, the patterns of its CRD and `checkProfile`: change both. An error
+is at its field, after the admin has left it or pressed the button, which
+brings the keyboard to the first one. The button is never off for an error.
+A comment of an SSH key that the operator refuses is left out of the
+request. No password: a hash would stand in the request. The network card
+and the password hash are in the API only.
+
+**The code** opens the cluster, and for a control plane it is worth the whole
+cluster. The rules of the page:
+
+- The Secret of `status.secretRef` is read once, when the page shows the
+  code: for the request that was made here, or after "Show the code".
+- Only while the phase is `Ready` and the request is not being deleted
+  (`codeSecret`). The component that holds the code goes with the phase.
+  While the cluster does not answer, the code goes at `expiresAt`.
+- It is not in the address, a storage, a log or an attribute such as an
+  `aria-label`. An error of that read is said in the page's own words: the
+  message of the API client could quote the answer.
+- It must be base64, because it goes into a root shell on the new node.
+
+**The file** (`k4allnode.iso` of the same Secret) is worth the same:
+
+- It is read at each press of the download button, and goes to the browser as
+  a Blob. No state of the page has it. The object URL is let go 10 seconds
+  later, because a browser may take it only after the click.
+- When the join closes while it is read, it is not handed out. It must be an
+  ISO 9660 image with the label `K4ALLNODE`.
+- Its name is the one of the node, or of the request when the node has none.
+- The page names the ISO `k4all-attended`, although each one takes the file:
+  it is the one that asks, and erases nothing, when it does not find the
+  file. The release is the one in the operator's message, which is in the
+  file too, and not what the nodes run later.
+
+**What to type** follows the releases of the nodes (`nodeRelease` and
+`nodes[].release` in `ClusterUpgrade.status`, not `currentRelease`, which a
+cluster patch changes alone): from v2.8.3 `join_cluster.sh` asks for the code,
+which keeps it out of the node's journal, and the page says that in one
+sentence; before, the code is its argument.
+The page asks nothing. The button "My ISO has another release"
+(`aria-expanded`) opens the question, and closing it goes back to the nodes.
+With no known release, or with nodes on both sides of v2.8.3, the question is
+open, with the reason and with nothing chosen, and the page shows the
+argument, which works everywhere.
+
+**A control plane** needs a second confirmation. The page reads
+`controlPlaneEndpoint` from `kubeadm-config`, as the operator does, and makes
+no request when it is missing. When it cannot be read, the request says it.
+
+**Data.** The requests are polled every 10 s, every 2 s while one is open or
+its node is not Ready. Closed ones are polled too: `Expired` can become
+`Joined`, and `Joined` can become `Failed`. `otherNodeNames` is an alarm at
+the top of the page until the request is deleted.
+
+**Rights.** Three SelfSubjectAccessReviews: create, delete, read the Secret.
+Without create the page is one sentence. Without the Secret it makes no
+request. A review that fails is not a no.
+
 ## 4. Field mapping
 
 Paths are under `ClusterConfig.spec` unless stated. "Consumer" is what acts
@@ -1238,6 +1316,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `bridgeInUse` | v0.8.0 (k4all v2.8.0) | a list of a bridge's users that the user may not read does not stop a delete: the operator holds it itself (3.12) |
+| `nodeJoin` | v0.9.0 (k4all v2.8.6) | words why the Add node page cannot work; the page itself is gated on the kind being served, its file on `spec.profile` in the kind and on the release of the nodes (3.13) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
 | `ovsCniOffGuard` | v0.8.0 (k4all v2.8.0) | the switch of OVS secondary networks cannot be turned off once Multus is installed, and the warning of an older operator goes (4.1) |
 | `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
@@ -1568,6 +1647,7 @@ therefore wrapped in `K4allLive` (`src/api/live.tsx`, logic in
 | Ingresses on the nginx class | `list,watch` on `ingresses` (`networking.k8s.io`); "Switch to traefik": `patch` on `ingresses`, and on `services` for backend-protocol HTTPS |
 | v2.7.0 pages | `list` on `kubevirts` (`kubevirt.io`), `storageclasses`, `storageprofiles` (`cdi.kubevirt.io`), `cephclusters` (`ceph.rook.io`); `get` on the kubevirt-manager leftovers; saving and Pause / Resume: `patch` on `clusterconfigs` |
 | Network page (3.12) | `list` on `networkbridges`, `clusternetworks`, `networktests`, `firewallrules`; `list` on nmstate's `nodenetworkstates`, `nodenetworkconfigurationpolicies`, `nodenetworkconfigurationenactments` and on `network-attachment-definitions` (`k8s.cni.cncf.io`). Before a bridge is deleted: `list` on `pods` and `virtualmachines` (`kubevirt.io`). Changes: `create,patch,delete` on the four k4all kinds (Keep the change and Undo now are patches; undoing an object never confirmed is a delete) |
+| Add node (3.13) | `create,list,delete` on `nodejoinrequests`, `get` on Secrets in `k4all-operator-system` (the code, the file), `get` the ConfigMap `kube-system/kubeadm-config` and the CustomResourceDefinition of the kind. For cluster admins only: no role of `distribution/rbac.yaml` has them |
 | Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to), `list` pods in `headlamp` (the node this page runs on, 3.11); without them the pages say "unknown" or give the rule |
 
 The plugin asks the API server (SelfSubjectAccessReview via
@@ -1575,7 +1655,7 @@ The plugin asks the API server (SelfSubjectAccessReview via
 and disables the controls with an explanation instead of failing on click.
 The readiness controls of 0.3.0 (3.11) are not shown at all to a user
 without the right: a viewer sees the report, the blockers and the records,
-and no button of theirs. No read needs a Secret.
+and no button of theirs. Only the Add node page reads a Secret.
 `distribution/rbac.yaml` has `k4all-viewer`, `k4all-editor` and
 `k4all-upgrader` (patch on the ClusterUpgrade `k4all` only; an upgrade
 reboots every node, so it is a role of its own). k4all's default login

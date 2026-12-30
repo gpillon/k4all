@@ -139,6 +139,10 @@ class Links:
         return next((OLD + folder + rest for folder in ("", "user/", "development/")
                      if OLD + folder + rest in self.tag.paths), path)
 
+    def _is_folder(self, path, tree=None):
+        """At the tag, or in the place that a page was taken from."""
+        return any(one.startswith(path + "/") for one in tree.paths) if tree else path in self.folders
+
     @staticmethod
     def between(page, name, anchor=""):
         """The relative address of a page, seen from another one."""
@@ -146,7 +150,7 @@ class Links:
         return (up + (name + "/" if name else "") or "./") + ("#" + anchor if anchor else "")
 
     def github(self, path, anchor="", tree=None):
-        kind = "tree" if path in self.folders else "blob"
+        kind = "tree" if self._is_folder(path, tree) else "blob"
         return "%s/%s/%s/%s%s" % (REPOSITORY, kind, (tree or self.tag).tag,
                                   urllib.parse.quote(path), "#" + anchor if anchor else "")
 
@@ -172,7 +176,7 @@ class Links:
             return self.between(page, START)
         tree = self.trees.get(source)
         if path not in self.tag.paths and path not in self.folders and path not in self.names:
-            if tree and path in tree.paths and not (
+            if tree and (path in tree.paths or self._is_folder(path, tree)) and not (
                     path.startswith(OLD) and self.is_for_users(path)):
                 return self.github(path, anchor, tree)      # of the place that has the page
             return self._is_dead(page, target, "%s has no %s" % (self.tag.tag, path),
