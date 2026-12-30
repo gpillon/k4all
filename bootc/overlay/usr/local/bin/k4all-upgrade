@@ -3505,6 +3505,10 @@ def desired_kube_vip(existing, ha, interface, version, kubeconfig):
 # kubelet or reboots, and answers node-settings-applied once kubelet is
 # Ready. node-settings-message says why it waits ("waiting: ...") or
 # refuses (anything else: the operator shows the rollout Blocked).
+# A message that starts with OTHER_KARGS stands next to a target that counts
+# as applied: the node booted a deployment without the kernel arguments of
+# its settings (`bootc rollback`). The agent changes nothing then: the
+# operator holds the rollout until a person decides (#489).
 
 # Page sizes of spec.nodes.hugepages and their kernel names, in the order
 # their kernel arguments are written.
@@ -3519,6 +3523,9 @@ NODE_SETTINGS_KARG_KEYS = HUGEPAGE_KEYS + IOMMU_KEYS
 NODE_SETTINGS_READY_SECONDS = 180
 NODE_SETTINGS_CONFIG_BACKUP = STATE_DIR + "/node-settings-kubelet-config.yaml"
 WAITING = "waiting: "
+# The operator (otherKargsPrefix) reads this text. One that does not know it
+# takes it for a node that waits, never for a refusal.
+OTHER_KARGS = WAITING + "other kernel arguments than its settings: "
 
 
 def karg_key(arg):
@@ -3668,9 +3675,26 @@ def remove_kubelet_state(host):
     return removed
 
 
+def own_kargs(record, args):
+    """(ours, other): which list of ``record`` says what k4all added to the
+    kernel arguments ``args``, and the one that is left. /etc has one file for
+    two deployments: the new one takes the file as it is at the shutdown, and
+    the one before keeps it for a rollback. So a change writes both lists,
+    ``kargs`` and ``otherKargs``. The longest that ``args`` has whole is it."""
+    kargs, other = record["kargs"], record.get("otherKargs")
+    if other is None:
+        return kargs, None
+
+    def fit(owned):
+        return -1 if _split_owned(owned, args)[1] else len(owned)
+    return (other, kargs) if fit(other) > fit(kargs) else (kargs, other)
+
+
 def load_node_settings(host):
-    """/etc/k4all/node-settings.json: kargs (what k4all added), applied,
-    kubeletCPU (the CPU manager fields kubelet runs with), inflight."""
+    """/etc/k4all/node-settings.json: kargs (what k4all added), otherKargs
+    (own_kargs), applied, checkedBoot (the boot seen with the kernel arguments
+    of applied), kubeletCPU (the CPU manager fields kubelet runs with),
+    inflight."""
     if not host.exists(NODE_SETTINGS_FILE):
         return {"kargs": []}
     try:
@@ -3935,9 +3959,14 @@ def node_settings_pass(host, upgrader, node, state):
     annotations = ((node or {}).get("metadata") or {}).get("annotations") or {}
     target = str(annotations.get(ANNOTATION_NS_TARGET) or "").strip()
     applied = str(annotations.get(ANNOTATION_NS_APPLIED) or "").strip()
-    if not target or target == applied:
-        if target and ANNOTATION_NS_MESSAGE in annotations:
-            upgrader.patch_annotations({ANNOTATION_NS_MESSAGE: None})
+    if not target:
+        return
+    if target == applied:
+        message = _other_kargs(host, upgrader, annotations, state, target)
+        if annotations.get(ANNOTATION_NS_MESSAGE) != message:
+            if message:
+                host.log("node settings %s: %s" % (target, message))
+            upgrader.patch_annotations({ANNOTATION_NS_MESSAGE: message})
         return
     try:
         message = _apply_node_settings(host, upgrader, node, state, target)
@@ -3961,6 +3990,68 @@ def _hop_running(annotations, state):
         return "%s -> %s, %s" % (hop.get("from"), hop.get("to"),
                                  "HOLD" if state.get("hold") else state.get("phase"))
     return None
+
+
+def _other_kargs(host, upgrader, annotations, state, target):
+    """The node-settings-message of a node whose ``target`` counts as applied:
+    None when it runs with the kernel arguments of these settings, else the
+    OTHER_KARGS text. Looks once per boot; what it cannot tell now, or during
+    a hop, stays as it was said. Arguments set by hand beside k4all's do not
+    count: only what the settings need and what k4all added."""
+    said = annotations.get(ANNOTATION_NS_MESSAGE)
+    if not str(said or "").startswith(OTHER_KARGS):
+        said = None
+    if _hop_running(annotations, state):
+        return said
+    try:
+        record = load_node_settings(host)
+        boot = boot_id(host)
+        if record.get("checkedBoot") == boot:
+            return None
+        cm, _ = _read_kubelet_configmap(host, upgrader._kubeconfig())
+        settings = configmap_settings(cm)[0] if cm else None
+        if settings and settings["hash"] != target:
+            settings = (settings.get("history") or {}).get(target)
+        if not settings:
+            return said
+        desired, problem = desired_kargs(settings, cpu_vendor(host))
+        if problem:
+            return said
+        args = host.read(PROC_CMDLINE).split()
+        ours, other = own_kargs(record, args)
+        missing = _split_owned(desired, args)[1]
+        left = _split_owned(_split_owned(ours, args)[0], desired)[1]
+        if not missing and not left:
+            record["checkedBoot"] = boot
+            save_node_settings(host, record)
+            return None
+        # The list of this deployment, and no step that it never ended: a new
+        # try starts from the beginning.
+        if ours is not record["kargs"] or "inflight" in record:
+            record["kargs"] = ours
+            if other is not None:
+                record["otherKargs"] = other
+            record.pop("inflight", None)
+            save_node_settings(host, record)
+    except (UpgradeError, OSError, ValueError) as exc:
+        host.log("node settings %s: cannot check the kernel arguments: %s"
+                 % (target, exc))
+        return said
+    return short_message(
+        "%sit runs with %s, and %s needs %s: after `bootc rollback`, another "
+        "choice in the boot menu or a new installation" % (
+            OTHER_KARGS, " ".join(settings_kargs(args)) or "none", target,
+            " ".join(desired) or "none"))
+
+
+def _kargs_not_booted(host):
+    """Whether the deployment that is neither booted nor staged has the booted
+    image: a change of the kernel arguments made one of them, so a person
+    chose the other, with `bootc rollback` or in the boot menu."""
+    status = bootc_status(host, BOOTC_STATUS_QUICK)
+    digest = deployment_image(_deployment(status, "booted"))[1]
+    return bool(digest) and digest == deployment_image(
+        _deployment(status, "rollback"))[1]
 
 
 def _apply_node_settings(host, upgrader, node, state, target):
@@ -3991,24 +4082,37 @@ def _apply_node_settings(host, upgrader, node, state, target):
     if inflight.get("target") != target:
         inflight = {"target": target, "cpu": read_kubelet_cpu_fields(host),
                     "config": file_digest(host, KUBELET_CONFIG), "boot": boot}
-    plan = karg_plan(_rpm_ostree_kargs(host), record["kargs"], desired)
+    current = _rpm_ostree_kargs(host)
+    cmdline = host.read(PROC_CMDLINE).split() if host.exists(PROC_CMDLINE) else []
+    booted_list = own_kargs(record, cmdline)[0]
+    record["kargs"], other = own_kargs(record, current)
+    if other is not None:
+        record["otherKargs"] = other
+    plan = karg_plan(current, record["kargs"], desired)
     if plan["problem"]:
         return plan["problem"]
-    cmdline = host.read(PROC_CMDLINE).split() if host.exists(PROC_CMDLINE) else []
     booted = settings_kargs(cmdline) == settings_kargs(plan["final"])
     if not booted and inflight.get("rebootBoot") and inflight["rebootBoot"] != boot:
-        if inflight.get("failedBoot") in (None, boot):
-            inflight["failedBoot"] = boot
+        try:
+            last = bool(inflight.get("lastTry")) or _kargs_not_booted(host)
+        except BootcBusy as exc:
+            return WAITING + str(exc)
+        if last or inflight.get("failedBoot") in (None, boot):
+            inflight.update({"failedBoot": boot, "lastTry": last})
             record["inflight"] = inflight
             save_node_settings(host, record)
             return ("the node rebooted for the kernel arguments of %s but booted "
-                    "without them (it runs %s, the next boot gets %s): see "
-                    "`rpm-ostree status`; the agent tries again after the next "
-                    "boot" % (target, " ".join(settings_kargs(cmdline)) or "none",
-                              " ".join(settings_kargs(plan["final"])) or "none"))
-        # rebooted again since (by hand): one more try
+                    "without them (it runs %s, they are %s): see `rpm-ostree "
+                    "status`; %s" % (
+                        target, " ".join(settings_kargs(cmdline)) or "none",
+                        " ".join(settings_kargs(plan["final"])) or "none",
+                        "the agent does not try again: change spec.nodes, or "
+                        "boot the deployment that has them" if last else
+                        "the agent tries once more after the next boot"))
+        # rebooted again since (by hand): one more try, the last
         inflight.pop("rebootBoot")
         inflight.pop("failedBoot")
+        inflight["lastTry"] = True
     karg_change = bool(plan["delete"] or plan["append"] or plan["append_if_missing"])
     cpu_want = kubelet_cpu_fields(load_yaml_text(
         host, (cm.get("data") or {}).get("kubelet") or "{}"))
@@ -4039,10 +4143,11 @@ def _apply_node_settings(host, upgrader, node, state, target):
     # Kernel arguments before the CPU state reset: a failure here leaves
     # kubelet running.
     if karg_change:
-        before = list(record["kargs"])
+        before = {key: record.get(key) for key in ("kargs", "otherKargs")}
         # In /etc before the call: the new deployment takes /etc as it is
-        # when it is made or finalized.
-        record["kargs"] = plan["record"]
+        # when it is made or finalized. This one keeps the file too, for a
+        # rollback or a power loss: with its own list in otherKargs.
+        record["kargs"], record["otherKargs"] = plan["record"], booted_list
         save_node_settings(host, record)
         argv = (["rpm-ostree", "kargs"] + ["--delete=" + a for a in plan["delete"]]
                 + ["--append=" + a for a in plan["append"]]
@@ -4051,7 +4156,7 @@ def _apply_node_settings(host, upgrader, node, state, target):
         if got.returncode != 0:
             # The node as it was: kubelet must not meet the new config.yaml
             # with the old CPU state if it restarts before the next pass.
-            record["kargs"] = before
+            record.update(before)
             _restore_kubelet_config(host)
             inflight["pulled"] = False
             save_node_settings(host, record)
@@ -4099,8 +4204,10 @@ def _apply_node_settings(host, upgrader, node, state, target):
     if not upgrader.patch_annotations({ANNOTATION_NS_APPLIED: target,
                                        ANNOTATION_NS_MESSAGE: None}):
         return WAITING + "cannot write %s on the Node" % ANNOTATION_NS_APPLIED
-    record.pop("inflight", None)
+    for key in ("inflight", "otherKargs"):
+        record.pop(key, None)
     record["applied"] = target
+    record["checkedBoot"] = boot
     record["kubeletCPU"] = read_kubelet_cpu_fields(host)
     save_node_settings(host, record)
     host.log("node settings %s applied" % target)
