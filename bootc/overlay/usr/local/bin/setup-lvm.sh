@@ -10,7 +10,7 @@ DONE_FILE="$ROOT/opt/k4all/lvm-setup.done"
 if [ -f "$DONE_FILE" ] && lvdisplay vg_data/thin-pool &>/dev/null; then
     echo "LVM setup already done and vg_data/thin-pool exists. Exiting."
     exit 0
-elif [ -f "$DONE_FILE" ]; then
+elif [ -f "$DONE_FILE" ] && [ ! -e "$ROOT/etc/k4all/no-vg-data" ]; then
     echo "WARNING: stale LVM setup marker found without vg_data/thin-pool; repairing."
     rm -f "$DONE_FILE"
 fi
