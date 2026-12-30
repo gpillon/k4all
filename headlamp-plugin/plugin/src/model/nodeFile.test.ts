@@ -8,7 +8,7 @@ import {
   fileWorks,
   NO_ANSWERS,
   profileOf,
-  servesProfile,
+  servesForm,
 } from './nodeFile';
 import { DEFAULT_TTL, newJoinRequest, NodeJoinRequestObject, ttlChoices, ttlFor } from './nodeJoin';
 
@@ -133,10 +133,10 @@ describe('the file', () => {
         versions: [{ name, schema: { openAPIV3Schema: { properties: { spec: { properties } } } } }],
       },
     });
-    expect(servesProfile(crd({ role: {}, profile: {} }))).toBe(true);
-    expect(servesProfile(crd({ role: {} }))).toBe(false);
-    expect(servesProfile(crd({ profile: {} }, 'v1'))).toBe(false);
-    expect(servesProfile(null)).toBe(false);
+    expect(servesForm(crd({ role: {}, profile: {} }), 'profile')).toBe(true);
+    expect(servesForm(crd({ role: {} }), 'profile')).toBe(false);
+    expect(servesForm(crd({ profile: {} }, 'v1'), 'profile')).toBe(false);
+    expect(servesForm(null, 'profile')).toBe(false);
   });
 
   it('has a time in which an installation fits', () => {

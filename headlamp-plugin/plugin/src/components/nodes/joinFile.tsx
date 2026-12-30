@@ -81,12 +81,12 @@ export function FileLater() {
   );
 }
 
-const fieldId = (field: FileField) => `join-file-${field}`;
+/** The two forms of the page are there at the same time: each has ids of its own. */
+export const fieldId = (form: string, field: string) => `${form}-${field}`;
 
 /** Brings the keyboard to the first field with an error. */
-export function focusError(errors: FileErrors) {
-  const [first] = Object.keys(errors) as FileField[];
-  document.getElementById(fieldId(first))?.focus();
+export function focusError(errors: object, form = 'join-file') {
+  document.getElementById(fieldId(form, Object.keys(errors)[0]))?.focus();
 }
 
 export function FileFields(props: {
@@ -97,14 +97,18 @@ export function FileFields(props: {
   /** The nodes that the cluster has. */
   nodes: string[];
   onChange: (answers: FileAnswers) => void;
+  /** Another form than the one of the file. It has a question of its own for the disk. */
+  form?: string;
+  /** The question for the network card, for a fixed address. */
+  card?: React.ReactNode;
 }) {
-  const { answers: a } = props;
+  const { answers: a, form = 'join-file' } = props;
   const [left, setLeft] = React.useState<Partial<Record<FileField, boolean>>>({});
   const field = (name: FileField, label: string, help: React.ReactNode, example?: string) => {
     const error = (props.tried || (left[name] && a[name].trim())) && props.errors[name];
     return (
       <TextField
-        id={fieldId(name)}
+        id={fieldId(form, name)}
         label={label}
         value={a[name]}
         onChange={e => props.onChange({ ...a, [name]: e.target.value })}
@@ -130,21 +134,22 @@ export function FileFields(props: {
           : 'How the node is called in the cluster. Without one, k4all makes it.',
         'worker-7'
       )}
-      {field(
-        'disk',
-        'Disk to erase',
-        <>
-          In a virtual machine with one disk: /dev/sda (SCSI, SATA) or /dev/vda (VirtIO). On a real
-          machine: its name below /dev/disk/by-id/ (
-          <FileDocs section="what-is-erased">how to find it</FileDocs>). When it is not there, the
-          installer lists the disks of the machine and erases nothing.
-        </>,
-        '/dev/sda'
-      )}
+      {!props.form &&
+        field(
+          'disk',
+          'Disk to erase',
+          <>
+            In a virtual machine with one disk: /dev/sda (SCSI, SATA) or /dev/vda (VirtIO). On a
+            real machine: its name below /dev/disk/by-id/ (
+            <FileDocs section="what-is-erased">how to find it</FileDocs>). When it is not there, the
+            installer lists the disks of the machine and erases nothing.
+          </>,
+          '/dev/sda'
+        )}
       <FormControl>
-        <FormLabel id="join-network">Network</FormLabel>
+        <FormLabel id={fieldId(form, 'network')}>Network</FormLabel>
         <RadioGroup
-          aria-labelledby="join-network"
+          aria-labelledby={fieldId(form, 'network')}
           value={a.fixed ? 'fixed' : 'dhcp'}
           onChange={e => props.onChange({ ...a, fixed: e.target.value === 'fixed' })}
         >
@@ -158,6 +163,7 @@ export function FileFields(props: {
       </FormControl>
       {a.fixed && (
         <>
+          {props.card}
           {field('address', 'Address', 'IPv4 with the prefix of the network.', '192.0.2.20/24')}
           {field('gateway', 'Gateway', 'The router of that network.', '192.0.2.1')}
           {field('dns', 'DNS servers', 'One to three, with a comma between them.', '192.0.2.1')}

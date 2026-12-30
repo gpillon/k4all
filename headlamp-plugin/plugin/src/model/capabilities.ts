@@ -134,6 +134,13 @@ export const CAPABILITY_SINCE = {
    * is served and uses this only to say when it comes.
    */
   nodeJoin: 'v0.9.0',
+  /**
+   * NodeJoinRequest with the form machine (k4all v2.8.6): a machine that
+   * waits in Cloister becomes a worker. The Add node page looks for the
+   * field in the served kind. CAPABILITY_RELEASE is also the release that
+   * every node has to run: the machine is installed with the nodes' own.
+   */
+  machineJoin: 'v0.9.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -160,6 +167,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   nodeNetwork: 'v2.7.7',
   clusterPatches: 'v2.8.0',
   nodeJoin: 'v2.8.6',
+  machineJoin: 'v2.8.6',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

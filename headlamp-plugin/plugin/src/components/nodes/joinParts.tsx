@@ -23,6 +23,7 @@ import {
 import React from 'react';
 import { useNow } from '../../api/clock';
 import { readJoinCode } from '../../api/nodeJoinApi';
+import { hasBegun } from '../../model/machineJoin';
 import { keyOf } from '../../model/nodeFile';
 import {
   ADD_NODE_DOCS_URL,
@@ -43,6 +44,7 @@ import {
 } from '../../model/nodeJoin';
 import { Panel, TonePill } from '../common/ui';
 import { ForNode } from './joinFile';
+import { MachineRequest } from './machineJoin';
 
 export function NodeLinks(props: { names: string[] }) {
   return (
@@ -357,6 +359,8 @@ function RequestRow(props: {
   const { request: r } = props;
   const open = isOpen(r);
   const name = r.metadata.name;
+  const machine = !!r.spec.machine;
+  const close = machine ? 'Take back' : 'Close the join';
   return (
     <Box
       component="li"
@@ -382,6 +386,7 @@ function RequestRow(props: {
               </>
             )}
           </Typography>
+          <MachineRequest request={r} />
           {!props.shown && r.status?.message && !codeSecret(r) && (
             <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
               {r.status.message}
@@ -389,7 +394,7 @@ function RequestRow(props: {
           )}
         </Box>
         <Stack direction="row" spacing={1}>
-          {open && !props.shown && !r.metadata.deletionTimestamp && (
+          {open && !machine && !props.shown && !r.metadata.deletionTimestamp && (
             <Button
               size="small"
               onClick={props.onShow}
@@ -398,15 +403,15 @@ function RequestRow(props: {
               Show the {keyOf(r)}
             </Button>
           )}
-          {props.mayDelete && (
+          {props.mayDelete && !(machine && open && hasBegun(r)) && (
             <Button
               size="small"
               color={open ? 'error' : 'inherit'}
               onClick={props.onDelete}
               disabled={props.busy || !!r.metadata.deletionTimestamp}
-              aria-label={open ? `Close the join ${name}` : `Delete ${name} from the list`}
+              aria-label={open ? `${close} ${name}` : `Delete ${name} from the list`}
             >
-              {open ? 'Close the join' : 'Delete'}
+              {open ? close : 'Delete'}
             </Button>
           )}
         </Stack>

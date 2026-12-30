@@ -1241,8 +1241,8 @@ request. A review that fails is not a no.
 **Machines that wait** (`WaitingMachines.tsx`, `model/waitingHosts.ts`,
 `api/waitingHostsApi.ts`), below the ways: Cloister's Hosts of
 `cloister-system` in the phase `Discovered`, not approved and not claimed,
-polled every 10 s. The approval is on Cloister's page, and so are the boot
-media. The part is there when the served ClusterConfig has
+polled every 10 s. The approval for a hosted cluster is on Cloister's page,
+and so are the boot media. The part is there when the served ClusterConfig has
 `features.cloister.bootServer`; without the setting, or without the kind
 Host, the page has no such part and no word about it.
 
@@ -1257,9 +1257,42 @@ Host, the page has no such part and no word about it.
 | the cluster does not answer | the same, but the machines that it knew stay |
 
 The button writes `features.cloister.bootServer.enabled` at once, outside
-any settings draft. The sentence on what becomes of an approved machine
-(`DESTINATION`) is about hosted clusters, the only destination that Cloister
-has.
+any settings draft. The sentence on what becomes of a machine
+(`DESTINATION`) names this cluster only when it can be one.
+
+**A machine that waits becomes a worker** (`machineJoin.tsx`,
+`model/machineJoin.ts`): a request with `form: machine`. The button is there
+when the served kind has `spec.machine` and every node runs v2.8.6
+(`machineHere`); with an older operator the list has only the link to
+Cloister. A machine without `status.start`, `status.startedFrom` or a disk,
+or with an open request, has a sentence in the place of the button.
+
+- The form takes the place of the list, and has the machine on top. It is for
+  the start (`status.start`) that the admin looked at. When the list has
+  another start, or the machine does not wait any more, the form says so and
+  has no button. The Host is read once more just before the request, because
+  the list is up to 10 s old. After "Look at it again" the disk is chosen
+  again; what was typed stays.
+- The disk is chosen from the inventory, in advance only when the machine has
+  one. `diskChoices` gives the name that is sent: under `by-id`, or the one
+  under `by-path` for a disk that has the same serial number and size as
+  another, which is the rule of the operator (`machineDisk`). A name that two
+  disks have is never sent. A disk with no such name cannot be chosen.
+- Name, address and keys have the checks and the fields of the file. The card
+  of a fixed address is sent always, by its MAC address; in advance it is the
+  one that reached Cloister. The time is 2 h at least, 3 h in advance, and the
+  form says how much of it the machine has to begin.
+- `startedFrom` other than `Media`: the list and the form say it, and the form
+  goes on only with a ticked box (`allowNetworkStart`). A value that the
+  page does not know counts as the network.
+- One question before the request, with the machine, its serial number and the
+  disk. No word to type: the disk was chosen by hand, one step before.
+- In the list of requests: the machine, the phase of Cloister, a bar while it
+  installs, and the operator's message as it is. "Take back" deletes the
+  request until `status.machine.fetchedAt`. After that there is no button and
+  a sentence says why: deleting the request would not stop the installation.
+  `afterwards` says what to do with the machine after a failure, except when
+  a node is named: then the message is an alarm of its own.
 
 ## 4. Field mapping
 
@@ -1340,6 +1373,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `bridgeInUse` | v0.8.0 (k4all v2.8.0) | a list of a bridge's users that the user may not read does not stop a delete: the operator holds it itself (3.12) |
 | `nodeJoin` | v0.9.0 (k4all v2.8.6) | words why the Add node page cannot work; the page itself is gated on the kind being served, its file on `spec.profile` in the kind and on the release of the nodes (3.13) |
+| `machineJoin` | v0.9.0 (k4all v2.8.6) | the release that every node has to run before a machine that waits can become a node; the operator's part is gated on `spec.machine` in the served kind (3.13) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
 | `ovsCniOffGuard` | v0.8.0 (k4all v2.8.0) | the switch of OVS secondary networks cannot be turned off once Multus is installed, and the warning of an older operator goes (4.1) |
 | `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
@@ -1670,7 +1704,7 @@ therefore wrapped in `K4allLive` (`src/api/live.tsx`, logic in
 | Ingresses on the nginx class | `list,watch` on `ingresses` (`networking.k8s.io`); "Switch to traefik": `patch` on `ingresses`, and on `services` for backend-protocol HTTPS |
 | v2.7.0 pages | `list` on `kubevirts` (`kubevirt.io`), `storageclasses`, `storageprofiles` (`cdi.kubevirt.io`), `cephclusters` (`ceph.rook.io`); `get` on the kubevirt-manager leftovers; saving and Pause / Resume: `patch` on `clusterconfigs` |
 | Network page (3.12) | `list` on `networkbridges`, `clusternetworks`, `networktests`, `firewallrules`; `list` on nmstate's `nodenetworkstates`, `nodenetworkconfigurationpolicies`, `nodenetworkconfigurationenactments` and on `network-attachment-definitions` (`k8s.cni.cncf.io`). Before a bridge is deleted: `list` on `pods` and `virtualmachines` (`kubevirt.io`). Changes: `create,patch,delete` on the four k4all kinds (Keep the change and Undo now are patches; undoing an object never confirmed is a delete) |
-| Add node (3.13) | `create,list,delete` on `nodejoinrequests`, `get` on Secrets in `k4all-operator-system` (the code, the file), `get` the ConfigMap `kube-system/kubeadm-config` and the CustomResourceDefinition of the kind. For cluster admins only: no role of `distribution/rbac.yaml` has them |
+| Add node (3.13) | `create,list,delete` on `nodejoinrequests`, `get,list` on Cloister's `hosts` in `cloister-system`, `get` on Secrets in `k4all-operator-system` (the code, the file), `get` the ConfigMap `kube-system/kubeadm-config` and the CustomResourceDefinition of the kind. For cluster admins only: no role of `distribution/rbac.yaml` has them |
 | Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to), `list` pods in `headlamp` (the node this page runs on, 3.11); without them the pages say "unknown" or give the rule |
 
 The plugin asks the API server (SelfSubjectAccessReview via

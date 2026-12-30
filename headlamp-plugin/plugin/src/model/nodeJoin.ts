@@ -8,20 +8,35 @@
 import yaml from 'js-yaml';
 import { atLeast } from './capabilities';
 import { Tone } from './components';
-import type { NodeProfile } from './nodeFile';
+import type { NodeNetwork, NodeProfile } from './nodeFile';
 import { compareSemver, parseSemver } from './semver';
 import { ClusterUpgradeStatus, K4ALL_GROUP_VERSION, ObjectMeta } from './types';
 
 export type JoinRole = 'worker' | 'control';
+
+/** spec.machine: a machine that waits in Cloister (model/machineJoin.ts). */
+export interface NodeJoinMachine {
+  /** The Host, and its status.start as the admin saw it. */
+  host: string;
+  start: string;
+  /** The disk that is erased, copied from the inventory of the Host. */
+  disk: { path: string; serial?: string; size: string | number };
+  name?: string;
+  network?: NodeNetwork;
+  user: { sshKeys: string[] };
+  /** The machine did not start from a boot media in somebody's hands, and may join all the same. */
+  allowNetworkStart?: boolean;
+}
 
 export interface NodeJoinRequestObject {
   metadata: ObjectMeta;
   spec: {
     role: JoinRole | string;
     ttl?: string;
-    /** command (also when it is missing), or profile: a file for the new machine. */
+    /** command (also when it is missing), profile: a file for the new machine, or machine. */
     form?: string;
     profile?: NodeProfile;
+    machine?: NodeJoinMachine;
   };
   status?: {
     /** Pending, Ready, Joined, Expired or Failed; nothing before the operator's first look. */
@@ -33,6 +48,16 @@ export interface NodeJoinRequestObject {
     /** More nodes that used the same code: an alarm. */
     otherNodeNames?: string[];
     nodeReady?: boolean;
+    /** How far a machine of Cloister is. */
+    machine?: {
+      /** Refused, Accepted, Installing, Installed or Failed; nothing before Cloister's first look. */
+      phase?: string;
+      message?: string;
+      progress?: number;
+      /** The machine got the join data. Until then nothing was erased. */
+      fetchedAt?: string;
+      installedAt?: string;
+    };
     completionTime?: string;
   };
 }
@@ -79,6 +104,12 @@ export function newJoinRequest(role: JoinRole, ttl: string, profile?: NodeProfil
     metadata: { generateName: `join-${role}-` },
     spec: { role, ttl, ...(profile ? { form: 'profile', profile } : {}) },
   };
+}
+
+/** A machine that waits in Cloister becomes a worker. */
+export function newMachineRequest(ttl: string, machine: NodeJoinMachine) {
+  const request = newJoinRequest('worker', ttl);
+  return { ...request, spec: { ...request.spec, form: 'machine', machine } };
 }
 
 export function roleName(role: string): string {
@@ -201,6 +232,21 @@ export function nodesOfSharedCode(r: NodeJoinRequestObject): string[] {
   return others.length === 0 ? [] : [r.status?.nodeName, ...others].filter((n): n is string => !!n);
 }
 
+/** How far the machine of an open request is, in the phases of Cloister. */
+function machineView(phase: string | undefined): { label: string; tone: Tone; busy?: boolean } {
+  switch (phase) {
+    case undefined:
+    case '':
+      return { label: 'Waits for Cloister', tone: 'info', busy: true };
+    case 'Refused':
+      return { label: 'Refused for now', tone: 'warning' };
+    case 'Installed':
+      return { label: 'Installed, not joined yet', tone: 'info', busy: true };
+    default:
+      return { label: phase, tone: 'info', busy: true };
+  }
+}
+
 export function phaseView(r: NodeJoinRequestObject): {
   label: string;
   tone: Tone;
@@ -215,13 +261,15 @@ export function phaseView(r: NodeJoinRequestObject): {
     case 'Pending':
       return { label: 'Getting ready', tone: 'info', busy: true };
     case 'Ready':
-      return { label: 'Open', tone: 'info' };
+      return r.spec.machine
+        ? machineView(r.status.machine?.phase)
+        : { label: 'Open', tone: 'info' };
     case 'Joined':
       return r.status?.nodeReady
         ? { label: 'Joined, Ready', tone: 'success' }
         : { label: 'Joined, not Ready yet', tone: 'info', busy: true };
     case 'Expired':
-      return { label: 'Not used', tone: 'neutral' };
+      return { label: r.spec.machine ? 'Time is over' : 'Not used', tone: 'neutral' };
     case 'Failed':
       return { label: 'Failed', tone: 'error' };
     default:

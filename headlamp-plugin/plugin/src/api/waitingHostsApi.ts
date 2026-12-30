@@ -52,6 +52,18 @@ export function useHosts(ask: boolean): Polled<HostObject[]> {
   );
 }
 
+/** One machine as it is now, before its disk is given away; null when Cloister does not have it. */
+export async function readHost(name: string): Promise<HostObject | null> {
+  try {
+    return (await ApiProxy.request(`${HOSTS_PATH}/${encodeURIComponent(name)}`)) as HostObject;
+  } catch (err) {
+    if ((err as { status?: number })?.status === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 /** null while asking. */
 export function useMayTurnOn(ask: boolean): boolean | null {
   const [may, setMay] = React.useState<boolean | null>(null);

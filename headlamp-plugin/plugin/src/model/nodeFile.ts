@@ -22,8 +22,16 @@ export interface NodeProfile {
   /** The disk that is erased. */
   disk: string;
   /** Without it, DHCP. */
-  network?: { address: string; gateway: string; dns: string[] };
+  network?: NodeNetwork;
   user: { sshKeys: string[] };
+}
+
+export interface NodeNetwork {
+  /** The card, by its name or its MAC address. */
+  interface?: string;
+  address: string;
+  gateway: string;
+  dns: string[];
 }
 
 /** The answers as they are typed. */
@@ -57,15 +65,15 @@ export function fileWorks(served: boolean, releases: string[]): boolean {
   return served && releases.length > 0 && releases.every(r => atLeast(r, FILE_SINCE));
 }
 
-/** Whether a NodeJoinRequest of this CustomResourceDefinition can have a profile. */
-export function servesProfile(crd: unknown): boolean {
+/** Whether a NodeJoinRequest of this CustomResourceDefinition can have a profile, or a machine. */
+export function servesForm(crd: unknown, form: 'profile' | 'machine'): boolean {
   type Schema = { properties?: Record<string, Schema> };
   const versions = (crd as { spec?: { versions?: unknown } } | null)?.spec?.versions;
   return (
     Array.isArray(versions) &&
     versions.some(
       (v: { name?: string; schema?: { openAPIV3Schema?: Schema } }) =>
-        v?.name === 'v1alpha1' && !!v.schema?.openAPIV3Schema?.properties?.spec?.properties?.profile
+        v?.name === 'v1alpha1' && !!v.schema?.openAPIV3Schema?.properties?.spec?.properties?.[form]
     )
   );
 }
@@ -215,8 +223,9 @@ export function hasFile(r: NodeJoinRequestObject): boolean {
   return r.spec.form === 'profile';
 }
 
-/** What the join of a request opens with, in the words of the page. */
-export const keyOf = (r: NodeJoinRequestObject) => (hasFile(r) ? 'file' : 'code');
+/** What the join of a request opens with, in the words of the page. A machine gets it by itself. */
+export const keyOf = (r: NodeJoinRequestObject) =>
+  hasFile(r) ? 'file' : r.spec.machine ? 'request' : 'code';
 
 /** The name of the file on the admin's computer: it names the node, or the request. */
 export function fileName(r: NodeJoinRequestObject): string {

@@ -5,7 +5,8 @@
  * machine; or it makes a file, with which the machine installs itself
  * (joinFile.tsx). Then the page shows the time that is left, and the node
  * when it is there. Below are the machines that wait in Cloister
- * (WaitingMachines.tsx).
+ * (WaitingMachines.tsx): one of them becomes a worker with nothing to type
+ * and no file (machineJoin.tsx).
  *
  * The code opens the cluster. Only JoinCode (joinParts.tsx) has it, while it
  * is on the page. Which request is shown is state of this page too, not part
@@ -40,9 +41,9 @@ import { useClusterUpgrade, useK4allData } from '../../api/hooks';
 import {
   createJoinRequest,
   deleteJoinRequest,
-  useFileServed,
   useJoinRequests,
   useJoinRights,
+  useServedForms,
   useSharedAddress,
 } from '../../api/nodeJoinApi';
 import {
@@ -476,7 +477,8 @@ export function AddNodeView(props: {
   const list = useJoinRequests(fast);
   const rights = useJoinRights();
   const shared = useSharedAddress();
-  const file = fileWorks(useFileServed(), props.releases);
+  const served = useServedForms();
+  const file = fileWorks(served.profile, props.releases);
   /** The request on the page: the one that was made or asked for here. */
   const [shown, setShown] = React.useState<NodeJoinRequestObject | null>(null);
   const seen = React.useRef(new Set<string>());
@@ -484,6 +486,7 @@ export function AddNodeView(props: {
   const [creating, setCreating] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const main = React.useRef<HTMLDivElement>(null);
+  const below = React.useRef<HTMLDivElement>(null);
 
   const requests = list.value ?? [];
   requests.forEach(r => r.metadata.uid && seen.current.add(r.metadata.uid));
@@ -520,9 +523,11 @@ export function AddNodeView(props: {
     try {
       await deleteJoinRequest(r);
       enqueueSnackbar(
-        isOpen(r)
-          ? `The join is closed. Its ${keyOf(r)} stops working in some seconds.`
-          : 'Deleted.',
+        !isOpen(r)
+          ? 'Deleted.'
+          : r.spec.machine
+          ? 'Taken back. If the machine shows the installer on its screen, it had begun already: switch it off.'
+          : `The join is closed. Its ${keyOf(r)} stops working in some seconds.`,
         { variant: 'success' }
       );
       if (r.metadata.uid === shownUid) {
@@ -626,15 +631,31 @@ export function AddNodeView(props: {
             </>
           )}
         </Box>
-        <WaitingMachines cc={props.cc} rm={props.rm} />
-        <RequestList
+        <WaitingMachines
+          cc={props.cc}
+          rm={props.rm}
+          machineServed={served.machine}
+          releases={props.releases}
+          nodes={props.nodes}
           requests={requests}
-          shownUid={current ? shownUid : null}
-          busyUid={busyUid}
-          mayDelete={rights.delete}
-          onShow={go}
-          onDelete={remove}
+          onSent={() => {
+            enqueueSnackbar('The request is made. The list of the requests shows how far it is.', {
+              variant: 'success',
+            });
+            list.refresh();
+            below.current?.focus();
+          }}
         />
+        <Box ref={below} tabIndex={-1} sx={{ outline: 'none' }}>
+          <RequestList
+            requests={requests}
+            shownUid={current ? shownUid : null}
+            busyUid={busyUid}
+            mayDelete={rights.delete}
+            onShow={go}
+            onDelete={remove}
+          />
+        </Box>
       </Stack>
     </>
   );
