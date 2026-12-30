@@ -87,7 +87,7 @@ def test_a_green_minor_is_asked_for_with_everything_that_the_click_stands_for(wo
         MINOR, "v2.8.0", "c" * 40, False)
     assert request["assets"] == world.assets[MINOR]
     assert [(one["check"], one["result"]) for one in request["results"]] == [
-        ("kind-e2e", "passed"), ("vm-test", "passed"), ("lab", "passed")]
+        ("kind-e2e", "passed"), ("restore", "passed"), ("vm-test", "passed"), ("lab", "passed")]
     assert "The next run of approval.yaml asks for the approval" in report
 
 
@@ -107,6 +107,8 @@ def test_a_minor_gets_its_request_on_any_day(world):
 
 @pytest.mark.parametrize("break_it, state", [
     (lambda world: world.passed(MINOR, "vm-test", result="failed"), "red"),
+    (lambda world: world.passed(MINOR, "restore", result="failed"), "red"),
+    (lambda world: world.results[MINOR].pop("restore"), "missing"),
     (lambda world: world.lab.clear(), "missing"),
     (lambda world: world.results[MINOR].pop("vm-test"), "missing"),
     (lambda world: world.results[MINOR]["vm-test"]["assets"].update({GRAPH: sha("0")}), "red")])

@@ -10,7 +10,6 @@ Exit 1, and nothing written, when --needs is not the list of that workflow's job
 """
 
 import json
-import os
 import sys
 
 from release_planner import error, results
