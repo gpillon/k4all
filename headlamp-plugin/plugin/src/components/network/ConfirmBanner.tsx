@@ -4,12 +4,25 @@
  * waits for its confirmation. The countdown runs to the operator's
  * deadline; so it does when the rollout stopped before every node had the
  * change, and is undone unless it goes on. If the change cut the admin off from this dashboard, nobody can
- * click, and the operator undoes it: that is the point.
+ * click, and the operator undoes it: that is the point. When a node cannot
+ * be taken back, the banner says so until somebody acts.
  */
 
 import { Icon } from '@iconify/react';
 import { Router } from '@kinvolk/headlamp-plugin/lib';
-import { Alert, AlertTitle, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
+import {
+  Alert,
+  AlertTitle,
+  Box,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Stack,
+  Typography,
+} from '@mui/material';
 import { useSnackbar } from 'notistack';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
@@ -63,15 +76,17 @@ function ChangeBanner(props: {
 }) {
   const { change } = props;
   const { enqueueSnackbar } = useSnackbar();
-  const [busy, setBusy] = React.useState<'keep' | 'undo' | null>(null);
+  const [busy, setBusy] = React.useState<'keep' | 'undo' | 'accept' | null>(null);
   const subject = `${change.what} ${change.name}`;
 
-  const run = (kind: 'keep' | 'undo') => {
+  const run = (kind: 'keep' | 'undo' | 'accept') => {
     setBusy(kind);
     const done =
-      kind === 'keep'
-        ? confirmNetworkChange(change.resource, change.name, change.generation ?? 0).then(
-            () => `${subject}: the change is kept.`
+      kind !== 'undo'
+        ? confirmNetworkChange(change.resource, change.name, change.generation ?? 0).then(() =>
+            kind === 'keep'
+              ? `${subject}: the change is kept.`
+              : `${subject}: accepted as it is. Upgrades do not wait for it any more.`
           )
         : undoNetworkChange(change.resource, change.name).then(what =>
             what === 'deleted'
@@ -93,6 +108,16 @@ function ChangeBanner(props: {
 
   if (change.state === 'Reverting') {
     return <RevertingBanner change={change} />;
+  }
+  if (change.state === 'RevertFailed') {
+    return (
+      <RevertFailedBanner
+        change={change}
+        canEdit={props.canEdit}
+        busy={busy !== null}
+        onAccept={() => run('accept')}
+      />
+    );
   }
   // Rolling out: nothing to keep yet (the timer starts when the change is on
   // the nodes), but it can be undone at once.
@@ -262,7 +287,97 @@ function RevertingBanner(props: { change: PendingChange }) {
   );
 }
 
-/** The banners of the Network page: one per change that waits, is on its way, or is being undone. */
+/**
+ * A node that could not be taken back. Which one, why, what it has and the
+ * ways on are in the operator's message. While the API server refuses the
+ * undo the object is Applying: the operator tries again by itself, and an
+ * Accept would free no upgrade, so there is no button.
+ */
+function RevertFailedBanner(props: {
+  change: PendingChange;
+  canEdit: boolean;
+  busy: boolean;
+  onAccept: () => void;
+}) {
+  const { change } = props;
+  const [asking, setAsking] = React.useState(false);
+  const subject = `${change.what} ${change.name}`;
+  const removal = change.deleted || change.neverConfirmed;
+  const offers = !change.accepted && change.phase !== 'Applying' && change.generation !== undefined;
+  return (
+    <Alert
+      severity={change.accepted ? 'info' : 'error'}
+      sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1, minWidth: 0 } }}
+    >
+      <Stack
+        direction={{ xs: 'column', md: 'row' }}
+        spacing={2}
+        alignItems={{ md: 'center' }}
+        justifyContent="space-between"
+      >
+        <Box sx={{ minWidth: 0 }}>
+          <AlertTitle sx={{ mb: 0.25 }}>
+            {subject}: {removal ? 'it could not be removed' : 'the change could not be undone'} on
+            every node
+            {change.accepted ? ', and that was accepted' : ''}
+          </AlertTitle>
+          {change.message && (
+            <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+              {change.message}
+            </Typography>
+          )}
+        </Box>
+        {offers && (
+          <Button
+            variant="outlined"
+            color="inherit"
+            sx={{ flexShrink: 0 }}
+            disabled={!props.canEdit || props.busy}
+            onClick={() => setAsking(true)}
+          >
+            Accept as it is
+          </Button>
+        )}
+      </Stack>
+      <Dialog open={asking} onClose={() => setAsking(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Accept {subject} as it is?</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1.5}>
+            <Typography variant="body2">
+              Upgrades and changes of the node settings go on, with their reboots.
+            </Typography>
+            <Typography variant="body2">
+              Nothing changes on the node: it keeps the network that it has. {subject} stays failed
+              until the node is taken back.
+            </Typography>
+            <Alert severity="warning">
+              Look at the node's network first. A node with a change that nobody confirmed may not
+              be reached any more after a reboot.
+            </Alert>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAsking(false)}>Cancel</Button>
+          <Button
+            variant="contained"
+            color="warning"
+            onClick={() => {
+              setAsking(false);
+              props.onAccept();
+            }}
+          >
+            Accept and let upgrades go on
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Alert>
+  );
+}
+
+/**
+ * The banners of the Network page: one per change that waits, is on its way,
+ * is being undone, or could not be undone.
+ */
 export function ConfirmBanner(props: {
   bridges: NetworkBridgeObject[];
   networks: ClusterNetworkObject[];

@@ -119,6 +119,8 @@ These are no findings. `status.nodes[].blockers` is empty, `Blocked` is False, a
 | a hop that a node runs on its own, or a step of the node settings | `waiting for the hop … runs on its own`, `waiting for the node-settings step on …` | when that is over |
 | the node settings, which put something back | `waiting for the node-settings rollout to put back what it changed` | when it is back |
 | a change of the node network, or a CNI switch (from v2.8.0) | `an upgrade waits until the network change is over`, `a CNI switch is in work` | when it is over, or confirmed |
+| a network change that could not be undone on a node (from vNEXT) | `was not taken back (confirmation RevertFailed)` | when you repair the node or accept it: see [A node that cannot be taken back](headlamp-plugin.md#a-node-that-cannot-be-taken-back) |
+| Ceph's daemons, which Rook replaces after a hop or a cluster patch (from v2.8.3; on a single node from vNEXT) | `waiting for Rook` | 10 minutes after the last daemon, and at most 60 minutes after the last hop |
 
 `spec.paused: true` also starts no node.
 
@@ -210,7 +212,13 @@ spec:
   `spec.drain.continueOnTimeout: true` it does not stop: the hop goes on.
 - **An Accept and a fix in mode `auto`:** from v2.8.3 the Accept wins, and the fix is not applied. Up to v2.8.2 the fix is
   applied all the same: there, set its [mode](#what-runs-without-asking-the-modes) to `ask` or `"off"` first.
-- **For `acknowledge` the decision makes no difference.** The entry is the answer, also with `Apply` or without a decision.
+- **`acknowledge` needs `decision: Accept` for a finding that blocks** (from vNEXT). An entry with `Apply` or without a
+  decision does not count there: it holds the node, and the message of the finding says so. An old entry of that kind,
+  which let the drain go on before, holds its node again. For a finding that only disrupts, any decision is the answer.
+- **An Accept of a pod is for the pod that is there** (from vNEXT). When a pod with the same name is made later, it needs
+  an Accept of its own, because the drain would delete that one too. k4all compares the pod with the last change of the
+  approvals, so accept again in the addon, or take the old entry out and write it once more: saving the same list again
+  changes nothing. Take an entry out when its pod is gone.
 - **`NodeNotReady`, and Ceph with `HEALTH_ERR` or without a health, cannot be accepted.** The upgrade waits until that is
   over.
 - An answer counts only while its `release` is `spec.targetRelease`. It never carries over to the next upgrade.

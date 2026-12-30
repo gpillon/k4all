@@ -16,6 +16,7 @@ import {
   ClusterNetworkObject,
   ClusterNetworkSpec,
   CONFIRM_TIMEOUT_ANNOTATION,
+  CONFIRMED_GENERATION_ANNOTATION,
   LAST_CONFIRMED_SPEC_ANNOTATION,
   MAIN_BRIDGE_NAME,
   NetworkBridgeObject,
@@ -638,10 +639,11 @@ export interface PendingChange {
    * nothing to keep yet. Stopped: the rollout stands still before every node
    * has the change, and at the deadline it is undone. Reverting: nobody kept
    * it, or the object is being deleted, and it is being undone on the nodes;
-   * nothing to answer.
+   * nothing to answer. RevertFailed: a node could not be taken back, and
+   * upgrades wait for a person.
    */
-  state: 'Waiting' | 'Applying' | 'Stopped' | 'Reverting';
-  /** The generation to confirm. */
+  state: 'Waiting' | 'Applying' | 'Stopped' | 'Reverting' | 'RevertFailed';
+  /** The generation to confirm; RevertFailed: the one the object has now. */
   generation?: number;
   deadline?: string;
   /** ms left; only while Waiting or Stopped. Never negative. */
@@ -657,6 +659,8 @@ export interface PendingChange {
   deleted?: boolean;
   /** Reverting: its rollout stopped, and did not go on in time. */
   stopped?: boolean;
+  /** RevertFailed: a person accepted the nodes as they are, for this generation. */
+  accepted?: boolean;
   message?: string;
   phase?: string;
 }
@@ -738,6 +742,21 @@ function pendingOf(
       message: confirmation.message,
     };
   }
+  if (confirmation?.state === 'RevertFailed') {
+    // The operator counts an Accept for the generation the object has now
+    // (acceptsNodes): the undo itself made a new one.
+    const generation = obj.metadata.generation;
+    return {
+      ...base,
+      state: 'RevertFailed',
+      generation,
+      deleted: !!obj.metadata.deletionTimestamp,
+      accepted:
+        generation !== undefined &&
+        obj.metadata.annotations?.[CONFIRMED_GENERATION_ANNOTATION] === String(generation),
+      message: confirmation.message,
+    };
+  }
   const at = deadlineOf(obj);
   if (at !== null) {
     return {
@@ -814,7 +833,9 @@ export function pendingChanges(
   }
   const rank = (p: PendingChange) =>
     p.state === 'Waiting' || p.state === 'Stopped'
-      ? p.remainingMs ?? Number.MAX_SAFE_INTEGER - 1
+      ? p.remainingMs ?? Number.MAX_SAFE_INTEGER - 2
+      : p.state === 'RevertFailed' && !p.accepted
+      ? Number.MAX_SAFE_INTEGER - 1
       : Number.MAX_SAFE_INTEGER;
   return out.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
