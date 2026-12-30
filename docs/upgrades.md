@@ -35,7 +35,8 @@ Another day or hour, or no release by itself: [the settings](upgrade-settings.md
    sudo k4all-upgrade status
    ```
 
-3. Make a backup on a control plane, and copy the file from `/var/opt/k4all/backups/` to another machine. **There is no
+3. Make a backup on a control plane, and [copy the
+   file](upgrade-reinstall.md#the-backup-during-the-installation-from-v283) from `/var/opt/k4all/backups/` to another machine. **There is no
    way back to an older release**: `k4all-upgrade` only goes forward.
 
    ```bash
