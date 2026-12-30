@@ -7,6 +7,8 @@ test_no_keepalived.py), with fakes for kubeadm, kubectl and the join.
 """
 
 import base64
+import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -19,7 +21,8 @@ from test_restore_scripts import BIN, BOOTC, YQ, fake, read
 
 INIT = os.path.join(BIN, "overrides", "bootstrap", "setup-k8s-init.sh")
 READY = os.path.join(BIN, "node-ready-and-schedulable.sh")
-JOIN = os.path.join(BIN, "overrides", "control-worker", "auto-join.sh")
+JOIN = os.path.join(BIN, "k4all-join.sh")
+JOIN_CONFIG = os.path.join(BIN, "k4all-join-config")
 CONTROL_JOIN = os.path.join(BIN, "overrides", "control", "join_cluster.sh")
 RESET = "kubeadm reset --force"
 
@@ -141,15 +144,37 @@ def test_the_wait_is_not_said(node, monkeypatch, case):
 
 
 # --- the automatic join -------------------------------------------------------------
+DATA = {"endpoint": "192.0.2.10:6443", "token": "abcdef.0123456789abcdef",
+        "caCertHashes": ["sha256:" + "a" * 64]}
+COMMAND = "kubeadm join 192.0.2.10:6443 --token abcdef.0123456789abcdef " \
+    "--discovery-token-ca-cert-hash sha256:" + "a" * 64
+
+
+def join_data(node, role="worker", **fields):
+    """What the installer writes: from a join volume or from a kickstart."""
+    path = node.root / "etc/k4all/join.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    join = dict(DATA, **({"certificateKey": "c" * 64} if role == "control" else {}))
+    path.write_text(json.dumps({"version": 1, "role": role, "join": dict(join, **fields)}))
+    return path
+
+
 @pytest.fixture
 def joining(node):
-    command = "kubeadm join 192.0.2.10:6443 --token abcdef.0123456789abcdef " \
-        "--discovery-token-ca-cert-hash sha256:" + "a" * 64
     (node.root / "etc/node-type").write_text("worker\n")
-    (node.root / "etc/k4all-config.json").write_text(json.dumps(
-        {"autoJoin": base64.b64encode(command.encode()).decode()}))
+    join_data(node)
+    (node.root / "root").mkdir(exist_ok=True)
+    (node.root / "root/original-ks.cfg").write_text("the kickstart, with the token\n")
+    node.install(JOIN_CONFIG, "usr/local/bin/k4all-join-config").chmod(0o755)
     join(node, 1)
     return node
+
+
+def data_is_gone(node):
+    left = [name for name in ("etc/k4all/join.json", "root/original-ks.cfg")
+            if (node.root / name).exists()]
+    assert len(left) in (0, 2), left
+    return not left
 
 
 def join(node, rc, script=""):
@@ -160,43 +185,11 @@ def test_a_failed_join_is_said_until_it_works(joining):
     assert joining.run(JOIN).returncode == 1
     said = joining.stopped()
     assert "could not join the cluster" in said and "generate_join.sh" in said
-    assert "journalctl -u fck8s-auto-join" in said
+    assert "journalctl -u k4all-join" in said
+    assert not data_is_gone(joining), "the next try needs it"
     join(joining, 0)
     assert joining.run(JOIN).returncode == 0
-    assert joining.stopped() is None
-
-
-def test_a_join_command_over_many_lines_is_taken(joining):
-    # printf writes line by line: with these lines it is still writing when a
-    # reader that stops at the match is gone.
-    path = joining.root / "etc/k4all-config.json"
-    command = base64.b64decode(json.loads(path.read_text())["autoJoin"]).decode()
-    command = command.replace(" --", " \\\n    --") + "\n" + "#\n" * 20000
-    path.write_text(json.dumps({"autoJoin": base64.b64encode(command.encode()).decode()}))
-    join(joining, 0)
-    proc = joining.run(JOIN)
-    assert "skipping" not in proc.stdout
-    assert proc.returncode == 0 and joined(joining)
-
-
-@pytest.mark.parametrize("old,new,said", [
-    ("kubeadm join", "echo join", "does not start with 'kubeadm join'"),
-    ("kubeadm join", "x; kubeadm join", "does not start with 'kubeadm join'"),
-    ("--token abcdef.0123456789abcdef", "", "token missing or malformed"),
-    ("--token abcdef.0123456789abcdef", "--token abcdef", "token missing or malformed"),
-    ("--discovery-token-ca-cert-hash sha256:" + "a" * 64, "", "hash missing or malformed"),
-    ("a" * 64, "a" * 63, "hash missing or malformed"),
-], ids=["another command", "not at the start", "no token", "half a token", "no hash", "a short hash"])
-def test_a_join_command_that_is_none_is_not_run(joining, old, new, said):
-    path = joining.root / "etc/k4all-config.json"
-    command = base64.b64decode(json.loads(path.read_text())["autoJoin"]).decode()
-    assert old in command
-    path.write_text(json.dumps({"autoJoin": base64.b64encode(
-        command.replace(old, new).encode()).decode()}))
-    join(joining, 0, "echo it ran")
-    proc = joining.run(JOIN)
-    assert proc.returncode == 0 and not joined(joining)
-    assert said in proc.stdout and "it ran" not in proc.stdout
+    assert joining.stopped() is None and data_is_gone(joining)
 
 
 def test_the_joins_endpoint_check_keeps_its_own_words(joining):
@@ -220,6 +213,211 @@ def test_a_join_by_hand_takes_the_message_away_and_a_half_one_does_not(joining, 
         assert "could not join" in joining.stopped()
 
 
+# --- the join data ------------------------------------------------------------------
+@pytest.mark.parametrize("role", ["worker", "control"])
+def test_a_node_joins_with_the_installers_data_and_deletes_it(control, role):
+    role_joins(control, role)
+    fake(control.bin, "systemctl", "exit 0")
+    join_data(control, role)
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    proc = control.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    kubeadm_got(control, role)
+    assert data_is_gone(control) and joined(control) and control.stopped() is None
+    for secret in (DATA["token"], "c" * 64):
+        assert secret not in proc.stdout + proc.stderr + "".join(control.ran())
+
+
+def ended_by_the_clock(**ago):
+    return (datetime.datetime.now(datetime.timezone.utc)
+            - datetime.timedelta(**ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize("role", ["worker", "control"])
+@pytest.mark.parametrize("ago", [{"minutes": 30}, {"hours": 13, "minutes": 30}],
+                         ids=["1 h ahead", "14 h ahead"])
+def test_a_node_whose_clock_is_ahead_joins(control, role, ago):
+    # A join of 30 minutes, and a hardware clock with local time.
+    role_joins(control, role)
+    fake(control.bin, "systemctl", "exit 0")
+    join_data(control, role, expiresAt=ended_by_the_clock(**ago))
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    proc = control.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    kubeadm_got(control, role)
+    assert data_is_gone(control) and joined(control) and control.stopped() is None
+
+
+@pytest.mark.parametrize("role", ["worker", "control"])
+def test_a_join_that_is_really_over_is_said_from_the_first_try_on(control, role):
+    role_joins(control, role)
+    end = ended_by_the_clock(days=1)
+    join_data(control, role, expiresAt=end)
+    # The endpoint's check takes the message away at each try, and kubeadm then
+    # waits for half a minute: what does the node say meanwhile?
+    seen = control.root / "tmp/seen"
+    fake(control.root / "usr/local/bin", "k4all-upgrade", 'rm -f "%s" "%s"' % tuple(
+        control.root / "run" / name for name in ("k4all/first-boot-error", "motd.d/k4all-first-boot")))
+    fake(control.bin, "kubeadm", 'echo "kubeadm $*" >> "%s"\n'
+         'cat "%s" >> "%s" || echo nothing >> "%s"\n'
+         """echo 'error execution phase preflight: couldn'"'"'t validate the identity of the API """
+         """Server: could not find a JWS signature in the cluster-info ConfigMap for token ID """
+         """"abcdef"' >&2\nexit 1""" % (
+             control.calls, control.root / "run/motd.d/k4all-first-boot", seen, seen))
+    proc = control.run(JOIN)
+    assert proc.returncode == 1, "systemd starts it again"
+    assert joins(control) == 5
+    said = control.stopped()
+    assert "The join is over: the cluster does not know its token. It was open until %s, and " \
+        "the clock of this node says " % end in said
+    assert "new join request" in said and "/var/opt/k4all/bin/join_cluster.sh" in said
+    tries = seen.read_text().split("the first boot of this node is stopped")
+    assert tries[0].startswith("nothing\n") and len(tries) == 5, "from the second try on"
+    assert not data_is_gone(control) and not joined(control), "as after every failed join"
+    seen.unlink()
+    assert control.run(JOIN).returncode == 1
+    assert "nothing" not in seen.read_text(), "also when systemd started it again"
+    # The admin's join with a new code.
+    fake(control.bin, "systemctl", "exit 0")
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    assert by_hand(control).returncode == 0
+    assert data_is_gone(control)
+    assert control.run(JOIN).returncode == 0 and control.stopped() is None
+
+
+def test_a_worker_whose_kubelet_does_not_start_is_not_told_that_the_join_is_over(control):
+    role_joins(control, "worker")
+    ca, own = cluster_ca(control, "own")
+    join_data(control, "worker", caCertHashes=[own])
+    kubeadm_join(control, 0, ["kubelet.conf"])
+    (control.root / "etc/kubernetes/pki").mkdir()
+    (control.root / "etc/kubernetes/pki/ca.crt").write_bytes(ca)
+    assert control.run(JOIN).returncode == 1
+    assert joins(control) == 5, "in the same cluster the script goes on"
+    assert "could not join" in control.stopped() and "over" not in control.stopped()
+
+
+# --- a worker's join that stopped after its first files -------------------------------
+FIRST_FILES = ["pki/ca.crt", "bootstrap-kubelet.conf"]
+CERTIFICATE = "var/lib/kubelet/pki/kubelet-client-2026-01-01-00-00-00.pem"
+
+
+def put(node, *names):
+    for name in names:
+        path = node.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n")
+
+
+@pytest.fixture
+def worker(control):
+    """A worker, with a kubeadm that refuses, writes and stops as 1.36 does."""
+    (control.root / "etc/node-type").write_text("worker\n")
+    join_data(control, "worker")
+    role_joins(control, "worker")
+    fake(control.bin, "systemctl", 'echo "systemctl $*" >> "%s"' % control.calls)
+    fake(control.bin, "kubectl", "exit 0")
+    fake(control.bin, "kubeadm", """\
+        echo "kubeadm $*" >> "{calls}"
+        cd "{root}/etc/kubernetes"
+        if [ "$1" = reset ]; then rm -rf pki ./*.conf; exit 0; fi
+        for f in pki/ca.crt bootstrap-kubelet.conf kubelet.conf; do
+          [ ! -e "$f" ] || {{ printf '\\t[ERROR FileAvailable]: %s already exists\\n' "$f" >&2; exit 1; }}
+        done
+        mkdir -p pki; echo x > pki/ca.crt; echo x > bootstrap-kubelet.conf
+        if [ -e "{root}/tmp/name-is-taken" ]; then
+          echo 'error execution phase kubelet-start: a Node with name "node-1" and status "Ready"' \\
+            'already exists in the cluster. You must delete the existing Node or change the name' \\
+            'of this new joining Node' >&2
+          exit 1
+        fi
+        rm bootstrap-kubelet.conf; echo x > kubelet.conf
+        """.format(calls=control.calls, root=control.root))
+    return control
+
+
+def resets(node):
+    return node.ran().count(RESET)
+
+
+def test_a_name_that_is_in_the_cluster_is_said_and_another_name_joins(worker):
+    put(worker, "tmp/name-is-taken")
+    proc = worker.run(JOIN)
+    assert proc.returncode == 1
+    assert joins(worker) == 5 and resets(worker) == 4, "each try starts clean"
+    said = worker.stopped()
+    assert "has a node with the name node-1 already, and it is Ready" in said
+    assert "sudo hostnamectl set-hostname NAME" in said
+    assert "over" not in said and "generate_join" not in said, "another code does not help"
+    assert "Verif" not in proc.stdout, "nobody looks for this node for a minute"
+    (worker.root / "tmp/name-is-taken").unlink()
+    proc = worker.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert joined(worker) and data_is_gone(worker) and worker.stopped() is None
+
+
+@pytest.mark.parametrize("left", [FIRST_FILES, FIRST_FILES[:1], FIRST_FILES[1:]])
+@pytest.mark.parametrize("hand", [False, True])
+def test_a_worker_whose_join_a_power_cut_ended_joins(worker, hand, left):
+    put(worker, *["etc/kubernetes/" + name for name in left])
+    proc = by_hand(worker) if hand else worker.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert resets(worker) == 1 and joins(worker) == 1
+    assert worker.ran().index("systemctl stop kubelet") < worker.ran().index(RESET)
+
+
+@pytest.mark.parametrize("sign", [
+    CERTIFICATE, "etc/kubernetes/pki/apiserver.crt", "etc/kubernetes/manifests/own.yaml",
+    "var/lib/etcd/member/snap/db"])
+def test_a_node_that_was_perhaps_in_a_cluster_is_never_reset(worker, sign):
+    put(worker, "etc/kubernetes/pki/ca.crt", sign)
+    assert worker.run(JOIN).returncode == 1
+    said = worker.stopped()
+    assert "it is not certain that it was never in a cluster: nothing was done" in said
+    assert "run here: sudo " + RESET in said and "kubectl get nodes" in said
+    assert "over" not in said and "generate_join" not in said
+    proc = by_hand(worker)
+    assert proc.returncode == 1 and "sudo " + RESET in proc.stderr
+    assert not joins(worker) and not resets(worker) and (worker.root / sign).exists()
+    assert "systemctl stop kubelet" not in worker.ran()
+
+
+def test_a_certificate_that_comes_at_the_last_moment_stops_the_reset(worker):
+    put(worker, "etc/kubernetes/pki/ca.crt")
+    certificate = worker.root / CERTIFICATE
+    certificate.parent.mkdir(parents=True)
+    fake(worker.bin, "systemctl", """\
+        echo "systemctl $*" >> "%s"
+        [ "$1" != stop ] || echo x > "%s"
+        """ % (worker.calls, certificate))
+    assert by_hand(worker).returncode == 1
+    assert not resets(worker) and worker.ran()[-1] == "systemctl start kubelet"
+
+
+def test_a_reason_that_k4all_does_not_know_is_kubeadms(worker):
+    fake(worker.bin, "kubeadm", """echo 'error execution phase preflight: no way to the """
+         """moon with abcdef.0123456789abcdef' >&2; exit 1""")
+    assert worker.run(JOIN).returncode == 1
+    assert "The reason: error execution phase preflight: no way to the moon with (hidden)\n" \
+        in worker.stopped()
+    assert "is over" not in worker.stopped()
+
+
+def test_a_good_join_by_hand_takes_the_message_away(worker):
+    put(worker, "tmp/name-is-taken")
+    assert worker.run(JOIN).returncode == 1 and worker.stopped()
+    (worker.root / "tmp/name-is-taken").unlink()
+    assert by_hand(worker).returncode == 0
+    # join.json is gone: k4all-join.service does not run again to do it.
+    assert data_is_gone(worker) and worker.stopped() is None
+
+
+def test_a_half_join_deletes_the_data(control):
+    kubeadm_join(control, 1, STOPPED["the certificates"])
+    assert control.run(JOIN).returncode == 3
+    assert data_is_gone(control), "the next join is the admin's, with a new code"
+
+
 # --- a control plane's join ---------------------------------------------------------
 # What kubeadm 1.36 leaves on the node when it stops after each step.
 PREPARED = ["pki/ca.crt", "admin.conf", "manifests/kube-apiserver.yaml"]
@@ -235,6 +433,7 @@ STOPPED = {
 def control(joining):
     """The real join_cluster.sh of a control plane, below the test's root."""
     (joining.root / "etc/node-type").write_text("control\n")
+    join_data(joining, "control")
     joining.install(CONTROL_JOIN, "var/opt/k4all/bin/join_cluster.sh").chmod(0o755)
     fake(joining.root / "usr/local/bin", "k4all-node-ip", "exit 0")
     fake(joining.bin, "sudo", 'exec "$@"')
@@ -243,7 +442,9 @@ def control(joining):
 
 def kubeadm_join(node, rc, files=()):
     kubernetes = node.root / "etc/kubernetes"
-    fake(node.bin, "kubeadm", 'echo "kubeadm $*" >> "%s"\n' % node.calls + "".join(
+    # The last argument is the configuration, which is gone after the join.
+    fake(node.bin, "kubeadm", 'echo "kubeadm $*" >> "%s"\n' % node.calls
+         + 'cp -p "${@: -1}" "%s"\n' % (node.root / "tmp/join-config") + "".join(
         'mkdir -p "%s"; echo x > "%s"\n' % ((kubernetes / name).parent, kubernetes / name)
         for name in files) + "exit %d\n" % rc)
 
@@ -283,7 +484,29 @@ def is_joined(node, answer="Ready"):
 
 
 def join_code(node):
-    return json.loads((node.root / "etc/k4all-config.json").read_text())["autoJoin"]
+    """The code of generate_join.sh for a node of this role."""
+    role = (node.root / "etc/node-type").read_text().strip()
+    return base64.b64encode((COMMAND + (
+        " --control-plane --certificate-key " + "c" * 64 if role == "control" else "")
+        ).encode()).decode()
+
+
+def kubeadm_got(node, role):
+    """The configuration of the one join: the checked fields, for root only."""
+    path = node.root / "tmp/join-config"
+    assert path.stat().st_mode & 0o777 == 0o600
+    config = json.loads(path.read_text())
+    want = {"apiVersion": "kubeadm.k8s.io/v1beta4", "kind": "JoinConfiguration",
+            "discovery": {"bootstrapToken": {
+                "apiServerEndpoint": DATA["endpoint"], "token": DATA["token"],
+                "caCertHashes": DATA["caCertHashes"]}},
+            "timeouts": {"discovery": "30s"}}
+    if role == "control":
+        want["controlPlane"] = {"certificateKey": "c" * 64}
+    assert config == want
+    (command,) = [c for c in node.ran() if c.startswith("kubeadm join")]
+    assert command.startswith("kubeadm join --config ")
+    assert not os.path.exists(command.split()[-1]), "deleted after the join"
 
 
 JOIN_WITH_ARGUMENT = '/var/opt/k4all/bin/join_cluster.sh "%s"\n'
@@ -365,7 +588,7 @@ def test_after_the_clean_up_the_join_is_the_admins(control):
     assert state(control) is None and control.stopped() is None
 
 
-WAITS = "kubeadm can wait up to five minutes without a word"
+WAITS = "kubeadm waits half a minute without a word"
 
 
 def role_joins(control, role):
@@ -385,6 +608,7 @@ def test_a_join_that_changed_nothing_says_what_to_do(control, role):
     assert proc.returncode == 1
     assert 0 <= proc.stdout.index(WAITS) < proc.stdout.index("KUBEADM RUNS"), \
         "said before the wait, not after it"
+    assert "Verif" not in proc.stdout, "a join that wrote nothing is not looked for, for a minute"
     said = proc.stderr.replace(str(control.root), "")
     said = said[said.index("ERROR: the join failed before it changed anything"):]
     assert "If the join command has expired (a control plane's after 2 hours, " \
@@ -414,9 +638,52 @@ def test_a_control_plane_in_the_cluster_is_never_told_to_reset(control):
     assert joins(control) == 0 and state(control) is None and control.stopped() is None
 
 
+def cluster_ca(node, name):
+    """The CA of a cluster, and its hash as `kubeadm token create` prints it."""
+    ca = node.root / "tmp" / (name + ".crt")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=kubernetes",
+                    "-keyout", str(ca) + ".key", "-out", str(ca)], check=True, capture_output=True)
+    public = subprocess.run(["openssl", "x509", "-pubkey", "-noout", "-in", str(ca)],
+                            check=True, capture_output=True).stdout
+    der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=public,
+                         check=True, capture_output=True).stdout
+    return ca.read_bytes(), "sha256:" + hashlib.sha256(der).hexdigest()
+
+
+# #480: kubeadm refused, and the script said that the node had joined.
+@pytest.mark.parametrize("server", ["https://192.0.2.10:6443", "https://198.51.100.7:6443"],
+                         ids=["the same address", "another address"])
+@pytest.mark.parametrize("case", ["another cluster", "no CA", "this cluster"])
+def test_a_worker_in_a_cluster_is_told_in_which_one(control, monkeypatch, case, server):
+    role_joins(control, "worker")
+    fake(control.bin, "systemctl", "exit 0")        # its kubelet runs, and its API answers
+    fake(control.bin, "kubectl", "exit 0")
+    fake(control.root / "usr/local/bin", "k4all-upgrade", 'echo "k4all-upgrade $*" >> "%s"' % control.calls)
+    kubeadm_join(control, 1)                        # kubelet.conf already exists
+    _, wanted = cluster_ca(control, "wanted")
+    ca, own = cluster_ca(control, "own")
+    kubernetes = control.root / "etc/kubernetes"
+    (kubernetes / "pki").mkdir(parents=True, exist_ok=True)
+    if case != "no CA":
+        (kubernetes / "pki/ca.crt").write_bytes(ca)
+    (kubernetes / "kubelet.conf").write_text("clusters:\n- cluster:\n    server: %s\n" % server)
+    monkeypatch.setitem(globals(), "COMMAND", COMMAND.replace(
+        "sha256:" + "a" * 64, own if case == "this cluster" else wanted))
+    proc = by_hand(control)
+    if case == "this cluster":                      # k4all-join.sh asks again after a good join
+        assert proc.returncode == 0 and "successfully joined" in proc.stdout
+        return
+    assert proc.returncode == 4 and "successfully" not in proc.stdout
+    assert "this node is in another cluster already (%s, " % server in proc.stderr
+    assert "nothing was done" in proc.stderr
+    assert not control.ran(), "neither kubeadm nor the check of the endpoint"
+    assert not data_is_gone(control)
+
+
 def test_systemd_does_not_start_a_half_join_again():
     assert "\nRestartPreventExitStatus=3\n" in \
-        read(BOOTC, "systemd", "fck8s-auto-join.service")
+        read(BOOTC, "systemd", "k4all-join.service")
 
 
 def set_state(node, text):
@@ -506,8 +773,7 @@ def test_sudo_never_sees_the_join_code(control, role, as_core):
     assert proc.stderr.count("Paste the join code") == 1, "asked once, also without a terminal"
     code = join_code(control)
     command = base64.b64decode(code).decode()
-    (joined_with,) = [c for c in control.ran() if c.startswith("kubeadm join")]
-    assert joined_with.split() == command.split(), "the whole command arrives"
+    kubeadm_got(control, "control")
     seen = [c for c in control.ran() if c.startswith("sudo ")]
     assert len(seen) >= (3 if as_core else 2)
     token = command.split("--token ")[1].split()[0]
@@ -543,8 +809,7 @@ def test_what_is_not_a_join_code_does_nothing(control, role, how, error):
 def test_a_whole_code_arrives_whole(control, role, how):
     # As core: the script runs itself again as root, and gives the code on.
     test_a_join_by_hand_as_core_runs_as_root(control, role, how)
-    (joined_with,) = [c for c in control.ran() if c.startswith("kubeadm join")]
-    assert joined_with.split() == base64.b64decode(join_code(control)).decode().split()
+    kubeadm_got(control, "control")
 
 
 @pytest.mark.parametrize("role", ["control", "worker"])
@@ -604,10 +869,18 @@ def test_a_half_join_that_was_not_cleaned_is_not_called_joined(control):
 
 
 # --- one join at a time ---------------------------------------------------------------
+@pytest.mark.parametrize("role", ["control", "worker"])
 @pytest.mark.parametrize("unit_first", [False, True])
-def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
+def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first, role):
     """While a good join by hand is halfway, the unit neither calls it half
-    nor starts a second kubeadm, nor calls the node joined."""
+    nor starts a second kubeadm, nor calls the node joined. On a worker it does
+    not clean its files up either."""
+    if role == "worker":
+        (control.root / "etc/node-type").write_text("worker\n")
+        join_data(control, "worker")
+        role_joins(control, "worker")
+        fake(control.bin, "systemctl", "exit 0")
+        fake(control.bin, "kubectl", "exit 0")
     marks = control.root / "tmp"
     # The first kubeadm to run writes files, waits for the test, then ends well.
     # With unit_first the unit is past its first checks and between two tries.
@@ -615,7 +888,7 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
     fake(control.bin, "kubeadm", """\
         echo "kubeadm $*" >> "%s"
         if [ ! -e "%s/hand" ]; then exit 1; fi
-        mkdir -p "%s/pki"; echo x > "%s/pki/ca.crt"; echo x > "%s/admin.conf"
+        mkdir -p "%s/pki"; echo x > "%s/pki/ca.crt"; echo x > "%s/bootstrap-kubelet.conf"
         touch "%s/halfway"
         for i in $(seq 200); do [ -e "%s/go" ] && break; /bin/sleep 0.05; done
         echo x > "%s/kubelet.conf"
@@ -637,7 +910,7 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
             assert time.monotonic() < deadline, name
             time.sleep(0.02)
 
-    code = json.loads((control.root / "etc/k4all-config.json").read_text())["autoJoin"]
+    code = join_code(control)
     hand_script = marks / "hand-source.sh"
     hand_script.write_text('exec bash /var/opt/k4all/bin/join_cluster.sh "%s"\n' % code)
     unit = start(JOIN, "unit.sh") if unit_first else None
@@ -649,13 +922,16 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
     unit = unit or start(JOIN, "unit.sh")
     time.sleep(0.5)
     assert unit.poll() is None, "it waits"
-    assert not joined(control) and control.stopped() is None
+    # unit_first: its own first try failed, and that stays said until the join works
+    assert not joined(control) and ("could not join" in control.stopped() if unit_first
+                                    else control.stopped() is None)
     (marks / "go").touch()
     out = hand.communicate(timeout=20)[0]
     assert hand.returncode == 0, out
     out = unit.communicate(timeout=20)[0]
     assert unit.returncode == 0, out
     assert joins(control) == (2 if unit_first else 1), "no second kubeadm meanwhile"
+    assert not resets(control)
     assert joined(control) and state(control) is None and control.stopped() is None
 
 

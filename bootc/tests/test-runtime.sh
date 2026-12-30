@@ -346,12 +346,8 @@ else
     info "5o. update-routes"
     run_svc fck8s-update-routes.service "update-routes" 60 || true
 
-    info "5p. auto-join (not applicable for bootstrap — script may not exist)"
-    if exec_in "test -x /usr/local/bin/auto-join.sh"; then
-        run_svc fck8s-auto-join.service "auto-join" 30 || true
-    else
-        skip "auto-join (no auto-join.sh for bootstrap role)"
-    fi
+    info "5p. k4all-join"
+    skip "k4all-join (only on a worker or a control plane with join data)"
 fi
 
 # ======================= PHASE 6 ============================================

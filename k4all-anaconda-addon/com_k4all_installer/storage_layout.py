@@ -15,7 +15,10 @@ import os
 import subprocess
 
 
+# Where Anaconda has the kickstart of this installation.
+KICKSTART = "/run/install/ks.cfg"
 DEFAULT_OS_PERCENT = 80
+ROOT_VG = "rootvg"
 MIN_OS_MIB = 8192
 MIN_DISK_MIB = 10240
 BOOT_MIB = 1024
@@ -54,7 +57,7 @@ def _unique(values):
 def build_kickstart_layout(
         disk_name, disk_mib, is_efi=False, os_percent=DEFAULT_OS_PERCENT,
         disk_partitions=(), preserved_vgs=None, pv_parent_disks=None,
-        biosboot_partitions=()):
+        biosboot_partitions=(), vg_data=True):
     """Return Kickstart commands for the K4All disk layout.
 
     ``preserved_vgs`` maps existing VG names to their PV device names.
@@ -65,6 +68,9 @@ def build_kickstart_layout(
     ``biosboot_partitions`` names the BIOS boot partitions already on the
     target disk.  When the label is kept and the node boots in BIOS mode,
     the first of them is reused instead of allocating a new one.
+
+    Without ``vg_data`` the OS gets the whole disk.  A preserved ``vg_data``
+    stays all the same: the layout never deletes one.
     """
     disk_name = _device_name(disk_name)
     if not disk_name:
@@ -167,7 +173,7 @@ def build_kickstart_layout(
     # the free space created by removing the old non-data partitions.  On a
     # fresh disk the requested percentage is applied to usable space and the
     # remainder becomes vg_data.
-    create_vg_data = "vg_data" not in preserved_vgs
+    create_vg_data = vg_data and "vg_data" not in preserved_vgs
     if create_vg_data:
         usable_mib = int(disk_mib) - BOOT_MIB - platform_mib - LAYOUT_MARGIN_MIB
         os_mib = usable_mib * int(os_percent) // 100
@@ -310,19 +316,22 @@ def _root_disk_name(inventory, device):
     return _device_name((node or {}).get("kname") or (node or {}).get("name"))
 
 
-def _existing_vg_data_pvs():
+def lvm_pvs():
+    """(device, volume group, tags of the group) of each PV of the machine."""
     data = _run_json([
         "pvs", "--reportformat", "json", "--units", "b", "--nosuffix",
-        "--options", "pv_name,vg_name",
+        "--options", "pv_name,vg_name,vg_tags",
     ])
-    pvs = []
-    for report in data.get("report", []):
-        for pv in report.get("pv", []):
-            if str(pv.get("vg_name", "")).strip() == "vg_data":
-                name = str(pv.get("pv_name", "")).strip()
-                if name:
-                    pvs.append(name)
-    return _unique(pvs)
+    return [
+        (str(pv.get("pv_name", "")).strip(), str(pv.get("vg_name", "")).strip(),
+         str(pv.get("vg_tags", "")).strip().split(","))
+        for report in data.get("report", []) for pv in report.get("pv", [])
+    ]
+
+
+def _existing_vg_data_pvs():
+    return _unique([
+        name for name, group, _tags in lvm_pvs() if name and group == "vg_data"])
 
 
 def discover_unattended_layout(disk_name=""):
@@ -382,8 +391,27 @@ def discover_unattended_layout(disk_name=""):
     }
 
 
+def wants_vg_data(kickstart=None):
+    """False when the kickstart's k4all section has ``--no-vg-data``.
+
+    ``%pre`` runs before Anaconda reads the section, so this looks at its
+    line.  Of several sections the last one counts, as in the addon.
+    """
+    wanted = True
+    try:
+        with open(kickstart or KICKSTART, encoding="utf-8",
+                  errors="replace") as stream:
+            for line in stream:
+                words = line.split()
+                if words[:2] == ["%addon", "com_k4all_installer"]:
+                    wanted = "--no-vg-data" not in words
+    except OSError:
+        pass
+    return wanted
+
+
 def write_unattended_layout(output, disk_name="",
-                            os_percent=DEFAULT_OS_PERCENT):
+                            os_percent=DEFAULT_OS_PERCENT, vg_data=True):
     """Discover storage and write the unattended Kickstart include."""
     # Existing swap can prevent Anaconda from deleting an old OS partition.
     # This only affects the installer environment; the generated target has
@@ -395,6 +423,7 @@ def write_unattended_layout(output, disk_name="",
     text = build_kickstart_layout(
         is_efi=os.path.isdir("/sys/firmware/efi"),
         os_percent=os_percent,
+        vg_data=vg_data,
         **layout
     )
     with open(output, "w", encoding="utf-8") as stream:
@@ -412,7 +441,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         text = write_unattended_layout(
-            args.output, disk_name=args.disk, os_percent=args.os_percent)
+            args.output, disk_name=args.disk, os_percent=args.os_percent,
+            vg_data=wants_vg_data())
     except (OSError, subprocess.SubprocessError, ValueError,
             StorageLayoutError) as error:
         parser.exit(1, "k4all storage layout: %s\n" % error)

@@ -171,7 +171,8 @@ RUN systemctl enable fck8s-first-boot.service && \
     # systemctl enable fck8s-node-ready-and-schedulable.service && \
     # systemctl enable fck8s-taint-master-schedulable.service && \
     systemctl enable fck8s-restore.service && \
-    # systemctl enable fck8s-auto-join.service && \
+    # Does nothing without /etc/k4all/join.json, which the installer writes.
+    systemctl enable k4all-join.service && \
     # systemctl enable fck8s-operator-deploy.service && \
     # systemctl enable fck8s-update-routes.timer && \
     systemctl enable fck8s-migrate.service && \

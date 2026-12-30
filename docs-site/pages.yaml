@@ -28,6 +28,9 @@ users:
       - page: add-and-remove-nodes
         label: Add and remove nodes
         question: How does a node join the cluster, and how does it leave?
+      - page: join-volume
+        label: Install a node that joins by itself
+        question: How do I install a node that joins by itself, with nothing typed on it?
       - page: upgrades
         label: Upgrade a cluster
         question: How does a new release reach the nodes?

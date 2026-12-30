@@ -17,15 +17,20 @@ try:
 except ImportError:
     yaml = None
 
+from pyanaconda.core.users import set_user_password
+from pyanaconda.modules.common.constants.services import USERS
 from pyanaconda.modules.common.errors.installation import (
     NonCriticalInstallationError,
 )
+from pyanaconda.modules.common.structures.user import UserData
 from pyanaconda.modules.common.task import Task
 
 from com_k4all_installer.api_endpoint import api_endpoint_warning
+from com_k4all_installer import join_data
 from com_k4all_installer.backup_scan import copy_whole
+from com_k4all_installer.storage_layout import ROOT_VG
 from com_k4all_installer.constants import (
-    K4ALL_CONFIG_PATH, K4ALL_NODE_TYPE_PATH,
+    K4ALL_CONFIG_PATH, K4ALL_JOIN_PATH, K4ALL_NO_VG_DATA_PATH, K4ALL_NODE_TYPE_PATH,
     CR_API_VERSION, CR_KIND, CR_NAME,
     node_cluster_config,
 )
@@ -100,7 +105,7 @@ class K4AllInstallationTask(Task):
     """
 
     def __init__(self, sysroot, role, cluster_config, install_config=None,
-                 backup_archive_path="", restore_enabled=False):
+                 backup_archive_path="", restore_enabled=False, join_node=None):
         super().__init__()
         self._sysroot = sysroot
         self._role = role
@@ -108,6 +113,7 @@ class K4AllInstallationTask(Task):
         self._install_config = install_config or {}
         self._backup_archive_path = backup_archive_path
         self._restore_enabled = restore_enabled
+        self._join_node = join_node
 
     @property
     def name(self):
@@ -151,6 +157,10 @@ class K4AllInstallationTask(Task):
 
         log.info("K4All configuration written successfully (role=%s)", self._role)
 
+        if self._join_node:
+            self._set_login()
+            self._write_join_node()
+
         # A kickstart install shows no spoke: the warning goes to the log.
         cluster = self._cluster_config.get("cluster") or {}
         warning = api_endpoint_warning(
@@ -162,15 +172,68 @@ class K4AllInstallationTask(Task):
 
         self._setup_vg_data()
 
+        if self._join_node:
+            self._mark_system()
+
         # Last, because it can raise: the person may choose to go on.
         if self._restore_enabled:
             self._copy_backup_for_restore()
+
+    def _set_login(self):
+        """core gets the password of the kickstart's user command, or none.
+
+        The OS image has this user already, with k4all's default password,
+        and Anaconda changes nothing of a user that is there: neither its
+        password nor its lock.
+        """
+        users = [user for user in UserData.from_structure_list(
+            USERS.get_proxy().Users) if user.name == "core"]
+        password = users[0].password if users else ""
+        set_user_password(
+            "core", password, bool(users) and users[0].is_crypted,
+            not password or users[0].lock, root=self._sysroot)
+        log.info("K4All: the login core has %s",
+                 "its own password" if password else "no password")
+
+    def _write_join_node(self):
+        """The join data for the first boot, which deletes it after its use.
+
+        Its k4all-join.service reads this file and nothing else, wherever the
+        data came from.
+        """
+        path = joinpath(self._sysroot, K4ALL_JOIN_PATH.lstrip("/"))
+        makedirs(dirname(path), exist_ok=True)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w") as f:
+            json.dump({"version": join_data.VERSION, "role": self._role,
+                       "join": self._join_node}, f)
+        log.info("K4All: this node joins the cluster at its first boot")
+
+    def _mark_system(self):
+        """Mark the system as installed with this join data.
+
+        An LVM tag, which the installer reads without a mount: with the same
+        volume or kickstart it does not erase this system
+        (join_volume.check_first_use).
+        """
+        result = subprocess.run(
+            ["vgchange", "--addtag", join_data.mark(self._join_node), ROOT_VG],
+            capture_output=True, text=True)
+        if result.returncode != 0:
+            log.warning("K4All: this system has no mark of its join data. The "
+                        "same data would erase it again: %s", result.stderr)
 
     def _setup_vg_data(self):
         """Create vg_data volume group if enabled in install config."""
         storage_config = self._install_config.get("storage", {}).get("vg_data", {})
         if storage_config.get("enabled", "true") != "true":
             log.info("vg_data creation disabled in config")
+            # The first boot takes an empty partition for it otherwise.
+            path = joinpath(self._sysroot, K4ALL_NO_VG_DATA_PATH.lstrip("/"))
+            makedirs(dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("Installed with --no-vg-data: k4all makes no volume "
+                        "group vg_data on this node.\n")
             return
 
         result = subprocess.run(

@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build kubeadm's JoinConfiguration from the join data of a node.
+
+  k4all-join-config OUTPUT              the join code of generate_join.sh, on
+                                        standard input
+  k4all-join-config OUTPUT --file FILE  /etc/k4all/join.json, which the
+                                        installer writes (docs/join-volume.md)
+
+Prints the cluster's API endpoint. OUTPUT is for root only. The data opens the
+cluster, and whoever changes it on its way must not get more than a node that
+does not join: so nothing of it is ever run, each field is checked, and there
+is no join without the hash of the cluster's CA. No message repeats a secret.
+The end of the join (expiresAt) against this node's clock is only a note: a
+clock can be wrong, and the API server knows whether the token is still good.
+"""
+
+import argparse
+import base64
+import binascii
+import datetime
+import ipaddress
+import json
+import os
+import re
+import shlex
+import sys
+
+VERSION = 1
+LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+HOST = re.compile(r"%s(?:\.%s)*" % (LABEL, LABEL))
+TOKEN = re.compile(r"[a-z0-9]{6}\.[a-z0-9]{16}")
+CA_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+CERTIFICATE_KEY = re.compile(r"[0-9a-f]{64}")
+# How long kubeadm asks the cluster for a token that it does not know: over,
+# deleted, or of another cluster. kubeadm's own five minutes are five minutes
+# in which the node does not say what is wrong, and in which the next join
+# waits. A good token is known at the first question.
+DISCOVERY_TIMEOUT = "30s"
+FIELDS = {"endpoint", "token", "caCertHashes", "certificateKey", "expiresAt"}
+# The flags of `kubeadm token create --print-join-command` and of
+# generate_join.sh. The three names of the token mean the same here.
+VALUE_FLAGS = {
+    "--token": "token", "--discovery-token": "token",
+    "--tls-bootstrap-token": "token",
+    "--discovery-token-ca-cert-hash": "caCertHashes",
+    "--certificate-key": "certificateKey",
+}
+
+
+class Refused(ValueError):
+    """The join data cannot be used; says why."""
+
+
+def from_code(text):
+    """The fields of a join code: base64 of a `kubeadm join` command."""
+    try:
+        command = base64.b64decode("".join(text.split()), validate=True).decode()
+        # Over more than one line, as kubeadm init prints it.
+        words = shlex.split(command.replace("\\\r\n", " ").replace("\\\n", " "))
+    except (binascii.Error, ValueError):
+        raise Refused("this is not a whole join code") from None
+    if words[:1] == ["sudo"]:
+        words = words[1:]
+    if words[:2] != ["kubeadm", "join"]:
+        raise Refused("this is not the code of a kubeadm join command")
+    join, control = {}, False
+    words = words[2:]
+    while words:
+        word = words.pop(0)
+        flag, equals, value = word.partition("=")
+        if flag == "--control-plane" and value in ("", "true"):
+            control = True
+        elif flag in VALUE_FLAGS:
+            if not equals:
+                value = words.pop(0) if words else ""
+            field = VALUE_FLAGS[flag]
+            if field == "caCertHashes":
+                join.setdefault(field, []).append(value.lower())
+            elif join.setdefault(field, value) != value:
+                raise Refused("the join command has two values for " + flag)
+        elif word.startswith("-"):
+            raise Refused("the join command has an option that k4all does not "
+                          "use: " + flag[:60])
+        elif "endpoint" in join:
+            raise Refused("the join command has more than one address")
+        else:
+            join["endpoint"] = word
+    return join, control
+
+
+def from_file(path):
+    """The fields of /etc/k4all/join.json."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError):
+        raise Refused("%s cannot be read" % path) from None
+    if not isinstance(data, dict) or data.get("version") != VERSION:
+        raise Refused("%s has another format than version %d" % (path, VERSION))
+    if set(data) != {"version", "role", "join"} \
+            or data["role"] not in ("worker", "control") \
+            or not isinstance(data["join"], dict) \
+            or set(data["join"]) - FIELDS:
+        raise Refused("%s has fields that k4all does not know" % path)
+    return data["join"], data["role"] == "control"
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def check(join, control, now):
+    """The endpoint; Refused at the first field that is not right."""
+    host, _, port = str(join.get("endpoint", "")).rpartition(":")
+    try:
+        if not re.fullmatch(r"\d{1,5}", port) or not 0 < int(port) < 65536:
+            raise ValueError
+        if host[:1] == "[" and host[-1:] == "]":
+            ipaddress.IPv6Address(host[1:-1])
+        elif re.fullmatch(r"[\d.]+", host):
+            ipaddress.IPv4Address(host)
+        elif not matches(HOST, host):
+            raise ValueError
+    except ValueError:
+        raise Refused("the address of the cluster is not HOST:PORT") from None
+    if not matches(TOKEN, join.get("token")):
+        raise Refused("the join token is missing or not valid")
+    hashes = join.get("caCertHashes")
+    if not isinstance(hashes, list) or not hashes:
+        raise Refused("the hash of the cluster's CA is missing: without it this "
+                      "node could join a false cluster")
+    if not all(matches(CA_HASH, value) for value in hashes):
+        raise Refused("the hash of the cluster's CA is not valid")
+    if control and not matches(CERTIFICATE_KEY, join.get("certificateKey")):
+        raise Refused("a control plane needs the certificate key, and it is "
+                      "missing or not valid")
+    if not control and join.get("certificateKey"):
+        raise Refused("a worker's join has no certificate key")
+    if join.get("expiresAt"):
+        try:
+            end = datetime.datetime.strptime(
+                str(join["expiresAt"]), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            raise Refused("expiresAt is not a time in UTC") from None
+        if now >= end:
+            print("NOTE: this join was open until %s, and the clock of this "
+                  "node says %s: trying it all the same."
+                  % (join["expiresAt"], now.strftime("%Y-%m-%dT%H:%M:%SZ")),
+                  file=sys.stderr)
+    return join["endpoint"]
+
+
+def configuration(join, control):
+    """kubeadm's JoinConfiguration. JSON is YAML: no value can add a field."""
+    config = {
+        "apiVersion": "kubeadm.k8s.io/v1beta4",
+        "kind": "JoinConfiguration",
+        "discovery": {"bootstrapToken": {
+            "apiServerEndpoint": join["endpoint"],
+            "token": join["token"],
+            "caCertHashes": join["caCertHashes"],
+        }},
+        "timeouts": {"discovery": DISCOVERY_TIMEOUT},
+    }
+    if control:
+        config["controlPlane"] = {"certificateKey": join["certificateKey"]}
+    return config
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output")
+    parser.add_argument("--file")
+    args = parser.parse_args(argv)
+    try:
+        join, control = (from_file(args.file) if args.file
+                         else from_code(sys.stdin.read()))
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        endpoint = check(join, control, now)
+    except Refused as error:
+        print("ERROR: %s: nothing was done." % error, file=sys.stderr)
+        return 1
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+    if os.path.lexists(args.output):
+        os.unlink(args.output)
+    descriptor = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(configuration(join, control), stream, indent=2)
+        stream.write("\n")
+    print(endpoint)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

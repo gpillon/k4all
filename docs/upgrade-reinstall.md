@@ -167,12 +167,13 @@ The steps before it say the same way that they do not go on:
 - No node is Ready and schedulable after 10 minutes
   (`fck8s-node-ready-and-schedulable`). The step waits on, and the first boot
   goes on by itself.
-- The automatic join of a worker or a control plane failed
+- The join of a node that joins by itself failed: from v2.8.6 one with a join
+  volume (`k4all-join`), before it a k4all 1.x install with `autoJoin`
   (`fck8s-auto-join`). It is tried again by itself, except on a control plane
-  whose join stopped halfway (below). This join exists only where
-  `/etc/k4all-config.json` carries `autoJoin` (k4all 1.x installs). On a 2.x
-  install the join is run with `join_cluster.sh`, by hand or by the tool that
-  installs the node.
+  whose join stopped halfway (below). When the join is over, the
+  message says so: a new code for `join_cluster.sh` goes on from there. On
+  every other node the join is run with `join_cluster.sh`, by hand or by the
+  tool that installs the node.
 
 A message goes away when its step succeeds.
 
@@ -181,8 +182,8 @@ A message goes away when its step succeeds.
 `join_cluster.sh` says so, with what to do, on a control plane and on a
 worker. A usual cause is a join command that has expired: a control plane's
 after 2 hours, a worker's after a day. With an expired token kubeadm waits
-five minutes without a word after `[preflight] Running pre-flight checks`,
-then fails. Make a new command on a control plane, with
+half a minute (five minutes on a node before v2.8.6) without a word after
+`[preflight] Running pre-flight checks`, then fails. Make a new command on a control plane, with
 `sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and use it on
 the node as below. That join changed nothing on the node, so it does not need to
 be installed again.
@@ -202,9 +203,10 @@ journal of the node, and a journal can end in a log server or in a bug report.
   `sudo kubeadm token delete <its first six characters>`. The key of the
   certificates stops working after 2 hours by itself; to end it at once, delete the
   Secret: `kubectl -n kube-system delete secret kubeadm-certs`.
-- The automatic join of a k4all 1.x install (`autoJoin`) still leaves the code in
-  the journal, also in v2.8.3: not in the text of the lines, but in their field
-  `_CMDLINE`, which `journalctl -o json` shows.
+- Before v2.8.6, the automatic join of a k4all 1.x install (`autoJoin`) leaves the
+  code in the journal: not in the text of the lines, but in their field `_CMDLINE`,
+  which `journalctl -o json` shows. A node with a join volume writes nothing of its
+  join data to the journal.
 
 ## A control plane whose join stopped halfway
 

@@ -11,6 +11,7 @@ What k4all is, and how to install it: [README.md](../README.md). What the words 
 |---|---|
 | [install.md](install.md) | How does a machine become a cluster, and with which ISO? |
 | [add-and-remove-nodes.md](add-and-remove-nodes.md) | How does a node join the cluster, and how does it leave? |
+| [join-volume.md](join-volume.md) | How do I install a node that joins by itself, with nothing typed on it? |
 | [upgrades.md](upgrades.md) | How does a new release reach my nodes? |
 | [upgrade-several-nodes.md](upgrade-several-nodes.md), [upgrade-drains.md](upgrade-drains.md) | In which order do the nodes go, and what holds a drain? |
 | [upgrade-stopped.md](upgrade-stopped.md), [upgrade-reinstall.md](upgrade-reinstall.md) | What do I do when an upgrade stops, or a node is lost? |

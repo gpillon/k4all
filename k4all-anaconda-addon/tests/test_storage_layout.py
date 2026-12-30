@@ -1,8 +1,12 @@
+import json
+import shlex
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from com_k4all_installer import storage_layout
 from com_k4all_installer.storage_layout import (
     LayoutNotApplied,
     StorageLayoutError,
@@ -29,6 +33,60 @@ def test_fresh_disk_is_80_20_without_swap():
     assert "volgroup vg_data pv.02" in ks
     assert "clearpart --all --initlabel --disklabel=gpt --drives=vda" in ks
     assert "swap" not in ks.lower()
+
+
+# What the %pre script of the kickstarts runs, on a machine with one disk of 60 GiB.
+def unattended(tmp_path, monkeypatch, addon_line, vg_data_on=None):
+    kickstart = tmp_path / "ks.cfg"
+    kickstart.write_text("text\n# %%addon com_k4all_installer --no-vg-data\n%s\n{}\n%%end\n"
+                         % addon_line)
+    disk = {"name": "vda", "kname": "vda", "type": "disk", "size": 60 << 30}
+    parts = [{"name": vg_data_on, "kname": vg_data_on, "type": "part", "pkname": "vda"}]
+
+    def run(command, **_):
+        report = {"lsblk": {"blockdevices": [disk] + (parts if vg_data_on else [])},
+                  "pvs": {"report": [{"pv": [{"pv_name": "/dev/%s" % vg_data_on,
+                                              "vg_name": "vg_data"}] if vg_data_on else []}]}}
+        return SimpleNamespace(stdout=json.dumps(report.get(command[0], {})))
+
+    monkeypatch.setattr(storage_layout, "KICKSTART", str(kickstart), raising=False)
+    monkeypatch.setattr(storage_layout.subprocess, "run", run)
+    assert storage_layout.main(["--output", str(tmp_path / "part"), "--os-percent", "80"]) == 0
+    return (tmp_path / "part").read_text()
+
+
+WORKER = "%addon com_k4all_installer --role=worker"
+
+
+# #388: the layout made vg_data although the kickstart said --no-vg-data.
+@pytest.mark.parametrize("line,made", [
+    (WORKER, True),
+    (WORKER + " --no-vg-data", False),
+    ("%addon com_k4all_installer --no-vg-data --role=worker", False),
+    ("%addon another_addon --no-vg-data", True),
+    (WORKER + " --no-vg-data\n%end\n" + WORKER, True),       # the last section counts
+])
+def test_the_unattended_layout_reads_no_vg_data(tmp_path, monkeypatch, line, made):
+    ks = unattended(tmp_path, monkeypatch, line)
+    assert ("volgroup vg_data" in ks) == ("pv.02" in ks) == made
+    assert ("part pv.01 --size=1 --grow --ondisk=vda" in ks) != made, "all of the disk for the OS"
+    assert "volgroup rootvg pv.01" in ks and "clearpart --all" in ks
+    # The addon reads the same section the same way.
+    from com_k4all_installer.service.kickstart import K4AllData
+    if "another_addon" not in line:
+        data = K4AllData()
+        for header in line.split("\n%end\n"):
+            data.handle_header(shlex.split(header)[2:])
+        assert (data.install_config["storage"]["vg_data"]["enabled"] == "true") == made
+
+
+def test_no_vg_data_never_deletes_the_vg_data_of_an_earlier_k4all(tmp_path, monkeypatch):
+    ks = unattended(tmp_path, monkeypatch, WORKER + " --no-vg-data", vg_data_on="vda5")
+    assert "volgroup vg_data --noformat" in ks and "clearpart" not in ks
+
+
+def test_without_a_kickstart_the_layout_has_vg_data(tmp_path):
+    assert storage_layout.wants_vg_data(str(tmp_path / "none"))
 
 
 def test_efi_layout_has_efi_and_no_biosboot():
