@@ -678,6 +678,13 @@ if [ -d "$WORK_DIR/config" ]; then
         touch "$KUBEADM_CONFIG_RESTORED"
     fi
 
+    # k4all 1.x: its settings go into the installer's YAML (#452). After the
+    # kubeadm configuration, which has the networks of a 1.x cluster.
+    if [ -f "$WORK_DIR/config/k4all-config.json" ] && [ ! -f "$WORK_DIR/config/k4all-config.yaml" ]; then
+        /usr/local/bin/k4all-migrate-config.sh --restored
+        log "  + /etc/k4all-config.yaml, with the settings of k4all 1.x"
+    fi
+
     if [ -f "$WORK_DIR/config/hostname" ]; then
         cp -f "$WORK_DIR/config/hostname" /etc/hostname
         hostnamectl set-hostname "$(cat /etc/hostname)" 2>/dev/null \

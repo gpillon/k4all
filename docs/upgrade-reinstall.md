@@ -58,10 +58,8 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
 - Automatic updates do not know that the first boot is stopped. A node that waits
   longer can take one, and reboot, in the upgrade window
   ([#451](https://github.com/gpillon/k4all/issues/451)).
-- A backup of k4all 1.x does not bring back the settings of
-  `/etc/k4all-config.json`, such as the firewall, the proxy and the features.
-  Choose them in the installer as they were
-  ([#452](https://github.com/gpillon/k4all/issues/452)).
+- A backup of k4all 1.x: see
+  [its settings](#the-settings-of-a-backup-of-k4all-1x).
 - From v2.8.3 a restored node keeps the `/etc/k8s-config.yaml` of its backup, with
   the cluster's networks and the names in `certSANs`. Before v2.8.3 it got the
   template of a new node
@@ -121,8 +119,7 @@ boot then does with them depends on the release of the ISO that you install with
 - **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
   cluster goes forward to that release. `journalctl -u fck8s-operator-deploy` says which of the two was done.
 
-A backup of k4all 1.x has no ClusterConfig. There the settings are the ones that you chose in the installer, with every
-release.
+A backup of k4all 1.x has no ClusterConfig: the first boot makes it, from the settings below.
 
 **Before v2.8.5** the first boot applies two files of the node to the cluster: its `/etc/k4all-config.yaml`, and the
 release of its image. A cluster that has changed since its installation goes back in two things:
@@ -164,6 +161,29 @@ sudo k4all-upgrade run --yes
 
 When the backup was made without the first step, set again what you had changed, in Headlamp or in the ClusterConfig.
 An add-on that was removed is installed again when you turn it on.
+
+## The settings of a backup of k4all 1.x
+
+k4all 1.x keeps the settings of a node in `/etc/k4all-config.json`. From v2.8.5 the restore writes them into the node's
+`/etc/k4all-config.yaml`, over the ones that you chose in the installer
+([#452](https://github.com/gpillon/k4all/issues/452)). `journalctl -u fck8s-restore` names each of them:
+
+| Settings | From |
+| --- | --- |
+| The CNI, the firewall, Virtualization, Argo CD, the API address and its high availability, the proxy | the backup. One that the backup does not have is what 1.x did without it: no proxy section means no proxy |
+| The networks of the pods and the Services | the backup's `/etc/k8s-config.yaml`, where 1.x has them |
+| What 1.x has no setting for, such as the ingress, Rook and NFS | the new installation. Two defaults for new clusters are not applied to the cluster: `maxPods: 250` and the metadata service of the VMs |
+| The CNI of a control plane or a worker that joins | nowhere: it is the bootstrap node's choice |
+
+- **Left out, and named in the log:** what 2.x has no setting for, such as `disk`, `networking.iface` and
+  `features.gateway`, and a value that 2.x does not know, such as `short` for `apiEndPointUseHostName`. The restore goes on.
+  The disk is the one of the new installation, and the network comes from the backup's NetworkManager connections.
+- **`autoJoin` is left out too:** join the node with `join_cluster.sh` and a new code.
+- **A `k4all-config.json` that cannot be read** leaves the settings of the installer, with a `WARNING` in the log.
+- The components that the cluster already runs stay `Unmanaged`: the operator does not touch them.
+
+Before v2.8.5 the choices of the installer win. Choose there what the old node had:
+`tar -xzf BACKUP -O ./config/k4all-config.json` shows it.
 
 ## The operator is not set up (from v2.8.0)
 

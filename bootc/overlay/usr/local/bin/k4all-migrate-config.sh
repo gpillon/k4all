@@ -19,60 +19,124 @@ RELEASE_MANIFEST="$ROOT/etc/k4all-release.yaml"
 RELEASE_MANIFEST_DEFAULT="$ROOT/usr/local/share/k4all-release.yaml"
 
 # =========================================================================
-# JSON-to-YAML migration (one-time, for upgrades from pre-operator builds)
+# The settings of k4all 1.x: /etc/k4all-config.json
 # =========================================================================
+LEGACY=""       # the JSON, without comments and with the names of 1.6.1 and later
+NEW=""          # the YAML that is being made
+TAKEN=()        # the jq filters of the settings that were read
+PUT=()          # the settings that were written, as spec paths
+
+read_legacy() {
+    # As 1.x read it: the comment lines go. Up to 1.6.0 "cluster" was "node".
+    LEGACY=$(sed '/^[[:space:]]*\/\//d' "$CONFIG_JSON" | jq '
+        if type != "object" then error("not an object") else . end
+        | if (.node | type) == "object" and (has("cluster") | not) then
+            .cluster = (.node | .customApiEndPoint = .customHostname
+                              | .apiEndPointUseHostName = .useHostname
+                              | del(.customHostname, .useHostname))
+            | del(.node)
+          else . end') && [ -n "$LEGACY" ]
+}
+
+# put PATH VALUE [VALUES]: writes spec.PATH and says so, a boolean when VALUES
+# is "true|false". A proxy can carry a password: its value is not for the log.
+put() {
+    local path="$1" value="$2" had said was=""
+    had=$(yq e ".spec.$path" "$NEW")
+    if [ "${3:-}" = "true|false" ]; then
+        VALUE="$value" yq e ".spec.$path = (strenv(VALUE) == \"true\")" -i "$NEW"
+    else
+        VALUE="$value" yq e ".spec.$path = strenv(VALUE)" -i "$NEW"
+    fi
+    PUT+=("$path")
+    said="${value:-empty}"
+    case "$had" in
+        "$value"|null|"") ;;
+        *) was=" (instead of $had)" ;;
+    esac
+    case "$path" in
+        proxy.*) said="${value:+set}"; said="${said:-empty}"; was="${was:+ (instead of another one)}" ;;
+    esac
+    echo "  $path: $said$was"
+}
+
+# take PATH FILTER DEFAULT [VALUES]: spec.PATH gets what the JSON has under
+# FILTER, or DEFAULT, what 1.x did without it. VALUES are the ones that k4all
+# 2.x knows ("true|false": a boolean). Another one is named and left out: the
+# API server would refuse the whole ClusterConfig for it.
+take() {
+    local path="$1" filter="$2" default="$3" values="${4:-}" value
+    value=$(jq -r "($filter)? | if . == null then \"\" else tostring end" <<<"$LEGACY")
+    TAKEN+=("$filter")
+    if [ -n "$value" ] && [ -n "$values" ] && [[ "|$values|" != *"|$value|"* ]]; then
+        echo "  WARNING: ${filter#.} is '$value', which k4all 2.x does not know: left out"
+        value=""
+    fi
+    put "$path" "${value:-$default}" "$values"
+}
+
+# migrate_json_to_yaml BASE: the YAML is BASE with the settings of the JSON in
+# it. What 1.x had no setting for stays as BASE has it.
 migrate_json_to_yaml() {
-    echo "Migrating legacy JSON config to ClusterConfig CR YAML..."
+    local base="$1" role left net key
+    NEW="${CONFIG_YAML}.new"
+    cp -p "$base" "$NEW"
+    role=$(tr -d '[:space:]' < "$ROOT/etc/node-type" 2>/dev/null || true)
+    if [ "$base" = "$CONFIG_DEFAULT" ]; then
+        # What a new v2.7.0 install gets is not this cluster's: absent, k4all
+        # owns none of it, and nothing changes on the running cluster.
+        yq e 'del(.spec.nodes) | del(.spec.features.virt.metadata) | del(.spec.features.rook)' -i "$NEW"
+        role=""
+    fi
 
-    local cni_type firewalld_enabled virt_enabled virt_emulation argocd_enabled
-    local ha_type ha_interface ha_vip ha_subnet
-    local custom_api_ep api_hostname
-    local http_proxy https_proxy no_proxy
+    echo "From k4all-config.json (k4all 1.x):"
+    # A node that joins has no CNI in its file: it is the bootstrap node's
+    # choice, and 1.x wrote its default there (#63).
+    case "$role" in
+        control|worker) ;;
+        *) take networking.cni.type .networking.cni.type calico 'calico|cilium' ;;
+    esac
+    take networking.firewalld.enabled .networking.firewalld.enabled false 'true|false'
+    take features.virt.enabled .features.virt.enabled false 'true|false'
+    take features.virt.emulation .features.virt.emulation auto 'true|false|auto'
+    take features.argocd.enabled .features.argocd.enabled false 'true|false'
+    take cluster.ha.type .cluster.ha.type none 'none|kubevip'
+    take cluster.ha.interface .cluster.ha.interface auto
+    take cluster.ha.apiControlEndpoint .cluster.ha.apiControlEndpoint ""
+    take cluster.ha.apiControlEndpointSubnetSize .cluster.ha.apiControlEndpointSubnetSize ""
+    take cluster.customApiEndPoint .cluster.customApiEndPoint ""
+    take cluster.apiEndPointUseHostName .cluster.apiEndPointUseHostName false 'true|false'
+    take proxy.httpProxy .proxy.http_proxy ""
+    take proxy.httpsProxy .proxy.https_proxy ""
+    take proxy.noProxy .proxy.no_proxy ""
 
-    cni_type=$(jq -r '.networking.cni.type // "calico"' "$CONFIG_JSON")
-    firewalld_enabled=$(jq -r '.networking.firewalld.enabled // "false"' "$CONFIG_JSON")
-    virt_enabled=$(jq -r '.features.virt.enabled // "false"' "$CONFIG_JSON")
-    virt_emulation=$(jq -r '.features.virt.emulation // "auto"' "$CONFIG_JSON")
-    argocd_enabled=$(jq -r '.features.argocd.enabled // "false"' "$CONFIG_JSON")
-    ha_type=$(jq -r '.cluster.ha.type // "none"' "$CONFIG_JSON")
-    ha_interface=$(jq -r '.cluster.ha.interface // "auto"' "$CONFIG_JSON")
-    ha_vip=$(jq -r '.cluster.ha.apiControlEndpoint // ""' "$CONFIG_JSON")
-    ha_subnet=$(jq -r '.cluster.ha.apiControlEndpointSubnetSize // ""' "$CONFIG_JSON")
-    # iface removed: network config now handled by Anaconda/NetworkManager
-    custom_api_ep=$(jq -r '.cluster.customApiEndPoint // ""' "$CONFIG_JSON")
-    api_hostname=$(jq -r '.cluster.apiEndPointUseHostName // "false"' "$CONFIG_JSON")
-    http_proxy=$(jq -r '.proxy.http_proxy // ""' "$CONFIG_JSON")
-    https_proxy=$(jq -r '.proxy.https_proxy // ""' "$CONFIG_JSON")
-    no_proxy=$(jq -r '.proxy.no_proxy // ""' "$CONFIG_JSON")
+    # 1.x had the cluster's networks in the kubeadm configuration only.
+    if [ -f "$ROOT/opt/k4all/k8s-config-restored" ]; then
+        echo "From k8s-config.yaml, the kubeadm configuration of the backup:"
+        for key in podNetwork:podSubnet serviceNetwork:serviceSubnet; do
+            net=$(yq e "select(.kind == \"ClusterConfiguration\") | .networking.${key#*:} // \"\"" \
+                "$ROOT/etc/k8s-config.yaml")
+            [ -z "$net" ] || put "cluster.${key%%:*}" "$net"
+        done
+    fi
 
-    # Convert string booleans to YAML booleans
-    [ "$firewalld_enabled" = "true" ] && firewalld_enabled="true" || firewalld_enabled="false"
-    [ "$virt_enabled" = "true" ] && virt_enabled="true" || virt_enabled="false"
-    [ "$argocd_enabled" = "true" ] && argocd_enabled="true" || argocd_enabled="false"
-    [ "$api_hostname" = "true" ] && api_hostname="true" || api_hostname="false"
+    # Names only: autoJoin is a join command with its token.
+    left=$(jq -r --arg taken "${TAKEN[*]}" '
+        ($taken | split(" ")) as $taken
+        | [paths(type != "object" and type != "array") | map(tostring) | join(".")
+           | select(. != "version" and (("." + .) as $p | $taken | index([$p]) == null))]
+        | join(", ")' <<<"$LEGACY")
+    [ -z "$left" ] || echo "Left out, not settings of k4all 2.x: $left"
+    if [ "$base" != "$CONFIG_DEFAULT" ]; then
+        left=$(yq e '.spec | .. | select(tag != "!!map" and tag != "!!seq") | path | join(".")' "$NEW" \
+            | sed 's/^spec\.//' | grep -vxF -f <(printf '%s\n' "${PUT[@]}") | paste -sd ' ' || true)
+        [ -z "$left" ] || echo "From this installation, k4all 1.x had no setting for them: ${left// /, }"
+    fi
 
-    cp "$CONFIG_DEFAULT" "$CONFIG_YAML"
-    # What a new v2.7.0 install gets is not this cluster's: absent, k4all
-    # owns none of it, and nothing changes on the running cluster.
-    yq e 'del(.spec.nodes) | del(.spec.features.virt.metadata) | del(.spec.features.rook)' -i "$CONFIG_YAML"
-
-    yq e ".spec.networking.cni.type = \"${cni_type}\"" -i "$CONFIG_YAML"
-    yq e ".spec.networking.firewalld.enabled = ${firewalld_enabled}" -i "$CONFIG_YAML"
-    yq e ".spec.features.virt.enabled = ${virt_enabled}" -i "$CONFIG_YAML"
-    yq e ".spec.features.virt.emulation = \"${virt_emulation}\"" -i "$CONFIG_YAML"
-    yq e ".spec.features.argocd.enabled = ${argocd_enabled}" -i "$CONFIG_YAML"
-    yq e ".spec.cluster.ha.type = \"${ha_type}\"" -i "$CONFIG_YAML"
-    yq e ".spec.cluster.ha.interface = \"${ha_interface}\"" -i "$CONFIG_YAML"
-    yq e ".spec.cluster.ha.apiControlEndpoint = \"${ha_vip}\"" -i "$CONFIG_YAML"
-    yq e ".spec.cluster.ha.apiControlEndpointSubnetSize = \"${ha_subnet}\"" -i "$CONFIG_YAML"
-    yq e ".spec.cluster.customApiEndPoint = \"${custom_api_ep}\"" -i "$CONFIG_YAML"
-    yq e ".spec.cluster.apiEndPointUseHostName = ${api_hostname}" -i "$CONFIG_YAML"
-    yq e ".spec.proxy.httpProxy = \"${http_proxy}\"" -i "$CONFIG_YAML"
-    yq e ".spec.proxy.httpsProxy = \"${https_proxy}\"" -i "$CONFIG_YAML"
-    yq e ".spec.proxy.noProxy = \"${no_proxy}\"" -i "$CONFIG_YAML"
-
+    # The JSON last: a try that was cut short starts again from it.
+    mv "$NEW" "$CONFIG_YAML"
     mv "$CONFIG_JSON" "${CONFIG_JSON}.migrated"
-    echo "JSON config migrated to YAML. Backup saved as ${CONFIG_JSON}.migrated"
+    echo "k4all-config.json is now in $CONFIG_YAML; the file itself is ${CONFIG_JSON}.migrated"
 }
 
 # =========================================================================
@@ -182,11 +246,28 @@ migrate_release_manifest() {
 # =========================================================================
 # Main
 # =========================================================================
+
+# k4all-restore.sh, with a backup of k4all 1.x: there the settings are in the
+# JSON alone, and the YAML is the one that the installer wrote for this node. The
+# JSON wins (#452). Everywhere else the YAML does, below. The rest of the
+# migration comes with fck8s-migrate, after the restore.
+if [ "${1:-}" = "--restored" ]; then
+    if read_legacy; then
+        [ -f "$CONFIG_YAML" ] || CONFIG_BASE="$CONFIG_DEFAULT"
+        migrate_json_to_yaml "${CONFIG_BASE:-$CONFIG_YAML}"
+    else
+        echo "WARNING: the k4all-config.json of the backup cannot be read: the settings are the ones chosen in the installer"
+        mv "$CONFIG_JSON" "${CONFIG_JSON}.migrated"
+    fi
+    exit 0
+fi
+
 echo "K4All configuration migration starting..."
 
 # Step 1: Migrate from legacy JSON if it exists
 if [ -f "$CONFIG_JSON" ] && [ ! -f "$CONFIG_YAML" ]; then
-    migrate_json_to_yaml
+    read_legacy
+    migrate_json_to_yaml "$CONFIG_DEFAULT"
 elif [ -f "$CONFIG_JSON" ] && [ -f "$CONFIG_YAML" ]; then
     echo "Both JSON and YAML configs exist — using YAML, archiving JSON"
     mv "$CONFIG_JSON" "${CONFIG_JSON}.migrated"

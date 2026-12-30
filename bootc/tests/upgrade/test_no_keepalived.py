@@ -54,8 +54,9 @@ class Node:
         for source, target in (
                 ("k4all-utils", "usr/local/bin/k4all-utils"),
                 ("overrides/bootstrap-control/control-plane-utils",
-                 "var/opt/k4all/bin/control-plane-utils")):
-            self.install(os.path.join(BIN, source), target)
+                 "var/opt/k4all/bin/control-plane-utils"),
+                ("k4all-migrate-config.sh", "usr/local/bin/k4all-migrate-config.sh")):
+            self.install(os.path.join(BIN, source), target).chmod(0o755)
 
     def install(self, source, target):
         path = self.root / target
@@ -64,7 +65,8 @@ class Node:
 
     def run(self, script):
         path = self.install(script, "tmp/script.sh")
-        env = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]))
+        env = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]),
+                   K4ALL_ROOT=str(self.root))
         return subprocess.run(["bash", str(path)], env=env, capture_output=True,
                               text=True, timeout=30, check=False)
 
@@ -118,6 +120,7 @@ def node(tmp_path):
 @pytest.mark.parametrize("name,text", [
     ("config/k4all-config.yaml", config("keepalived")),
     ("config/k4all-config.json", '{"cluster": {"ha": {"type": "keepalived"}}}'),   # 1.x
+    ("config/k4all-config.json", '{"node": {"ha": {"type": "keepalived"}}}'),   # up to 1.6.0
 ])
 def test_a_backup_with_the_ha_type_keepalived_is_refused(node, node_type, name, text):
     (node.root / "etc/k4all-config.yaml").write_text(config("none"))    # the installer's
