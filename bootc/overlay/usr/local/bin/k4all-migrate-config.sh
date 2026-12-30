@@ -39,7 +39,8 @@ read_legacy() {
 }
 
 # put PATH VALUE [VALUES]: writes spec.PATH and says so, a boolean when VALUES
-# is "true|false". A proxy can carry a password: its value is not for the log.
+# is "true|false". A proxy can carry a password: its value is not for the log,
+# and k4all-restore.sh says when the one of the installer wins.
 put() {
     local path="$1" value="$2" had said was=""
     had=$(yq e ".spec.$path" "$NEW")
@@ -55,7 +56,7 @@ put() {
         *) was=" (instead of $had)" ;;
     esac
     case "$path" in
-        proxy.*) said="${value:+set}"; said="${said:-empty}"; was="${was:+ (instead of another one)}" ;;
+        proxy.*) said="${value:+set}"; said="${said:-empty}"; was="" ;;
     esac
     echo "  $path: $said$was"
 }
