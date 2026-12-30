@@ -486,6 +486,8 @@ log "Creating backup archive: ${ARCHIVE_PATH}"
 # is of no backup that runs now.
 find "$BACKUP_DIR/" -maxdepth 1 -type f -name 'k4all-backup.*.part' -mmin +60 -delete 2>/dev/null || true
 
+# Readable by root only. Not earlier: the files in the archive keep their modes.
+umask 077
 # In the same folder, so that the last step is only a new name.
 PART="${BACKUP_DIR}/k4all-backup.${HOSTNAME_VAL}-${TIMESTAMP}-$$.part"
 packing tar -czf "$PART" -C "$WORK_DIR" .
@@ -498,7 +500,7 @@ sync "$BACKUP_DIR" || warn "The new name may not be on the disk yet"
 ARCHIVE_SIZE="$(du -h "$ARCHIVE_PATH" | cut -f1)"
 log "Backup complete: ${ARCHIVE_PATH} (${ARCHIVE_SIZE})"
 log ""
-log "Copy it to another machine, a USB stick or a disk that the installation does not format."
+log "Only root can read it. Copy it to another machine, a USB stick or a disk that the installation does not format."
 log "To restore it, install the node again:"
 log "  - with the installer: choose it under K4All Storage & Backup, which looks on every disk and USB stick"
 log "  - without the installer: put it into /var/opt/k4all/restore/ before the first boot"

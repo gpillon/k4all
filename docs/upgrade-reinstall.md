@@ -18,7 +18,8 @@ answer. The node has to be installed again to restore it.
 Before v2.8.3 the installer said nothing in these cases, and the node was set up
 as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
 of the backup on another machine or on a USB stick before you install a node
-again.
+again. From v2.8.5 only root can read a backup, so copy it from your machine with
+`ssh core@NODE sudo cat /var/opt/k4all/backups/FILE > FILE`.
 
 ## Which ISO to restore with
 

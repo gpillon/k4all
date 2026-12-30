@@ -154,7 +154,8 @@ When nothing helps, open an [issue](https://github.com/gpillon/k4all/issues) wit
 
 - Upgrades: patches install themselves on Saturday at 02:30. A new minor release waits for you: see
   [upgrades.md](upgrades.md). Do not run `bootc upgrade` by hand: it leaves out the step for Kubernetes.
-- Backups: make one of the node with `sudo k4all-backup.sh`, and copy the file from `/var/opt/k4all/backups/` to another
+- Backups: make one of the node with `sudo k4all-backup.sh`, and [copy the
+  file](upgrade-reinstall.md#the-backup-during-the-installation-from-v283) from `/var/opt/k4all/backups/` to another
   machine. A restore with the ISO of v2.8.5 or later keeps the settings that you changed after the installation. With an
   older one, first
   [write them into the backup](upgrade-reinstall.md#the-settings-of-the-cluster-after-a-restore). For the workloads there

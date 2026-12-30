@@ -81,6 +81,31 @@ def test_a_whole_backup_has_its_name_alone(node):
         assert "./node/etc/sysctl.d/7.conf" in tar.getnames()
 
 
+# --- readable by root only -----------------------------------------------------
+def mode(path):
+    return path.stat().st_mode & 0o7777
+
+
+def test_only_root_can_read_a_backup(node, tmp_path):
+    """With every door open: the umask, the folder, and an older file with that name."""
+    path = tmp_path / "disk/k4all-backup-mine.tar.gz"
+    path.parent.mkdir()
+    path.parent.chmod(0o777)
+    path.write_text("older")
+    path.chmod(0o666)
+    seen = tmp_path / "seen"        # the .part file, while tar packs
+    packs_with(node, 'stat -c %%a "%s"/*.part > "%s"; exec "$GZIP_" "$@"' % (path.parent, seen))
+    conf = node.root / "etc/sysctl.d/7.conf"
+    conf.chmod(0o644)
+    proc = backup(node, path, preexec_fn=lambda: os.umask(0))
+    assert proc.returncode == 0, proc.errors
+    assert seen.read_text() == "600\n"
+    assert names(path.parent) == [path.name] and mode(path) == 0o600
+    with tarfile.open(path) as tar:     # what the restore puts back is as it was
+        assert tar.getmember("./node/etc/sysctl.d/7.conf").mode == 0o644
+    assert "Only root can read it" in proc.said
+
+
 # --- a disk that is full -------------------------------------------------------
 def test_no_file_stays_when_the_disk_is_full(node):
     packs_with(node, 'head -c 100000 /dev/zero; exec "$GZIP_" > /dev/full')
