@@ -49,8 +49,9 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | Workflow | It does | When |
 |---|---|---|
 | `build.yaml` | builds the images and the ISOs, tests them in VMs, publishes the release as a candidate, and tests its published files | the push of a tag. For `main` only the unit tests and the image: each push, every day 03:00, or by hand (it pushes an image) |
-| `vm-test.yaml` | installs and upgrades one node in a VM | called by `build.yaml` and by the weekly test, or by hand |
+| `vm-test.yaml` | installs, upgrades and restores one node in a VM | called by `build.yaml`, by the restore test and by the weekly test, or by hand |
 | `lab-candidate.yaml` | starts the lab test of a candidate that needs one | after each build of a tag, after a test that it started and that is green, and every 3 hours at :23. By hand: a dry run |
+| `restore-test.yaml` | restores a backup of a node with the published ISO of a node patch or a minor, from v2.8.5 on: [the restore test](lab-tests.md#the-restore-test) | after each build of a tag, or by hand |
 | `lab.yaml` | tests on a cluster in [the lab](lab-runner.md) | started by the one above, or by hand |
 | `promotion.yaml` | makes a patch with every check green the Latest release | Thursday 00:37, 04:37, 08:37 and 12:37. By hand: a dry run |
 | `approval.yaml` | shows a minor with every check green to its reviewers, and promotes it after their yes | every day 15:47, or by hand |
@@ -104,7 +105,8 @@ new versions that need no decision. It is a preview: it makes nothing red or yel
 A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
 cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready
 updates, the answers and the build of `main`. Nothing says it of `approval.yaml`, `lab-candidate.yaml`,
-`history.yaml` and `project.yaml`. The status page says of itself, after 26 hours, that it is out of date.
+`history.yaml` and `project.yaml`. When `restore-test.yaml` did not run, the promotion is red a day after the
+release and names the missing result. The status page says of itself, after 26 hours, that it is out of date.
 
 ## GitHub's clock
 

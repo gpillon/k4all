@@ -1495,12 +1495,13 @@ def test_a_sync_run_has_one_job_and_today_s_runs_have_none():
     steps = {s.get("name"): s for s in vm_test_workflow()["jobs"]["plan"]["steps"]}
     sync = steps["The graph and the manifest of the sync"]
     plan = steps["The test graph and the start releases"]
-    assert sync["if"] == "inputs.sync_from != ''" and plan["if"] == "inputs.sync_from == ''"
+    assert sync["if"] == "inputs.sync_from != ''" and plan["if"] == "inputs.sync_from == '' && !inputs.restore"
     assert 'job: "sync"' in sync["run"] and "vm-graph.py sync" in sync["run"]
     assert sync["run"].count("job:") == 1
     assert 'job: "sync"' not in plan["run"]
     outputs = vm_test_workflow()["jobs"]["plan"]["outputs"]
-    assert outputs["matrix"] == "${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix }}"
+    assert outputs["matrix"] == \
+        "${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix || steps.restore.outputs.matrix }}"
 
 
 def test_the_sync_job_installs_the_iso_of_the_image_release():

@@ -670,7 +670,8 @@ def test_an_iso_that_is_not_the_published_one_is_not_installed(tmp_path, given):
 def test_only_the_iso_of_the_candidate_is_compared():
     # the start of a hop, and the image release of a cluster patch, are others
     iso = step(workflow("vm-test.yaml")["jobs"]["vm"], "The ISO to install")
-    assert iso["env"]["ISO_ASSETS"] == "${{ matrix.job == 'fresh' && inputs.assets || '' }}"
+    assert iso["env"]["ISO_ASSETS"] == \
+        "${{ (matrix.job == 'fresh' || matrix.job == 'restore') && inputs.assets || '' }}"
 
 
 # --- two VM tests of one run -----------------------------------------------------------

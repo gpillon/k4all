@@ -530,7 +530,9 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
      -f version="$V"
    ```
 
-7. When the lab run and the whole run of the tag are green, the promotion makes it
+   [The restore test](lab-tests.md#the-restore-test) starts by itself at the same moment, for a release from
+   v2.8.5 on: `restore-test.yaml`.
+7. When the lab run, the restore test and the whole run of the tag are green, the promotion makes it
    Latest on Thursday. A minor waits for a click: see
    ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
    [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
@@ -1146,6 +1148,7 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | Every final release is published as a candidate | the build of its tag |
 | The published files are tested again on GitHub's runners, and leave results | the same run |
 | A lab tests them on three nodes, and leaves a result. A release that changes something about Cilium is tested once more, on a cluster with Cilium | `lab.yaml`, which `lab-candidate.yaml` starts |
+| A backup of a node is restored with the published ISO, for a node patch and a minor from v2.8.5 on, and leaves a result | `restore-test.yaml` |
 | The candidate becomes Latest on Thursday | `promotion.yaml` |
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
@@ -1178,7 +1181,8 @@ promotes the candidate when all of this holds, and otherwise it says why not:
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. A result that is missing or cannot be
-  read is not green. The result of `lab` comes from the lab's own run and from no
+  read is not green. A node patch or a minor from v2.8.5 on needs `restore` too:
+  ["The restore test"](lab-tests.md#the-restore-test). The result of `lab` comes from the lab's own run and from no
   other place: ["The lab test of a candidate"](lab-tests.md#the-lab-test-of-a-candidate).
   A release that changes something about Cilium, its version or its values in the release
   manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,

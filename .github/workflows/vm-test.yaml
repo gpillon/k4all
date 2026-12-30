@@ -534,6 +534,7 @@ jobs:
 
       - name: Install, back up, install again, restore, compare
         if: matrix.job == 'restore'
+        timeout-minutes: 120
         env:
           WORK_DIR: ${{ env.VM_DIR }}/work
           EVIDENCE_DIR: ${{ env.VM_DIR }}/work/evidence

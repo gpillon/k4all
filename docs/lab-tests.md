@@ -14,6 +14,7 @@ are too small for that, so it runs on a machine that somebody lends
 | on every pull request | linters and unit tests; the operator's end-to-end test in kind, when the pull request changes the release manifest or that test | the same |
 | after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` when that is another one |
 | after that, with the published files | kind again, and the sync in a VM again | kind again, and the VM tests again |
+| next to the lab, with the published files | nothing: it has no image | one node in a VM: [a backup, restored on a new installation](#the-restore-test), from v2.8.5 on |
 | the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, which can be [a cluster patch](#a-hop-from-a-cluster-patch), and one from its `minFrom` when that is another one |
 | the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule |
 
@@ -363,6 +364,62 @@ first of the two, the image release. So when Latest is a cluster patch and the n
 on Latest takes a way that no run takes. What moves on it moves in the lab too, except what the release
 takes back. The hops start from both: one from the oldest release with one hop, blocked or not, and one from
 the newest release or cluster patch, which is Latest.
+
+## The restore test
+
+A node patch or a minor, from v2.8.5 on, is promoted only after a backup of a node was restored with its
+published ISO. The test is no lab test: it runs in one VM on a GitHub runner, and nobody has to start it.
+
+1. It installs a node from the bootstrap ISO, and waits until every component is Installed.
+2. It changes what a user changes: it turns Virtualization on, sets `maxPods`, and makes a ConfigMap.
+3. It runs `k4all-backup.sh` on the node, and takes the archive out of the VM.
+4. It installs the same ISO on an empty disk, and puts the archive where the installer puts the backup that
+   somebody chose there.
+5. It compares the restored cluster with the one before the backup, when the first boot is over and once more
+   five minutes later: every field of the ClusterConfig and of the ReleaseManifest, the state and the version
+   of each component, the workloads and their images, `maxPods` and the kubelet of the node, and the ConfigMap
+   with its uid.
+
+A red test names each thing that differs, with its value before and after:
+
+```
+✗ setting nodes.kubelet.maxPods: 211 before the backup, 250 after the restore
+```
+
+A setting, the release and the ConfigMap must be right at the first look. A component, a workload and the node
+get 15 minutes, because the operator may still work on them. When the test did not get as far as a restore, it
+says that it says nothing about one.
+
+**Its result.** [`restore-test.yaml`](../.github/workflows/restore-test.yaml) starts when the build of a tag has
+ended, at the same time as the lab test, and takes about half an hour. The build does not wait for it. It leaves the
+artifact `check-result-restore`, in the form of the other results: the check, the release, the run, and the sha256 of
+the published files. The promotion takes the one of the newest run on `main` for that release. Without it the
+release waits, and the status page says "backup test missing" or "backup test failed". For a flake, choose
+"Re-run failed jobs". To start it by hand:
+
+```bash
+gh workflow run restore-test.yaml --ref main -f version=vX.Y.Z
+```
+
+Which release needs it is in `bootc/upgrade/release_planner/restore_test.py`, and the first one is `SINCE` there. A
+cluster patch, an older release and a rehearsal need none. The ISO of any release, also of a rehearsal, can be tested without
+a result:
+
+```bash
+gh workflow run vm-test.yaml --ref main -f restore=true -f iso_source=release -f candidate_version=vX.Y.Z
+```
+
+`-f restore_scripts=<commit>` puts the scripts of the restore of that commit over those of the image, to try a repair
+without a build. Such a run says so, and says nothing about the release.
+
+**What it does not test:**
+
+- a cluster of several nodes, and how the other nodes join a restored one;
+- the data on the disks of virtual machines. The installation clears the disk of the node, so a backup does not have it;
+- the page of the installer where one chooses the backup;
+- a cluster on a cluster patch that is newer than the ISO, and a backup of an older release. The unit tests of
+  `deploy-operator.sh` have these cases;
+- a backup of k4all 1.x.
 
 ## The install scenario
 

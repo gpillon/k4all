@@ -12,8 +12,12 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from conftest import REPO
+from planner import UPGRADE
+from release_planner import restore_test
+from test_lab_workflow import WORKFLOWS
 
 VM = os.path.join(REPO, "bootc", "tests", "vm")
 CHECKS = os.path.join(VM, "restore-checks.py")
@@ -305,3 +309,122 @@ def test_the_node_gets_the_backup_once_and_the_scripts_at_every_boot(tmp_path):
     archive.unlink()
     (tmp_path / "opt/k4all/restore.done").write_text("")
     assert "mount --bind" in boot() and not archive.exists()
+
+
+# --- the workflows ----------------------------------------------------------------------
+TEST, VM_TEST = (yaml.safe_load(WORKFLOWS[name]) for name in (restore_test.WORKFLOW, "vm-test.yaml"))
+JOBS = TEST["jobs"]
+
+
+def triggers(workflow):
+    return workflow.get("on", workflow.get(True))       # YAML 1.1 reads "on" as true
+
+
+def step(job, name):
+    (found,) = [each for each in job["steps"] if each.get("name") == name]
+    return found
+
+
+def test_the_restore_test_follows_the_build_of_a_tag_and_is_no_part_of_it():
+    assert triggers(TEST)["workflow_run"] == {"workflows": ["Build K4All"], "types": ["completed"]}
+    assert set(triggers(TEST)) == {"workflow_run", "workflow_dispatch"}
+    # as the lab test of the candidate, so both begin at the same time
+    assert JOBS["look"]["if"] == yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])["jobs"]["start"]["if"]
+    assert "restore" not in yaml.safe_load(WORKFLOWS["build.yaml"])["jobs"]
+    for name, text in WORKFLOWS.items():
+        assert name == restore_test.WORKFLOW or restore_test.WORKFLOW not in text or name == "vm-test.yaml"
+
+
+def test_the_promotion_finds_the_run_by_its_title():
+    with open(os.path.join(UPGRADE, "promote-facts.sh"), encoding="utf-8") as fh:
+        facts = fh.read()
+    title = TEST["run-name"].partition(" ${{")[0]
+    assert '--arg title "%s $1"' % title in facts and "workflows/%s/runs" % restore_test.WORKFLOW in facts
+    keep = step(JOBS["result"], "Keep the result")["with"]
+    assert (keep["name"], keep["path"]) == ("check-result-restore", "results/restore.json")
+
+
+def test_only_a_release_that_needs_the_test_gets_one():
+    look = JOBS["look"]
+    assert look["outputs"]["assets"] == "${{ steps.look.outputs.assets }}"
+    assert JOBS["restore"]["if"] == "${{ needs.look.outputs.assets }}"
+    assert JOBS["result"]["if"] == "${{ always() && needs.look.outputs.assets }}"
+    text = WORKFLOWS[restore_test.WORKFLOW]
+    # the first release is written in one place
+    assert "restore-due" in step(look, "Does the release need the test?")["run"]
+    assert text.count(restore_test.SINCE) == 1      # the comment at the top
+
+
+LOOK = """#!/bin/bash
+[ "$1 $2" = "api repos/gpillon/k4all/releases/tags/v2.8.5" ] || exit 9
+case "$ANSWER" in
+    release) echo '{"tag_name": "v2.8.5", "draft": false, "assets": [
+        {"name": "x", "state": "uploaded", "created_at": "2026-12-25T17:20:49Z", "digest": "sha256:%064d"}]}' ;;
+    *) echo "gh: $ANSWER" >&2; exit 1 ;;
+esac
+""" % 0
+
+
+@pytest.mark.parametrize("version, answer, code, output", [
+    ("v2.8.5", "release", 0, 'version=v2.8.5\nassets={"x": "sha256:%064d"}\n' % 0),
+    ("v2.8.5", "Not Found (HTTP 404)", 0, ""), ("v2.8.5", "Bad gateway (HTTP 502)", 1, ""),
+    ("v2.8.4", "it is not asked", 0, ""), ("main", "it is not asked", 0, "")])
+def test_the_look_at_a_release(tmp_path, version, answer, code, output):
+    entry = {"kind": "patch", "minFrom": "v2.7.0", "kubernetes": "1.36.8", "crio": "1.36", "fedora": 45,
+             "notes": "x", "syncManifest": True}
+    shutil.copytree(UPGRADE, tmp_path / "bootc" / "upgrade")
+    os.symlink(os.path.join(REPO, "bootc", "overlay"), tmp_path / "bootc" / "overlay")
+    (tmp_path / "bootc/upgrade/releases.yaml").write_text(json.dumps({"releases": [
+        dict(entry, version=tag) for tag in ("v2.8.4", "v2.8.5")]}))
+    (tmp_path / "bin").mkdir()
+    for name, text in (("gh", LOOK), ("sleep", "#!/bin/bash\n")):
+        (tmp_path / "bin" / name).write_text(text)
+        (tmp_path / "bin" / name).chmod(0o755)
+    (tmp_path / "output").write_text("")
+    proc = subprocess.run(
+        ["bash", "-c", step(JOBS["look"], "Does the release need the test?")["run"]], cwd=tmp_path, check=False,
+        capture_output=True, text=True, env=dict(
+            os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), VERSION=version, ANSWER=answer,
+            RUNNER_TEMP=str(tmp_path), GITHUB_REPOSITORY="gpillon/k4all", GITHUB_OUTPUT=str(tmp_path / "output"),
+            GITHUB_STEP_SUMMARY=str(tmp_path / "summary")))
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    assert (tmp_path / "output").read_text() == output
+
+
+def test_a_run_with_other_scripts_can_never_leave_a_result():
+    # they are an input of a dispatch of vm-test.yaml, which writes no result, and of no call
+    assert "restore_scripts" in triggers(VM_TEST)["workflow_dispatch"]["inputs"]
+    assert "restore_scripts" not in triggers(VM_TEST)["workflow_call"]["inputs"]
+    assert "restore_scripts" not in WORKFLOWS[restore_test.WORKFLOW]
+    assert "check-result" not in WORKFLOWS["vm-test.yaml"]
+    # and no other workflow leaves one with this name
+    assert [name for name, text in WORKFLOWS.items() if "check-result-restore" in text] == [restore_test.WORKFLOW]
+    for name, value in VM_TEST["jobs"]["vm"]["steps"][-1]["with"].items():
+        assert "RESTORE_SCRIPTS" not in str(value), name
+
+
+def test_the_test_takes_the_published_files_and_compares_them():
+    given = JOBS["restore"]["with"]
+    assert given == {"candidate_version": "${{ needs.look.outputs.version }}", "restore": True, "iso_source": "release",
+                     "assets": "${{ needs.look.outputs.assets }}", "evidence_name": "restore-test"}
+    vm = VM_TEST["jobs"]["vm"]
+    assert step(vm, "The ISO to install")["env"]["ISO_ASSETS"] == \
+        "${{ (matrix.job == 'fresh' || matrix.job == 'restore') && inputs.assets || '' }}"
+    run = step(vm, "Install, back up, install again, restore, compare")
+    assert run["if"] == "matrix.job == 'restore'" and "restore-test.sh" in run["run"]
+    # the other jobs are the ones that they were
+    assert step(vm, "Install, ${{ matrix.job }}, check")["if"] == "matrix.job != 'restore'"
+
+
+@pytest.mark.parametrize("env, matrix", [
+    ({}, True), ({"SCRIPTS": "a" * 40}, True), ({"CANDIDATE": "v2.8.5-rc.1"}, True),
+    ({"CANDIDATE": "main"}, False), ({"SYNC_FROM": "v2.8.0"}, False), ({"SCRIPTS": "main; id"}, False)])
+def test_a_restore_test_is_the_only_job_of_its_run(tmp_path, env, matrix):
+    (tmp_path / "output").write_text("")
+    proc = subprocess.run(
+        ["bash", "-c", step(VM_TEST["jobs"]["plan"], "The job of the restore test")["run"]], check=False,
+        capture_output=True, text=True, env=dict(os.environ, **dict(
+            dict(CANDIDATE="v2.8.5", SYNC_FROM="", SCRIPTS="", GITHUB_OUTPUT=str(tmp_path / "output")), **env)))
+    assert (proc.returncode == 0) is matrix, proc.stdout
+    found = (tmp_path / "output").read_text()
+    assert [job["job"] for job in json.loads(found.partition("=")[2] or "[]")] == (["restore"] if matrix else [])
