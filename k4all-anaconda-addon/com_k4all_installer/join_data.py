@@ -123,6 +123,15 @@ def clock_warning(join, now=None):
             "one" % (join["expiresAt"], now.strftime("%Y-%m-%dT%H:%M:%SZ")))
 
 
+def mark(join):
+    """The LVM tag on the system that was installed with this join data.
+
+    The first half of the token is its public name in the cluster, and each
+    new join has another one.
+    """
+    return "k4all-join-" + join["token"].partition(".")[0]
+
+
 def check_join(join, role):
     """The object ``join``, for a node of this role."""
     if role not in ROLES:

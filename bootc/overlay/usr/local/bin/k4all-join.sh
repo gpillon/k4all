@@ -53,18 +53,35 @@ fi
 # join_cluster.sh takes the lock itself.
 control_join_unlock
 
-# join_failed_text: what the node says after a try that failed. The API server
-# refuses a token that is over without saying so, and this node's clock can be
-# wrong: so "probably", with both times to compare.
+# join_failed_text: what the node says after a try that failed, with the reason
+# that kubeadm gave. Both times beside a join that is over: this node's clock
+# can be wrong.
 STEP="(the step k4all-join)"
 join_failed_text() {
-  local end
+  local end why name
+  local new_code="Make a new join request, or a code with generate_join.sh on a control plane. Then run here sudo /var/opt/k4all/bin/join_cluster.sh and paste the code."
   end=$(jq -r '.join.expiresAt // empty' "$JOIN_DATA" 2>/dev/null) || end=""
   echo "This node could not join the cluster $STEP."
   # With this file kubeadm did its work, and the rest did not follow.
   if [ ! -f /etc/kubernetes/kubelet.conf ]; then
-    echo "The join is probably over${end:+: it was open until $end, and the clock of this node says $(date -u +%Y-%m-%dT%H:%M:%SZ)}."
-    echo "Make a new join request, or a code with generate_join.sh on a control plane. Then run here sudo /var/opt/k4all/bin/join_cluster.sh and paste the code."
+    why=$(join_error) || why=""
+    case "$why" in
+      *"a Node with name"*"already exists in the cluster"*)
+        name=$(sed -n 's/.*a Node with name "\([^"]*\)".*/\1/p' <<<"$why" | head -n 1)
+        echo "The cluster has a node with the name $name already, and it is Ready. Give this machine a name of its own: sudo hostnamectl set-hostname NAME"
+        ;;
+      *"could not find a JWS signature"*|*"is invalid for this cluster or it has expired"*)
+        echo "The join is over: the cluster does not know its token${end:+. It was open until $end, and the clock of this node says $(date -u +%Y-%m-%dT%H:%M:%SZ)}."
+        echo "$new_code"
+        ;;
+      *"kubeadm reset --force"*)
+        echo "${why#ERROR: }"
+        ;;
+      *)
+        [ -z "$why" ] || echo "The reason: $why"
+        echo "To join it with another code: $new_code"
+        ;;
+    esac
   fi
   echo "It is tried again by itself, and at every boot. The log: journalctl -u k4all-join"
 }

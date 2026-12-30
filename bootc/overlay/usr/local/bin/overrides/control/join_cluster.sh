@@ -80,11 +80,10 @@ if [ -z "$LAST_JOIN" ] && [ -f /etc/kubernetes/kubelet.conf ]; then
     exit 4
 fi
 
-# sudo writes its command line down: the name of the file, no secret
 echo started > "$CONTROL_JOIN_STATE"
 JOINED=false
 say_join_starts
-if sudo kubeadm join --config "$JOIN_DIR/join.yaml" && [ -f /etc/kubernetes/kubelet.conf ]; then
+if run_kubeadm_join "$JOIN_DIR/join.yaml" && [ -f /etc/kubernetes/kubelet.conf ]; then
     JOINED=true
 fi
 

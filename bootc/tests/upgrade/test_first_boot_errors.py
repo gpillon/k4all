@@ -259,14 +259,17 @@ def test_a_join_that_is_really_over_is_said_from_the_first_try_on(control, role)
     fake(control.root / "usr/local/bin", "k4all-upgrade", 'rm -f "%s" "%s"' % tuple(
         control.root / "run" / name for name in ("k4all/first-boot-error", "motd.d/k4all-first-boot")))
     fake(control.bin, "kubeadm", 'echo "kubeadm $*" >> "%s"\n'
-         'cat "%s" >> "%s" || echo nothing >> "%s"\nexit 1' % (
+         'cat "%s" >> "%s" || echo nothing >> "%s"\n'
+         """echo 'error execution phase preflight: couldn'"'"'t validate the identity of the API """
+         """Server: could not find a JWS signature in the cluster-info ConfigMap for token ID """
+         """"abcdef"' >&2\nexit 1""" % (
              control.calls, control.root / "run/motd.d/k4all-first-boot", seen, seen))
     proc = control.run(JOIN)
     assert proc.returncode == 1, "systemd starts it again"
     assert joins(control) == 5
     said = control.stopped()
-    assert "The join is probably over: it was open until %s, and the clock of this node says " \
-        % end in said
+    assert "The join is over: the cluster does not know its token. It was open until %s, and " \
+        "the clock of this node says " % end in said
     assert "new join request" in said and "/var/opt/k4all/bin/join_cluster.sh" in said
     tries = seen.read_text().split("the first boot of this node is stopped")
     assert tries[0].startswith("nothing\n") and len(tries) == 5, "from the second try on"
@@ -292,6 +295,121 @@ def test_a_worker_whose_kubelet_does_not_start_is_not_told_that_the_join_is_over
     assert control.run(JOIN).returncode == 1
     assert joins(control) == 5, "in the same cluster the script goes on"
     assert "could not join" in control.stopped() and "over" not in control.stopped()
+
+
+# --- a worker's join that stopped after its first files -------------------------------
+FIRST_FILES = ["pki/ca.crt", "bootstrap-kubelet.conf"]
+CERTIFICATE = "var/lib/kubelet/pki/kubelet-client-2026-01-01-00-00-00.pem"
+
+
+def put(node, *names):
+    for name in names:
+        path = node.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n")
+
+
+@pytest.fixture
+def worker(control):
+    """A worker, with a kubeadm that refuses, writes and stops as 1.36 does."""
+    (control.root / "etc/node-type").write_text("worker\n")
+    join_data(control, "worker")
+    role_joins(control, "worker")
+    fake(control.bin, "systemctl", 'echo "systemctl $*" >> "%s"' % control.calls)
+    fake(control.bin, "kubectl", "exit 0")
+    fake(control.bin, "kubeadm", """\
+        echo "kubeadm $*" >> "{calls}"
+        cd "{root}/etc/kubernetes"
+        if [ "$1" = reset ]; then rm -rf pki ./*.conf; exit 0; fi
+        for f in pki/ca.crt bootstrap-kubelet.conf kubelet.conf; do
+          [ ! -e "$f" ] || {{ printf '\\t[ERROR FileAvailable]: %s already exists\\n' "$f" >&2; exit 1; }}
+        done
+        mkdir -p pki; echo x > pki/ca.crt; echo x > bootstrap-kubelet.conf
+        if [ -e "{root}/tmp/name-is-taken" ]; then
+          echo 'error execution phase kubelet-start: a Node with name "node-1" and status "Ready"' \\
+            'already exists in the cluster. You must delete the existing Node or change the name' \\
+            'of this new joining Node' >&2
+          exit 1
+        fi
+        rm bootstrap-kubelet.conf; echo x > kubelet.conf
+        """.format(calls=control.calls, root=control.root))
+    return control
+
+
+def resets(node):
+    return node.ran().count(RESET)
+
+
+def test_a_name_that_is_in_the_cluster_is_said_and_another_name_joins(worker):
+    put(worker, "tmp/name-is-taken")
+    proc = worker.run(JOIN)
+    assert proc.returncode == 1
+    assert joins(worker) == 5 and resets(worker) == 4, "each try starts clean"
+    said = worker.stopped()
+    assert "has a node with the name node-1 already, and it is Ready" in said
+    assert "sudo hostnamectl set-hostname NAME" in said
+    assert "over" not in said and "generate_join" not in said, "another code does not help"
+    assert "Verif" not in proc.stdout, "nobody looks for this node for a minute"
+    (worker.root / "tmp/name-is-taken").unlink()
+    proc = worker.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert joined(worker) and data_is_gone(worker) and worker.stopped() is None
+
+
+@pytest.mark.parametrize("left", [FIRST_FILES, FIRST_FILES[:1], FIRST_FILES[1:]])
+@pytest.mark.parametrize("hand", [False, True])
+def test_a_worker_whose_join_a_power_cut_ended_joins(worker, hand, left):
+    put(worker, *["etc/kubernetes/" + name for name in left])
+    proc = by_hand(worker) if hand else worker.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert resets(worker) == 1 and joins(worker) == 1
+    assert worker.ran().index("systemctl stop kubelet") < worker.ran().index(RESET)
+
+
+@pytest.mark.parametrize("sign", [
+    CERTIFICATE, "etc/kubernetes/pki/apiserver.crt", "etc/kubernetes/manifests/own.yaml",
+    "var/lib/etcd/member/snap/db"])
+def test_a_node_that_was_perhaps_in_a_cluster_is_never_reset(worker, sign):
+    put(worker, "etc/kubernetes/pki/ca.crt", sign)
+    assert worker.run(JOIN).returncode == 1
+    said = worker.stopped()
+    assert "it is not certain that it was never in a cluster: nothing was done" in said
+    assert "run here: sudo " + RESET in said and "kubectl get nodes" in said
+    assert "over" not in said and "generate_join" not in said
+    proc = by_hand(worker)
+    assert proc.returncode == 1 and "sudo " + RESET in proc.stderr
+    assert not joins(worker) and not resets(worker) and (worker.root / sign).exists()
+    assert "systemctl stop kubelet" not in worker.ran()
+
+
+def test_a_certificate_that_comes_at_the_last_moment_stops_the_reset(worker):
+    put(worker, "etc/kubernetes/pki/ca.crt")
+    certificate = worker.root / CERTIFICATE
+    certificate.parent.mkdir(parents=True)
+    fake(worker.bin, "systemctl", """\
+        echo "systemctl $*" >> "%s"
+        [ "$1" != stop ] || echo x > "%s"
+        """ % (worker.calls, certificate))
+    assert by_hand(worker).returncode == 1
+    assert not resets(worker) and worker.ran()[-1] == "systemctl start kubelet"
+
+
+def test_a_reason_that_k4all_does_not_know_is_kubeadms(worker):
+    fake(worker.bin, "kubeadm", """echo 'error execution phase preflight: no way to the """
+         """moon with abcdef.0123456789abcdef' >&2; exit 1""")
+    assert worker.run(JOIN).returncode == 1
+    assert "The reason: error execution phase preflight: no way to the moon with (hidden)\n" \
+        in worker.stopped()
+    assert "is over" not in worker.stopped()
+
+
+def test_a_good_join_by_hand_takes_the_message_away(worker):
+    put(worker, "tmp/name-is-taken")
+    assert worker.run(JOIN).returncode == 1 and worker.stopped()
+    (worker.root / "tmp/name-is-taken").unlink()
+    assert by_hand(worker).returncode == 0
+    # join.json is gone: k4all-join.service does not run again to do it.
+    assert data_is_gone(worker) and worker.stopped() is None
 
 
 def test_a_half_join_deletes_the_data(control):
@@ -751,10 +869,18 @@ def test_a_half_join_that_was_not_cleaned_is_not_called_joined(control):
 
 
 # --- one join at a time ---------------------------------------------------------------
+@pytest.mark.parametrize("role", ["control", "worker"])
 @pytest.mark.parametrize("unit_first", [False, True])
-def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
+def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first, role):
     """While a good join by hand is halfway, the unit neither calls it half
-    nor starts a second kubeadm, nor calls the node joined."""
+    nor starts a second kubeadm, nor calls the node joined. On a worker it does
+    not clean its files up either."""
+    if role == "worker":
+        (control.root / "etc/node-type").write_text("worker\n")
+        join_data(control, "worker")
+        role_joins(control, "worker")
+        fake(control.bin, "systemctl", "exit 0")
+        fake(control.bin, "kubectl", "exit 0")
     marks = control.root / "tmp"
     # The first kubeadm to run writes files, waits for the test, then ends well.
     # With unit_first the unit is past its first checks and between two tries.
@@ -762,7 +888,7 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
     fake(control.bin, "kubeadm", """\
         echo "kubeadm $*" >> "%s"
         if [ ! -e "%s/hand" ]; then exit 1; fi
-        mkdir -p "%s/pki"; echo x > "%s/pki/ca.crt"; echo x > "%s/admin.conf"
+        mkdir -p "%s/pki"; echo x > "%s/pki/ca.crt"; echo x > "%s/bootstrap-kubelet.conf"
         touch "%s/halfway"
         for i in $(seq 200); do [ -e "%s/go" ] && break; /bin/sleep 0.05; done
         echo x > "%s/kubelet.conf"
@@ -797,7 +923,7 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
     time.sleep(0.5)
     assert unit.poll() is None, "it waits"
     # unit_first: its own first try failed, and that stays said until the join works
-    assert not joined(control) and ("probably over" in control.stopped() if unit_first
+    assert not joined(control) and ("could not join" in control.stopped() if unit_first
                                     else control.stopped() is None)
     (marks / "go").touch()
     out = hand.communicate(timeout=20)[0]
@@ -805,6 +931,7 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
     out = unit.communicate(timeout=20)[0]
     assert unit.returncode == 0, out
     assert joins(control) == (2 if unit_first else 1), "no second kubeadm meanwhile"
+    assert not resets(control)
     assert joined(control) and state(control) is None and control.stopped() is None
 
 

@@ -104,6 +104,45 @@ def check_disk(wanted, volume):
     return "/dev/" + name
 
 
+def check_first_use(join, source):
+    """A join volume or a kickstart installs a machine once.
+
+    A machine that starts from the installer again, because the stick is still
+    in or because it starts from the network, would lose its node without a
+    question. The installed system has a mark of the join data
+    (service/installation.py). One that cannot be read has none.
+    """
+    try:
+        pvs = storage_layout.lvm_pvs()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return
+    for device, _group, tags in pvs:
+        if join_data.mark(join) in tags:
+            raise ValueError(
+                "this machine was installed with this %s already, and its "
+                "system is on %s. Take the %s and the installer's medium out, "
+                "or put the disk before them in the boot order, and start the "
+                "machine again. To erase the system and install the machine "
+                "again, make a new %s with a new join"
+                % (source, device, source, source))
+
+
+def check_other_disks(disk):
+    """No old system beside the new one: LVM starts no group of two rootvg."""
+    inventory = storage_layout._block_inventory()
+    for device, group, _tags in storage_layout.lvm_pvs():
+        if group != storage_layout.ROOT_VG:
+            continue
+        name = storage_layout._root_disk_name(inventory, device)
+        other = "/dev/" + name if name else device
+        if other != disk:
+            raise ValueError(
+                "the disk %s has an old system (the volume group %s), and the "
+                "join volume installs on %s: with both disks in the machine "
+                "the new system may not start. Erase %s, or take it out"
+                % (other, group, disk, other))
+
+
 def check_interface(wanted):
     """A network card by its name or its MAC address must be there."""
     for name in os.listdir(NET):
@@ -158,7 +197,8 @@ def kickstart(data, layout):
         json.dumps(section, indent=2),
         "%end",
         "%onerror --interpreter=/bin/bash",
-        "python3 %s --failed" % os.path.abspath(__file__),
+        "python3 %s --failed --mark=%s" % (os.path.abspath(__file__),
+                                           join_data.mark(data["join"])),
         "%end",
     ]
     return "\n".join(lines) + "\n"
@@ -183,10 +223,13 @@ def prepare(output, layout_path, defaults, os_percent):
         raise ValueError("this machine has more than one volume %s (%s): leave "
                          "one" % (LABEL, ", ".join(volumes)))
     data = join_data.check_volume(read_volume(volumes[0]))
+    # Before the release: a machine that is done needs no other ISO.
+    check_first_use(data["join"], "join volume")
     join_data.check_release(data["release"], join_data.installer_release())
     if data["network"].get("interface"):
         check_interface(data["network"]["interface"])
     disk = check_disk(data["disk"], volumes[0])
+    check_other_disks(disk)
     with tempfile.NamedTemporaryFile() as scratch:
         layout = storage_layout.write_unattended_layout(
             scratch.name, disk_name=disk, os_percent=os_percent)
@@ -240,15 +283,36 @@ def stop(reason, again=30):
         time.sleep(again)
 
 
-def failed(log="/tmp/anaconda.log"):
-    """For %onerror: the installer's own last errors."""
+def failed(log="/tmp/anaconda.log", mark=""):
+    """For %onerror: the installer's own last error, with all its lines.
+
+    The reason is in the later ones. Without an error: the end of the last
+    traceback.
+
+    The mark goes: this system is not whole, and the same volume may install
+    the machine again.
+    """
+    if mark:
+        subprocess.run(["vgchange", "--deltag", mark, storage_layout.ROOT_VG],
+                       check=False, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    error, last, level = [], "", ""
     try:
         with open(log, encoding="utf-8", errors="replace") as stream:
-            errors = [line.strip()[:300] for line in stream
-                      if re.search(r"\b(ERR|CRT)\b", line)][-3:]
+            for line in stream:
+                record = re.match(r"(?:[0-9][0-9:,]* )?([A-Z]{3}) ", line)
+                if record:
+                    level = record.group(1)
+                    if level == "ERR":
+                        error = []
+                line = line.strip()[:500]
+                if level == "ERR" and line:
+                    error.append(line)
+                elif level == "CRT" and line:
+                    last = line
     except OSError:
-        errors = []
-    reason = "\n".join(errors) or "The reason is above and in " + log + "."
+        pass
+    reason = "\n".join(error[:8]) or last or "The reason is above and in " + log + "."
     show(banner(SECRET.sub("(hidden)", reason),
                 "The disk can be partly written: install the machine again."))
 
@@ -265,9 +329,10 @@ def main(argv=None):
     parser.add_argument("--os-percent", type=int,
                         default=storage_layout.DEFAULT_OS_PERCENT)
     parser.add_argument("--failed", action="store_true")
+    parser.add_argument("--mark", default="")
     args = parser.parse_args(argv)
     if args.failed:
-        failed()
+        failed(mark=args.mark)
         return 0
     try:
         prepare(args.output, args.layout, args.default, args.os_percent)
