@@ -1292,6 +1292,51 @@ def test_status_shows_the_hold_and_the_failed_components(cluster):
             "again\n") in out
 
 
+OF_1X = "Warning:   the ingress-nginx of k4all 1.x"
+
+
+def restored_from(host, backup):
+    host.write(ku.RESTORED_FROM_FILE, backup + "\n")
+    host.ingress_classes = {"nginx": "ingress-nginx", "traefik": "traefik"}
+    host.component_status = {"traefik": {"state": "Failed", "message": "exists"}}
+    host._refresh_status()
+
+
+def test_status_names_the_ingress_nginx_of_1x_that_keeps_traefik_away(cluster):
+    # After a restore of a 1.x backup nobody uninstalled it (#581).
+    host = cluster()
+    restored_from(host, "1.8.2")
+    rc, out = printed(host, "status")
+    assert rc == 0
+    line = [one for one in out.splitlines() if one.startswith(OF_1X)]
+    assert len(line) == 1, out
+    assert "helm -n ingress-nginx uninstall ingress-nginx" in line[0]
+    assert "no Ingress answers" in line[0]
+    rc, out = printed(host, "status", "--json")
+    assert "ingress-nginx" in json.loads(out)["oldIngress"]
+    host.ingress_classes = {}           # uninstalled, and Traefik is on its way
+    assert OF_1X not in printed(host, "status")[1]
+
+
+@pytest.mark.parametrize("case", ["2.x", "never restored", "Traefik is there", "Unmanaged",
+                                  "a class of somebody else"])
+def test_status_says_nothing_of_it_on_another_cluster(cluster, case):
+    host = cluster()
+    restored_from(host, "unknown" if case == "2.x" else "1.8.2")
+    if case == "never restored":
+        os.remove(host.path(ku.RESTORED_FROM_FILE))
+    elif case == "Traefik is there":
+        host.component_status = {}
+    elif case == "Unmanaged":
+        host.component_status = {}
+        host.release_manifest["spec"]["components"]["traefik"]["management"] = "Unmanaged"
+    elif case == "a class of somebody else":
+        host.ingress_classes = {"nginx": "my-nginx"}
+    host._refresh_status()
+    rc, out = printed(host, "status")
+    assert rc == 0 and "Release:" in out and OF_1X not in out
+
+
 def test_resume_waits_for_the_components_again(cluster):
     """The manifest was written: the cluster is on the cluster patch."""
     host = cluster()

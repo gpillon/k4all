@@ -26,6 +26,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `Abandoned:` | somebody gave the hop up | nothing, or start it again |
 | `Rollback:` | the node runs an older release than the one it had finished, for example after a `bootc rollback` by hand | nothing. The next plan starts from the release that runs |
 | `Warning:` | something to know about this hop. It goes on. Often a pod asks for more time than the reboot gives it | what the line says, and [VMs on a single node](upgrade-drains.md#vms-on-a-single-node) |
+| `Warning:   the ingress-nginx of k4all 1.x …` | after a restore from 1.x, Traefik cannot be installed, and cluster patches wait for it | [Components of k4all 1.x that need a hand](upgrade-reinstall.md#components-of-k4all-1x-that-need-a-hand) |
 | `Readiness:` | what the k4all-operator found when it checked the drain of this node | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `Install:   STOPPED:` | the first boot of a new node stopped | [A node that is installed again](upgrade-reinstall.md), or for its network [networking.md](networking.md#the-first-boot-checks-it-from-v272) |
 | `bootc busy` | another bootc command runs | [below](#bootc-busy-download-in-progress) |
