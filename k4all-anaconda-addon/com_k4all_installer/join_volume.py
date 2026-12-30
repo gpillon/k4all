@@ -284,7 +284,10 @@ def stop(reason, again=30):
 
 
 def failed(log="/tmp/anaconda.log", mark=""):
-    """For %onerror: the installer's own last errors.
+    """For %onerror: the installer's own last error, with all its lines.
+
+    The reason is in the later ones. Without an error: the end of the last
+    traceback.
 
     The mark goes: this system is not whole, and the same volume may install
     the machine again.
@@ -293,13 +296,23 @@ def failed(log="/tmp/anaconda.log", mark=""):
         subprocess.run(["vgchange", "--deltag", mark, storage_layout.ROOT_VG],
                        check=False, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
+    error, last, level = [], "", ""
     try:
         with open(log, encoding="utf-8", errors="replace") as stream:
-            errors = [line.strip()[:300] for line in stream
-                      if re.search(r"\b(ERR|CRT)\b", line)][-3:]
+            for line in stream:
+                record = re.match(r"(?:[0-9][0-9:,]* )?([A-Z]{3}) ", line)
+                if record:
+                    level = record.group(1)
+                    if level == "ERR":
+                        error = []
+                line = line.strip()[:500]
+                if level == "ERR" and line:
+                    error.append(line)
+                elif level == "CRT" and line:
+                    last = line
     except OSError:
-        errors = []
-    reason = "\n".join(errors) or "The reason is above and in " + log + "."
+        pass
+    reason = "\n".join(error[:8]) or last or "The reason is above and in " + log + "."
     show(banner(SECRET.sub("(hidden)", reason),
                 "The disk can be partly written: install the machine again."))
 
