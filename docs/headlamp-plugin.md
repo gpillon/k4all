@@ -177,7 +177,10 @@ release only: they never carry over to the next upgrade.
 While the upgrade runs, a node that waits shows **what holds it now**, with
 **Apply fix** and **Accept** (go on without a fix: for something that stops
 the drain, the node is drained anyway, up to the drain timeout; a pod that
-declares no controller is deleted by the drain). **What k4all changed**
+declares no controller is deleted by the drain). An approval that you wrote
+by hand for something that stops the drain counts only with
+`decision: Accept` (from vNEXT). Without it, or when the pod was made after
+the Accept, the card says so and has **Accept** again. **What k4all changed**
 lists every fix k4all applied and puts back once the node is done; **Put
 back now** restores one at once, for a node that is not coming back. On a
 node still waiting for its drain, the fix's standing approval applies it
@@ -648,7 +651,8 @@ When the change stops before every node has it (a node failed, or it waits
 for Cilium with some nodes done), you have 15 minutes to repair the cause, or
 the time you picked if it is longer. The banner says where it stopped and
 counts down to when it is undone. If it goes on, the countdown stops, and the
-time to confirm starts when the change is on every node.
+time to confirm starts when the change is on every node. When the undo fails on
+a node, see [A node that cannot be taken back](#a-node-that-cannot-be-taken-back).
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
@@ -719,6 +723,33 @@ delete the pod so that its controller makes a new one.
 
 An edit of a bridge's nodes or uplink has no such check: a node that leaves
 the bridge loses it, also under the VMs and pods attached there.
+
+### A node that cannot be taken back
+
+From vNEXT the banner says when a change could not be undone on every node. The
+message has the node, the reason, and what the node has. The other nodes
+have the settings of before. Upgrades and changes of the node settings
+wait, because a node with a change that nobody confirmed may not be reached
+any more after a reboot. There are two ways on:
+
+- **Repair the node, then change the bridge or the network**, for example its
+  MTU. A new description is not enough. The nodes are then written again.
+  One that is being deleted cannot be changed: remove it from the node, and it
+  goes.
+- **Accept as it is**: upgrades and node settings go on, with their reboots.
+  Nothing changes on the node: it keeps the network that it has. The bridge
+  or the network stays *Failed*, and the banner stays without the button,
+  until the node is taken back.
+
+With kubectl, take the generation from the banner's message:
+
+```bash
+kubectl annotate networkbridge <name> network.k4all.magesgate.com/confirmed-generation=<generation> --overwrite
+```
+
+For a network it is `clusternetwork` in place of `networkbridge`. When the API
+server refuses the undo, there is no button: k4all tries again by itself, and
+an upgrade waits until the undo is written.
 
 ### The bridge on the main interface
 

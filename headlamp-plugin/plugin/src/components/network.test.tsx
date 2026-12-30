@@ -34,6 +34,7 @@ import {
   CILIUM_DEVICE_ADDED_ANNOTATION,
   CILIUM_DEVICE_ADDED_VALUE,
   CONFIRM_TIMEOUT_ANNOTATION,
+  CONFIRMED_GENERATION_ANNOTATION,
   NETWORK_API_VERSION,
   NETWORK_KIND,
   NetworkBridgeObject,
@@ -398,6 +399,56 @@ describe('keep the change or it is undone', () => {
     expect(screen.queryByRole('button', { name: 'Keep the change' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Undo now' })).toBeNull();
     expect(screen.queryByRole('timer')).toBeNull();
+  });
+
+  it("says that an undo failed in the operator's words, and accepts it after a confirmation", async () => {
+    const fx = networkLab();
+    const net = fx.networks.find(n => n.metadata.name === 'workloads')!;
+    net.metadata.generation = 4;
+    const message =
+      'the spec was put back as last confirmed; the undo failed: node-2: nmstate gave up, and this node still has the change. An upgrade waits for a person: repair the node and change the spec';
+    net.status!.phase = 'Failed';
+    net.status!.confirmation = { generation: 3, state: 'RevertFailed', message };
+    const onDone = vi.fn();
+    const banner = (canEdit = true) => (
+      <ConfirmBanner bridges={[]} networks={[net]} canEdit={canEdit} onDone={onDone} now={NOW} />
+    );
+    const button = () => screen.queryByRole('button', { name: 'Accept as it is' });
+    const { rerender } = render(banner(false));
+    expect(
+      screen.getByText('Network workloads: the change could not be undone on every node')
+    ).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(button()!.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Keep the change' })).toBeNull();
+    expect(screen.queryByRole('timer')).toBeNull();
+
+    rerender(banner());
+    fireEvent.click(button()!);
+    const dialog = screen.getByRole('dialog', { name: 'Accept Network workloads as it is?' });
+    expect(
+      within(dialog).getByText(/Upgrades and changes of the node settings go on/)
+    ).toBeTruthy();
+    expect(within(dialog).getByText(/it keeps the network that it has/)).toBeTruthy();
+    expect(api.confirmNetworkChange).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept and let upgrades go on' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(api.confirmNetworkChange).toHaveBeenCalledWith('clusternetworks', 'workloads', 4);
+
+    // Accepted: it says so, and asks nothing.
+    net.metadata.annotations![CONFIRMED_GENERATION_ANNOTATION] = '4';
+    rerender(banner());
+    expect(
+      screen.getByText(/could not be undone on every node, and that was accepted/)
+    ).toBeTruthy();
+    expect(button()).toBeNull();
+
+    // The API server refuses the undo: the operator tries again, an Accept frees nothing.
+    delete net.metadata.annotations![CONFIRMED_GENERATION_ANNOTATION];
+    net.status!.phase = 'Applying';
+    rerender(banner());
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(button()).toBeNull();
   });
 
   it('says a bridge nobody confirmed is being removed, on which nodes it failed, on every tab', () => {

@@ -830,7 +830,22 @@ export interface FindingAnswers {
   appliedOther: Record<string, string[]>;
   /** Accepts given for another release (or settings hash); empty when accepted. */
   acceptedOther: string[];
+  /**
+   * Why an approval that names the finding is not its Accept, as
+   * k4all-operator decides from v0.8.5 (ledger.accepts). decision: it lets
+   * go of something that blocks, and has no `decision: Accept`. older: the pod
+   * was made after it, under the name of the one that was accepted. Absent when
+   * accepted, or when there is no such approval.
+   */
+  refused?: 'decision' | 'older';
 }
+
+/**
+ * What the operator adds to the message of a bare pod that holds its node
+ * when the pod is newer than its Accept (ledger.answer). Only the operator
+ * knows: it compares the pod with the last change of the approvals.
+ */
+const ACCEPT_OLDER = /\bthe Accept of \S+ is older than this pod\b/;
 
 /** Findings whose answer has to name the node: what was right for one reboot is not for the next. */
 const NODE_ONLY_KINDS = ['CephNotHealthy', 'EtcdMemberAway'];
@@ -846,15 +861,24 @@ export function findingAnswers(
   const nodeOnly = NODE_ONLY_KINDS.includes(f.kind);
   // An Apply of an answer or a gate applies nothing.
   const changes = options.filter(o => remediationAction(o.remediation) === 'change');
-  // Any answer of acknowledge goes on, as an Accept of any option does.
+  // An Accept of any option goes on. So does any answer of acknowledge, but on
+  // a finding that blocks: there it has to say Accept.
+  const isAnswer = (o: RemediationOption) => remediationAction(o.remediation) === 'answer';
   const acceptDecision = (o: RemediationOption): ApprovalDecision | undefined =>
-    remediationAction(o.remediation) === 'answer' ? undefined : 'Accept';
+    isAnswer(o) && f.severity !== 'Blocks' ? undefined : 'Accept';
   const applied = changes
     .filter(o => !!existingApproval(approvals, o, binding, node, 'Apply', nodeOnly))
     .map(o => o.remediation);
-  const accepted = options.some(
+  const named = options.some(
     o => !!existingApproval(approvals, o, binding, node, acceptDecision(o), nodeOnly)
   );
+  const older = named && f.kind === 'BarePod' && ACCEPT_OLDER.test(f.message ?? '');
+  const accepted = named && !older;
+  const undecided =
+    !named &&
+    options.some(
+      o => isAnswer(o) && !!existingApproval(approvals, o, binding, node, undefined, nodeOnly)
+    );
   const appliedOther: Record<string, string[]> = {};
   for (const o of changes) {
     const fors = applied.includes(o.remediation)
@@ -871,7 +895,8 @@ export function findingAnswers(
           options.flatMap(o => otherFors(approvals, o, binding, node, acceptDecision(o), nodeOnly))
         ),
       ].sort();
-  return { applied, accepted, appliedOther, acceptedOther };
+  const refused = older ? 'older' : undecided ? 'decision' : undefined;
+  return { applied, accepted, appliedOther, acceptedOther, ...(refused ? { refused } : {}) };
 }
 
 /**
@@ -880,6 +905,12 @@ export function findingAnswers(
  * An existing list gets an `add .../-`: an append keeps what others wrote
  * meanwhile, so it needs no precondition. A missing list is created, guarded
  * by the generation. Empty when the same approval is there already.
+ *
+ * But an Accept of a pod is for the pod that was there: k4all-operator counts
+ * it from the last change of the approvals (from v0.8.5), and a patch that
+ * changes nothing leaves that time as it is. So the same Accept is written once
+ * more, or, when it is there more than once, all but one are taken out: the
+ * list changes either way, in one write.
  */
 export function addApprovalOps(
   obj: Versioned & { spec?: unknown },
@@ -888,8 +919,21 @@ export function addApprovalOps(
 ): JsonPatchOp[] {
   const list = getIn(obj, path);
   if (Array.isArray(list)) {
-    if ((list as AnyApproval[]).some(a => approvalKey(a) === approvalKey(approval))) {
+    const same = (list as AnyApproval[]).flatMap((a, i) =>
+      approvalKey(a) === approvalKey(approval) ? [i] : []
+    );
+    const ofPod = effectiveDecision(approval) === 'Accept' && approval.target.kind === 'Pod';
+    if (same.length > 0 && !ofPod) {
       return [];
+    }
+    if (same.length > 1) {
+      return [
+        precondition(obj),
+        ...same
+          .slice(1)
+          .reverse()
+          .map(i => ({ op: 'remove' as const, path: `${toPointer(path)}/${i}` })),
+      ];
     }
     return [{ op: 'add', path: `${toPointer(path)}/-`, value: clone(approval) }];
   }

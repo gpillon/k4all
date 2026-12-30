@@ -200,6 +200,27 @@ describe('addApprovalOps', () => {
     expect(addApprovalOps(applyOps(cu, ops), ['spec', 'approvals'], approval)).toEqual([]);
   });
 
+  it('writes the same Accept of a pod anew: the list changes each time, in one write', () => {
+    // The operator counts an Accept from the last change of the list.
+    const accept: RemediationApproval = {
+      remediation: 'acknowledge',
+      target: barePodFinding().object,
+      node: 'cp-2',
+      decision: 'Accept',
+      release: 'v2.6.0',
+    };
+    const path = ['spec', 'approvals'];
+    const one: ClusterUpgradeObject = {
+      ...clusterUpgrade(),
+      spec: { targetRelease: 'v2.6.0', approvals: [accept, approval] },
+    };
+    const two = applyOps(one, addApprovalOps(one, path, accept));
+    expect(two.spec?.approvals).toEqual([accept, approval, accept]);
+    const again = addApprovalOps(two, path, accept);
+    expect(again[0]).toMatchObject({ op: 'test', path: '/metadata/generation' });
+    expect(applyOps(two, again).spec?.approvals).toEqual([accept, approval]);
+  });
+
   it('creates the list under a generation test when there is none', () => {
     const cu = clusterUpgrade();
     cu.spec = { targetRelease: 'v2.6.0', drain: { timeoutMinutes: 30 } };
@@ -471,16 +492,58 @@ describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFo
     };
     expect(findingAnswers([everyNode], f, b, 'cp-2').accepted).toBe(false);
     expect(findingAnswers([{ ...everyNode, node: 'cp-2' }], f, b, 'cp-2').accepted).toBe(true);
-    // any answer of acknowledge goes on, an Apply too
+  });
+
+  it('takes an answer of acknowledge without Accept for what disrupts, not for what blocks', () => {
+    // ledger.accepts (gpillon/k4all-operator#274)
+    const b = { release: 'v2.6.0' };
     const bare = barePodFinding();
-    expect(
-      findingAnswers(
-        [{ remediation: 'acknowledge', target: bare.object, release: 'v2.6.0' }],
-        bare,
-        b,
-        'cp-2'
-      )
-    ).toEqual({ applied: [], accepted: true, appliedOther: {}, acceptedOther: [] });
+    const undecided = { remediation: 'acknowledge', target: bare.object, release: 'v2.6.0' };
+    const none = { applied: [], accepted: false, appliedOther: {}, acceptedOther: [] };
+    for (const a of [undecided, { ...undecided, decision: 'Apply' }]) {
+      expect(findingAnswers([a], bare, b, 'cp-2')).toEqual({ ...none, refused: 'decision' });
+      expect(findingAnswers([a], { ...bare, severity: 'Disrupts' }, b, 'cp-2')).toEqual({
+        ...none,
+        accepted: true,
+      });
+    }
+    // Of another node or release it is no approval at all; an Accept beside it counts.
+    expect(findingAnswers([{ ...undecided, node: 'cp-1' }], bare, b, 'cp-2')).toEqual(none);
+    expect(findingAnswers([{ ...undecided, release: 'v2.5.0' }], bare, b, 'cp-2')).toEqual(none);
+    const accept = { ...undecided, decision: 'Accept' };
+    expect(findingAnswers([undecided, accept], bare, b, 'cp-2')).toEqual({
+      ...none,
+      accepted: true,
+    });
+    // The start review does not start from it.
+    const report = { nodes: [{ name: 'cp-2', findings: [bare] }] };
+    expect(initialSelection(report, [undecided], b)).toEqual({});
+    expect(Object.values(initialSelection(report, [accept], b))).toEqual([
+      { apply: [], accept: true },
+    ]);
+  });
+
+  it('takes the Accept of a pod for no approval once the operator says that it is older', () => {
+    const b = { release: 'v2.6.0' };
+    const bare = barePodFinding();
+    const accept = {
+      remediation: 'acknowledge',
+      target: bare.object,
+      decision: 'Accept',
+      release: 'v2.6.0',
+    };
+    const held = {
+      ...bare,
+      message: `${bare.message}; the Accept of acknowledge is older than this pod: approve it again for this one`,
+    };
+    expect(findingAnswers([accept], held, b, 'cp-2')).toEqual({
+      applied: [],
+      accepted: false,
+      appliedOther: {},
+      acceptedOther: [],
+      refused: 'older',
+    });
+    expect(findingAnswers([], held, b, 'cp-2').refused).toBeUndefined();
   });
 
   it('counts an Accept of an etcd member that is away for the node it names', () => {
