@@ -120,7 +120,7 @@ migrate_json_to_yaml() {
         done
     fi
 
-    # Names only: autoJoin is a join command with its token.
+    # Names only: a join command among them carries its token.
     left=$(jq -r --arg taken "${TAKEN[*]}" '
         ($taken | split(" ")) as $taken
         | [paths(type != "object" and type != "array") | map(tostring) | join(".")
