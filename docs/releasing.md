@@ -586,7 +586,7 @@ their sha256 is the check, in this list and in GitHub's API.
 image release: `upgrade-graph.json` of the cluster patch names it.
 
 ```bash
-V=v2.8.7        # the release of the cluster
+V=vX.Y.Z      # the release of the cluster
 curl -fsSL "https://github.com/gpillon/k4all/releases/download/$V/upgrade-graph.json" |
   jq -r --arg v "$V" 'first(.clusterPatches[] | select(.version == $v) | .imageRelease) // $v'
 ```
