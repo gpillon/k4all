@@ -559,6 +559,16 @@ describe('pending confirmations', () => {
     expect(failed().accepted).toBe(false);
     net.metadata.annotations![confirmed] = '4';
     expect(failed().accepted).toBe(true);
+    // Until the operator has seen the Accept, its message still asks for one.
+    const asks = ' An upgrade waits for a person: repair the node, or accept the nodes as they are';
+    net.status.confirmation!.message = `${message}.${asks}`;
+    expect(failed().message).toBe(`${message}.`);
+    const says = `${message}. A person accepted the nodes as they are, and no upgrade waits for it`;
+    net.status.confirmation!.message = says;
+    expect(failed().message).toBe(says);
+    net.metadata.annotations![confirmed] = '3';
+    net.status.confirmation!.message = `${message}.${asks}`;
+    expect(failed().message).toBe(`${message}.${asks}`);
   });
 
   it('puts the most urgent first', () => {

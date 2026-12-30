@@ -719,6 +719,12 @@ export function awaitsConfirmation(obj: Confirmable): boolean {
   return deadlineOf(obj) !== null && !obj.status?.confirmation?.stoppedAt;
 }
 
+/**
+ * The last sentence of the operator's message of an undo that failed, with the
+ * ways on (wayOut in its network_confirm.go), until it has seen an Accept.
+ */
+const WAITS_FOR_A_PERSON = /\s*An upgrade waits for a person: [\s\S]*$/;
+
 function pendingOf(
   resource: ConfirmKind,
   obj: NetworkBridgeObject | ClusterNetworkObject,
@@ -746,15 +752,19 @@ function pendingOf(
     // The operator counts an Accept for the generation the object has now
     // (acceptsNodes): the undo itself made a new one.
     const generation = obj.metadata.generation;
+    const accepted =
+      generation !== undefined &&
+      obj.metadata.annotations?.[CONFIRMED_GENERATION_ANNOTATION] === String(generation);
     return {
       ...base,
       state: 'RevertFailed',
       generation,
       deleted: !!obj.metadata.deletionTimestamp,
-      accepted:
-        generation !== undefined &&
-        obj.metadata.annotations?.[CONFIRMED_GENERATION_ANNOTATION] === String(generation),
-      message: confirmation.message,
+      accepted,
+      // Read right after the Accept, the message is still the one of before it.
+      message: accepted
+        ? confirmation.message?.replace(WAITS_FOR_A_PERSON, '')
+        : confirmation.message,
     };
   }
   const at = deadlineOf(obj);
