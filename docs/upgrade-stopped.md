@@ -69,8 +69,8 @@ kubectl uncordon <node>
 kubectl label node <node> k4all.magesgate.com/draining-
 ```
 
-**After the reboot the node stays on the new release.** When that release changes components and the node is the
-bootstrap node, they are still missing. `status` has a line `Sync:`, and no other hop and no cluster patch starts until
+**After the reboot the node stays on the new release.** When that release changes components and this node had to bring
+them, they are still missing. `status` has a line `Sync:`, and no other hop and no cluster patch starts until
 they are there:
 
 ```bash
@@ -101,7 +101,8 @@ When a ClusterUpgrade had asked for the hop, retry that in place of `run`.
 ## A hop that was stopped in the middle
 
 When the tool itself is stopped, by a `kill` or because the node has no memory left, there is no HOLD. The hop stays in
-its phase, and the last line of `status` is `Stopped:`. It says what goes on with the hop:
+its phase, and the last line of `status` is `Stopped:`. It says what goes on with the hop. Within a minute the Node says it
+too, in `upgrade-message`, and a ClusterUpgrade says `stopped on <node>`:
 
 | The hop stopped | `status` says | What to do |
 |---|---|---|
@@ -208,7 +209,8 @@ ClusterUpgrade](upgrade-several-nodes.md#with-a-clusterupgrade) when that had as
    `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` have the version that `kubelet --version` prints on
    the node, and `etcd` the image of a control plane that has done the hop. If one is another, stop here too.
 3. When `kubectl get nodes` shows the node Ready, give the hop up on it: `sudo k4all-upgrade clear-hold --abandon`.
-4. On the bootstrap node bring the components of the new release, which the hop did not do:
+4. On the bootstrap node, or without one on the first control plane that you do this for, bring the components of the new
+   release, which the hop did not do:
    `sudo k4all-upgrade sync-manifest`.
 5. A node that was drained stays cordoned. Uncordon it as in [To give a hop up](#to-give-a-hop-up). In a ClusterUpgrade
    retry that instead: the operator then uncordons it.

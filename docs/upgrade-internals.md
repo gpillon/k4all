@@ -31,8 +31,13 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    - The log can say `kube-apiserver-<node> did not stop within 30 s: CRI-O killed it`. That does no harm.
 6. **Post-boot.** The kubelet has to run the new version, the node to be Ready, and the API server to answer. If not, the node
    goes back to the image before, once, and stops in HOLD.
-7. **Sync**, only on the bootstrap node, and only for a release that changes components. The tool writes the new ReleaseManifest
-   and waits for the operator, then for the components. What fails here is a HOLD, and the node stays on the new release.
+7. **Sync**, only for a release that changes components, and only on a control plane that finds an older release in the
+   cluster. That is the bootstrap node, which goes first, or without one the first control plane that comes here. The tool
+   writes the new ReleaseManifest and waits for the operator, then for the components. What fails here is a HOLD, and the node
+   stays on the new release.
+   - An API server that does not answer is no failure: the node waits for it, and `status` says so as `Waiting:`.
+   - To a release before v2.8.6 only the bootstrap node syncs: see [When the bootstrap node is
+     lost](upgrade-several-nodes.md#when-the-bootstrap-node-is-lost).
    - A component with `uninstall refused:` holds nothing. It waits for you, and `status` shows it: see
      [virtualization.md](virtualization.md#turn-it-off).
    - After a new operator, and with a Cilium that k4all manages, the node waits until that operator has checked Cilium, 5
@@ -62,8 +67,8 @@ sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the nod
 | `draining` (a label) | operator, node | `true` from the cordon to the uncordon. The operator's own pod prefers other nodes |
 | `upgrade-in-progress` | node | the operator changes no component while a node has it |
 | `upgrade-phase` | node | the step of the hop, from `PREFLIGHT` to `COMMIT`, or `HOLD` or `ABANDONED`. Not there when nothing is in work |
-| `upgrade-message` | node | why it waits, is on HOLD, or was abandoned |
-| `upgrade-reason` | node | next to `HOLD`: `TargetRejected`, or `RollbackRebooted` when the node went back to the image before. Not there for another reason |
+| `upgrade-message` | node | why it waits, is on HOLD, has stopped or was abandoned |
+| `upgrade-reason` | node | next to `HOLD`: `TargetRejected`, or `RollbackRebooted` when the node went back to the image before. Next to `SYNC`: `ApplyingManifest` while the node applies a release manifest. Next to any step: `Stopped` when no `k4all-upgrade` works on the hop, and `upgrade-message` has the command that goes on with it. Not there for another reason |
 | `upgrade-done` | node | the target, when its hop is over |
 | `drain-readiness` | operator | what the check of this node found, as JSON: see [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `x86-64-level` | node | `v1` to `v4`, what the CPU of an x86_64 node can do. [Ceph's CSI driver](rook.md) needs `v3`, or its own build below that |

@@ -508,7 +508,8 @@ def test_the_report_of_each_phase_of_a_cluster_sync():
     assert (waits[PHASE], waits[REASON]) == (None, None)
     assert waits[MESSAGE] == "waiting: cluster patch v2.8.1 waits: nodes not Ready: w"
     running = report({"phase": "SYNC"})
-    assert (running[PHASE], running[MESSAGE], running[REASON]) == ("SYNC", None, None)
+    assert (running[PHASE], running[MESSAGE], running[REASON]) == (
+        "SYNC", None, ku.REASON_APPLYING)
     held = report({"phase": "SYNC", "applied": True,
                    "hold": {"reason": "components failed after the sync: x"}})
     assert (held[PHASE], held[REASON]) == ("HOLD", None)
