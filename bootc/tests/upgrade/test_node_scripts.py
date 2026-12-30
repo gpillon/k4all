@@ -13,6 +13,7 @@ import subprocess
 import pytest
 
 from conftest import REPO
+from test_no_keepalived import NODE_PATHS
 
 BOOTC = os.path.join(REPO, "bootc")
 BIN = os.path.join(BOOTC, "overlay", "usr", "local", "bin")
@@ -782,20 +783,30 @@ def worker_join(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
-    kubelet_conf = tmp_path / "kubelet.conf"
+    # The script and k4all-utils, with the node's paths below a root of its own.
+    root = tmp_path / "root"
+    for name in ("etc/kubernetes", "usr/local/bin", "run/k4all", "root", "home/core"):
+        (root / name).mkdir(parents=True)
+    script = root / "usr/local/bin/join_cluster.sh"
+    for source, target in ((JOIN_WORKER, script), (UTILS, script.parent / "k4all-utils")):
+        target.write_text(NODE_PATHS.sub(str(root) + "/", read(source)))
+    kubelet_conf = root / "etc/kubernetes/kubelet.conf"
 
     def fake(name, body):
         path = bin_dir / name
         path.write_text("#!/bin/bash\n" + body)
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
+    for name in ("chown", "restorecon", "agetty"):
+        fake(name, "exit 0\n")
+
     def run(kubelet_active=True, joined=True, cert_name=None, endpoint_ok=True):
         # k4all-upgrade check-endpoint: the API endpoint's name (#175)
         fake("sudo", 'echo "sudo $*" >> %s\n'
-             '[ "$1 $2" = "/usr/local/bin/k4all-upgrade check-endpoint" ]'
+             '[ "$1 $2" = "%s/usr/local/bin/k4all-upgrade check-endpoint" ]'
              ' && exit %d\n'
              '[ "$1 %s" != "kubeadm joined" ] || echo x > "%s"\n'
-             'exit 0\n' % (log, 0 if endpoint_ok else 1,
+             'exit 0\n' % (log, root, 0 if endpoint_ok else 1,
                            "joined" if joined else "failed", kubelet_conf))
         fake("sleep", "exit 0\n")
         fake("id", "echo 0\n")
@@ -812,16 +823,15 @@ def worker_join(tmp_path):
         fake("openssl", ('echo "subject="; echo "    commonName = system:node:%s"\n'
                          % cert_name) if cert_name else "exit 1\n")
         env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ["PATH"]),
-                   KUBELET_CONF=str(kubelet_conf),
                    KUBELET_CLIENT_CERT=str(tmp_path / "cert.pem"),
                    JOIN_CONFIG_TOOL=os.path.join(BIN, "k4all-join-config"),
                    TMPDIR=str(tmp_path))
         command = "kubeadm join 198.51.100.200:6443 --token " \
             "abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:" + "a" * 64
         code = base64.b64encode(command.encode()).decode()
-        proc = subprocess.run(["bash", JOIN_WORKER, code], env=env,
+        proc = subprocess.run(["bash", str(script), code], env=env,
                               capture_output=True, text=True, check=False)
-        calls = log.read_text().splitlines() if log.exists() else []
+        calls = log.read_text().replace(str(root), "").splitlines() if log.exists() else []
         return proc, calls
 
     return run
