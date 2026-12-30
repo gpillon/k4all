@@ -35,13 +35,20 @@ HELPER_BLOCK="$HELPER_BEGIN
 if [ -x /usr/local/bin/k4all-login-info ]; then /usr/local/bin/k4all-login-info; fi
 $HELPER_END"
 
+# ask ARGUMENTS: kubectl, for six seconds at the most. --request-timeout is for
+# one request, and kubectl looks five times for the kinds of a server that takes
+# the connection and says nothing: 25 seconds.
+ask() {
+    timeout --foreground 6 kubectl --request-timeout=5s "$@" 2>/dev/null
+}
+
 # dashboard_names: a line for each name on the dashboard's Ingress, first the
 # one under the ingress domain. While the API server does not answer they are
 # those of the last login, and it returns 1.
 dashboard_names() {
     local found names
-    if ! found=$(kubectl --request-timeout=5s -n "$HEADLAMP_NS" get ingress headlamp \
-            --ignore-not-found -o jsonpath="$NAMES_PATH" 2>/dev/null); then
+    if ! found=$(ask -n "$HEADLAMP_NS" get ingress headlamp \
+            --ignore-not-found -o jsonpath="$NAMES_PATH"); then
         cat "$LOGIN_DATA" 2>/dev/null
         return 1
     fi
@@ -66,8 +73,8 @@ dashboard_names() {
 headlamp_token() {
     local secret token
     for secret in $TOKEN_SECRETS; do
-        token=$(kubectl --request-timeout=5s -n "$HEADLAMP_NS" get secret \
-                    "$secret" -o jsonpath='{.data.token}' 2>/dev/null \
+        token=$(ask -n "$HEADLAMP_NS" get secret \
+                    "$secret" -o jsonpath='{.data.token}' \
                 | base64 -d 2>/dev/null) || token=""
         if [ -n "$token" ]; then
             printf '%s\n' "$token"
