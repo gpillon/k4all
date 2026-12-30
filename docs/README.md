@@ -45,6 +45,7 @@ What k4all is, and how to install it: [README.md](../README.md). What the words 
 
 | Page | It answers |
 |---|---|
+| [how-k4all-is-built.md](how-k4all-is-built.md) | What are the parts, where is each one, and how does a change get from a commit to a node? |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How do I propose a change, run the tests, or add a component? |
 | [documentation-site.md](documentation-site.md) | Where does a text for [the documentation site](https://gpillon.github.io/k4all/docs/) go? How do I correct the documentation of a release that is out? |
 | [adr/](adr) | Why is it like this? One decision in each file |

@@ -197,6 +197,7 @@ users:
 developers:
   - README
   - documentation-site
+  - how-k4all-is-built
   - lab-runner
   - lab-tests
   - release-automation

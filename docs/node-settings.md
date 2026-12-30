@@ -5,7 +5,7 @@ nodes, and what to do when it does not go on.
 
 The settings are in the ClusterConfig, in `spec.nodes`, and are the same for every node. There is no setting for
 one node only. The k4all addon has them on its page
-[Node settings](headlamp-plugin.md#node-settings-v270) (`/k4all/settings/nodes`), and the installer takes them in the
+[Node settings](headlamp-plugin.md#node-settings) (`/k4all/settings/nodes`), and the installer takes them in the
 body of its `%addon` section. A node on a release older than v2.7.0 does not get them.
 
 ```yaml

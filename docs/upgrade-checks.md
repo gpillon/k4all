@@ -2,7 +2,7 @@
 
 For who runs a cluster and wants to know why a node is held, which fixes the operator can apply, and how to answer
 with `kubectl`. The k4all addon shows and does the same on its Upgrades page: see
-[Before you upgrade](headlamp-plugin.md#before-you-upgrade-from-v272).
+[Before you upgrade](headlamp-plugin.md#before-you-upgrade).
 
 This is about upgrades that the operator drives, from k4all v2.7.2 on. The rollout of the
 [node settings](node-settings.md#what-holds-a-node) makes the same check, with answers of its own. A hop that
