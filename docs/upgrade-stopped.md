@@ -29,6 +29,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `Warning:   the ingress-nginx of k4all 1.x …` | after a restore from 1.x, Traefik cannot be installed, and cluster patches wait for it | [Components of k4all 1.x that need a hand](upgrade-reinstall.md#components-of-k4all-1x-that-need-a-hand) |
 | `Readiness:` | what the k4all-operator found when it checked the drain of this node | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `Install:   STOPPED:` | the first boot of a new node stopped | [A node that is installed again](upgrade-reinstall.md), or for its network [networking.md](networking.md#the-first-boot-checks-it-from-v272) |
+| `Install:   waits for the join:` | the node is in no cluster. Until it has joined one it takes no automatic update | [join it](add-and-remove-nodes.md#add-a-node), or update it by hand with `sudo k4all-upgrade run` |
 | `bootc busy` | another bootc command runs | [below](#bootc-busy-download-in-progress) |
 
 ## After a HOLD

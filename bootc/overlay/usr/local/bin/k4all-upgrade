@@ -6979,7 +6979,7 @@ class Upgrader:
 
     def _auto_may_continue(self, state):
         nxt = state["pending"][0]["version"]
-        stopped = None if self.by_hand else waits_for_first_boot(self.host)
+        stopped = None if self.by_hand else starts_nothing_yet(self.host)
         if stopped:
             self.host.log("next hop %s -> %s waits: %s"
                           % (state["current"], nxt, stopped))
@@ -7734,6 +7734,9 @@ def cmd_status(host, cfg, args, upgrader):
         if waits_for_first_boot(host):
             print("           %s By hand: sudo k4all-upgrade run"
                   % FIRST_BOOT_NO_UPDATES)
+    elif waits_for_first_join(host):
+        print("Install:   waits for the join: until this node is in a cluster, it "
+              "takes no automatic update. By hand: sudo k4all-upgrade run")
     print("Policy:    mode=%s autoAllow=%s window=%s %s +%smin"
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
@@ -8098,11 +8101,31 @@ def waits_for_first_boot(host):
             "and until it has gone through no automatic update starts")
 
 
+def waits_for_first_join(host):
+    """Why nothing starts by itself on a worker or a control plane that is in
+    no cluster yet (#451): with autoAllow minor it would get a newer Kubernetes
+    than the cluster that it is to join, and a kubelet may not be newer than
+    the API server. None for any other node."""
+    try:
+        role = node_role(host)
+    except UpgradeError:
+        return None
+    if role == "bootstrap" or kubeconfig_for(host, role):
+        return None
+    return ("this node is in no cluster yet, and until it has joined one no "
+            "automatic update starts")
+
+
+def starts_nothing_yet(host):
+    """Why the timer starts nothing on this node, None when it may."""
+    return waits_for_first_boot(host) or waits_for_first_join(host)
+
+
 def cmd_auto(host, cfg, args, upgrader):
     if cfg["mode"] != "auto":
         return 0
     state = load_state(host)
-    stopped = waits_for_first_boot(host)
+    stopped = starts_nothing_yet(host)
     if _active(state):
         # A plan started by the timer continues between hops; anything else
         # (a manual run, a phase after a reboot) belongs to `resume`.
