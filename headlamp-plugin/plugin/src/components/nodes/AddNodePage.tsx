@@ -5,7 +5,7 @@
  * machine; or it makes a file, with which the machine installs itself
  * (joinFile.tsx). Then the page shows the time that is left, and the node
  * when it is there. Below are the machines that wait in Cloister
- * (WaitingMachines.tsx): one of them becomes a worker with nothing to type
+ * (WaitingMachines.tsx): one of them becomes a node with nothing to type
  * and no file (machineJoin.tsx).
  *
  * The code opens the cluster. Only JoinCode (joinParts.tsx) has it, while it
@@ -24,12 +24,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControl,
-  FormControlLabel,
-  FormLabel,
   MenuItem,
-  Radio,
-  RadioGroup,
   Stack,
   TextField,
   Typography,
@@ -70,7 +65,6 @@ import {
   isOpen,
   JoinForm,
   JoinRole,
-  KUBE_VIP_DOCS_URL,
   machineMessage,
   NodeJoinRequestObject,
   nodeReleases,
@@ -82,7 +76,16 @@ import {
 import { ClusterConfigObject, NodeLike, ReleaseManifestObject } from '../../model/types';
 import { Centered, K4allGate } from '../common/states';
 import { Mono, PageHeader, Panel, TonePill } from '../common/ui';
-import { FileFields, FileLater, FileWaits, focusError, JoinFile, WayChoice } from './joinFile';
+import {
+  FileFields,
+  FileLater,
+  FileWaits,
+  focusError,
+  JoinFile,
+  RoleChoice,
+  SharedAddressLink,
+  WayChoice,
+} from './joinFile';
 import {
   aNode,
   InstallFirst,
@@ -104,6 +107,7 @@ export function AddNodePage() {
         <AddNodeView
           operator={operatorVersion(data.rm)}
           releases={nodeReleases(cu?.status)}
+          upgrade={cu?.status?.phase}
           nodes={data.nodes}
           cc={data.cc}
           rm={data.rm}
@@ -224,34 +228,13 @@ function NewJoin(props: {
   return (
     <Panel title="A new node" icon="mdi:server-network">
       <Stack spacing={2.5} alignItems="flex-start">
-        <FormControl>
-          <FormLabel id="join-role">What it is for</FormLabel>
-          <RadioGroup
-            aria-labelledby="join-role"
-            value={role}
-            onChange={e => setRole(e.target.value as JoinRole)}
-          >
-            <FormControlLabel
-              value="worker"
-              control={<Radio />}
-              label="Worker: runs your applications"
-            />
-            <FormControlLabel
-              value="control"
-              control={<Radio />}
-              label="Control plane: also runs the API and the database of the cluster"
-            />
-          </RadioGroup>
-        </FormControl>
+        <RoleChoice id="join-role" role={role} onChange={setRole} />
         {refused ? (
           <Alert severity="info">
             <AlertTitle>This cluster cannot take another control plane</AlertTitle>
             Its API address belongs to one node. Control planes need an address that they share,
-            from kube-vip or from a load balancer of your own:{' '}
-            <a href={KUBE_VIP_DOCS_URL} target="_blank" rel="noreferrer">
-              how k4all does it
-            </a>
-            . You can add workers.
+            from kube-vip or from a load balancer of your own: <SharedAddressLink />. You can add
+            workers.
           </Alert>
         ) : way === 'profile' ? (
           <>
@@ -475,6 +458,8 @@ function ShownJoin(props: {
 export function AddNodeView(props: {
   operator: string | null;
   releases: string[];
+  /** The phase of the ClusterUpgrade. */
+  upgrade?: string;
   /** The nodes that the cluster has; empty also when they could not be read. */
   nodes: NodeLike[];
   cc: ClusterConfigObject | null;
@@ -644,6 +629,9 @@ export function AddNodeView(props: {
           cc={props.cc}
           rm={props.rm}
           machineServed={served.machine}
+          controlServed={served.machineControl}
+          shared={shared}
+          upgrade={props.upgrade}
           releases={props.releases}
           nodes={props.nodes}
           requests={requests}

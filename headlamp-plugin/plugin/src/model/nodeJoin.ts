@@ -112,9 +112,9 @@ export function newJoinRequest(role: JoinRole, ttl: string, profile?: NodeProfil
   };
 }
 
-/** A machine that waits in Cloister becomes a worker. */
-export function newMachineRequest(ttl: string, machine: NodeJoinMachine) {
-  const request = newJoinRequest('worker', ttl);
+/** A machine that waits in Cloister becomes a node. */
+export function newMachineRequest(role: JoinRole, ttl: string, machine: NodeJoinMachine) {
+  const request = newJoinRequest(role, ttl);
   return { ...request, spec: { ...request.spec, form: 'machine', machine } };
 }
 

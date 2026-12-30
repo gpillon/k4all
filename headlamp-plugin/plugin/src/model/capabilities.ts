@@ -136,8 +136,9 @@ export const CAPABILITY_SINCE = {
   nodeJoin: 'v0.9.0',
   /**
    * NodeJoinRequest with the form machine (k4all v2.8.6): a machine that
-   * waits in Cloister becomes a worker. The Add node page looks for the
-   * field in the served kind. CAPABILITY_RELEASE is also the release that
+   * waits in Cloister becomes a node. The Add node page looks for the field
+   * in the served kind, and for the rule that such a machine is a worker,
+   * which only an operator without the control plane has. CAPABILITY_RELEASE is also the release that
    * every node has to run: the machine is installed with the nodes' own.
    */
   machineJoin: 'v0.9.0',

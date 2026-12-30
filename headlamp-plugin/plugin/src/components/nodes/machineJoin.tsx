@@ -1,8 +1,8 @@
 /*
- * A machine that waits in Cloister becomes a worker of this cluster: the
- * form (the disk, the name, the network, the SSH key, the time), the one
- * question before its disk is erased, and how far it is, in the list of the
- * requests. The rules are in model/machineJoin.ts.
+ * A machine that waits in Cloister becomes a node of this cluster: the form
+ * (what it is for, the disk, the name, the network, the SSH key, the time),
+ * the question before its disk is erased, one more before it becomes a
+ * control plane, and how far it is, in the list of the requests. The rules are in model/machineJoin.ts.
  *
  * The form is for the start of the machine that the admin looked at. When
  * the machine started again since, its disks can be others: the form says
@@ -35,7 +35,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useNow } from '../../api/clock';
-import { createMachineRequest } from '../../api/nodeJoinApi';
+import { createMachineRequest, useEtcdPods } from '../../api/nodeJoinApi';
 import { readHost } from '../../api/waitingHostsApi';
 import { classifyError } from '../../model/errors';
 import {
@@ -44,6 +44,9 @@ import {
   beginsUntil,
   cardChoices,
   changeOf,
+  ControlPlaneFacts,
+  ControlPlaneNo,
+  countWords,
   diskChoices,
   hasBegun,
   MACHINE_TTL,
@@ -51,11 +54,13 @@ import {
   MachineAnswers,
   machineErrors,
   machineOf,
+  machineTtl,
   machineWords,
   networkStart,
   newAnswers,
+  whyNoControlPlane,
 } from '../../model/machineJoin';
-import { isOpen, NodeJoinRequestObject, timeLeft } from '../../model/nodeJoin';
+import { isOpen, JoinRole, NodeJoinRequestObject, roleName, timeLeft } from '../../model/nodeJoin';
 import { NodeLike } from '../../model/types';
 import {
   diskWords,
@@ -68,7 +73,7 @@ import {
 } from '../../model/waitingHosts';
 import { clusterURL } from '../common/nav';
 import { Mono } from '../common/ui';
-import { fieldId, FileFields, focusError } from './joinFile';
+import { fieldId, FileFields, focusError, RoleChoice, SharedAddressLink } from './joinFile';
 
 export function Facts(props: { label: string; values: string[] }) {
   return (
@@ -218,8 +223,58 @@ function NetworkStart(props: {
   );
 }
 
+const NoControlPlane = ({ no }: { no: ControlPlaneNo }) => (
+  <Alert severity="info">
+    <AlertTitle>{no.title}</AlertTitle>
+    {no.text}
+    {no.address && (
+      <>
+        {' '}
+        See <SharedAddressLink />. You can add the machine as a worker.
+      </>
+    )}
+  </Alert>
+);
+
+/** What a control plane can reach: a question of its own, before the one about the disk. */
+function ControlPlaneQuestion(props: {
+  host: HostObject;
+  nodes: NodeLike[];
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog open onClose={props.onClose} maxWidth="sm" fullWidth aria-labelledby="machine-control">
+      <DialogTitle id="machine-control">Make this machine a control plane?</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2}>
+          <Alert severity="warning">
+            <AlertTitle>It can reach everything in this cluster</AlertTitle>
+            It gets the certificates of the cluster and a copy of its database: all Secrets, all
+            applications and their data, all nodes, and the hosted clusters. Whoever controls the
+            machine controls the cluster, and keeps that also after you removed the node.
+          </Alert>
+          <Box>
+            <Typography>This is the machine:</Typography>
+            <b>{nameOf(props.host)}</b>
+            <Facts label="Serial number" values={serialOf(props.host)} />
+          </Box>
+          <Typography>{countWords(props.nodes)}</Typography>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={props.onClose}>Cancel</Button>
+        <Button variant="contained" color="warning" onClick={props.onConfirm}>
+          Yes, make it a control plane
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 function EraseDialog(props: {
   host: HostObject;
+  role: JoinRole;
   disk: HostDisk;
   name: string;
   busy: boolean;
@@ -248,7 +303,8 @@ function EraseDialog(props: {
             <Facts label="Serial number" values={serialOf(h)} />
           </Box>
           <Typography>
-            The machine then installs k4all, restarts, and joins this cluster as a worker
+            The machine then installs k4all, restarts, and joins this cluster as a{' '}
+            {roleName(props.role)}
             {props.name && (
               <>
                 {' '}
@@ -276,17 +332,22 @@ export function MachineForm(props: {
   host: HostObject;
   /** The same one in the last list; null when it is not there. */
   live: HostObject | null;
-  nodes: NodeLike[];
+  /** The operator can also make a control plane of it. */
+  control: boolean;
+  facts: Omit<ControlPlaneFacts, 'etcd'>;
   releases: string[];
   onClose: () => void;
   onSent: () => void;
 }) {
+  const { nodes } = props.facts;
   const now = useNow(10000);
   const [host, setHost] = React.useState(props.host);
   const [answers, setAnswers] = React.useState<MachineAnswers>(() => newAnswers(props.host));
-  const [ttl, setTtl] = React.useState(MACHINE_TTL);
+  const [chosenRole, setRole] = React.useState<JoinRole>('worker');
+  const [chosenTtl, setTtl] = React.useState(MACHINE_TTL);
   const [tried, setTried] = React.useState(false);
-  const [ask, setAsk] = React.useState(false);
+  /** The question on the page. For a control plane there are two, one after the other. */
+  const [ask, setAsk] = React.useState<'control' | 'disk' | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   /** What Cloister said just before the request, until the list is newer. */
@@ -295,7 +356,19 @@ export function MachineForm(props: {
   const latest = asked === undefined ? props.live : asked;
   const change = changeOf(host, latest);
 
-  const errors = machineErrors(host, answers, props.nodes);
+  const role = props.control ? chosenRole : 'worker';
+  const ttl = machineTtl(role, chosenTtl);
+  const etcd = useEtcdPods(role === 'control');
+  const reasons = role === 'control' ? whyNoControlPlane(host, { ...props.facts, etcd }) : [];
+  const refused = reasons.length > 0;
+  /** A question that went away does not come back by itself. */
+  React.useEffect(() => {
+    if (refused) {
+      setAsk(null);
+    }
+  }, [refused]);
+
+  const errors = machineErrors(host, answers, nodes);
   const chosen = diskChoices(host).find(c => c.path && c.path === answers.disk)?.disk;
   const set = (more: Partial<MachineAnswers>) => setAnswers(a => ({ ...a, ...more }));
   const over = networkStart(host);
@@ -306,7 +379,7 @@ export function MachineForm(props: {
     if (Object.keys(errors).length > 0) {
       focusError(errors, FORM);
     } else {
-      setAsk(true);
+      setAsk(role === 'control' ? 'control' : 'disk');
     }
   };
   const send = async () => {
@@ -316,7 +389,7 @@ export function MachineForm(props: {
       if (changeOf(host, fresh)) {
         setAsked(fresh);
       } else {
-        await createMachineRequest(ttl, machineOf(host, answers));
+        await createMachineRequest(role, ttl, machineOf(host, answers));
         props.onSent();
         return;
       }
@@ -324,7 +397,7 @@ export function MachineForm(props: {
       const c = classifyError(err);
       setError(`${c.hint} ${c.message}`);
     }
-    setAsk(false);
+    setAsk(null);
     setBusy(false);
   };
   const lookAgain = () => {
@@ -339,7 +412,9 @@ export function MachineForm(props: {
   return (
     <Stack spacing={2.5} alignItems="flex-start">
       <Box>
-        <Typography sx={{ mb: 1 }}>This machine becomes a worker of this cluster:</Typography>
+        <Typography sx={{ mb: 1 }}>
+          This machine becomes a {roleName(role)} of this cluster:
+        </Typography>
         <MachineFacts host={host} now={now} start />
       </Box>
       {change === 'again' ? (
@@ -355,7 +430,12 @@ export function MachineForm(props: {
         </Alert>
       ) : (
         <>
-          {over ? (
+          {props.control && (
+            <RoleChoice id={fieldId(FORM, 'role')} role={role} onChange={setRole} />
+          )}
+          {refused ? (
+            reasons.map(no => <NoControlPlane key={no.text} no={no} />)
+          ) : over ? (
             <NetworkStart
               how={over}
               trusted={answers.trusted}
@@ -385,7 +465,7 @@ export function MachineForm(props: {
             answers={answers}
             errors={errors}
             tried={tried}
-            nodes={props.nodes}
+            nodes={nodes}
             onChange={set}
             card={
               <CardField
@@ -396,21 +476,29 @@ export function MachineForm(props: {
               />
             }
           />
-          <TextField
-            select
-            label="How long the join is open"
-            value={ttl}
-            onChange={e => setTtl(e.target.value)}
-            helperText="The end of this time is for the installation, and the machine has to begin before. The request says until when."
-            size="small"
-            sx={{ minWidth: { sm: 320 } }}
-          >
-            {MACHINE_TTLS.map(t => (
-              <MenuItem key={t.value} value={t.value}>
-                {t.label}
-              </MenuItem>
-            ))}
-          </TextField>
+          {role === 'control' ? (
+            <Typography variant="body2" color="text.secondary">
+              For a control plane the join is open for 2 hours, no more and no less. The end of this
+              time is for the installation, and the machine has to begin before. The request says
+              until when.
+            </Typography>
+          ) : (
+            <TextField
+              select
+              label="How long the join is open"
+              value={ttl}
+              onChange={e => setTtl(e.target.value)}
+              helperText="The end of this time is for the installation, and the machine has to begin before. The request says until when."
+              size="small"
+              sx={{ minWidth: { sm: 320 } }}
+            >
+              {MACHINE_TTLS.map(t => (
+                <MenuItem key={t.value} value={t.value}>
+                  {t.label}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
         </>
       )}
       {error && <Alert severity="error">{error}</Alert>}
@@ -424,7 +512,7 @@ export function MachineForm(props: {
             <Button
               variant="contained"
               onClick={submit}
-              disabled={busy}
+              disabled={busy || refused}
               startIcon={busy ? <CircularProgress size={16} color="inherit" /> : undefined}
             >
               Add the machine
@@ -435,13 +523,22 @@ export function MachineForm(props: {
           Back to the machines
         </Button>
       </Stack>
-      {ask && !change && chosen && (
+      {ask === 'control' && !change && !refused && (
+        <ControlPlaneQuestion
+          host={host}
+          nodes={nodes}
+          onClose={() => setAsk(null)}
+          onConfirm={() => setAsk('disk')}
+        />
+      )}
+      {ask === 'disk' && !change && !refused && chosen && (
         <EraseDialog
           host={host}
+          role={role}
           disk={chosen}
           name={answers.name.trim()}
           busy={busy}
-          onClose={() => setAsk(false)}
+          onClose={() => setAsk(null)}
           onConfirm={send}
         />
       )}

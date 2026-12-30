@@ -2,7 +2,7 @@
 
 A cluster starts with its bootstrap node. The console adds others: with a file, from which the new machine installs
 itself and joins, or with a code, which you type on it. With the boot server of Cloister, a machine that started from
-its boot media also becomes a worker with a few clicks. Without the console, a command on a control plane makes the
+its boot media also becomes a node with a few clicks. Without the console, a command on a control plane makes the
 code.
 
 ## Before the first one joins
@@ -34,7 +34,21 @@ You then start an upgrade in Headlamp: see [upgrades.md](upgrades.md).
 
 From k4all v2.8.6 the console does it: open **k4all > Add node** in Headlamp, as an administrator of the cluster. Choose
 what the node is for, a worker or a control plane. When the cluster cannot take a second control plane, the page says
-so. Then there are two ways.
+so. Then there are two ways, and a third one for a [machine that waits in Cloister](#machines-that-wait-in-cloister).
+
+**What the new node needs:**
+
+| Way | A worker | A control plane needs also |
+| --- | --- | --- |
+| Every way | The machine reaches the API address of the cluster | An API address that the control planes share; no upgrade of the cluster under way or paused; each member of etcd Ready; no other request for a control plane open |
+| [With a file](#with-a-file-nothing-to-type-on-the-new-machine) | Every node runs k4all v2.8.6 or later; the ISO `k4all-attended` of that release | Nothing more |
+| [With a code](#with-a-code-on-a-machine-that-is-installed) | The machine is installed, with the ISO `k4all-worker` | The ISO `k4all-control` instead |
+| [A machine that waits in Cloister](#make-a-machine-that-waits-a-node-of-this-cluster) | Every node runs k4all v2.8.6 or later; Cloister's boot server; 4 GiB of memory | A start from a boot media that you made, downloaded and wrote yourself, not from the network |
+| [Without the console](#add-a-node-without-the-console) | A login on a control plane | Nothing more, but nothing looks at the upgrade and at etcd for you |
+
+Without a shared API address a request for a control plane is `Failed` at once. For the other three it waits: the message
+has the reason, and it goes on by itself. No code and no file exists until then. A code or a file that is there already
+goes on working.
 
 ### With a file: nothing to type on the new machine
 
@@ -94,7 +108,8 @@ Below the two ways, the page shows the machines that started from a boot media o
 nobody has approved: the serial number, the network cards, the disks, and when the machine was last seen. Nothing is
 installed on a machine, and nothing on it is erased, before somebody approves it. A machine has one destination:
 
-- **this cluster**, as a worker: [Make it a node of this cluster](#make-a-machine-that-waits-a-node-of-this-cluster);
+- **this cluster**, as a worker or a control plane:
+  [Make it a node of this cluster](#make-a-machine-that-waits-a-node-of-this-cluster);
 - **a hosted cluster:** **Review in Cloister** opens the page where you approve it for that.
 
 The machines need Cloister's boot server. It runs with hosted clusters or without them, and hosted clusters alone do not
@@ -117,14 +132,37 @@ k4all, [upgrade the cluster](upgrades.md).
 | 30080 | also a machine that starts from the network |
 
 It needs 4 GiB of memory. Make the boot media in Cloister, under **Hosts**: the page has the link. Start the machine from
-its ISO or from the network, and it appears on the page by itself.
+its ISO or [from the network](#start-machines-from-the-network), and it appears on the page by itself.
 
 When the page says that your user may not see the machines, it does not know whether one waits: ask an administrator.
 
+#### Start machines from the network
+
+Set your DHCP server by hand. k4all and Cloister run none. Open the boot media in Cloister and press **Show the PXE address
+and settings**: the page has the values for each kind of firmware, a command that fills your TFTP server, and a whole
+configuration for dnsmasq, with the address of your boot server. When the Cloister of the cluster has these values, the
+page **Add node** has a link to them.
+
+| Firmware | Boot file |
+| --- | --- |
+| BIOS | `undionly.kpxe` from your TFTP server |
+| UEFI, with or without Secure Boot | `ipxe-shim.efi` from your TFTP server |
+| iPXE, once it is loaded | `cloister.ipxe` from your TFTP server |
+| UEFI HTTP Boot | the address of `ipxe-shim.efi` on the boot server, as the page shows it |
+
+**The machine does not start?** The page of the boot media says what a machine asked the boot server for last. Nothing
+there means that the DHCP server, the TFTP server or a firewall is the reason. UEFI then often says `PXE-E16: No valid
+offer received`: the DHCP server gave an address and no boot file. `Access Denied` means a boot file without a signature.
+The [guide of Cloister](https://github.com/kalik1/cloister/blob/main/docs/bare-metal.md#from-the-network-pxe) has the
+whole table.
+
+The files at the start cross the network unchecked. So a machine that started this way becomes a worker only when you tick
+the box in the form, and never a control plane. This way was tried on virtual machines only.
+
 ### Make a machine that waits a node of this cluster
 
-Nobody types anything on the machine, and there is no file. It becomes a worker, never a control plane. Every node of
-the cluster has to run k4all v2.8.6 or later.
+Nobody types anything on the machine, and there is no file. It becomes a worker, or a
+[control plane](#a-control-plane-from-a-machine-that-waits). Every node of the cluster has to run k4all v2.8.6 or later.
 
 **Start the machine from a boot media that you made, downloaded and wrote yourself.** What runs on it gets the join data
 of this cluster, so whoever had the media in their hands can read them. Cloister refuses a boot media that was changed
@@ -148,7 +186,7 @@ they are others.
 
 **A machine that started over the network,** or through its baseboard controller, has a warning, and the form asks you to
 tick a box. Nobody can tell whether somebody on the way changed what such a machine runs. Tick it only when you trust that
-network.
+network. For a control plane there is no such box: it has to start from a boot media.
 
 **When the machine starts again** while the form is open, the form says so and sends nothing: its disks can be others.
 Press **Look at it again**, and choose the disk again.
@@ -187,6 +225,35 @@ a boot media.
 
 Without the console, make a `NodeJoinRequest` with `form: machine`:
 [the fields](https://github.com/gpillon/k4all-operator/blob/main/docs/node-join-request.md#a-machine-that-waits-in-cloister).
+
+#### A control plane from a machine that waits
+
+In the form, choose **Control plane** under **What it is for**. The rest of the form is the same. Two things are different:
+
+- **There are two questions.** The first one says what a control plane can reach: the certificates and the database of the
+  cluster, so all Secrets, all applications and all nodes, also after you removed the node. The second one is about the
+  disk. Each needs its own answer.
+- **The join is open for two hours**, no more and no less, and the machine has to begin in the first half hour.
+
+**When the cluster cannot take one, the page says why and the button is off.** With more than one reason it says them all.
+Nothing is erased, and you can always add the machine as a worker:
+
+| Why | What to do |
+| --- | --- |
+| The API address belongs to one node | Control planes need an address that they share: see [Before the first one joins](#before-the-first-one-joins) |
+| The machine started over the network, or through its baseboard controller | Start it from a boot media that you made, downloaded and wrote yourself. No setting allows another start, because a control plane gets the certificates of the cluster |
+| Another request for a control plane is open, of any kind | One joins at a time. Wait until it ends, or close it |
+| An upgrade of the cluster is under way or paused | Wait until it is over |
+| A member of etcd is not Ready | etcd takes a new member only when all the others are there. Repair that node, or [remove it](#remove-a-node) with its member of etcd |
+
+The operator looks at the same things again, and once more until the machine has its data. When one of them changed, the
+request waits as `Getting ready`, or it is `Failed` when the machine was approved already. Nothing is erased in both cases.
+
+The page also says how many control planes the cluster has with the new one, and refuses no number:
+[have one or three, not two](#before-the-first-one-joins).
+
+When the message says that the machine joined **but did not become a control plane**, its join stopped halfway: look at
+[When the join fails](#when-the-join-fails).
 
 ## Add a node without the console
 
