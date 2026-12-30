@@ -12,6 +12,7 @@ import {
   machineErrors,
   machineHere,
   machineOf,
+  machineWords,
   networkStart,
   newAnswers,
   whyNotHere,
@@ -339,11 +340,23 @@ describe('the machine of a request', () => {
   });
   const AT = '2026-12-30T11:00:00Z';
 
-  it('can begin until an hour and a half before the end', () => {
-    expect(beginsUntil(request('Ready', {}))).toBe('2026-12-30T11:30:00.000Z');
-    expect(beginsUntil(request('Ready', { fetchedAt: AT }))).toBeUndefined();
-    expect(beginsUntil(request('Failed'))).toBeUndefined();
-    expect(beginsUntil(request('Ready', {}, { expiresAt: undefined }))).toBeUndefined();
+  it('can begin until the time that the operator says, and no time is made up', () => {
+    const beginBefore = '2026-12-30T11:17:00Z';
+    expect(beginsUntil(request('Ready', { beginBefore }))).toBe(beginBefore);
+    expect(beginsUntil(request('Ready', { beginBefore, fetchedAt: AT }))).toBeUndefined();
+    expect(beginsUntil(request('Failed', { beginBefore }))).toBeUndefined();
+    expect(beginsUntil(request('Ready', {}))).toBeUndefined();
+    expect(beginsUntil(request('Ready'))).toBeUndefined();
+  });
+
+  it('is told by its model and serial number, as far as they are known', () => {
+    const dell = { manufacturer: 'Dell Inc.', product: 'OptiPlex 7060' };
+    expect(machineWords(request('Joined', { ...dell, serialNumber: 'S1' }))).toBe(
+      'Dell Inc. OptiPlex 7060, serial number S1'
+    );
+    expect(machineWords(request('Joined', dell))).toBe('Dell Inc. OptiPlex 7060');
+    expect(machineWords(request('Joined', { serialNumber: 'S1' }))).toBe('serial number S1');
+    expect(machineWords(request('Failed'))).toBe('');
   });
 
   it('is shown in the phase that Cloister has', () => {

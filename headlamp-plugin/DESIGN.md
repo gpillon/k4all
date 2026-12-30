@@ -1267,14 +1267,16 @@ or with an open request, has a sentence in the place of the button.
   disks have is never sent. A disk with no such name cannot be chosen.
 - Name, address and keys have the checks and the fields of the file. The card
   of a fixed address is sent always, by its MAC address; in advance it is the
-  one that reached Cloister. The time is 2 h at least, 3 h in advance, and the
-  form says how much of it the machine has to begin.
+  one that reached Cloister. The time is 2 h at least, 3 h in advance. How
+  much of it the machine has to begin is the operator's rule: the request
+  says it (`status.machine.beginBefore`), and the page has no copy.
 - `startedFrom` other than `Media`: the list and the form say it, and the form
   goes on only with a ticked box (`allowNetworkStart`). A value that the
   page does not know counts as the network.
 - One question before the request, with the machine, its serial number and the
   disk. No word to type: the disk was chosen by hand, one step before.
-- In the list of requests: the machine, the phase of Cloister, a bar while it
+- In the list of requests: the machine with its model and serial number, which
+  the request keeps when the Host is gone, the phase of Cloister, a bar while it
   installs, and the operator's message as it is. "Take back" deletes the
   request until `status.machine.fetchedAt`. After that there is no button and
   a sentence says why: deleting the request would not stop the installation.

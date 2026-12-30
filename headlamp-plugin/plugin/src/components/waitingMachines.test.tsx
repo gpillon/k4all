@@ -699,13 +699,21 @@ describe('a machine that waits becomes a node of this cluster', () => {
 
     it('can be taken back until the machine has its data', async () => {
       const message = 'Cloister does not give the machine a yet: it has SSH keys.';
-      request('Ready', message, { phase: 'Refused' });
+      request('Ready', message, {
+        phase: 'Refused',
+        beginBefore: '2026-12-30T11:05:00Z',
+        manufacturer: 'Dell Inc.',
+        product: 'OptiPlex 7060',
+        serialNumber: 'SN-a',
+      });
       await open();
       expect(requests()).toContain('Refused for now');
       expect(requests()).toContain(message);
-      expect(requests()).toContain('Machine a, disk /dev/disk/by-id/x, serial number S');
       expect(requests()).toContain(
-        'Nothing is erased yet. The machine can begin for another 1 h 14 min.'
+        'Machine a (Dell Inc. OptiPlex 7060, serial number SN-a), disk /dev/disk/by-id/x, serial number S'
+      );
+      expect(requests()).toContain(
+        'Nothing is erased yet. The machine can begin for another 1 h 04 min.'
       );
       expect(button('Show the request of join-1')).toBeNull();
       await press('Take back join-1');

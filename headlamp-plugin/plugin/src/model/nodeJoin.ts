@@ -57,6 +57,12 @@ export interface NodeJoinRequestObject {
       /** The machine got the join data. Until then nothing was erased. */
       fetchedAt?: string;
       installedAt?: string;
+      /** The machine must have begun before. The rest of the join is for the installation. */
+      beginBefore?: string;
+      /** The machine as its Host had it: that can be gone. */
+      serialNumber?: string;
+      manufacturer?: string;
+      product?: string;
     };
     completionTime?: string;
   };
