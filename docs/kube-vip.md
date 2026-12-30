@@ -88,7 +88,9 @@ It does so by itself:
 - on the bootstrap node at the installation, and on a control plane right after
   its join;
 - after the reboot of each hop, before the health checks that go through the
-  API address, and once more after them.
+  API address, and once more after them;
+- when the address of the node is on another interface than the one in the file:
+  see [The interface of the API address](#the-interface-of-the-api-address).
 
 What it takes from where:
 
@@ -118,6 +120,41 @@ What it changes:
 - a file that cannot be read stays as it is. The hop goes on and says so in
   `upgrade-message`;
 - the old file goes to `/var/lib/k4all/upgrade/backup/`.
+
+### The interface of the API address
+
+With `interface: auto` the API address is on the interface that has the address
+of the node: the main bridge, `ovs-bridge`, or the NIC on a node without it. An
+interface that you set by hand always stays.
+
+The installation writes the file before the main bridge is there, so it first
+names the NIC. `k4all-upgrade-agent.timer` looks at it every minute and writes
+it again:
+
+- **at the end of the first boot**, when the k4all-operator is installed and the
+  main bridge has the address of the node;
+- **at a boot**, when another interface has the address of the node;
+- **at once**, when the node does not have the interface in the file, as after a
+  restore on a machine whose NIC has another name.
+
+kube-vip starts again then. With one control plane the API address is away until
+it is back, usually for some seconds. The pods of the cluster and the
+applications go on; `kubectl` through the API address does not answer meanwhile.
+
+With several control planes they do it one after the other, only while all of them
+and their kube-vip are Ready. The one that holds the API address is the last, and
+another one takes the address. A control plane whose address stays on its NIC,
+while the others have the main bridge, keeps those after it waiting: they get the
+right interface at their next update, or with
+`sudo k4all-upgrade kube-vip-manifest --write`, on one node at a time.
+
+Once the interface is right, k4all looks again only after the next boot. It
+changes nothing during an upgrade, or while the first boot of the node is
+stopped. What it did and why, or what it waits for:
+
+```bash
+journalctl -u k4all-upgrade-agent | grep kube-vip:
+```
 
 ### The API address fixed on the bootstrap node's bridge
 
