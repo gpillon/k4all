@@ -132,7 +132,8 @@ CILIUM_NAMESPACE = "kube-system"
 CILIUM_CONFIGMAP = "cilium-config"
 CILIUM_AGENT_SELECTOR = "k8s-app=cilium"
 MULTUS_SELECTOR = "name=multus"
-OVS_BRIDGE_SYSFS = "/sys/class/net/ovs-bridge"
+MAIN_BRIDGE = "ovs-bridge"
+OVS_BRIDGE_SYSFS = "/sys/class/net/" + MAIN_BRIDGE
 # The Cilium pods that talk to the API server, the agent's container, and
 # the env the chart's k8sServiceHost and k8sServicePort set in their pod
 # templates: see Upgrader._cilium_api_endpoint.
@@ -193,6 +194,16 @@ KUBE_VIP_MANIFEST = "/etc/kubernetes/manifests/kube-vip.yaml"
 K4ALL_CONFIG_FILE = "/etc/k4all-config.yaml"
 K4ALL_RELEASE_FILE = "/etc/k4all-release.yaml"
 KUBE_VIP_IMAGE = "ghcr.io/kube-vip/kube-vip"
+# Its lease: the control plane it names holds the API address (vip_leasename).
+KUBE_VIP_LEASE = "plndr-cp-lock"
+# What the agent said last in this boot about kube-vip's interface, or
+# KUBE_VIP_SETTLED: then it looks no more until the next boot.
+KUBE_VIP_LOOK = "/run/k4all/kube-vip-interface"
+KUBE_VIP_SETTLED = "settled"
+# The last steps of the bootstrap node's first boot: deploy-operator.sh is
+# through, and no pod is left on the bridge CRI-O lent (k4all-utils).
+OPERATOR_DEPLOYED = "/opt/k4all/operator-deployed.done"
+CRIO_BRIDGE_LENT = "/var/lib/k4all/crio-bridge-lent"
 # From this stream on k4all has no keepalived: see Upgrader._no_keepalived.
 KEEPALIVED_GONE_IN = (2, 8)
 KEEPALIVED_GUIDE = "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
@@ -5327,6 +5338,11 @@ class Upgrader:
         """The HA settings (spec.cluster.ha): from the ClusterConfig when
         there is one and the API answers, else from /etc/k4all-config.yaml,
         which needs no API (a broken VIP, a node before kubeadm init)."""
+        spec, source = self._cluster_settings()
+        return (spec.get("cluster") or {}).get("ha") or {}, source
+
+    def _cluster_settings(self):
+        """(spec, source): the settings kube_vip_ha reads."""
         kc = self._kubeconfig()
         if kc:
             got = kubectl(self.host, kc, ["get", "clusterconfigs", "-o", "json",
@@ -5337,15 +5353,13 @@ class Upgrader:
                 except ValueError:
                     items = []
                 if items:
-                    return ((items[0].get("spec") or {}).get("cluster")
-                            or {}).get("ha") or {}, "the ClusterConfig"
+                    return items[0].get("spec") or {}, "the ClusterConfig"
         if self.host.exists(K4ALL_CONFIG_FILE):
             try:
                 cfg = load_yaml_file(self.host, K4ALL_CONFIG_FILE) or {}
             except Exception:  # pylint: disable=broad-except
                 cfg = {}
-            return (((cfg.get("spec") or {}).get("cluster") or {}).get("ha")
-                    or {}), K4ALL_CONFIG_FILE
+            return cfg.get("spec") or {}, K4ALL_CONFIG_FILE
         return {}, "no configuration"
 
     def save_ha_config(self):
@@ -5487,6 +5501,139 @@ class Upgrader:
                  % ("updated" if is_k4all_kube_vip(plan.existing) else "wrote",
                     KUBE_VIP_MANIFEST, want_tag(plan.want), kube_vip_env_value(
                         plan.want, "vip_interface")))
+
+    def follow_main_interface(self):
+        """Put kube-vip on the interface that has the node's address, when its
+        file names another one: (changed, what to say).
+
+        setup-k8s-ph3.sh and the join write the file before the operator makes
+        the main bridge, so it names the NIC, which then is a port of the
+        bridge. And a restore can bring a file that names an interface this
+        machine does not have. kube_vip_manifest says what is right, so an
+        ha.interface set by hand stays.
+
+        - The interface is not on the node: written at once, also with no API
+          and before the first boot is over. This kube-vip holds no address
+          that could go away, and without it the first boot may not go on.
+        - Another interface has the address: written once the first boot is
+          over, the main bridge applied (nmstate may still take it back
+          before) and it is this node's turn (_kube_vip_turn). kube-vip starts
+          again: on one control plane the API address is away until it is back.
+          No step of the first boot is left that needs it, pods use the API
+          server's own address, and what goes through the API address (the
+          kubelets, Cilium) tries again: a node turns NotReady only after 50
+          seconds without its kubelet."""
+        host = self.host
+        plan = self.kube_vip_manifest()
+        if plan.action == "warn":
+            return False, "kube-vip: %s" % plan.detail
+        if plan.want is None or not is_k4all_kube_vip(plan.existing):
+            return False, None
+        have, want = (kube_vip_env_value(pod, "vip_interface")
+                      for pod in (plan.existing, plan.want))
+        if have != want and not host.exists("/sys/class/net/%s" % have):
+            return self._move_kube_vip(
+                "%s names the interface %s, which this node does not have: "
+                "the API address goes to %s, the interface of the default "
+                "route" % (KUBE_VIP_MANIFEST, have, want))
+        spec, source = self._cluster_settings()
+        if source != "the ClusterConfig":
+            return False, None          # no API: the next pass looks again
+        if have == want:
+            ha = (spec.get("cluster") or {}).get("ha") or {}
+            bridge = ((spec.get("features") or {}).get("ovsBridge")
+                      or {}).get("enabled")
+            if bridge and want != MAIN_BRIDGE \
+                    and str(ha.get("interface") or "auto") == "auto":
+                return False, None      # the main bridge is still to come
+            return False, KUBE_VIP_SETTLED
+        if host.exists(CRIO_BRIDGE_LENT) or (
+                self._role() == "bootstrap"
+                and not host.exists(OPERATOR_DEPLOYED)):
+            return False, None
+        kc = self._kubeconfig()
+        if want == MAIN_BRIDGE and not self._main_bridge_applied(kc):
+            return False, None
+        wait = self._kube_vip_turn(kc, want)
+        if wait:
+            return False, ("kube-vip: the node's address is on %s, and "
+                           "kube-vip stays on %s for now: %s"
+                           % (want, have, wait))
+        return self._move_kube_vip(
+            "the node's address is on %s, and %s names %s: the API address "
+            "follows. kube-vip starts again, and if this node holds the API "
+            "address, it is away for some seconds"
+            % (want, KUBE_VIP_MANIFEST, have))
+
+    def _move_kube_vip(self, why):
+        self.host.log("kube-vip: %s" % why)
+        changed, warning = self.reconcile_kube_vip()
+        return changed, warning and "kube-vip: %s" % warning
+
+    def _main_bridge_applied(self, kc):
+        """nmstate is done with the policy that makes this node's main
+        bridge. True too when there is none: the node had the bridge before
+        (Adopted, k4all-operator)."""
+        got = kubectl(self.host, kc, [
+            "get", "nodenetworkconfigurationpolicies.nmstate.io",
+            "%s-%s" % (MAIN_BRIDGE, self._node_name()), "-o", "json",
+            KUBECTL_TIMEOUT], check=False)
+        if got.returncode != 0:
+            return "NotFound" in (got.stderr or "")
+        conditions = (json.loads(got.stdout).get("status")
+                      or {}).get("conditions") or []
+        return any(c.get("type") == "Available" and c.get("status") == "True"
+                   for c in conditions)
+
+    def _kube_vip_turn(self, kc, interface):
+        """Why this node's kube-vip may not start again now, None when it may.
+
+        Never during an upgrade of any node. With several control planes only
+        while all the others and their kube-vip are Ready, one after the
+        other: by name, and the one that holds the API address last, so that
+        the address moves once, to one that is done. All read the same order
+        from the API server, so nothing has to be agreed: whoever starts
+        again is not Ready, and the next one waits for it. A kube-vip that is
+        on another interface than this one's is still to be done; one that
+        never will be (a control plane without the bridge) keeps those after
+        it waiting until their next update."""
+        nodes, _ = self._list_nodes()
+        if nodes is None:
+            return "the Nodes cannot be listed"
+        me, others = self._node_name(), []
+        for node in nodes:
+            meta = node.get("metadata") or {}
+            notes = meta.get("annotations") or {}
+            if any(notes.get(key) for key in (
+                    ANNOTATION_IN_PROGRESS, ANNOTATION_PHASE,
+                    ANNOTATION_CORDONED)):
+                return "an upgrade is in work on %s" % meta.get("name")
+            if LABEL_CONTROL_PLANE in (meta.get("labels") or {}) \
+                    and meta.get("name") != me:
+                others.append(meta["name"])
+                if not node_ready(node):
+                    return "the control plane %s is not Ready" % meta["name"]
+        if not others:
+            return None
+        found = []
+        for what in (["pods"], ["lease", KUBE_VIP_LEASE]):
+            got = kubectl(self.host, kc, ["-n", "kube-system", "get"] + what
+                          + ["-o", "json", KUBECTL_TIMEOUT], check=False)
+            if got.returncode != 0:
+                return "the %s of kube-vip cannot be read" % what[0]
+            found.append(json.loads(got.stdout))
+        pods = {pod["metadata"]["name"]: pod for pod in found[0]["items"]}
+        holder = (found[1].get("spec") or {}).get("holderIdentity")
+        if holder != me and holder not in others:
+            return "no control plane holds the API address"
+        for name in sorted(others):
+            pod = pods.get("kube-vip-" + name)
+            if pod is None or not node_ready(pod):
+                return "kube-vip on %s is not Ready" % name
+            if kube_vip_env_value(pod, "vip_interface") != interface and (
+                    holder == me or (name != holder and name < me)):
+                return "%s is first" % name
+        return None
 
     def _vip_interface(self, ha):
         """The interface of the VIP on this node: the configured one when
@@ -8466,6 +8613,29 @@ def agent_interrupted_sync(host, upgrader, state, target):
     return outcome
 
 
+def kube_vip_interface_pass(host, upgrader, state):
+    """The agent's look at kube-vip's interface, until it is right once in
+    this boot (follow_main_interface): a later change of the network is made
+    by the k4all-operator, which moves the API address itself. Never during
+    an upgrade of this node, nor while its first boot is stopped. True when
+    kube-vip starts again."""
+    if not host.exists(KUBE_VIP_MANIFEST) or _active(state) \
+            or cluster_sync_open(state) or first_boot_error(host):
+        return False
+    said = host.read(KUBE_VIP_LOOK) if host.exists(KUBE_VIP_LOOK) else None
+    if said == KUBE_VIP_SETTLED:
+        return False
+    try:
+        changed, say = upgrader.follow_main_interface()
+    except (UpgradeError, OSError, ValueError) as exc:
+        changed, say = False, "kube-vip: its interface is not checked: %s" % exc
+    if say and say != said:         # once, not every minute
+        if say != KUBE_VIP_SETTLED:
+            host.log(say)
+        host.write(KUBE_VIP_LOOK, say)
+    return changed
+
+
 def cmd_agent(host, cfg, args, upgrader):
     """One pass of k4all-upgrade-agent.timer.
 
@@ -8477,6 +8647,8 @@ def cmd_agent(host, cfg, args, upgrader):
     role = node_role(host)
     if not upgrader._kubeconfig():
         return 0
+    if kube_vip_interface_pass(host, upgrader, load_state(host)):
+        return 0            # the API address moves: the next pass goes on
     node, why = upgrader.read_node()
     if node is None:
         # The apiserver is down or restarting: try again next minute.

@@ -2,7 +2,9 @@
 
 On HA clusters with `ha.type: kubevip` the host writes kube-vip's static-pod
 manifest on every control plane, with `k4all-upgrade kube-vip-manifest`: at
-install, after a control plane joins, and after every hop. The
+install, after a control plane joins, after every hop, and when the node's
+address is on another interface than the file says (the main bridge comes
+after the install). The
 ReleaseManifest lists kube-vip as `management: Unmanaged`, with the pinned
 version the host reads. The operator's `static-pod` type wrote a Pod with
 the image alone, without args, env or volumes, so kube-vip exited and the
