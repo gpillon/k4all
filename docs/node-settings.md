@@ -238,6 +238,10 @@ Kernel arguments belong to the deployment of the operating system. A new kernel 
 same release. So `bootc rollback` boots the **same release** with the previous kernel arguments, and the release before
 it cannot be reached by a rollback any more. The next hop keeps the kernel arguments.
 
+On a node that has had no hop since its installation, `bootc rollback` prints `Next boot: rollback deployment` and then
+ends with the error `Updating storage root mtime`. The rollback is set all the same: reboot the node. Do not run the
+command a second time, that takes the rollback back.
+
 **From v2.8.6 the node says so.** After each boot the agent compares the kernel arguments that run with the ones of the
 settings that count as applied. When one is missing, or one that k4all added is left over, it writes it into
 `node-settings-message` and changes nothing: no argument, no reboot. The k4all-operator, from v0.9.0, then shows the node
