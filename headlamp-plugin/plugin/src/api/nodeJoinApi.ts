@@ -11,11 +11,13 @@
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
 import { classifyError } from '../model/errors';
-import { decodeVolume, NodeProfile, servesProfile } from '../model/nodeFile';
+import { decodeVolume, NodeProfile, servesForm } from '../model/nodeFile';
 import {
   decodeCode,
   JoinRole,
   newJoinRequest,
+  newMachineRequest,
+  NodeJoinMachine,
   NodeJoinRequestObject,
   SharedAddress,
   sharedAddress,
@@ -51,17 +53,19 @@ export function useJoinRequests(fast: boolean): JoinRequests {
   return { ...list, refresh };
 }
 
-export function createJoinRequest(
-  role: JoinRole,
-  ttl: string,
-  profile?: NodeProfile
-): Promise<NodeJoinRequestObject> {
-  return ApiProxy.request(`${JOIN_PATH}?${writeQuery({})}`, {
+const post = (request: object) =>
+  ApiProxy.request(`${JOIN_PATH}?${writeQuery({})}`, {
     method: 'POST',
-    body: JSON.stringify(newJoinRequest(role, ttl, profile)),
+    body: JSON.stringify(request),
     headers: JSON_HEADERS,
   }) as Promise<NodeJoinRequestObject>;
-}
+
+export const createJoinRequest = (role: JoinRole, ttl: string, profile?: NodeProfile) =>
+  post(newJoinRequest(role, ttl, profile));
+
+/** Erases a disk of the machine, as soon as Cloister gives it the installer. */
+export const createMachineRequest = (ttl: string, machine: NodeJoinMachine) =>
+  post(newMachineRequest(ttl, machine));
 
 /** Deletes the request; the operator then closes the join. One that is gone already is fine. */
 export async function deleteJoinRequest(r: NodeJoinRequestObject): Promise<void> {
@@ -109,18 +113,26 @@ export async function readJoinFile(ref: SecretName): Promise<Uint8Array> {
   return decodeVolume((await readSecret(ref, 'file'))['k4allnode.iso']);
 }
 
+const NO_FORMS = { profile: false, machine: false };
+
 /**
- * Whether the served NodeJoinRequest has the fields for a file: an operator
- * that has only the code would refuse the request. Asked every 30 s; an
- * answer stays when a later question fails.
+ * Whether the served NodeJoinRequest has the fields for a file, and for a
+ * machine of Cloister: an operator without them would refuse the request.
+ * Asked every 30 s; an answer stays when a later question fails.
  */
-export function useFileServed(): boolean {
-  const crd = usePolled<boolean>(
+export function useServedForms(): { profile: boolean; machine: boolean } {
+  const crd = usePolled(
     CRD_PATH,
-    async () => servesProfile(await ApiProxy.request(CRD_PATH)),
-    false
+    async () => {
+      const served = await ApiProxy.request(CRD_PATH);
+      return {
+        profile: servesForm(served, 'profile'),
+        machine: servesForm(served, 'machine'),
+      };
+    },
+    NO_FORMS
   );
-  return crd.value ?? false;
+  return crd.value ?? NO_FORMS;
 }
 
 /** Asked every 30 s: whether the control planes share an API address. */
