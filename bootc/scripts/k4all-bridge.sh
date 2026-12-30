@@ -17,7 +17,8 @@
 #               same options run without --dry-run. Pass the options you will
 #               use: `--dry-run --now` shows the switch and the reboot,
 #               `--dry-run` alone shows the staging for the next reboot.
-#   --force     continue when a check only warns (unknown image, nodes not Ready)
+#   --force     continue when a check only warns (unknown image, nodes not
+#               Ready, a Cilium that does not start on the kernel of the bridge)
 #
 # Right before the reboot each pod gets its own grace period to stop, at least
 # 30 s and at most K4ALL_POD_STOP_MAX_SECONDS (default 300): first the pods on
@@ -174,11 +175,52 @@ if [ -f "$ROOT/etc/kubernetes/admin.conf" ] && [ -f "$KUBE_VIP_MANIFEST" ] \
     fi
 fi
 
+# The bridge has Linux 7.3. A Cilium without the repair of cilium#48016 does not
+# start there, whoever installed it and in whatever namespace. The versions are
+# those of docs/networking.md.
+CILIUM_HELP="https://github.com/gpillon/k4all/blob/main/docs/old-releases.md#cilium-on-linux-73-the-bridge-into-v224"
+check_cilium() {
+    local found where image major minor patch repaired
+    if ! found=$(kubectl --kubeconfig "$KC" get daemonsets -A -l k8s-app=cilium -o json \
+            2>/dev/null | jq -r '.items[] | "\(.metadata.namespace)/\(.metadata.name) \(
+                [.spec.template.spec.containers[] | select(.name == "cilium-agent") | .image][0]
+                // "")"' 2>/dev/null); then
+        warn_or_die "cannot read the DaemonSets of the cluster, so Cilium was not" \
+            "checked; see $CILIUM_HELP"
+        return 0
+    fi
+    while read -r where image; do
+        [ -n "$where" ] || continue
+        # the tag, also with a digest behind it; the port of a registry is no tag
+        if [[ ! "${image%%@*}" =~ :v?([0-9]+)\.([0-9]+)\.([0-9]+)([^0-9/][^/]*)?$ ]]; then
+            warn_or_die "cannot tell the version of Cilium (DaemonSet $where, image" \
+                "'$image'), so it was not checked; see $CILIUM_HELP"
+            continue
+        fi
+        major="${BASH_REMATCH[1]}"
+        minor="${BASH_REMATCH[2]}"
+        patch="${BASH_REMATCH[3]}"
+        case "$major.$minor" in
+            1.18) repaired=14 ;;
+            1.19) repaired=8 ;;
+            1.20) repaired=2 ;;
+            0.*|1.[0-9]|1.1[0-7]) repaired=none ;;
+            *) repaired=0 ;;
+        esac
+        if [ "$repaired" = none ] || [ "$patch" -lt "$repaired" ]; then
+            warn_or_die "Cilium $major.$minor.$patch (DaemonSet $where) does not start" \
+                "on Linux 7.3, the kernel of $BRIDGE_VERSION, so this node would have no" \
+                "network for its pods after the reboot. Upgrade Cilium in the whole" \
+                "cluster first: $CILIUM_HELP"
+        fi
+    done <<< "$found"
+}
+
 if [ -f "$ROOT/etc/kubernetes/admin.conf" ] && command -v kubectl >/dev/null; then
     KC="$ROOT/etc/kubernetes/admin.conf"
     nodes=$(kubectl --kubeconfig "$KC" get nodes --no-headers 2>/dev/null || true)
     if [ -z "$nodes" ]; then
-        warn_or_die "cannot reach the cluster with $KC"
+        warn_or_die "cannot reach the cluster with $KC, so Cilium was not checked"
     else
         # A drained node is "Ready,SchedulingDisabled" here.
         not_ready=$(echo "$nodes" | awk '$2 !~ /^Ready(,|$)/ {print $1}')
@@ -193,7 +235,11 @@ if [ -f "$ROOT/etc/kubernetes/admin.conf" ] && command -v kubectl >/dev/null; th
             log "After the bridge, set 'mode: manual' (or 'managed' from v2.4.0) in"
             log "/etc/k4all-upgrade.yaml: the default 'auto' runs hops on its own."
         fi
+        check_cilium
     fi
+else
+    log "Cilium was not checked: this node has no admin.conf or no kubectl (a worker)."
+    log "See $CILIUM_HELP"
 fi
 
 # --- 3. kube-vip belongs to the host ----------------------------------------

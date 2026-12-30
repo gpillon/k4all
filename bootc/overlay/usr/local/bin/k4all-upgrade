@@ -7850,6 +7850,42 @@ def status_cluster(upgrader, state):
     return {"release": release, "syncNode": upgrader.cluster_sync_node()[0]}
 
 
+# deploy-operator.sh says the same in its log.
+RESTORED_FROM_FILE = "/opt/k4all/restored-from-version"
+OLD_INGRESS_MESSAGE = (
+    "the ingress-nginx of k4all 1.x still has the IngressClass nginx, so Traefik "
+    "cannot be installed, and cluster patches wait for it. To change over: "
+    "sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n ingress-nginx uninstall ingress-nginx. "
+    "Then no Ingress answers until Traefik is Installed, some minutes later. See "
+    "https://github.com/gpillon/k4all/blob/main/docs/upgrade-reinstall.md"
+    "#components-of-k4all-1x-that-need-a-hand")
+
+
+def old_ingress(host, upgrader):
+    """OLD_INGRESS_MESSAGE on a cluster that was restored from k4all 1.x, as
+    long as its ingress-nginx keeps Traefik away, else None (#581). Only for a
+    node whose status_cluster has something."""
+    try:
+        if not host.read(RESTORED_FROM_FILE).startswith("1."):
+            return None
+    except OSError:
+        return None
+    manifest = upgrader._release_manifest(ADMIN_KUBECONFIG) or {}
+    traefik = ((manifest.get("status") or {}).get("components") or {}).get("traefik") or {}
+    if traefik.get("state") in (None, "Installed", "Unmanaged", "Removed"):
+        return None
+    got = kubectl(host, ADMIN_KUBECONFIG,
+                  ["get", "ingressclass", "nginx", "--ignore-not-found",
+                   "-o", "json", KUBECTL_TIMEOUT], check=False)
+    try:
+        found = json.loads(got.stdout) if got.returncode == 0 else {}
+    except ValueError:      # nothing is printed when there is none
+        return None
+    owner = ((found.get("metadata") or {}).get("annotations") or {}).get(
+        "meta.helm.sh/release-name")
+    return OLD_INGRESS_MESSAGE if owner == "ingress-nginx" else None
+
+
 def status_worker_line(upgrader):
     """What `status` says of the cluster's release on a worker, which may not
     read it (k4all#374). None on a control plane, and before the join."""
@@ -7882,6 +7918,9 @@ def cmd_status(host, cfg, args, upgrader):
     cluster = status_cluster(upgrader, state)
     if cluster is not None:
         info["cluster"] = cluster
+        in_the_way = old_ingress(host, upgrader)
+        if in_the_way:
+            info["oldIngress"] = in_the_way
     # Outside a plan, any verdict for a release after the one booted. After a
     # cluster patch, any for a release after that one: this node has no hop to
     # it. A newer release of the cluster can also be the one of a hop that the
@@ -7935,6 +7974,8 @@ def cmd_status(host, cfg, args, upgrader):
     failed = (sync or {}).get("failedComponents") or {}
     for name in sorted(failed):
         print("Failed:    %s: %s" % (name, failed[name] or "no message"))
+    if info.get("oldIngress"):
+        print("Warning:   %s" % info["oldIngress"])
     if sync and sync.get("hold"):
         print("HOLD:      %s" % cluster_sync_hold_line(sync))
     elif sync and sync.get("waiting") \
