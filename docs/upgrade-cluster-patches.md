@@ -77,8 +77,9 @@ Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, eve
 - **Every node runs the image release, and is Ready.** One node that is behind, off, or has not reported yet holds the
   cluster patches of the whole cluster.
 - **Nothing else that is large is in work**: a hop that has started or is on HOLD, a hop that the k4all-operator asked
-  for, new node settings, a bridge or network of the Network page that is rolled out or waits to be confirmed, a change
-  of the CNI. A hop that only waits before its start (`upgrade-phase: PREFLIGHT`) holds nothing.
+  for, new node settings, a bridge or network of the Network page that is rolled out, waits to be confirmed or (from
+  v2.8.5) could not be undone on a node and was not accepted, a change of the CNI. A hop that only waits
+  before its start (`upgrade-phase: PREFLIGHT`) holds nothing.
 - **The cluster is healthy.** The API server answers, and the check of the k4all-operator finds nothing that blocks,
   such as a Ceph that is not healthy.
 - **The k4all-operator applies components.** With a CNI that is half removed, or with two, it does not (ReleaseManifest
