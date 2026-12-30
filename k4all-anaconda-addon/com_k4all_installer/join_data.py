@@ -107,7 +107,23 @@ def expires_at(value):
                          "2030-01-31T12:00:00Z") from error
 
 
-def check_join(join, role, now=None):
+def clock_warning(join, now=None):
+    """What to say when the join looks over by the clock of this machine.
+
+    Never an error: a PC that ran Windows keeps local time in its hardware
+    clock, which the installer reads as UTC. The API server knows whether the
+    token is still good, and the first boot asks it.
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if not join.get("expiresAt") or now < expires_at(join["expiresAt"]):
+        return ""
+    return ("the join was open until %s, and the clock of this machine says "
+            "%s. The clock can be wrong, so the installation goes on. If the "
+            "join is over, the node says so at its first boot, and needs a new "
+            "one" % (join["expiresAt"], now.strftime("%Y-%m-%dT%H:%M:%SZ")))
+
+
+def check_join(join, role):
     """The object ``join``, for a node of this role."""
     if role not in ROLES:
         raise ValueError("join data is for a worker or a control plane, not "
@@ -130,13 +146,7 @@ def check_join(join, role, now=None):
         raise ValueError("join.certificateKey is for a control plane, and "
                          "this node is a worker")
     if join.get("expiresAt"):
-        end = expires_at(join["expiresAt"])
-        now = now or datetime.datetime.now(datetime.timezone.utc)
-        if now >= end:
-            raise ValueError(
-                "the join ended at %s, and the clock of this machine says %s: "
-                "make a new request, or correct the clock"
-                % (join["expiresAt"], now.strftime("%Y-%m-%dT%H:%M:%SZ")))
+        expires_at(join["expiresAt"])
     return join
 
 
@@ -188,7 +198,7 @@ def check_user(user):
     return user
 
 
-def check_volume(data, now=None):
+def check_volume(data):
     """All of node.json on a join volume."""
     if not isinstance(data, dict):
         raise ValueError("the join data is not an object with fields")
@@ -207,11 +217,11 @@ def check_volume(data, now=None):
         raise ValueError("disk is not valid")
     data["network"] = check_network(data.get("network", {}))
     data["user"] = check_user(data["user"])
-    data["join"] = check_join(data["join"], data["role"], now)
+    data["join"] = check_join(data["join"], data["role"])
     return data
 
 
-def check_kickstart(data, role, now=None):
+def check_kickstart(data, role):
     """The key joinNode of a kickstart's %addon section."""
     if not isinstance(data, dict):
         raise ValueError("joinNode is not an object with fields")
@@ -223,7 +233,7 @@ def check_kickstart(data, role, now=None):
     data = _fields(data, ("version", "release", "join"), "joinNode", ("join",))
     if "release" in data:
         _match(data["release"], RELEASE, "release")
-    data["join"] = check_join(data["join"], role, now)
+    data["join"] = check_join(data["join"], role)
     return data
 
 

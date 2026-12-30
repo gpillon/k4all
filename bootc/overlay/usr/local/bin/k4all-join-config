@@ -11,7 +11,8 @@ Prints the cluster's API endpoint. OUTPUT is for root only. The data opens the
 cluster, and whoever changes it on its way must not get more than a node that
 does not join: so nothing of it is ever run, each field is checked, and there
 is no join without the hash of the cluster's CA. No message repeats a secret.
-Exit status 3: the join of FILE is over (expiresAt).
+The end of the join (expiresAt) against this node's clock is only a note: a
+clock can be wrong, and the API server knows whether the token is still good.
 """
 
 import argparse
@@ -44,10 +45,6 @@ VALUE_FLAGS = {
 
 class Refused(ValueError):
     """The join data cannot be used; says why."""
-
-
-class Over(Refused):
-    """The time of the join has passed."""
 
 
 def from_code(text):
@@ -142,7 +139,10 @@ def check(join, control, now):
         except ValueError:
             raise Refused("expiresAt is not a time in UTC") from None
         if now >= end:
-            raise Over("the time of this join ended at " + join["expiresAt"])
+            print("NOTE: this join was open until %s, and the clock of this "
+                  "node says %s: trying it all the same."
+                  % (join["expiresAt"], now.strftime("%Y-%m-%dT%H:%M:%SZ")),
+                  file=sys.stderr)
     return join["endpoint"]
 
 
@@ -174,7 +174,7 @@ def main(argv=None):
         endpoint = check(join, control, now)
     except Refused as error:
         print("ERROR: %s: nothing was done." % error, file=sys.stderr)
-        return 3 if isinstance(error, Over) else 1
+        return 1
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     if os.path.lexists(args.output):
         os.unlink(args.output)

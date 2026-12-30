@@ -19,7 +19,6 @@ import pytest
 from com_k4all_installer import join_data, join_volume, storage_layout
 
 FIXTURES = Path(__file__).parent / "fixtures" / "join-volume"
-NOW = datetime.datetime(2030, 1, 31, 11, 30, tzinfo=datetime.timezone.utc)
 SECRETS = ("abcdef.0123456789abcdef", "c" * 64, "$6$examplesalt")
 
 
@@ -41,7 +40,7 @@ def put(data, path, value):
 # --- the fields ---------------------------------------------------------------
 @pytest.mark.parametrize("name", ["worker", "control"])
 def test_what_the_operator_writes_is_taken(name):
-    checked = join_data.check_volume(volume(name), NOW)
+    checked = join_data.check_volume(volume(name))
     assert checked["join"] == volume(name)["join"]
 
 
@@ -69,7 +68,6 @@ def test_what_the_operator_writes_is_taken(name):
     ("worker", "join.command", "kubeadm join", "does not know: command"),
     ("worker", "join.certificateKey", "c" * 64, "this node is a worker"),
     ("control", "join.certificateKey", None, "certificateKey, which a control plane needs"),
-    ("worker", "join.expiresAt", "2030-01-31T11:30:00Z", "the join ended at"),
     ("worker", "join.expiresAt", "soon", "expiresAt is not a time"),
     ("worker", "user.sshKeys", None, "user"),
     ("worker", "user.sshKeys", [], "nobody could log in"),
@@ -88,7 +86,7 @@ def test_a_field_that_is_not_right_is_refused_and_no_secret_is_said(name, path, 
     data = volume(name)
     put(data, path, value)
     with pytest.raises(ValueError) as error:
-        join_data.check_volume(data, NOW)
+        join_data.check_volume(data)
     assert said in str(error.value)
     assert not [secret for secret in SECRETS if secret in str(error.value)]
 
@@ -221,15 +219,47 @@ def test_a_password_hash_and_dhcp(machine):
     (lambda m: m.data["network"].update(interface="ens99"), "network card ens99"),
     (lambda m: m.data.update(release="v2.8.7"), "the cluster has v2.8.7"),
     (lambda m: m.data["join"].pop("caCertHashes"), "no hash of the cluster's CA"),
-    (lambda m: m.data["join"].update(expiresAt="2020-01-31T12:00:00Z"), "the join ended at"),
 ], ids=["no disk", "another disk", "the volume", "the installer's stick", "small", "no card", "release",
-        "no hash", "over"])
+        "no hash"])
 def test_a_volume_that_does_not_fit_stops_before_anything(machine, change, said):
     change(machine)
     with pytest.raises(Stopped) as error:
         machine.run()
     assert said in str(error.value)
     assert machine.output.read_text() == "user default\n", "no layout, no join data"
+
+
+# A join of 30 minutes, made just before the installation. The hardware clock of a
+# PC that ran Windows has local time, and the installer reads it as UTC.
+CLOCKS = pytest.mark.parametrize("ended", [
+    datetime.timedelta(minutes=30), datetime.timedelta(hours=13, minutes=30),
+    datetime.timedelta(days=30)], ids=["1 h ahead", "14 h ahead", "really over"])
+
+
+def ended_by_the_clock(ended):
+    return (datetime.datetime.now(datetime.timezone.utc) - ended).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def both_times(text, end):
+    return "the join was open until %s, and the clock of this machine says %s" % (
+        end, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT")) in text
+
+
+@CLOCKS
+def test_the_clock_alone_never_stops_the_installer(machine, monkeypatch, ended):
+    shown = []
+    monkeypatch.setattr(join_volume, "show", shown.append)
+    end = machine.data["join"]["expiresAt"] = ended_by_the_clock(ended)
+    assert '"expiresAt": "%s"' % end in machine.run(), "the installation goes on"
+    (warning,) = shown
+    assert both_times(warning, end)
+    assert not [secret for secret in SECRETS if secret in warning]
+
+
+def test_a_join_that_is_open_gives_no_warning(machine, monkeypatch):
+    monkeypatch.setattr(join_volume, "show", lambda text: pytest.fail(text))
+    machine.data["join"]["expiresAt"] = ended_by_the_clock(-datetime.timedelta(minutes=30))
+    assert "%addon" in machine.run()
 
 
 def test_two_volumes_stop(machine, monkeypatch):
@@ -332,6 +362,15 @@ def test_a_kickstart_can_hold_the_join_data(monkeypatch):
     assert data.join_node == SECTION["join"] and data.role == "worker"
     assert "joinNode" not in data.cluster_config
     assert SECRETS[0] not in str(data), "Anaconda keeps this text on the node"
+
+
+@CLOCKS
+def test_the_clock_alone_never_stops_a_kickstart(monkeypatch, caplog, ended):
+    end = ended_by_the_clock(ended)
+    section = dict(SECTION, join=dict(SECTION["join"], expiresAt=end))
+    data = addon(("--role=worker", {"joinNode": section}), monkeypatch=monkeypatch)
+    assert data.join_node == section["join"], "the first boot tries it"
+    assert both_times(caplog.text, end)
 
 
 def test_a_section_without_join_data_is_as_before(monkeypatch):

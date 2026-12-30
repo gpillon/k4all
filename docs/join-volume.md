@@ -80,11 +80,14 @@ STOPPED`, and does not go on. Nothing was written to a disk then. The reasons:
 
 - the disk or the network card of the volume is not in the machine: the message lists the disks that are there;
 - the ISO installs another release than the cluster has: the message names the one to take;
-- the time of the join is over, or the clock of the machine is wrong: the message says both times;
 - a field is missing or not valid. A volume without the hash of the cluster's CA is refused;
 - there is more than one join volume, or the kickstart has join data too.
 
 An error after that, while the system is written, is shown with `The disk can be partly written`: install again.
+
+**The clock of the machine stops nothing.** A PC that ran Windows often keeps local time in its clock, and the installer
+reads it as UTC. When the join looks over by that clock, the installer shows a warning with both times and goes on. The
+API server of the cluster decides at the first boot whether the join is still open.
 
 ## On the node
 
@@ -92,10 +95,14 @@ An error after that, while the system is written, is shown with `The disk can be
 - The name is the one of the volume, as it is. Without one the node is called `kube-worker-` or `kube-control-`, five
   characters, and the domain that the DHCP server gives.
 - `k4all-join.service` joins the cluster. When it cannot, the login prompt and `k4all-upgrade status` say why, and it
-  tries again until the time of the join is over. Then the node needs a new code:
-  see [add-and-remove-nodes.md](add-and-remove-nodes.md).
-- The join data is in `/etc/k4all/join.json`, for root only, until the node has joined or the time of the join is over.
-  Then the node deletes it, together with `/root/original-ks.cfg`, the copy of the kickstart that the installer leaves.
+  goes on trying, also at every boot.
+- When the message says that **the join is probably over**, make a new request with the form `command`, or a code with
+  `generate_join.sh`, and give the code to `join_cluster.sh` on the node:
+  see [add-and-remove-nodes.md](add-and-remove-nodes.md). The node does not have to be installed again. The message comes
+  after the first try, and kubeadm can wait five minutes for a join that is over.
+- The join data is in `/etc/k4all/join.json`, for root only, until the node has joined, with this data or with a new
+  code. Then the node deletes it, together with `/root/original-ks.cfg`, the copy of the kickstart that the installer
+  leaves. A control plane whose join stopped halfway deletes both too.
 
 The volume itself stays as it is: erase the stick, detach the disk from the virtual machine and delete the file.
 
@@ -130,7 +137,7 @@ network --bootproto=dhcp --device=link --activate --onboot=on --hostname=worker-
   disk, `network` for the network and the name, `user` and `sshkey` for the login, `--role` for the role. The same fields
   in `joinNode` are refused.
 - The join data gets the same checks as on a volume, and takes the same way through the first boot. Anaconda shows a
-  refused value on the console before it writes to a disk.
+  refused value on the console before it writes to a disk. The warning about the clock is only in its log.
 - `release` can be left out. With it, the installer refuses to install another release.
 - A kickstart with `joinNode` and a join volume in the same machine stop the installer: keep one.
 - Keep `text --non-interactive` in it. Without that, an error waits at a question for ever.
@@ -159,7 +166,7 @@ JSON in UTF-8, at most 256 KiB. A field that is not in this list is refused, and
 | `join.token` | required | The bootstrap token |
 | `join.caCertHashes` | required | A list of hashes of the cluster's CA, `sha256:` and 64 hex digits |
 | `join.certificateKey` | control plane only | The key of the uploaded certificates, 64 hex digits |
-| `join.expiresAt` | | When the join ends, in UTC, such as `2030-01-31T12:00:00Z` |
+| `join.expiresAt` | | When the join ends, in UTC, such as `2030-01-31T12:00:00Z`. Only for the messages: k4all tries the join after it too |
 
 `joinNode` in a kickstart has `version`, `release` and `join` of this table. Two whole examples are in
 [`k4all-anaconda-addon/tests/fixtures/join-volume`](../k4all-anaconda-addon/tests/fixtures/join-volume).

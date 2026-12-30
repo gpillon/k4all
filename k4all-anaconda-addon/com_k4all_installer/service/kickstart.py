@@ -282,6 +282,9 @@ class K4AllData(AddonData):
             join_data.check_release(checked["release"],
                                     join_data.installer_release())
         self.join_node = checked["join"]
+        warning = join_data.clock_warning(self.join_node)
+        if warning:
+            log.warning("K4All: %s", warning)
 
     def _normalize_and_validate_cluster_config(self, config, schema, path=()):
         """Validate against the built-in CRD shape and normalize legacy booleans.

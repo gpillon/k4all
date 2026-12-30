@@ -195,6 +195,9 @@ def prepare(output, layout_path, defaults, os_percent):
     write(output, kickstart(data, layout))
     print("k4all: installing a %s on %s from the join volume %s"
           % (data["role"], disk, volumes[0]))
+    warning = join_data.clock_warning(data["join"])
+    if warning:
+        show("\nK4ALL WARNING: %s.\n\n" % warning)
     return True
 
 

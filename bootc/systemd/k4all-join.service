@@ -22,8 +22,7 @@ ExecCondition=/bin/bash -c '! grep -q "^bootstrap$" /etc/node-type'
 RemainAfterExit=yes
 Restart=on-failure
 RestartSec=30
-# The time of the join is over, or a control plane's join stopped halfway: the
-# admin goes on.
+# A control plane's join stopped halfway: the admin goes on.
 RestartPreventExitStatus=3
 
 [Install]

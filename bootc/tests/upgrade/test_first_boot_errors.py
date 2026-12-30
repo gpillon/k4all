@@ -7,6 +7,7 @@ test_no_keepalived.py), with fakes for kubeadm, kubectl and the join.
 """
 
 import base64
+import datetime
 import json
 import os
 import subprocess
@@ -226,14 +227,66 @@ def test_a_node_joins_with_the_installers_data_and_deletes_it(control, role):
         assert secret not in proc.stdout + proc.stderr + "".join(control.ran())
 
 
-def test_a_join_whose_time_is_over_is_said_once_and_its_data_deleted(control):
-    join_data(control, "control", expiresAt="2020-01-31T12:00:00Z")
-    kubeadm_join(control, 0)
+def ended_by_the_clock(**ago):
+    return (datetime.datetime.now(datetime.timezone.utc)
+            - datetime.timedelta(**ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize("role", ["worker", "control"])
+@pytest.mark.parametrize("ago", [{"minutes": 30}, {"hours": 13, "minutes": 30}],
+                         ids=["1 h ahead", "14 h ahead"])
+def test_a_node_whose_clock_is_ahead_joins(control, role, ago):
+    # A join of 30 minutes, and a hardware clock with local time.
+    role_joins(control, role)
+    fake(control.bin, "systemctl", "exit 0")
+    join_data(control, role, expiresAt=ended_by_the_clock(**ago))
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
     proc = control.run(JOIN)
-    assert proc.returncode == 3, "systemd does not start it again"
-    assert joins(control) == 0 and "Attempt 2" not in proc.stdout
-    assert "the time of its join was over" in control.stopped()
-    assert data_is_gone(control) and not joined(control)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    kubeadm_got(control, role)
+    assert data_is_gone(control) and joined(control) and control.stopped() is None
+
+
+@pytest.mark.parametrize("role", ["worker", "control"])
+def test_a_join_that_is_really_over_is_said_from_the_first_try_on(control, role):
+    role_joins(control, role)
+    end = ended_by_the_clock(days=1)
+    join_data(control, role, expiresAt=end)
+    # The endpoint's check takes the message away at each try, and kubeadm then
+    # waits for five minutes: what does the node say meanwhile?
+    seen = control.root / "tmp/seen"
+    fake(control.root / "usr/local/bin", "k4all-upgrade", 'rm -f "%s" "%s"' % tuple(
+        control.root / "run" / name for name in ("k4all/first-boot-error", "motd.d/k4all-first-boot")))
+    fake(control.bin, "kubeadm", 'echo "kubeadm $*" >> "%s"\n'
+         'cat "%s" >> "%s" || echo nothing >> "%s"\nexit 1' % (
+             control.calls, control.root / "run/motd.d/k4all-first-boot", seen, seen))
+    proc = control.run(JOIN)
+    assert proc.returncode == 1, "systemd starts it again"
+    assert joins(control) == 5
+    said = control.stopped()
+    assert "The join is probably over: it was open until %s, and the clock of this node says " \
+        % end in said
+    assert "new join request" in said and "/var/opt/k4all/bin/join_cluster.sh" in said
+    tries = seen.read_text().split("the first boot of this node is stopped")
+    assert tries[0].startswith("nothing\n") and len(tries) == 5, "from the second try on"
+    assert not data_is_gone(control) and not joined(control), "as after every failed join"
+    seen.unlink()
+    assert control.run(JOIN).returncode == 1
+    assert "nothing" not in seen.read_text(), "also when systemd started it again"
+    # The admin's join with a new code.
+    fake(control.bin, "systemctl", "exit 0")
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    assert by_hand(control).returncode == 0
+    assert data_is_gone(control)
+    assert control.run(JOIN).returncode == 0 and control.stopped() is None
+
+
+def test_a_worker_whose_kubelet_does_not_start_is_not_told_that_the_join_is_over(control):
+    role_joins(control, "worker")
+    join_data(control, "worker")
+    kubeadm_join(control, 0, ["kubelet.conf"])
+    assert control.run(JOIN).returncode == 1
+    assert "could not join" in control.stopped() and "over" not in control.stopped()
 
 
 def test_a_half_join_deletes_the_data(control):
@@ -693,7 +746,9 @@ def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
     unit = unit or start(JOIN, "unit.sh")
     time.sleep(0.5)
     assert unit.poll() is None, "it waits"
-    assert not joined(control) and control.stopped() is None
+    # unit_first: its own first try failed, and that stays said until the join works
+    assert not joined(control) and ("probably over" in control.stopped() if unit_first
+                                    else control.stopped() is None)
     (marks / "go").touch()
     out = hand.communicate(timeout=20)[0]
     assert hand.returncode == 0, out

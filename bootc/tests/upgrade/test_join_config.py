@@ -2,6 +2,7 @@
 installer's join data. Nothing of the data is run (docs/join-volume.md)."""
 
 import base64
+import datetime
 import json
 import os
 import subprocess
@@ -107,18 +108,32 @@ def test_the_installers_file_is_read(tmp_path, name):
 
 
 @pytest.mark.parametrize("made,rc,said", [
-    (data(expiresAt="2020-01-31T12:00:00Z"), 3, "ended at 2020-01-31T12:00:00Z"),
+    (data(expiresAt="soon"), 1, "expiresAt is not a time"),
     (data(caCertHashes=[]), 1, "hash of the cluster's CA is missing"),
     (data(command="reboot"), 1, "does not know"),
     (dict(data(), version=2), 1, "another format"),
     (dict(data(), role="bootstrap"), 1, "does not know"),
     ([], 1, "another format"),
-], ids=["over", "no hash", "a field", "version", "role", "a list"])
+], ids=["no time", "no hash", "a field", "version", "role", "a list"])
 def test_a_file_that_is_not_right_is_refused(tmp_path, made, rc, said):
     path = tmp_path / "join.json"
     path.write_text(json.dumps(made))
     proc, output = run(tmp_path, "", "--file", str(path))
     assert proc.returncode == rc and said in proc.stderr and not output.exists()
+
+
+@pytest.mark.parametrize("ended", [
+    datetime.timedelta(minutes=30), datetime.timedelta(hours=13, minutes=30),
+    datetime.timedelta(days=30)], ids=["1 h ahead", "14 h ahead", "really over"])
+def test_the_clock_of_the_node_stops_no_join(tmp_path, ended):
+    """The API server decides whether the token is good."""
+    end = (datetime.datetime.now(datetime.timezone.utc) - ended).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path = tmp_path / "join.json"
+    path.write_text(json.dumps(data(expiresAt=end)))
+    proc, output = run(tmp_path, "", "--file", str(path))
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(output.read_text()) == config()
+    assert "open until %s, and the clock of this node says " % end in proc.stderr
 
 
 def read(*parts):

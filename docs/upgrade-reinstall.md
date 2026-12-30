@@ -169,8 +169,9 @@ The steps before it say the same way that they do not go on:
   goes on by itself.
 - The join of a node that joins by itself failed: from v2.8.6 one with a join
   volume (`k4all-join`), before it a k4all 1.x install with `autoJoin`
-  (`fck8s-auto-join`). It is tried again by itself, except when the time of the
-  join is over, and on a control plane whose join stopped halfway (below). On
+  (`fck8s-auto-join`). It is tried again by itself, except on a control plane
+  whose join stopped halfway (below). When the join is probably over, the
+  message says so: a new code for `join_cluster.sh` goes on from there. On
   every other node the join is run with `join_cluster.sh`, by hand or by the
   tool that installs the node.
 

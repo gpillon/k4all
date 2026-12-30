@@ -42,7 +42,7 @@ source /usr/local/bin/k4all-utils
 control_join_lock
 
 # kubeadm gets a configuration made of the checked fields of the join data:
-# nothing of the data itself is run. Exit status 3: its time is over.
+# nothing of the data itself is run.
 JOIN_DIR=$(mktemp -d) || exit 1
 trap 'rm -rf "$JOIN_DIR"' EXIT
 JOIN_CONFIG_TOOL="${JOIN_CONFIG_TOOL:-/usr/local/bin/k4all-join-config}"
