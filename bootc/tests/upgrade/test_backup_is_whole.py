@@ -11,6 +11,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import time
 
@@ -144,9 +145,15 @@ def test_an_archive_that_does_not_reach_the_disk_is_no_backup(node):
 # --- stopped half way ------------------------------------------------------------
 @pytest.fixture
 def half_way(node):
-    """A backup that is packing, and does not end."""
+    """A backup that is packing, and does not end. The program that waits makes the
+    mark: a bash between the two forgets a SIGINT, which the real gzip does not."""
     started = node.root / "tmp/started"
-    packs_with(node, 'head -c 100000 /dev/zero; touch "%s"; exec sleep 60' % started)
+    packs_with(node, """head -c 100000 /dev/zero
+exec "%s" -c 'import signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+open(sys.argv[1], "w").close()
+time.sleep(60)' "%s"
+""" % (sys.executable, started))
     proc = start(node)
     try:
         for _ in range(200):
@@ -167,6 +174,20 @@ def half_way(node):
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_no_file_stays_after_a_signal(node, half_way, number):
     os.killpg(half_way.pid, number)     # Ctrl-C, a lost session, a unit that is stopped
+    half_way.said, half_way.errors = half_way.communicate(timeout=10)
+    no_backup(half_way, node.backups, "stopped before it was whole")
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_second_signal_does_not_stop_the_cleaning(node, half_way, number):
+    cleaning = node.root / "tmp/cleaning"
+    fake(node.bin, "rm", 'touch "%s"; sleep 0.5; exec %s "$@"' % (cleaning, shutil.which("rm")))
+    os.killpg(half_way.pid, number)
+    for _ in range(200):
+        if cleaning.exists():
+            break
+        time.sleep(0.05)
+    os.killpg(half_way.pid, number)
     half_way.said, half_way.errors = half_way.communicate(timeout=10)
     no_backup(half_way, node.backups, "stopped before it was whole")
 
