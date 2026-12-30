@@ -3,6 +3,10 @@
 # dashboard's addresses and a Headlamp token, and a warning when the control
 # plane is older than the kubelet.
 #
+# The addresses are the names on the dashboard's Ingress, which the operator
+# writes. /etc/login_data keeps them for a login while the API server does not
+# answer.
+#
 #   k4all-login-info                   print the message
 #   k4all-login-info --update-profile [FILE]
 #                                      make the K4ALL HELPER block of FILE
@@ -21,6 +25,8 @@ LOGIN_DATA="$ROOT/etc/login_data"
 PROFILE="$ROOT/root/.bash_profile"
 HEADLAMP_NS="headlamp"
 TOKEN_SECRETS="headlamp-admin-token admin-user"
+# On the first line the host of the ingress domain, then a line for each rule.
+NAMES_PATH='{.metadata.annotations.k4all\.magesgate\.com/dashboard-host}{"\n"}{range .spec.rules[*]}{.host}{"\n"}{end}'
 
 HELPER_BEGIN="#### K4ALL HELPER ####"
 HELPER_END="#### END K4ALL HELPER ####"
@@ -28,6 +34,32 @@ HELPER_BLOCK="$HELPER_BEGIN
 #### pls, DO NOT REMOVE \"K4ALL HELPER\" tags, or you could mess up updates :) ###
 if [ -x /usr/local/bin/k4all-login-info ]; then /usr/local/bin/k4all-login-info; fi
 $HELPER_END"
+
+# dashboard_names: a line for each name on the dashboard's Ingress, first the
+# one under the ingress domain. While the API server does not answer they are
+# those of the last login, and it returns 1.
+dashboard_names() {
+    local found names
+    if ! found=$(kubectl --request-timeout=5s -n "$HEADLAMP_NS" get ingress headlamp \
+            --ignore-not-found -o jsonpath="$NAMES_PATH" 2>/dev/null); then
+        cat "$LOGIN_DATA" 2>/dev/null
+        return 1
+    fi
+    names=$(awk 'NR == 1 { first = $0; next }
+                 $0 == "" || seen[$0]++ { next }
+                 { line = " - https://" $0 "/\n" }
+                 $0 == first { top = line; next }
+                 { rest = rest line }
+                 END { printf "%s%s", top, rest }' <<< "$found")
+    if [ -z "$names" ]; then
+        echo " - No name yet: the operator writes them when it installs Headlamp"
+        return 0
+    fi
+    echo "$names"
+    if [ "$names" != "$(cat "$LOGIN_DATA" 2>/dev/null)" ]; then
+        { echo "$names" > "$LOGIN_DATA"; } 2>/dev/null || true
+    fi
+}
 
 # headlamp_token: the token of the first Secret of TOKEN_SECRETS that has
 # one. A slow or absent API server must not hold up the login.
@@ -62,7 +94,7 @@ warn_left_behind() {
 }
 
 print_info() {
-    local host_ip token
+    local host_ip token="" api=true
     # Root's login has its own kubeconfig; `sudo k4all-login-info` may not.
     if [ -z "${KUBECONFIG:-}" ] && [ ! -f "${HOME:-/root}/.kube/config" ] \
             && [ -r /etc/kubernetes/admin.conf ]; then
@@ -72,12 +104,11 @@ print_info() {
     echo ""
     warn_left_behind
     echo "Welcome! Connect to the dashboard using those addresses: "
-    if [ -f "$LOGIN_DATA" ]; then
-        cat "$LOGIN_DATA"
-    fi
+    dashboard_names || api=false
     echo " - Nodeport Fallback Route: http://$host_ip:32323"
     echo ""
-    if token=$(headlamp_token); then
+    # One wait is enough when the API server does not answer.
+    if $api && token=$(headlamp_token); then
         echo "Using this token"
         echo "$token"
     else

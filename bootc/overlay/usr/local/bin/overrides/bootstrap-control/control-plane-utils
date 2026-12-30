@@ -33,15 +33,3 @@ function get_ha_ep_ip() {
     haEndpoint=$(yq e '.spec.cluster.ha.apiControlEndpoint' "$K4ALL_CONFIG_FILE")
     echo "$haEndpoint"
 }
-
-function get_cluster_ip() {
-    HA_TYPE=$(yq e '.spec.cluster.ha.type' "$K4ALL_CONFIG_FILE")
-     if [[ "$HA_TYPE" == "kubevip" ]]; then
-        ip=$(get_ha_ep_ip)
-     else 
-        ip=$(ip addr show ovs-bridge 2>/dev/null | grep -v secondary | grep -Po 'inet \K[\d.]+' | head -n 1)
-        [ -z "$ip" ] && ip=$(hostname -I | awk '{print $1}')
-     fi
-
-     echo $ip
-}

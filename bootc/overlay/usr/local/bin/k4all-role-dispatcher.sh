@@ -101,7 +101,6 @@ case "$NODE_TYPE" in
         systemctl enable fck8s-taint-master-schedulable.service
         systemctl enable fck8s-node-ready-and-schedulable.service
         systemctl enable fck8s-operator-deploy.service
-        systemctl enable fck8s-update-routes.timer
         ;;
     control)
         systemctl enable fck8s-taint-master-schedulable.service

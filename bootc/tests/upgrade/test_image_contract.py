@@ -431,9 +431,6 @@ def test_traefik_ships_the_redirect_middleware():
         "spec": {"redirectScheme": {"scheme": "https", "permanent": True}}}]
     meta = middlewares[0]["metadata"]
     assert REDIRECT == "%s-%s@kubernetescrd" % (meta["namespace"], meta["name"])
-    script = read(BIN, "update-routes.sh")
-    assert "REDIRECT_NAMESPACE=%s\n" % meta["namespace"] in script
-    assert "REDIRECT_NAME=%s\n" % meta["name"] in script
     nginx = [o for o in values["extraObjects"] if o["kind"] == "IngressClass"]
     assert [o["metadata"]["name"] for o in nginx] == ["nginx"]
     assert nginx[0]["metadata"]["annotations"] == {
@@ -456,12 +453,16 @@ def test_ingress_nginx_is_gone_from_the_release():
         "and it must sync its ReleaseManifest, or the uninstall never happens"
 
 
-def test_update_routes_timer_needs_only_shipped_units():
-    # A Requires= on a unit that does not exist keeps the timer from starting.
-    timer = read(BOOTC, "systemd", "fck8s-update-routes.timer")
-    for name in re.findall(r"^Requires=(.+)$", timer, re.M):
-        for unit in name.split():
-            assert os.path.exists(os.path.join(BOOTC, "systemd", unit)), unit
+def test_the_dashboards_names_are_the_operators_alone():
+    # The headlamp hook of k4all-operator v0.9.0 writes them all; a second
+    # writer on a node disagrees with it. A node only enables units it has.
+    dispatcher = read(BIN, "k4all-role-dispatcher.sh")
+    for unit in re.findall(r"systemctl enable (\S+)", dispatcher):
+        assert os.path.exists(os.path.join(BOOTC, "systemd", unit)), unit
+    for folder, _, files in os.walk(BIN):
+        for name in files:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                assert not re.search(r"kubectl[^\n]* (patch|apply|replace) ingress\b", fh.read()), name
 
 
 def test_image_records_its_release():

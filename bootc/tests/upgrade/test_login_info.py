@@ -1,7 +1,7 @@
 """The login message of a control plane: k4all-login-info (#130, #54).
 
 The script runs for real in bash against a fake root, with a fake kubectl
-that answers from a directory of Secrets.
+that answers from a directory of Secrets and an Ingress.
 """
 
 import os
@@ -52,8 +52,19 @@ ADVERTISE = textwrap.dedent("""\
 
 FAKE_KUBECTL = textwrap.dedent("""\
     #!/bin/bash
-    # Fake kubectl: get secret NAME answers from $FAKE_SECRETS/NAME.
+    # Fake kubectl: get secret NAME answers from $FAKE_SECRETS/NAME, get
+    # ingress from the files host (the annotation) and hosts (the rules).
     echo "$*" >> "$FAKE_SECRETS/../kubectl.log"
+    if [ -f "$FAKE_SECRETS/../api-away" ]; then
+      echo "Unable to connect to the server" >&2
+      exit 1
+    fi
+    if [[ "$*" == *"get ingress headlamp --ignore-not-found"* ]]; then
+      if [ -f "$FAKE_SECRETS/../hosts" ]; then
+        cat "$FAKE_SECRETS/../host" "$FAKE_SECRETS/../hosts"
+      fi
+      exit 0
+    fi
     set -- $*
     while [ $# -gt 0 ]; do
       if [ "$1" = secret ]; then name=$2; break; fi
@@ -101,6 +112,15 @@ def node(tmp_path):
             (secrets / name).write_text(token)
 
         @staticmethod
+        def ingress(host, *hosts):
+            (tmp_path / "host").write_text(host + "\n")
+            (tmp_path / "hosts").write_text("".join(h + "\n" for h in hosts))
+
+        @staticmethod
+        def api_away():
+            (tmp_path / "api-away").touch()
+
+        @staticmethod
         def run(*args):
             env = dict(os.environ, K4ALL_ROOT=str(root), FAKE_SECRETS=str(secrets),
                        PATH="%s:%s" % (bin_dir, os.environ["PATH"]))
@@ -114,7 +134,7 @@ def node(tmp_path):
 
 # --- the message ------------------------------------------------------------
 def test_a_2x_cluster_shows_the_operators_token(node):
-    node.login_data.write_text(" - https://dashboard.example.test\n")
+    node.ingress("dashboard.example.test", "dashboard.example.test")
     node.secret("headlamp-admin-token", "token-of-2x")
     node.secret("admin-user", "token-of-1x")
     out = node.run().stdout
@@ -141,6 +161,67 @@ def test_the_api_server_cannot_hold_up_the_login(node):
     node.run()
     log = (node.profile.parent.parent.parent / "kubectl.log").read_text()
     assert all("--request-timeout=5s" in line for line in log.splitlines())
+
+
+# --- the dashboard's names ----------------------------------------------------
+DOMAIN, NIP, FQDN = ("dashboard.apps.example.com", "dashboard.192.0.2.10.nip.io",
+                     "dashboard.kube-bootstrap-6hcib.example.lan")
+# What update-routes.sh of an image up to v2.8.5 left.
+OLD_LOGIN_DATA = (" - FQDN Route: https://%s/\n - nip.io Route: https://%s/\n" % (FQDN, NIP))
+
+
+def names(proc):
+    text = proc.stdout.split("using those addresses: \n", 1)[1]
+    return text.split(" - Nodeport Fallback Route", 1)[0]
+
+
+def lines(*hosts):
+    return "".join(" - https://%s/\n" % h for h in hosts)
+
+
+def test_the_names_are_those_of_the_ingress_the_domain_first(node):
+    node.login_data.write_text(OLD_LOGIN_DATA)
+    node.ingress(DOMAIN, FQDN, NIP, DOMAIN, NIP)
+    assert names(node.run()) == lines(DOMAIN, FQDN, NIP)
+    # The domain is taken back: the next login has it, with no timer.
+    node.ingress(NIP, FQDN, NIP)
+    assert names(node.run()) == lines(NIP, FQDN)
+
+
+def test_an_operator_before_v090_has_the_names_the_node_wrote(node):
+    node.ingress("", NIP, FQDN)
+    assert names(node.run()) == lines(NIP, FQDN)
+
+
+def test_the_last_names_stay_while_the_api_is_away(node):
+    node.secret("headlamp-admin-token", "token-of-2x")
+    node.login_data.write_text(OLD_LOGIN_DATA)
+    node.api_away()
+    assert names(node.run()) == OLD_LOGIN_DATA
+
+
+def test_a_login_keeps_its_names_for_when_the_api_is_away(node):
+    node.ingress(DOMAIN, NIP, DOMAIN)
+    node.run()
+    node.api_away()
+    log = node.profile.parent.parent.parent / "kubectl.log"
+    log.unlink()
+    proc = node.run()
+    assert names(proc) == lines(DOMAIN, NIP)
+    assert "Using this token" not in proc.stdout and proc.stderr == ""
+    assert len(log.read_text().splitlines()) == 1, "one wait for an API server that is away"
+
+
+def test_a_new_cluster_says_that_the_names_come(node):
+    assert names(node.run()) == (
+        " - No name yet: the operator writes them when it installs Headlamp\n")
+    assert not node.login_data.exists()
+
+
+def test_a_first_login_with_the_api_away_has_no_names(node):
+    node.api_away()
+    proc = node.run()
+    assert names(proc) == "" and proc.stderr == ""
 
 
 # --- the K4ALL HELPER block -------------------------------------------------
