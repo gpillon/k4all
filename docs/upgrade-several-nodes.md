@@ -89,7 +89,8 @@ and so has the annotation `upgrade-message`:
 
 A reboot for another reason never starts a hop that waits.
 
-When the bootstrap node is gone for good, no other control plane takes its place by itself: see
+When the bootstrap node is gone for good, any control plane finishes an upgrade that keeps the Kubernetes version. For one
+that changes it, another control plane has to take its place, by hand: see
 [When the bootstrap node is lost](#when-the-bootstrap-node-is-lost).
 
 ## Two control planes
@@ -100,8 +101,8 @@ nothing can change them.
 
 ## When the bootstrap node is lost
 
-The bootstrap node created the cluster. In an upgrade it goes first, runs `kubeadm upgrade apply`, and brings the
-components of the release at its end. These steps are for a cluster with three or more control planes whose bootstrap node
+The bootstrap node created the cluster. In an upgrade it goes first and runs `kubeadm upgrade apply`. As the first node, it
+also brings the components of the release at its end. These steps are for a cluster with three or more control planes whose bootstrap node
 is gone for good. A node that is only off comes back: wait for it.
 
 It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
@@ -124,11 +125,24 @@ them, and so can TopoLVM's controller, CoreDNS and cert-manager.
 | When | What happens |
 |---|---|
 | While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. When the k4all-operator ran on the lost node, it first shows `Idle` with no message for about 6 minutes, until the operator runs on another node. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
-| After the Node is deleted, a hop that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. Nothing warns: the tool writes `no bootstrap Node found` in its log, and a ClusterUpgrade ends Succeeded |
+| After the Node is deleted, a hop to v2.8.6 or later that keeps the Kubernetes version | Nothing stops. The first control plane that ends its hop runs the manifest sync, and the others find it done |
+| After the Node is deleted, a hop to a release before v2.8.6 that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. The tool only writes `no bootstrap Node found` in its log. With the k4all-operator v0.9.0 or later the ClusterUpgrade is Failed, `NotSynced`, and names the command of step 4. Before v0.9.0 it ends Succeeded |
 | After the Node is deleted, a hop that changes Kubernetes | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
 | After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so do the names of k4all's own routes. Your own Ingresses keep the old `<ip>.nip.io` name, where nothing answers: change them by hand |
 
-The way out is to make another control plane the bootstrap node, by hand.
+**Who runs the manifest sync.** At the end of its hop, a control plane on v2.8.6 or later compares the release of the cluster
+with its own. When the cluster's is older, it applies the ReleaseManifest. It does nothing when the cluster has that release or
+a newer one, so an older manifest never comes back. That is true also with a bootstrap node:
+
+- When two control planes come to it at the same time, the second one waits for the first. Its `upgrade-message` says
+  `waiting: node <name> applies a release manifest first`.
+- A cluster whose upgrades to releases before v2.8.6 left the old components there gets the new ones with its next hop, to
+  v2.8.6 or later.
+- When the API server does not answer at that moment, the hop does not fail. The node runs the new release already, waits
+  with no time limit, and goes on when the API server is back. `sudo k4all-upgrade status` on the node says so as `Waiting:`.
+
+Step 1 is always necessary. Steps 2 and 3 make another control plane the bootstrap node, by hand, which an upgrade needs
+before it changes the Kubernetes version.
 
 **1. Delete the Node and its etcd member.** From a control plane:
 
@@ -160,7 +174,8 @@ no quorum and the API is away: 50 to 56 seconds for each control plane in a
 hop. Join a third control plane soon.
 
 A machine that comes back after this step must not start as it is: its etcd
-member is gone. Install it again and join it as a new control plane.
+member is gone. Install it again and join it as a new control plane. In its
+hops it finds that the cluster has the manifest, and applies none.
 
 **2. Choose the control plane that takes over.** Without a dedicated ingress
 IP, the ingress IP follows the bootstrap node. Within half a minute after
@@ -185,7 +200,7 @@ step, `kubeadm init`, from ever running on this node. Every control plane
 that joined has it; if it is missing, stop here.
 
 `k4all-upgrade` reads the file each time it runs, so the node goes first and
-runs `kubeadm upgrade apply` and the manifest sync from now on. Within about a
+runs `kubeadm upgrade apply` from now on. Within about a
 minute the node says so in the cluster, and the operator's upgrade order and
 the ingress IP follow that annotation:
 
