@@ -197,15 +197,6 @@ KUBE_VIP_IMAGE = "ghcr.io/kube-vip/kube-vip"
 KEEPALIVED_GONE_IN = (2, 8)
 KEEPALIVED_GUIDE = "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
 GIVEN_UP_GUIDE = "https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#giving-up-a-minor"
-# deploy-operator.sh says the same in its log.
-RESTORED_FROM_FILE = "/opt/k4all/restored-from-version"
-OLD_INGRESS_MESSAGE = (
-    "the ingress-nginx of k4all 1.x still has the IngressClass nginx, so Traefik "
-    "cannot be installed, and cluster patches wait for it. To change over: "
-    "sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n ingress-nginx uninstall ingress-nginx. "
-    "Then no Ingress answers until Traefik is Installed, some minutes later. See "
-    "https://github.com/gpillon/k4all/blob/main/docs/upgrade-reinstall.md"
-    "#components-of-k4all-1x-that-need-a-hand")
 SUPER_ADMIN_KUBECONFIG = "/etc/kubernetes/super-admin.conf"
 OPERATOR_NAMESPACE = "k4all-operator-system"
 OPERATOR_DEPLOYMENT = "k4all-operator-controller-manager"
@@ -7634,6 +7625,17 @@ def status_cluster(upgrader, state):
     if release is None:
         return None
     return {"release": release, "syncNode": upgrader.cluster_sync_node()[0]}
+
+
+# deploy-operator.sh says the same in its log.
+RESTORED_FROM_FILE = "/opt/k4all/restored-from-version"
+OLD_INGRESS_MESSAGE = (
+    "the ingress-nginx of k4all 1.x still has the IngressClass nginx, so Traefik "
+    "cannot be installed, and cluster patches wait for it. To change over: "
+    "sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n ingress-nginx uninstall ingress-nginx. "
+    "Then no Ingress answers until Traefik is Installed, some minutes later. See "
+    "https://github.com/gpillon/k4all/blob/main/docs/upgrade-reinstall.md"
+    "#components-of-k4all-1x-that-need-a-hand")
 
 
 def old_ingress(host, upgrader):
