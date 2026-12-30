@@ -139,17 +139,32 @@ function CopyLine(props: { label: string; what: string; text: string }) {
 }
 
 /** Which ISO the new machine has to be installed with, before it can use a code. */
-export function InstallFirst(props: { role: string; release: string | null }) {
+export function InstallFirst(props: { role: string; releases: string[] }) {
+  const [oldest, ...newer] = props.releases;
   return (
     <Typography>
       Install the new machine first, with the ISO <b>{isoName(props.role)}</b> of{' '}
-      {props.release ? (
+      {oldest ? (
         <>
-          <b>{props.release}</b>, the release that your nodes run.
+          <b>{oldest}</b>, the {newer.length > 0 && 'oldest '}release that your nodes run.
         </>
       ) : (
         'the release that your nodes run.'
       )}
+    </Typography>
+  );
+}
+
+/** Why the page asks for the release of the ISO by itself. */
+function WhyAsked({ releases }: { releases: string[] }) {
+  return (
+    <Typography sx={{ mt: 1 }}>
+      {releases.length > 0
+        ? `Your nodes run different releases, from ${releases[0]} to ${
+            releases[releases.length - 1]
+          }.`
+        : 'This page does not know which release your nodes run.'}{' '}
+      Until you choose, it shows the line that works with every release.
     </Typography>
   );
 }
@@ -179,13 +194,17 @@ function TypeOnNode(props: { code: string; asks: boolean }) {
 export function JoinCode(props: {
   secret: { namespace: string; name: string };
   role: string;
-  release: string | null;
+  releases: string[];
 }) {
   const { namespace, name } = props.secret;
   const [code, setCode] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [attempt, setAttempt] = React.useState(0);
-  const [asks, setAsks] = React.useState(asksForCode(props.release));
+  /** What the nodes say, and what the admin says instead while the question is open. */
+  const known = asksForCode(props.releases);
+  const [other, setOther] = React.useState(false);
+  const [choice, setChoice] = React.useState<boolean | null>(null);
+  const asks = choice ?? known;
   React.useEffect(() => {
     let gone = false;
     setCode(null);
@@ -201,27 +220,49 @@ export function JoinCode(props: {
   return (
     <Box component="ol" sx={{ pl: 2.5, m: 0, '& > li': { mb: 2 } }}>
       <li>
-        <InstallFirst role={props.role} release={props.release} />
-        <FormControl sx={{ mt: 1 }}>
-          <FormLabel id="join-iso-release">The release of that ISO is</FormLabel>
-          <RadioGroup
-            row
-            aria-labelledby="join-iso-release"
-            value={asks ? 'new' : 'old'}
-            onChange={e => setAsks(e.target.value === 'new')}
+        <InstallFirst role={props.role} releases={props.releases} />
+        {known === null ? (
+          <WhyAsked releases={props.releases} />
+        ) : (
+          <Button
+            size="small"
+            aria-expanded={other}
+            onClick={() => {
+              setOther(!other);
+              setChoice(null);
+            }}
+            endIcon={<Icon icon={other ? 'mdi:chevron-up' : 'mdi:chevron-down'} />}
+            sx={{ display: 'flex', ml: -0.5 }}
           >
-            <FormControlLabel
-              value="new"
-              control={<Radio size="small" />}
-              label={`${JOIN_ASKS_SINCE} or later`}
-            />
-            <FormControlLabel
-              value="old"
-              control={<Radio size="small" />}
-              label={`before ${JOIN_ASKS_SINCE}`}
-            />
-          </RadioGroup>
-        </FormControl>
+            My ISO has another release
+          </Button>
+        )}
+        {(known === null || other) && (
+          <FormControl sx={{ mt: 1 }}>
+            <FormLabel id="join-iso-release">The release of your ISO is</FormLabel>
+            <RadioGroup
+              row
+              aria-labelledby="join-iso-release"
+              value={asks === null ? '' : asks ? 'new' : 'old'}
+              onChange={e => {
+                // stays when the nodes' release becomes known meanwhile
+                setOther(true);
+                setChoice(e.target.value === 'new');
+              }}
+            >
+              <FormControlLabel
+                value="new"
+                control={<Radio size="small" />}
+                label={`${JOIN_ASKS_SINCE} or later`}
+              />
+              <FormControlLabel
+                value="old"
+                control={<Radio size="small" />}
+                label={`before ${JOIN_ASKS_SINCE}`}
+              />
+            </RadioGroup>
+          </FormControl>
+        )}
       </li>
       <li>
         {error ? (
@@ -238,7 +279,7 @@ export function JoinCode(props: {
         ) : code === null ? (
           <CircularProgress size={20} aria-label="Reading the code" />
         ) : (
-          <TypeOnNode code={code} asks={asks} />
+          <TypeOnNode code={code} asks={asks ?? false} />
         )}
       </li>
       <li>

@@ -8,6 +8,7 @@ import {
   machineMessage,
   newJoinRequest,
   NodeJoinRequestObject,
+  nodeReleases,
   nodesOfSharedCode,
   phaseView,
   sharedAddress,
@@ -110,15 +111,23 @@ describe('the code', () => {
     expect(() => decodeCode(undefined)).toThrow('no code');
   });
 
-  it('is asked for by the script from v2.8.3', () => {
-    expect(['v2.8.3', 'v2.8.3-rc.1', 'v2.9.0'].map(asksForCode)).toEqual([true, true, true]);
-    expect(['v2.8.2', 'v2.7.12', null, undefined, 'main'].map(asksForCode)).toEqual([
-      false,
-      false,
-      false,
-      false,
-      false,
-    ]);
+  it('is asked for by the script from v2.8.3; null when the nodes do not say it', () => {
+    const on = (...releases: string[]) => asksForCode(releases);
+    expect([on('v2.8.3'), on('v2.8.3-rc.1'), on('v2.8.3', 'v2.9.0')]).toEqual([true, true, true]);
+    expect([on('v2.8.2'), on('v2.7.12', 'v2.8.2')]).toEqual([false, false]);
+    expect([on(), on('v2.8.2', 'v2.8.3')]).toEqual([null, null]);
+  });
+
+  it('follows the releases of the nodes, not the one of the cluster', () => {
+    const nodes = ['v2.8.10', 'v2.8.3', undefined, 'main', 'v2.8.10'].map((release, i) => ({
+      name: `n${i}`,
+      phase: 'Pending',
+      release,
+    }));
+    expect(nodeReleases({ nodeRelease: 'v2.8.3', nodes })).toEqual(['v2.8.3', 'v2.8.10']);
+    expect(nodeReleases({ currentRelease: 'v2.8.4', nodeRelease: 'v2.8.0' })).toEqual(['v2.8.0']);
+    expect(nodeReleases({ currentRelease: 'v2.8.4' })).toEqual([]);
+    expect(nodeReleases(undefined)).toEqual([]);
   });
 });
 

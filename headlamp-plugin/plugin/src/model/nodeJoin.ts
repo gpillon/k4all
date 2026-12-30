@@ -8,7 +8,8 @@
 import yaml from 'js-yaml';
 import { atLeast } from './capabilities';
 import { Tone } from './components';
-import { K4ALL_GROUP_VERSION, ObjectMeta } from './types';
+import { compareSemver, parseSemver } from './semver';
+import { ClusterUpgradeStatus, K4ALL_GROUP_VERSION, ObjectMeta } from './types';
 
 export type JoinRole = 'worker' | 'control';
 
@@ -123,9 +124,25 @@ export function joinLine(code: string): string {
   return `${JOIN_SCRIPT} '${code}'`;
 }
 
-/** The script of this release asks for the code. An unknown release: no, the line with the code works everywhere. */
-export function asksForCode(release: string | null | undefined): boolean {
-  return atLeast(release, JOIN_ASKS_SINCE);
+/**
+ * The releases that the nodes run, each once, the oldest first; empty when
+ * none is known. Not currentRelease: that is the cluster's, and a cluster
+ * patch changes it without the nodes.
+ */
+export function nodeReleases(status: ClusterUpgradeStatus | undefined): string[] {
+  const all = [status?.nodeRelease, ...(status?.nodes ?? []).map(n => n.release)];
+  return Array.from(new Set(all))
+    .filter((r): r is string => !!parseSemver(r))
+    .sort((a, b) => compareSemver(parseSemver(a)!, parseSemver(b)!));
+}
+
+/**
+ * Whether the script of these releases asks for the code. null: it cannot be
+ * told, because there is no release or because they do not all do the same.
+ */
+export function asksForCode(releases: string[]): boolean | null {
+  const answers = new Set(releases.map(r => atLeast(r, JOIN_ASKS_SINCE)));
+  return answers.size === 1 ? answers.has(true) : null;
 }
 
 /** "29 min 12 s", "1 h 05 min"; null when the time is over or not known. */

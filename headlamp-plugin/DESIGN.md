@@ -1167,10 +1167,14 @@ cluster. The rules of the page:
   message of the API client could quote the answer.
 - It must be base64, because it goes into a root shell on the new node.
 
-**What to type** follows the oldest release among the nodes
-(`ClusterUpgrade.status.nodeRelease`): from v2.8.3 `join_cluster.sh` asks for
-the code, which keeps it out of the node's journal; before, the code is its
-argument. The admin can choose the other form. An unknown release gets the
+**What to type** follows the releases of the nodes (`nodeRelease` and
+`nodes[].release` in `ClusterUpgrade.status`, not `currentRelease`, which a
+cluster patch changes alone): from v2.8.3 `join_cluster.sh` asks for the code,
+which keeps it out of the node's journal; before, the code is its argument.
+The page asks nothing. The button "My ISO has another release"
+(`aria-expanded`) opens the question, and closing it goes back to the nodes.
+With no known release, or with nodes on both sides of v2.8.3, the question is
+open, with the reason and with nothing chosen, and the page shows the
 argument, which works everywhere.
 
 **A control plane** needs a second confirmation. The page reads

@@ -41,8 +41,9 @@ From k4all v2.8.6 the console does it: open **k4all > Add node** in Headlamp, as
 3. **Make the code.** A machine can join for 30 minutes, if you do not choose another time. For a control plane the page
    asks once more, because that code opens the certificates of the cluster.
 4. **Log in to the machine and type what the page shows.** From v2.8.3 that is a command that asks for the code, and
-   then the code. For an older ISO it is one line with the code in it. The page knows the release of your nodes, and you
-   can choose the other form.
+   then the code. For an older ISO it is one line with the code in it. The page goes by the release of your nodes. For
+   an ISO of another release press **My ISO has another release**. The page asks by itself when it does not know the
+   release of your nodes, or when some are older than v2.8.3 and others are not.
 5. **Wait on the page.** It shows the node some seconds after it has joined, and says when it is `Ready`, which takes
    some minutes.
 

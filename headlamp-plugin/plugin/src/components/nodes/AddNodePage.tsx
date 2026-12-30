@@ -57,6 +57,7 @@ import {
   KUBE_VIP_DOCS_URL,
   machineMessage,
   NodeJoinRequestObject,
+  nodeReleases,
   SharedAddress,
   timeLeft,
   ttlChoices,
@@ -80,10 +81,7 @@ export function AddNodePage() {
   return (
     <Box sx={{ p: { xs: 1, md: 3 }, pb: 12, maxWidth: 1100 }}>
       <K4allGate data={data}>
-        <AddNodeView
-          operator={operatorVersion(data.rm)}
-          release={cu?.status?.nodeRelease ?? cu?.status?.currentRelease ?? null}
-        />
+        <AddNodeView operator={operatorVersion(data.rm)} releases={nodeReleases(cu?.status)} />
       </K4allGate>
     </Box>
   );
@@ -157,7 +155,7 @@ function ControlPlaneDialog(props: { ttl: string; onClose: () => void; onConfirm
 }
 
 function NewJoin(props: {
-  release: string | null;
+  releases: string[];
   shared: SharedAddress;
   readCode: boolean;
   busy: boolean;
@@ -205,7 +203,7 @@ function NewJoin(props: {
             . You can add workers.
           </Alert>
         ) : (
-          <InstallFirst role={role} release={props.release} />
+          <InstallFirst role={role} releases={props.releases} />
         )}
         {!refused && (
           <TextField
@@ -317,7 +315,7 @@ function spoken(r: NodeJoinRequestObject): string {
 
 function ShownJoin(props: {
   request: NodeJoinRequestObject;
-  release: string | null;
+  releases: string[];
   readCode: boolean;
   mayDelete: boolean;
   busy: boolean;
@@ -354,7 +352,7 @@ function ShownJoin(props: {
                 key={r.metadata.uid}
                 secret={secret}
                 role={r.spec.role}
-                release={props.release}
+                releases={props.releases}
               />
             ) : (
               <Typography>
@@ -384,7 +382,7 @@ function ShownJoin(props: {
   );
 }
 
-export function AddNodeView(props: { operator: string | null; release: string | null }) {
+export function AddNodeView(props: { operator: string | null; releases: string[] }) {
   const { enqueueSnackbar } = useSnackbar();
   const [fast, setFast] = React.useState(false);
   const list = useJoinRequests(fast);
@@ -508,7 +506,7 @@ export function AddNodeView(props: { operator: string | null; release: string | 
           {current ? (
             <ShownJoin
               request={current}
-              release={props.release}
+              releases={props.releases}
               readCode={rights.readCode}
               mayDelete={rights.delete}
               busy={busyUid === current.metadata.uid}
@@ -525,7 +523,7 @@ export function AddNodeView(props: { operator: string | null; release: string | 
                 </Alert>
               )}
               <NewJoin
-                release={props.release}
+                releases={props.releases}
                 shared={shared}
                 readCode={rights.readCode}
                 busy={creating}

@@ -109,12 +109,9 @@ const press = async (name: string | RegExp) => {
 const secretReads = () => calls.filter(c => c.includes('/secrets/')).length;
 const posts = () => calls.filter(c => c === `POST ${JOINS}`).length;
 
-async function open(props: { operator?: string; release?: string | null } = {}) {
+async function open(props: { operator?: string; releases?: string[] } = {}) {
   const view = render(
-    <AddNodeView
-      operator={props.operator ?? 'v0.9.0'}
-      release={props.release === undefined ? 'v2.8.3' : props.release}
-    />
+    <AddNodeView operator={props.operator ?? 'v0.9.0'} releases={props.releases ?? ['v2.8.3']} />
   );
   await pass(10);
   return view;
@@ -174,24 +171,6 @@ describe('a worker', () => {
     );
   });
 
-  it('from v2.8.3 types a command that asks for the code; before, a line that has it', async () => {
-    cluster.requests = [join('j', READY)];
-    await open({ release: 'v2.8.3' });
-    await press(/^Show the code of j/);
-    const command = screen.getByLabelText('Command for the new machine').textContent;
-    expect(command).toBe('sudo /var/opt/k4all/bin/join_cluster.sh');
-    fireEvent.click(screen.getByLabelText('before v2.8.3'));
-    const line = `sudo /var/opt/k4all/bin/join_cluster.sh '${CODE}'`;
-    expect(screen.getByLabelText('Line for the new machine').textContent).toBe(line);
-    cleanup();
-    for (const release of ['v2.8.2', null]) {
-      await open({ release });
-      await press(/^Show the code of j/);
-      expect(screen.getByLabelText('Line for the new machine').textContent).toBe(line);
-      cleanup();
-    }
-  });
-
   it('is told when nobody used the code, and why a join failed', async () => {
     await open();
     await press('Make the code');
@@ -211,6 +190,81 @@ describe('a worker', () => {
     await open();
     await press(/^Show the code of j/);
     expect(page()).toContain('The node a waits for its approval.');
+  });
+});
+
+describe('what to type', () => {
+  const COMMAND = 'sudo /var/opt/k4all/bin/join_cluster.sh';
+  const LINE = `${COMMAND} '${CODE}'`;
+  const command = () => screen.queryByLabelText('Command for the new machine')?.textContent;
+  const line = () => screen.queryByLabelText('Line for the new machine')?.textContent;
+  const question = () => screen.queryByRole('radiogroup', { name: 'The release of your ISO is' });
+  const checked = () => screen.queryAllByRole('radio', { checked: true }).length;
+  const other = () => screen.queryByRole('button', { name: 'My ISO has another release' });
+  const show = async (releases: string[]) => {
+    cluster.requests = [join('j', READY)];
+    const view = await open({ releases });
+    await press(/^Show the code of j/);
+    return view;
+  };
+
+  it.each([
+    [['v2.8.3'], COMMAND, undefined],
+    [['v2.8.3', 'v2.8.6'], COMMAND, undefined],
+    [['v2.8.2'], undefined, LINE],
+    [['v2.7.8', 'v2.8.2'], undefined, LINE],
+  ])('follows the nodes on %s, and asks nothing', async (releases, asks, has) => {
+    await show(releases);
+    expect([command(), line()]).toEqual([asks, has]);
+    expect(question()).toBeNull();
+    expect(other()?.getAttribute('aria-expanded')).toBe('false');
+    expect(page()).toContain(
+      releases.length > 1
+        ? `k4all-worker of ${releases[0]}, the oldest release that your nodes run`
+        : `k4all-worker of ${releases[0]}, the release that your nodes run`
+    );
+  });
+
+  it('is for another release while the admin says so', async () => {
+    await show(['v2.8.3']);
+    await press('My ISO has another release');
+    expect(other()?.getAttribute('aria-expanded')).toBe('true');
+    expect(question()).toBeTruthy();
+    expect(screen.getByLabelText('v2.8.3 or later')).toHaveProperty('checked', true);
+    expect(command()).toBe(COMMAND);
+    fireEvent.click(screen.getByLabelText('before v2.8.3'));
+    expect([command(), line()]).toEqual([undefined, LINE]);
+    await press('My ISO has another release');
+    expect(question()).toBeNull();
+    expect([command(), line()]).toEqual([COMMAND, undefined]);
+    // the choice from before is not kept behind the button
+    await press('My ISO has another release');
+    expect(command()).toBe(COMMAND);
+  });
+
+  it.each([
+    [[], 'This page does not know which release your nodes run.'],
+    [['v2.8.2', 'v2.8.3'], 'Your nodes run different releases, from v2.8.2 to v2.8.3.'],
+  ])('is asked for, with the reason, when the nodes on %j do not say it', async (releases, why) => {
+    await show(releases);
+    expect(page()).toContain(why);
+    expect(page()).toContain('it shows the line that works with every release');
+    expect(question()).toBeTruthy();
+    expect(checked()).toBe(0);
+    expect(other()).toBeNull();
+    expect(line()).toBe(LINE);
+    fireEvent.click(screen.getByLabelText('v2.8.3 or later'));
+    expect([command(), line()]).toEqual([COMMAND, undefined]);
+  });
+
+  it('keeps what the admin chose when the nodes say something later', async () => {
+    const view = await show([]);
+    fireEvent.click(screen.getByLabelText('before v2.8.3'));
+    view.rerender(<AddNodeView operator="v0.9.0" releases={['v2.8.3']} />);
+    expect(line()).toBe(LINE);
+    expect(question()).toBeTruthy();
+    await press('My ISO has another release');
+    expect(command()).toBe(COMMAND);
   });
 });
 
@@ -264,7 +318,7 @@ describe('the code', () => {
     );
     const stored = vi.spyOn(Storage.prototype, 'setItem');
     cluster.requests = [join('j', READY)];
-    await open({ release: 'v2.8.2' });
+    await open({ releases: ['v2.8.2'] });
     await press(/^Show the code of j/);
     expect(page()).toContain(CODE);
     await press('Copy line');
