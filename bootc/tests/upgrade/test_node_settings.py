@@ -32,6 +32,10 @@ CPU_STATE = "/var/lib/kubelet/cpu_manager_state"
 MEMORY_STATE = "/var/lib/kubelet/memory_manager_state"
 
 
+OTHER = "waiting: other kernel arguments than its settings: "
+PAGES = ["hugepagesz=1G", "hugepages=4"]
+
+
 class SettingsHost(FakeHost):
     """A k4all node with kubeadm's kubelet-config, rpm-ostree kargs and the
     kubelet's CPU/memory manager state files."""
@@ -155,6 +159,24 @@ class SettingsHost(FakeHost):
         self.kubelet_cm["annotations"][ku.NODE_SETTINGS_ANNOTATION] = json.dumps(record)
         if target:
             self.annotations[TARGET] = hash_
+
+    def etc_at_the_change(self):
+        """A list that gets node-settings.json as /etc of the running
+        deployment has it at the next reboot: what a rollback finds."""
+        etc = []
+
+        def reboot(real=self.reboot_now):
+            etc[:] = [self.read(ku.NODE_SETTINGS_FILE)]
+            self.reboot_now = real
+            real()
+        self.reboot_now = reboot
+        return etc
+
+    def roll_back(self, kargs, etc):
+        """The other deployment boots, with its own arguments and /etc."""
+        self.booted_kargs, self.pending_kargs = list(kargs), None
+        self.write(ku.NODE_SETTINGS_FILE, etc[0])
+        self.reboot_now()
 
     def record(self):
         if not self.exists(ku.NODE_SETTINGS_FILE):
@@ -578,6 +600,235 @@ def test_a_boot_without_the_kernel_arguments_is_refused_not_rebooted_again(host)
     assert host.reboots == 1
     assert "booted without" in host.annotations[MESSAGE]
     assert APPLIED not in host.annotations
+
+
+def test_after_one_more_try_the_agent_stops_for_good(host):
+    host.unschedulable = True
+    host.boot_drops_pending = True
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    agent(host)
+    agent(host)
+    assert "tries once more after the next boot" in host.annotations[MESSAGE]
+    host.reboot_now()    # by hand: the last try
+    agent(host)
+    assert host.reboots == 3
+    for _ in range(3):
+        agent(host)
+        assert "does not try again" in host.annotations[MESSAGE]
+        host.reboot_now()
+    assert host.reboots == 6, "only the ones by hand"
+    assert APPLIED not in host.annotations
+
+
+def test_arguments_that_did_not_boot_are_not_tried_again_after_a_rollback(host):
+    # the person takes the old entry in the boot menu, then makes it the default
+    host.unschedulable = True
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    was = host.etc_at_the_change()
+    agent(host)
+    host.rollback_target = dict(host.booted)
+    host.roll_back(BOOT_KARGS, was)
+    agent(host)
+    assert "does not try again" in host.annotations[MESSAGE]
+    reboots = host.reboots
+    host.reboot_now()
+    agent(host)
+    assert host.reboots == reboots + 1 and len(karg_edits(host)) == 1
+
+
+# --- `bootc rollback` after a change of the kernel arguments (#489) --------
+ROWS = {   # settings before, then: the operator's arguments
+    "none, then pages": ({}, {"hugepages": {"1Gi": 4}}),
+    "none, then iommu": ({}, {"iommu": True}),
+    "4 pages, then 8": ({"hugepages": {"1Gi": 4}}, {"hugepages": {"1Gi": 8}}),
+    "4 pages, then none": ({"hugepages": {"1Gi": 4}}, {}),
+}
+
+
+def rolled_back(host, before, then):
+    """The node got ``before``, then ``then``, and was rolled back by hand."""
+    host.unschedulable = True
+    for hash_, settings in (("h1", before), ("h2", then)):
+        kargs, was = list(host.booted_kargs), host.etc_at_the_change()
+        host.operator_sets(hash_, **settings)
+        agent(host)
+        agent(host)
+        assert host.annotations[APPLIED] == hash_ and MESSAGE not in host.annotations
+    host.roll_back(kargs, was)
+    host.unschedulable = False
+    host.calls.clear()
+    return host.reboots
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_a_node_rolled_back_by_hand_says_so_and_changes_nothing(host, row):
+    before, then = ROWS[row]
+    reboots = rolled_back(host, before, then)
+    want = [ku.desired_kargs(s, "GenuineIntel")[0] for s in (before, then)]
+    for _ in range(3):
+        agent(host)
+    said = host.annotations[MESSAGE]
+    assert said.startswith(OTHER)
+    assert "runs with %s, and h2 needs %s:" % tuple(
+        " ".join(kargs) or "none" for kargs in want) in said
+    assert host.record()["kargs"] == want[0], "the list of this deployment"
+    assert "inflight" not in host.record()
+    assert host.annotations[APPLIED] == "h2"
+    assert host.reboots == reboots and not karg_edits(host) and not pulls(host)
+
+
+@pytest.mark.parametrize("change", ["maxPods", "taken out", "16 pages", "a new try"])
+@pytest.mark.parametrize("row", ROWS)
+def test_after_a_rollback_every_change_goes_through(host, row, change):
+    before, then = ROWS[row]
+    rolled_back(host, before, then)
+    agent(host)
+    settings = {"maxPods": dict(then, kubelet={"maxPods": 300}), "taken out": {},
+                "16 pages": {"hugepages": {"1Gi": 16}}, "a new try": then}[change]
+    # the operator, once it has drained the node
+    host.unschedulable = True
+    host.annotations[APPLIED] = "unknown"
+    host.operator_sets("h2" if change == "a new try" else "h3", **settings)
+    agent(host)
+    agent(host)
+    assert MESSAGE not in host.annotations
+    assert host.annotations[APPLIED] == host.annotations[TARGET]
+    want = ku.desired_kargs(settings, "GenuineIntel")[0]
+    assert host.booted_kargs == BOOT_KARGS + want
+    assert host.record()["kargs"] == want and "otherKargs" not in host.record()
+
+
+def test_a_second_rollback_forward_ends_the_message(host):
+    host.unschedulable = True
+    was = host.etc_at_the_change()
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    agent(host)
+    agent(host)
+    new = host.read(ku.NODE_SETTINGS_FILE)
+    host.roll_back(BOOT_KARGS, was)
+    agent(host)
+    assert host.annotations[MESSAGE].startswith(OTHER)
+    host.roll_back(BOOT_KARGS + PAGES, [new])
+    agent(host)
+    assert MESSAGE not in host.annotations and host.record()["kargs"] == PAGES
+
+
+def test_a_node_that_comes_back_without_the_arguments_after_a_new_try_stops(host):
+    rolled_back(host, *ROWS["none, then pages"])
+    agent(host)
+    host.unschedulable = True
+    del host.annotations[TARGET]
+    host.annotations[APPLIED] = "unknown"
+    agent(host)
+    assert not karg_edits(host), "no target, nothing to do"
+    host.operator_sets("h2", hugepages={"1Gi": 4})
+    was = host.etc_at_the_change()
+    agent(host)
+    host.rollback_target = dict(host.booted)
+    host.roll_back(BOOT_KARGS, was)
+    reboots = host.reboots
+    for _ in range(3):
+        agent(host)
+        assert "does not try again" in host.annotations[MESSAGE]
+        assert not host.annotations[MESSAGE].startswith("waiting")
+    assert host.reboots == reboots
+
+
+def test_the_check_reads_the_settings_once_per_boot(host):
+    host.unschedulable = True
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    agent(host)
+    agent(host)
+    host.reboot_now()
+    reads = host.cm_reads
+    for _ in range(3):
+        agent(host)
+    assert host.cm_reads == reads + 1 and not ns_patches(host)[2:]
+
+
+def test_a_rollback_is_seen_while_the_operator_already_brings_other_settings(host):
+    rolled_back(host, *ROWS["none, then pages"])
+    host.operator_sets("h3", kubelet={"maxPods": 300}, target=False)
+    agent(host)
+    assert MESSAGE not in host.annotations, "h2 is not known any more"
+    annotation = json.loads(host.kubelet_cm["annotations"][ku.NODE_SETTINGS_ANNOTATION])
+    annotation["history"] = {"h2": {"kubelet": {}, "hugepages": {"1Gi": 4}}}
+    host.kubelet_cm["annotations"][ku.NODE_SETTINGS_ANNOTATION] = json.dumps(annotation)
+    agent(host)
+    said = host.annotations[MESSAGE]
+    assert said.startswith(OTHER)
+    del annotation["history"]
+    host.kubelet_cm["annotations"][ku.NODE_SETTINGS_ANNOTATION] = json.dumps(annotation)
+    agent(host)
+    assert host.annotations[MESSAGE] == said, "it stays until the node can tell"
+
+
+def test_a_rollback_of_a_whole_hop_is_not_taken_for_one(host):
+    host.unschedulable = True
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    agent(host)
+    agent(host)
+    # the hop took over /etc and the arguments; maxPods came after it
+    etc = host.read(ku.NODE_SETTINGS_FILE)
+    host.booted = {"version": "v2.7.1", "kubernetes": "1.36.6"}
+    host.reboot_now()
+    host.operator_sets("h2", kubelet={"maxPods": 300}, hugepages={"1Gi": 4})
+    agent(host)
+    assert host.annotations[APPLIED] == "h2"
+    host.booted = {"version": "v2.7.0", "kubernetes": "1.36.6"}
+    host.roll_back(BOOT_KARGS + PAGES, [etc])
+    agent(host)
+    assert MESSAGE not in host.annotations
+
+
+def test_a_rolled_back_node_says_nothing_new_during_a_hop(host):
+    rolled_back(host, *ROWS["none, then pages"])
+    host.annotations[ku.ANNOTATION_IN_PROGRESS] = "v2.7.0-v2.7.1"
+    reads = host.cm_reads
+    agent(host)
+    assert host.cm_reads == reads and MESSAGE not in host.annotations
+
+
+def test_arguments_added_by_hand_beside_the_ones_of_the_settings_are_no_rollback(host):
+    host.unschedulable = True
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    agent(host)
+    agent(host)
+    host.booted_kargs += ["hugepagesz=2M", "hugepages=512", "iommu=pt"]
+    host.reboot_now()
+    agent(host)
+    assert MESSAGE not in host.annotations
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["before the call", "after it"])
+def test_a_power_loss_between_the_list_and_the_new_deployment(host, staged):
+    host.unschedulable = True
+    host.operator_sets("h1", hugepages={"1Gi": 4})
+    agent(host)
+    agent(host)
+    host.operator_sets("h2", hugepages={"1Gi": 8})
+
+    class PowerLoss(Exception):
+        pass
+    real = host._rpm_ostree_kargs
+
+    def cut(args):
+        if args:
+            if staged:
+                real(args)
+            raise PowerLoss
+        return real(args)
+    host._rpm_ostree_kargs = cut
+    with pytest.raises(PowerLoss):
+        agent(host)
+    host._rpm_ostree_kargs = real
+    host.pending_kargs = None    # a staged deployment is gone with the power
+    host.reboot_now()
+    agent(host)
+    agent(host)
+    assert host.annotations[APPLIED] == "h2" and MESSAGE not in host.annotations
+    assert host.booted_kargs == BOOT_KARGS + ["hugepagesz=1G", "hugepages=8"]
+    assert host.record()["kargs"] == ["hugepagesz=1G", "hugepages=8"]
 
 
 def test_another_staged_deployment_blocks_kernel_argument_changes(host):
