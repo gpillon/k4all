@@ -36,7 +36,8 @@ The installer has no field for it. It goes into the body of the k4all section of
 %end
 ```
 
-At its first boot the node writes the proxy before it starts Kubernetes.
+At its first boot the node writes the proxy before it starts Kubernetes. From v2.8.5 this one also wins over the proxy of a
+backup that you restore: see [the settings after a restore](upgrade-reinstall.md#the-settings-of-the-cluster-after-a-restore).
 
 ### What belongs into `noProxy`
 
