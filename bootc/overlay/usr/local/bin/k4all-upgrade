@@ -8176,7 +8176,9 @@ def cmd_run(host, cfg, args, upgrader):
     state = load_state(host)
     if _active(state):
         raise UpgradeError("an upgrade is already in progress (phase %s); use "
-                           "`k4all-upgrade resume` or `clear-hold`" % state["phase"])
+                           "`k4all-upgrade resume` to go on with it, or "
+                           "`k4all-upgrade clear-hold --abandon` to forget it"
+                           % state["phase"])
     refuse_while_sync_pending(state)
     refuse_while_cluster_sync(state)
     current, path, graph, wanted = _plan(host, cfg, args, upgrader)

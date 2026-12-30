@@ -149,8 +149,9 @@ def test_a_second_run_still_points_to_resume(monkeypatch, node):
     stopped_before_the_reboot(monkeypatch, node)
     assert run_cli(node, "run", "--yes") == 2
     assert node.logs[-1] == ("error: an upgrade is already in progress (phase "
-                             "REBOOT); use `k4all-upgrade resume` or "
-                             "`clear-hold`")
+                             "REBOOT); use `k4all-upgrade resume` to go on with "
+                             "it, or `k4all-upgrade clear-hold --abandon` to "
+                             "forget it")
 
 
 # --- REBOOT: a reboot that the hop did not make ------------------------------------
