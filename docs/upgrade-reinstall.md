@@ -184,10 +184,42 @@ k4all 1.x keeps the settings of a node in `/etc/k4all-config.json`. From v2.8.5 
   The disk is the one of the new installation, and the network comes from the backup's NetworkManager connections.
 - **`autoJoin` is left out too:** join the node with `join_cluster.sh` and a new code.
 - **A `k4all-config.json` that cannot be read** leaves the settings of the installer, with a `WARNING` in the log.
-- The components that the cluster already runs stay `Unmanaged`: the operator does not touch them.
+- The components that the cluster already runs stay `Unmanaged`: the operator does not touch them. Two of them need a hand:
+  [below](#components-of-k4all-1x-that-need-a-hand).
 
 Before v2.8.5 the choices of the installer win. Choose there what the old node had:
 `tar -xzf BACKUP -O ./config/k4all-config.json` shows it.
+
+**The backup script is not on a node of k4all 1.x.** Take the one of k4all 2.x, on the old node:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/gpillon/k4all/main/bootc/overlay/usr/local/bin/k4all-backup.sh
+sudo bash k4all-backup.sh
+```
+
+### Components of k4all 1.x that need a hand
+
+**Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later**, which the ISOs from v2.8.0 have
+([cilium#48016](https://github.com/cilium/cilium/issues/48016)). Its log says `failed to probe helper`, and the first boot
+waits: `No node is Ready and schedulable`. Cilium 1.19.8 starts. On the restored node:
+
+```bash
+sudo -i
+export KUBECONFIG=/etc/kubernetes/admin.conf
+helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version 1.19.8 --reset-then-reuse-values
+```
+
+The first boot then goes on by itself. With `--reuse-values` the old image stays. A Cilium older than 1.19 goes up one minor
+at a time, so do that before the backup: the links are in
+[networking.md](networking.md#to-hand-cilium-to-k4all-from-v271).
+
+**The ingress-nginx of k4all 1.x keeps serving, and Traefik stays `Failed`** with `IngressClass "nginx" ... exists`. A cluster
+patch waits for Traefik too. To change over, uninstall ingress-nginx. Within some minutes the operator installs
+[Traefik](addons/traefik.md), which also serves Ingresses of the class `nginx`. Until then no Ingress answers:
+
+```bash
+helm -n ingress-nginx uninstall ingress-nginx
+```
 
 ## The operator is not set up (from v2.8.0)
 
