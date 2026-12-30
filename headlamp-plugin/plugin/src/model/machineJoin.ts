@@ -126,51 +126,53 @@ export interface ControlPlaneNo {
 }
 
 /**
- * Why this machine cannot become a control plane now; null when it can, and
- * when the page does not know: the operator looks at the same before anything
- * is erased.
+ * All the reasons why this machine cannot become a control plane now; none when
+ * it can, and when the page does not know: the operator looks at the same before
+ * anything is erased. First what does not pass by itself.
  */
-export function whyNoControlPlane(h: HostObject, f: ControlPlaneFacts): ControlPlaneNo | null {
+export function whyNoControlPlane(h: HostObject, f: ControlPlaneFacts): ControlPlaneNo[] {
   const title = 'This cluster cannot take another control plane';
+  const reasons: ControlPlaneNo[] = [];
   if (f.shared === 'no') {
-    return {
+    reasons.push({
       title,
       text: 'Its API address belongs to one node. Control planes need an address that they share, from kube-vip or from a load balancer of your own.',
       address: true,
-    };
+    });
   }
   if (!CONTROL_STARTS.includes(h.status?.startedFrom ?? '')) {
-    return {
+    reasons.push({
       title: 'This machine cannot become a control plane',
       text: `It started ${
         networkStart(h) ?? 'in a way that Cloister does not name'
       }. Nobody can tell whether somebody on the way changed what it runs, and a control plane gets the certificates of the cluster. Start it from a boot media that you made, downloaded and wrote yourself, or add it as a worker.`,
-    };
+    });
   }
   const other = f.requests.find(r => r.spec.role === 'control' && isOpen(r));
   if (other) {
-    return {
+    reasons.push({
       title: `${title} now`,
       text: `The request ${other.metadata.name} for a control plane is open, and one joins at a time. Wait until it ends, or close it below.`,
-    };
+    });
   }
   if (f.upgrade === 'Progressing' || f.upgrade === 'Paused') {
-    return {
+    reasons.push({
       title: `${title} now`,
       text: `An upgrade of the cluster is ${
         f.upgrade === 'Paused' ? 'paused' : 'under way'
       }. Add the control plane when it is over.`,
-    };
+    });
   }
   const away = etcdAway(f.etcd ?? [], f.nodes);
-  return away.length === 0
-    ? null
-    : {
-        title: `${title} now`,
-        text: `etcd, the database of the cluster, takes a new member only when all of its members are there, and the one on ${away.join(
-          ', '
-        )} is not Ready. If that node is gone for good, take it out of etcd and delete its Node.`,
-      };
+  if (away.length > 0) {
+    reasons.push({
+      title: `${title} now`,
+      text: `etcd, the database of the cluster, takes a new member only when all of its members are there, and the one on ${away.join(
+        ', '
+      )} is not Ready. If that node is gone for good, take it out of etcd and delete its Node.`,
+    });
+  }
+  return reasons;
 }
 
 /** How many control planes there are with one more, and what that means. Nothing is refused for it. */

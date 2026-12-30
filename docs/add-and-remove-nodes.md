@@ -34,7 +34,21 @@ You then start an upgrade in Headlamp: see [upgrades.md](upgrades.md).
 
 From k4all v2.8.6 the console does it: open **k4all > Add node** in Headlamp, as an administrator of the cluster. Choose
 what the node is for, a worker or a control plane. When the cluster cannot take a second control plane, the page says
-so. Then there are two ways.
+so. Then there are two ways, and a third one for a [machine that waits in Cloister](#machines-that-wait-in-cloister).
+
+**What the new node needs:**
+
+| Way | A worker | A control plane needs also |
+| --- | --- | --- |
+| Every way | The machine reaches the API address of the cluster | An API address that the control planes share; no upgrade of the cluster under way or paused; each member of etcd Ready; no other request for a control plane open |
+| [With a file](#with-a-file-nothing-to-type-on-the-new-machine) | Every node runs k4all v2.8.6 or later; the ISO `k4all-attended` of that release | Nothing more |
+| [With a code](#with-a-code-on-a-machine-that-is-installed) | The machine is installed, with the ISO `k4all-worker` | The ISO `k4all-control` instead |
+| [A machine that waits in Cloister](#make-a-machine-that-waits-a-node-of-this-cluster) | Every node runs k4all v2.8.6 or later; Cloister's boot server; 4 GiB of memory | A start from a boot media that you made, downloaded and wrote yourself, not from the network |
+| [Without the console](#add-a-node-without-the-console) | A login on a control plane | Nothing more, but nothing looks at the upgrade and at etcd for you |
+
+Without a shared API address a request for a control plane is `Failed` at once. For the other three it waits: the message
+has the reason, and it goes on by itself. No code and no file exists until then. A code or a file that is there already
+goes on working.
 
 ### With a file: nothing to type on the new machine
 
@@ -118,9 +132,32 @@ k4all, [upgrade the cluster](upgrades.md).
 | 30080 | also a machine that starts from the network |
 
 It needs 4 GiB of memory. Make the boot media in Cloister, under **Hosts**: the page has the link. Start the machine from
-its ISO or from the network, and it appears on the page by itself.
+its ISO or [from the network](#start-machines-from-the-network), and it appears on the page by itself.
 
 When the page says that your user may not see the machines, it does not know whether one waits: ask an administrator.
+
+#### Start machines from the network
+
+Set your DHCP server by hand. k4all and Cloister run none. Open the boot media in Cloister and press **Show the PXE address
+and settings**: the page has the values for each kind of firmware, a command that fills your TFTP server, and a whole
+configuration for dnsmasq, with the address of your boot server. When the Cloister of the cluster has these values, the
+page **Add node** has a link to them.
+
+| Firmware | Boot file |
+| --- | --- |
+| BIOS | `undionly.kpxe` from your TFTP server |
+| UEFI, with or without Secure Boot | `ipxe-shim.efi` from your TFTP server |
+| iPXE, once it is loaded | `cloister.ipxe` from your TFTP server |
+| UEFI HTTP Boot | the address of `ipxe-shim.efi` on the boot server, as the page shows it |
+
+**The machine does not start?** The page of the boot media says what a machine asked the boot server for last. Nothing
+there means that the DHCP server, the TFTP server or a firewall is the reason. UEFI then often says `PXE-E16: No valid
+offer received`: the DHCP server gave an address and no boot file. `Access Denied` means a boot file without a signature.
+The [guide of Cloister](https://github.com/kalik1/cloister/blob/main/docs/bare-metal.md#from-the-network-pxe) has the
+whole table.
+
+The files at the start cross the network unchecked. So a machine that started this way becomes a worker only when you tick
+the box in the form, and never a control plane. This way was tried on virtual machines only.
 
 ### Make a machine that waits a node of this cluster
 
@@ -198,8 +235,8 @@ In the form, choose **Control plane** under **What it is for**. The rest of the 
   disk. Each needs its own answer.
 - **The join is open for two hours**, no more and no less, and the machine has to begin in the first half hour.
 
-**When the cluster cannot take one, the page says why and the button is off.** Nothing is erased, and you can always add the
-machine as a worker:
+**When the cluster cannot take one, the page says why and the button is off.** With more than one reason it says them all.
+Nothing is erased, and you can always add the machine as a worker:
 
 | Why | What to do |
 | --- | --- |

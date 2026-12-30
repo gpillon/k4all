@@ -359,8 +359,8 @@ export function MachineForm(props: {
   const role = props.control ? chosenRole : 'worker';
   const ttl = machineTtl(role, chosenTtl);
   const etcd = useEtcdPods(role === 'control');
-  const no = role === 'control' ? whyNoControlPlane(host, { ...props.facts, etcd }) : null;
-  const refused = !!no;
+  const reasons = role === 'control' ? whyNoControlPlane(host, { ...props.facts, etcd }) : [];
+  const refused = reasons.length > 0;
   /** A question that went away does not come back by itself. */
   React.useEffect(() => {
     if (refused) {
@@ -433,8 +433,8 @@ export function MachineForm(props: {
           {props.control && (
             <RoleChoice id={fieldId(FORM, 'role')} role={role} onChange={setRole} />
           )}
-          {no ? (
-            <NoControlPlane no={no} />
+          {refused ? (
+            reasons.map(no => <NoControlPlane key={no.text} no={no} />)
           ) : over ? (
             <NetworkStart
               how={over}
@@ -523,7 +523,7 @@ export function MachineForm(props: {
           Back to the machines
         </Button>
       </Stack>
-      {ask === 'control' && !change && !no && (
+      {ask === 'control' && !change && !refused && (
         <ControlPlaneQuestion
           host={host}
           nodes={nodes}
@@ -531,7 +531,7 @@ export function MachineForm(props: {
           onConfirm={() => setAsk('disk')}
         />
       )}
-      {ask === 'disk' && !change && !no && chosen && (
+      {ask === 'disk' && !change && !refused && chosen && (
         <EraseDialog
           host={host}
           role={role}

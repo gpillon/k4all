@@ -73,20 +73,30 @@ export interface CloisterConfigObject {
   status?: { conditions?: Condition[] };
 }
 
-/** Whether the served ClusterConfig has features.cloister.bootServer: older operators have no such setting. */
-export function servesBootServer(crd: unknown): boolean {
+/** Whether the v1alpha1 of a CustomResourceDefinition has a field. */
+function servesField(crd: unknown, path: string[]): boolean {
   const versions = isPlainObject(crd) && isPlainObject(crd.spec) ? crd.spec.versions : null;
   return (
     Array.isArray(versions) &&
     versions.some(v => {
       let schema = v?.name === 'v1alpha1' ? v.schema?.openAPIV3Schema : undefined;
-      for (const field of ['spec', 'features', 'cloister', 'bootServer']) {
+      for (const field of path) {
         schema = schema?.properties?.[field];
       }
       return !!schema;
     })
   );
 }
+
+/** Whether the served ClusterConfig has features.cloister.bootServer: older operators have no such setting. */
+export const servesBootServer = (crd: unknown) =>
+  servesField(crd, ['spec', 'features', 'cloister', 'bootServer']);
+
+/**
+ * Whether Cloister's page of a boot media has the values for a DHCP server:
+ * they came with the field that says what a machine asked for last.
+ */
+export const servesNetworkStart = (crd: unknown) => servesField(crd, ['status', 'networkStart']);
 
 const conditionOf = (o: { status?: { conditions?: Condition[] } } | null, type: string) =>
   o?.status?.conditions?.find(c => c.type === type);

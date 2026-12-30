@@ -29,6 +29,7 @@ import {
   useCloisterConfig,
   useHosts,
   useMayTurnOn,
+  useNetworkStartServed,
 } from '../../api/waitingHostsApi';
 import { classifyError } from '../../model/errors';
 import { HereFrom, MACHINE_SINCE, machineHere, whyNotHere } from '../../model/machineJoin';
@@ -58,6 +59,16 @@ const DESTINATION: Record<HereFrom, string> = {
   later: `Cloister gives an approved machine to a hosted cluster. When all your nodes run k4all ${MACHINE_SINCE} or later, you can also make it a node of this cluster here.`,
   yes: 'A machine has one destination: this cluster, with the button beside it, or a hosted cluster, with its approval in Cloister.',
 };
+
+/** Where the values for the own DHCP server are; nothing with a Cloister that does not have them. */
+function NetworkValues() {
+  return useNetworkStartServed() ? (
+    <Typography variant="body2" color="text.secondary">
+      A machine can also start from the network: set the values in your DHCP server by hand,{' '}
+      <a href={clusterURL(MEDIA_PATH)}>Cloister shows them at the boot media</a>.
+    </Typography>
+  ) : null;
+}
 
 /** What runs then, and what the machines need, before anything is turned on. */
 function TurnOnDialog(props: {
@@ -102,6 +113,7 @@ function TurnOnDialog(props: {
             New machines must reach the nodes of this cluster at port <Mono>30443</Mono>, and to
             start from the network at port <Mono>30080</Mono> too.
           </Typography>
+          <NetworkValues />
           <Typography>
             Nothing is installed on a machine, and nothing on it is erased, before somebody approves
             it. {DESTINATION[props.here]}
@@ -385,6 +397,7 @@ export function WaitingMachines(props: {
         <Typography variant="body2" color="text.secondary">
           {DESTINATION[here]}
         </Typography>
+        <NetworkValues />
         <Button
           variant={waiting.length > 0 ? 'text' : 'outlined'}
           href={clusterURL(MEDIA_PATH)}

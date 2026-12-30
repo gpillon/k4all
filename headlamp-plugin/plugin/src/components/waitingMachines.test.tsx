@@ -48,6 +48,8 @@ let cluster: {
   cloister: Cloister;
   /** The served ClusterConfig has features.cloister.bootServer. */
   setting: boolean;
+  /** Cloister shows the values for a start from the network; undefined: no Cloister. */
+  network?: boolean;
   /** The release has the component cloister-boot. */
   component: boolean;
   condition?: Partial<Condition>;
@@ -103,6 +105,11 @@ async function server(url: string, init?: { method?: string; body?: string }): P
     };
     const spec = { properties: { features: { properties: { cloister } } } };
     const openAPIV3Schema = { properties: { spec } };
+    return { spec: { versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema } }] } };
+  }
+  if (path.endsWith('/bootmedia.cloister.magesgate.com') && cluster.network !== undefined) {
+    const status = { properties: { phase: {}, ...(cluster.network ? { networkStart: {} } : {}) } };
+    const openAPIV3Schema = { properties: { spec: {}, status } };
     return { spec: { versions: [{ name: 'v1alpha1', schema: { openAPIV3Schema } }] } };
   }
   if (path.endsWith('/nodejoinrequests.k4all.magesgate.com')) {
@@ -329,6 +336,38 @@ describe('the machines that wait', () => {
     await pass(10100);
     expect(machines()[0].textContent).toMatch(/^host-1Serial number: not reported/);
     expect(machines()[0].textContent).toContain('Last seen: not known');
+  });
+});
+
+describe('a start from the network', () => {
+  const VALUES = 'Cloister shows them at the boot media';
+  const link = () => screen.queryByRole('link', { name: VALUES })?.getAttribute('href');
+
+  it.each<[boolean | undefined, string]>([
+    [true, 'shows the values for the DHCP server'],
+    [false, 'is older'],
+    [undefined, 'cannot be asked'],
+  ])('with the way to its values only when Cloister has them (%s: it %s)', async network => {
+    on();
+    cluster.network = network;
+    await open();
+    expect(text()).toContain('No machine waits.');
+    if (network) {
+      expect(text()).toContain('set the values in your DHCP server by hand');
+      expect(link()).toMatch(/\/cloister\/hosts\/media$/);
+    } else {
+      expect(text()).not.toContain('DHCP');
+      expect(link()).toBeUndefined();
+    }
+  });
+
+  it('is said beside its port too, before the boot server is turned on', async () => {
+    cluster.cloister = { enabled: true };
+    cluster.network = true;
+    await open();
+    await press('Turn on the boot server');
+    expect(screen.getByRole('dialog').textContent).toMatch(/30080 too\..*in your DHCP server/);
+    expect(link()).toMatch(/\/cloister\/hosts\/media$/);
   });
 });
 
@@ -821,6 +860,17 @@ describe('a machine that waits becomes a node of this cluster', () => {
         expect(isOff(ADD)).toBe(false);
       }
     );
+
+    it('says all the reasons at once, not the first one only', async () => {
+      cluster.shared = false;
+      cluster.hosts = [ready({ startedFrom: 'Network' })];
+      await filled();
+      choose(ROLE);
+      await pass(10);
+      expect(text()).toContain('Its API address belongs to one node.');
+      expect(text()).toContain('It started over the network.');
+      expect(isOff(ADD)).toBe(true);
+    });
 
     it('the question goes when the cluster cannot take one any more', async () => {
       await filled();

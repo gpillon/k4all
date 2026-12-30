@@ -412,8 +412,9 @@ describe('a control plane from a machine that waits', () => {
     nodes: [node('a'), node('w', false)],
   };
   const said = (more: Partial<ControlPlaneFacts>, h = host()) => {
-    const no = whyNoControlPlane(h, { ...GOOD, ...more });
-    return no && `${no.title}: ${no.text}`;
+    const all = whyNoControlPlane(h, { ...GOOD, ...more }).map(no => `${no.title}: ${no.text}`);
+    expect(all.length).toBeLessThan(2);
+    return all[0] ?? null;
   };
 
   it('is possible, also when the page does not know everything: the operator looks again', () => {
@@ -443,6 +444,24 @@ describe('a control plane from a machine that waits', () => {
       );
     }
   );
+
+  it('has every reason that is known, first what does not pass by itself', () => {
+    const facts: ControlPlaneFacts = {
+      shared: 'no',
+      upgrade: 'Paused',
+      requests: [request('control', 'Ready')],
+      etcd: [member('a', false)],
+      nodes: GOOD.nodes,
+    };
+    const all = whyNoControlPlane(host([SSD], { startedFrom: 'Network' }), facts);
+    expect(all.map(no => no.text)).toEqual([
+      expect.stringContaining('belongs to one node'),
+      expect.stringContaining('It started over the network'),
+      expect.stringContaining('one joins at a time'),
+      expect.stringContaining('is paused'),
+      expect.stringContaining('the one on a is not Ready'),
+    ]);
+  });
 
   it('knows a control plane without a member of etcd, and an etcd outside the cluster', () => {
     const nodes = [node('a'), node('b'), node('w', false)];

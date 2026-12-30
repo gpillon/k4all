@@ -1265,6 +1265,12 @@ Host, the page has no such part and no word about it.
 | the Hosts are forbidden | the right is missing. Never "No machine waits" |
 | the cluster does not answer | the same, but the machines that it knew stay |
 
+A start from the network needs values in the DHCP server of the admin. The part
+links to them, on Cloister's page of the boot media, in the list and beside
+the port in the question. Only when the served kind BootMedia has
+`status.networkStart` (`servesNetworkStart`): the values came with it. Without
+that kind, or when it cannot be read, there is no word about them.
+
 The button writes `features.cloister.bootServer.enabled` at once, outside
 any settings draft. The sentence on what becomes of a machine
 (`DESTINATION`) names this cluster only when it can be one.
@@ -1307,7 +1313,8 @@ or with an open request, has a sentence in the place of the button.
   it, which are the ones of the operator: change both. No shared API address, a
   start other than `CONTROL_STARTS`, an open request for a control plane, a
   ClusterUpgrade under way or paused, a member of etcd that is not Ready. The
-  form says the reason and its button is off; a question that is open goes away.
+  form says each reason that is known, first what does not pass by itself, and
+  its button is off; a question that is open goes away.
   What the page cannot read is no reason: the operator says it before anything
   is erased.
 - In the list of requests: the machine with its model and serial number, which
@@ -1729,7 +1736,7 @@ therefore wrapped in `K4allLive` (`src/api/live.tsx`, logic in
 | Ingresses on the nginx class | `list,watch` on `ingresses` (`networking.k8s.io`); "Switch to traefik": `patch` on `ingresses`, and on `services` for backend-protocol HTTPS |
 | v2.7.0 pages | `list` on `kubevirts` (`kubevirt.io`), `storageclasses`, `storageprofiles` (`cdi.kubevirt.io`), `cephclusters` (`ceph.rook.io`); `get` on the kubevirt-manager leftovers; saving and Pause / Resume: `patch` on `clusterconfigs` |
 | Network page (3.12) | `list` on `networkbridges`, `clusternetworks`, `networktests`, `firewallrules`; `list` on nmstate's `nodenetworkstates`, `nodenetworkconfigurationpolicies`, `nodenetworkconfigurationenactments` and on `network-attachment-definitions` (`k8s.cni.cncf.io`). Before a bridge is deleted: `list` on `pods` and `virtualmachines` (`kubevirt.io`). Changes: `create,patch,delete` on the four k4all kinds (Keep the change and Undo now are patches; undoing an object never confirmed is a delete) |
-| Add node (3.13) | `create,list,delete` on `nodejoinrequests`, `get,list` on Cloister's `hosts` in `cloister-system`, `get` on Secrets in `k4all-operator-system` (the code, the file), `get` the ConfigMap `kube-system/kubeadm-config` and the CustomResourceDefinition of the kind, `list` pods in `kube-system` (the members of etcd, for a control plane from a waiting machine). For cluster admins only: no role of `distribution/rbac.yaml` has them |
+| Add node (3.13) | `create,list,delete` on `nodejoinrequests`, `get,list` on Cloister's `hosts` in `cloister-system`, `get` on Secrets in `k4all-operator-system` (the code, the file), `get` the ConfigMap `kube-system/kubeadm-config` and the CustomResourceDefinitions of the kind and of Cloister's boot media, `list` pods in `kube-system` (the members of etcd, for a control plane from a waiting machine). For cluster admins only: no role of `distribution/rbac.yaml` has them |
 | Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to), `list` pods in `headlamp` (the node this page runs on, 3.11); without them the pages say "unknown" or give the rule |
 
 The plugin asks the API server (SelfSubjectAccessReview via
