@@ -4,10 +4,12 @@ installation, and what restore-on-node.sh does on the node."""
 
 import base64
 import copy
+import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -18,6 +20,7 @@ from conftest import REPO
 from planner import UPGRADE
 from release_planner import restore_test
 from test_lab_workflow import WORKFLOWS
+from test_published_checks import real_graph
 
 VM = os.path.join(REPO, "bootc", "tests", "vm")
 CHECKS = os.path.join(VM, "restore-checks.py")
@@ -51,6 +54,7 @@ def cluster(max_pods=250, virt=False, release="v2.8.5", operator="v0.8.4", kept=
 
 
 AS_INSTALLED, CHANGED = cluster(), cluster(211, True, kept="uid-1")
+PATCHED = cluster(211, True, release="v2.8.999", kept="uid-1")
 
 
 def checks(*args, given=""):
@@ -118,17 +122,38 @@ def test_a_cluster_that_cannot_be_read_has_no_facts(given):
     assert proc.returncode == 1 and proc.stdout == "" and "cannot read the cluster" in proc.stderr
 
 
+def test_what_is_not_set_in_two_ways_is_one_line_at_the_end(tmp_path):
+    # an installation writes `false` and "", and the cluster leaves them out
+    before, after = facts(CHANGED, tmp_path / "before"), facts(cluster(250, False), tmp_path / "after")
+    found = json.loads(after.read_text())
+    del found["setting features.argocd"]
+    after.write_text(json.dumps(dict(found, **{"setting features.argocd.enabled": "false", "setting proxy.httpProxy": ""})))
+    lines = checks("compare", before, after).stdout.splitlines()
+    assert lines[:2] == [
+        "✗ setting features.virt.enabled: true before the backup, false after the restore",
+        "✗ setting nodes.kubelet.maxPods: 211 before the backup, 250 after the restore"]
+    assert lines[-1] == ("✗ not set, before and after, and written in another way: features.argocd, "
+                         "features.argocd.enabled, proxy.httpProxy")
+    # it counts: for some settings `false` and nothing are not the same
+    found = dict(json.loads(before.read_text()), **{"setting features.virt.hangar.nodeAgent": "false"})
+    after.write_text(json.dumps(found))
+    assert checks("compare", before, after).returncode == 1
+
+
 def test_a_test_that_changed_nothing_proves_nothing(tmp_path):
     old, new = facts(AS_INSTALLED, tmp_path / "old"), facts(CHANGED, tmp_path / "new")
     assert checks("changed", old, new).returncode == 0
     proc = checks("changed", old, facts(cluster(211, False, kept="x"), tmp_path / "half"))
     assert proc.returncode == 1
     assert "✗ not changed: component kubevirt: Skipped as installed, Skipped before the backup" in proc.stdout
+    patched = facts(PATCHED, tmp_path / "patched")
+    assert checks("changed", new, patched, "release osImage.imageTag").returncode == 0
+    assert checks("changed", new, new, "release osImage.imageTag").returncode == 1
 
 
 # --- its steps --------------------------------------------------------------------------
-# The VM: WORLD/now.json has what kubectl gives, and WORLD/changed.json what it is after
-# the changes of a user.
+# The VM: WORLD/now.json has what kubectl gives, WORLD/changed.json what it is after
+# the changes of a user, and WORLD/patched.json after the cluster patch.
 SSH = r"""#!%s
 import json, os, sys
 world, command = os.environ["WORLD"], " ".join(sys.argv[1:])
@@ -139,6 +164,17 @@ now = json.load(open(path("now.json")))
 ARCHIVE = "/var/opt/k4all/backups/k4all-backup-n-1.tar.gz"
 if "patch clusterconfig" in command:
     os.replace(path("changed.json"), path("now.json"))
+elif "k4all-upgrade status --json" in command:
+    print('{"version": "v2.8.5"}')
+elif "cat /usr/local/share/k4all-release.yaml" in command:
+    print("the manifest of the image")
+elif "k4all-upgrade run --yes" in command:
+    import urllib.request
+    # the node reads what the host serves
+    urllib.request.urlopen("http://127.0.0.1:%%s/upgrade-graph.json" %% os.environ["GRAPH_PORT"]).read()
+    if os.environ.get("SYNC_FAILS"):
+        sys.exit(int(os.environ["SYNC_FAILS"]))
+    os.replace(path("patched.json"), path("now.json"))
 elif "k4all-backup.sh" in command:
     open(path("backup"), "w").write("the archive")
 elif "ls /var/opt" in command:
@@ -169,30 +205,48 @@ set -eu
 part="$(basename "$WORK_DIR")"
 echo "$part $1 disk=${DATA_DISK:-} smbios=${BOOT_SMBIOS:-}" >> "$WORLD/install.log"
 touch "$WORK_DIR/disk.qcow2" "$WORK_DIR/boot-serial.log"
-[ -e "$WORK_DIR/../vm-before/disk.qcow2" ] && [ "$part" = vm-after ] && { echo "two disks"; exit 9; }
-if [ "$part" = vm-after ]; then
-    cp "$WORLD/after.json" "$WORLD/now.json"
+[ "$(ls "$WORK_DIR"/../vm-*/disk.qcow2 | wc -l)" = 1 ] || { echo "two disks"; exit 9; }
+if [ "$part" != vm-before ]; then
+    cp "$WORLD/${part#vm-}-restored.json" "$WORLD/now.json"
     [ "${RESTORES:-yes}" = no ] || touch "$WORLD/restored"
 fi
-INSTALL_RESULT="${INSTALL_FAILS:-0}" bash -c "$AFTER_INSTALL"
+GUEST_HOST_IP=127.0.0.1 GUEST_HOST_BIND=127.0.0.1 INSTALL_RESULT="${INSTALL_FAILS:-0}" bash -c "$AFTER_INSTALL"
 """
 
 
+NEXT_PATCH = r"""#!/usr/bin/env python3
+import os, sys
+assert sys.argv[1:4] == ["next-patch", os.environ["VM_GRAPH"], "v2.8.5"], sys.argv
+out = sys.argv[-1]
+os.makedirs(out)
+for name in ("upgrade-graph.json", "k4all-release.yaml"):
+    open(os.path.join(out, name), "w").write(open(sys.argv[4]).read())
+print("v2.8.999")
+"""
+
+
+def free_port():
+    with socket.socket() as one:
+        one.bind(("127.0.0.1", 0))
+        return one.getsockname()[1]
+
+
 class Steps:
-    def __init__(self, path, after=CHANGED, changed=CHANGED):
+    def __init__(self, path, after=CHANGED, changed=CHANGED, patched=PATCHED):
         self.path, self.world, self.evidence = path, path / "world", path / "evidence"
         for name in ("vm", "bin", "world"):
             (path / name).mkdir()
         for name in ("restore-test.sh", "restore-checks.py", "restore-on-node.sh", "node-checks.py"):
             shutil.copy(os.path.join(VM, name), path / "vm" / name)
-        for name, text in (("vm/vm-ssh.sh", SSH), ("vm/install", INSTALL),
+        for name, text in (("vm/vm-ssh.sh", SSH), ("vm/install", INSTALL), ("vm/vm-graph.py", NEXT_PATCH),
                            ("vm/collect.sh", '#!/bin/bash\nmkdir -p "$1"\n'),
                            # what is on the disk
                            ("bin/mke2fs", '#!/bin/bash\ncd "${@: -2:1}" && find . -type f | sort > "$WORLD/disk"\n'),
                            ("bin/qemu-img", '#!/bin/bash\ncp "$4" "$5"\n')):
             (path / name).write_text(text)
             (path / name).chmod(0o755)
-        for name, objects in (("now", AS_INSTALLED), ("changed", changed), ("after", after)):
+        for name, objects in (("now", AS_INSTALLED), ("changed", changed), ("after-restored", after),
+                              ("patched", PATCHED), ("patched-restored", patched)):
             (self.world / (name + ".json")).write_text(json.dumps(objects))
 
     def run(self, **env):
@@ -201,6 +255,7 @@ class Steps:
             stdin=subprocess.DEVNULL, timeout=120, env=dict(
                 os.environ, PATH="%s:%s" % (self.path / "bin", os.environ["PATH"]), WORLD=str(self.world),
                 WORK_DIR=str(self.path / "work"), EVIDENCE_DIR=str(self.evidence), PAUSE="0", STILL_AFTER="0",
+                STILL_AFTER_PATCH="0", VM_GRAPH="the graph of the release", GRAPH_PORT=str(free_port()),
                 SETTLE_TIMEOUT="2", CHANGE_TIMEOUT="2", INSTALL=str(self.path / "vm" / "install"), **env))
         self.said = proc.stdout + proc.stderr
         return proc.returncode
@@ -212,14 +267,19 @@ class Steps:
 def test_a_cluster_that_comes_back_as_it_was_is_green(tmp_path):
     test = Steps(tmp_path)
     assert test.run() == 0, test.said
-    assert "✓ the restored cluster is as it was before the backup" in test.said
-    first, second = test.installs()
+    assert "✓ the restored cluster is as it was before the backup, in both rounds" in test.said
+    first, second, third = test.installs()
+    assert third == second.replace("vm-after", "vm-patched")
     assert first == "vm-before x.iso disk= smbios="
     assert second.startswith("vm-after x.iso disk=%s smbios=type=11,value=" % (tmp_path / "work/backup.qcow2"))
     # the backup, and what puts it into its place
     assert (test.world / "disk").read_text().split() == ["./k4all-backup-n-1.tar.gz", "./restore-on-node.sh"]
-    # two looks at the restored cluster, and nothing left of the keys of the cluster
-    assert (test.evidence / "differences.txt").read_text().count("✓ all 14 facts") == 2
+    # two looks at each restored cluster, and nothing left of the keys of the cluster
+    assert (test.evidence / "differences.txt").read_text().count("✓ all 14 facts") == 4
+    assert "✓ changed: release osImage.imageTag: v2.8.5 as installed, v2.8.999 before the backup" in test.said
+    # no timer of the restored node asks for a graph that nobody serves any more
+    config = [line for line in (test.world / "ssh.log").read_text().splitlines() if "k4all-upgrade.yaml" in line]
+    assert len(config) == 3
     assert not list(tmp_path.glob("work/**/*backup*"))
     assert not [name for name in test.evidence.rglob("*") if "tar" in name.name]
 
@@ -251,6 +311,15 @@ def test_a_cluster_that_differs_is_red_and_says_what(tmp_path, after, said):
     assert said in end, test.said
 
 
+def test_the_release_of_the_image_over_a_newer_cluster_patch_is_red(tmp_path):
+    # k4all#562, and the first round does not see it
+    test = Steps(tmp_path, patched=CHANGED)
+    assert test.run() == 1 and len(test.installs()) == 3
+    assert "✓ the first round: a cluster on the release of the ISO" in test.said
+    assert test.said.rstrip().endswith(
+        "✗ release osImage.imageTag: v2.8.999 before the backup, v2.8.5 after the restore")
+
+
 def test_a_component_that_never_comes_back_is_red(tmp_path):
     after = copy.deepcopy(CHANGED)
     after["get clusterconfigs"]["items"].pop()
@@ -262,6 +331,8 @@ def test_a_component_that_never_comes_back_is_red(tmp_path):
 @pytest.mark.parametrize("changed, env, said, installed", [
     (AS_INSTALLED, {}, "✗ the changes are not done after 2 s: this says nothing about a restore", 1),
     (CHANGED, {"INSTALL_FAILS": "1"}, "✗ the first installation failed: this says nothing about a restore", 1),
+    (CHANGED, {"SYNC_FAILS": "1"}, "✗ the cluster did not get v2.8.999 (exit 1): this says nothing about a restore", 2),
+    (CHANGED, {"SYNC_FAILS": "3"}, "✗ the cluster did not get v2.8.999 (exit 3): this says nothing about a restore", 2),
     (CHANGED, {"RESTORES": "no"}, "✗ the node did not restore the backup", 2)])
 def test_a_test_that_did_not_get_so_far_is_red_and_says_so(tmp_path, changed, env, said, installed):
     test = Steps(tmp_path, changed=changed)
@@ -406,7 +477,7 @@ def test_a_run_with_other_scripts_can_never_leave_a_result():
 def test_the_test_takes_the_published_files_and_compares_them():
     given = JOBS["restore"]["with"]
     assert given == {"candidate_version": "${{ needs.look.outputs.version }}", "restore": True, "iso_source": "release",
-                     "assets": "${{ needs.look.outputs.assets }}", "evidence_name": "restore-test"}
+                     "graph_artifact": "restore-test-graph", "assets": "${{ needs.look.outputs.assets }}", "evidence_name": "restore-test"}
     vm = VM_TEST["jobs"]["vm"]
     assert step(vm, "The ISO to install")["env"]["ISO_ASSETS"] == \
         "${{ (matrix.job == 'fresh' || matrix.job == 'restore') && inputs.assets || '' }}"
@@ -418,13 +489,51 @@ def test_the_test_takes_the_published_files_and_compares_them():
 
 @pytest.mark.parametrize("env, matrix", [
     ({}, True), ({"SCRIPTS": "a" * 40}, True), ({"CANDIDATE": "v2.8.5-rc.1"}, True),
+    ({"ISO_SOURCE": "artifact"}, False), ({"ASSETS": '{"upgrade-graph.json": "sha256:%064d"}' % 0}, False),
     ({"CANDIDATE": "main"}, False), ({"SYNC_FROM": "v2.8.0"}, False), ({"SCRIPTS": "main; id"}, False)])
 def test_a_restore_test_is_the_only_job_of_its_run(tmp_path, env, matrix):
     (tmp_path / "output").write_text("")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "curl").write_text('#!/bin/bash\necho "${@: -1}" > "$3"\n')
+    (tmp_path / "bin" / "curl").chmod(0o755)
+    os.symlink(os.path.join(REPO, "bootc"), tmp_path / "bootc")
     proc = subprocess.run(
-        ["bash", "-c", step(VM_TEST["jobs"]["plan"], "The job of the restore test")["run"]], check=False,
-        capture_output=True, text=True, env=dict(os.environ, **dict(
-            dict(CANDIDATE="v2.8.5", SYNC_FROM="", SCRIPTS="", GITHUB_OUTPUT=str(tmp_path / "output")), **env)))
+        ["bash", "-c", step(VM_TEST["jobs"]["plan"], "The graph and the job of the restore test")["run"]], check=False,
+        cwd=tmp_path, capture_output=True, text=True, env=dict(os.environ, **dict(
+            dict(CANDIDATE="v2.8.5", SYNC_FROM="", SCRIPTS="", ISO_SOURCE="release", ASSETS="",
+                 PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), RUNNER_TEMP=str(tmp_path),
+                 GITHUB_REPOSITORY="gpillon/k4all", GITHUB_OUTPUT=str(tmp_path / "output")), **env)))
     assert (proc.returncode == 0) is matrix, proc.stdout
     found = (tmp_path / "output").read_text()
     assert [job["job"] for job in json.loads(found.partition("=")[2] or "[]")] == (["restore"] if matrix else [])
+    if matrix:
+        assert (tmp_path / "vm-test/upgrade-graph.json").read_text() == (
+            "https://github.com/gpillon/k4all/releases/download/%s/upgrade-graph.json\n" % env.get("CANDIDATE", "v2.8.5"))
+
+
+# --- the cluster patch that no release has -----------------------------------------------
+def test_the_made_up_cluster_patch_is_one_that_the_cluster_takes(tmp_path):
+    (tmp_path / "graph.json").write_text(json.dumps(real_graph("v2.8.2")))
+    with open(os.path.join(REPO, "bootc/overlay/usr/local/share/k4all-release.yaml"), encoding="utf-8") as fh:
+        image = fh.read()
+    (tmp_path / "image.yaml").write_text(image)
+    url, out = "http://10.0.2.2:8099/k4all-release.yaml", tmp_path / "www"
+
+    def next_patch(release):
+        return subprocess.run(
+            [sys.executable, os.path.join(VM, "vm-graph.py"), "next-patch", tmp_path / "graph.json", release,
+             tmp_path / "image.yaml", "--manifest-url", url, "--output-dir", out],
+            capture_output=True, text=True, check=False)
+    proc = next_patch("v2.8.2")
+    assert (proc.returncode, proc.stdout) == (0, "v2.8.999\n"), proc.stderr
+    data = (out / "k4all-release.yaml").read_bytes()
+    entry = json.loads((out / "upgrade-graph.json").read_text())["clusterPatches"][-1]
+    assert (entry["version"], entry["imageRelease"], entry["manifest"], entry["manifestSha256"]) == (
+        "v2.8.999", "v2.8.2", url, hashlib.sha256(data).hexdigest())
+    # nothing but the release is another one
+    made, old = yaml.safe_load(data), yaml.safe_load(image)
+    assert made["spec"]["osImage"].pop("imageTag") == "v2.8.999"
+    del old["spec"]["osImage"]["imageTag"]
+    assert made == old
+    # of a release that is not the end of the graph the node would take a hop first
+    assert next_patch("v2.7.8").returncode == 1

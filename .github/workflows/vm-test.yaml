@@ -258,14 +258,16 @@ jobs:
             '[{job: "sync", start: $from, id: "sync-\($from)", name: "sync from \($from)", hopTimeout: 3600}]')
           echo "matrix=${MATRIX}" | tee -a "$GITHUB_OUTPUT"
 
-      - name: The job of the restore test
-        # It has no graph: nothing is upgraded.
+      - name: The graph and the job of the restore test
+        # The graph that the release publishes. The test adds a cluster patch to it.
         id: restore
         if: inputs.restore
         env:
           CANDIDATE: ${{ inputs.candidate_version }}
           SYNC_FROM: ${{ inputs.sync_from }}
           SCRIPTS: ${{ inputs.restore_scripts }}
+          ISO_SOURCE: ${{ inputs.iso_source }}
+          ASSETS: ${{ inputs.assets }}
         run: |
           set -euo pipefail
           [[ $CANDIDATE =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
@@ -273,6 +275,15 @@ jobs:
           [ -z "$SYNC_FROM" ] || { echo "::error::restore and sync_from are two tests: give one"; exit 1; }
           [[ $SCRIPTS =~ ^([0-9a-f]{40})?$ ]] \
             || { echo "::error::restore_scripts must be a commit, 40 digits, got '${SCRIPTS}'"; exit 1; }
+          [ "$ISO_SOURCE" = release ] || { echo "::error::a restore test takes the files of a release: iso_source release"; exit 1; }
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          mkdir -p vm-test
+          bootc/tests/download.sh curl -fsSL -o vm-test/upgrade-graph.json \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${CANDIDATE}/upgrade-graph.json"
+          if [ -n "$ASSETS" ]; then
+            python3 bootc/upgrade/release-planner.py same-files --assets "$ASSETS" \
+              --dir vm-test upgrade-graph.json
+          fi
           echo 'matrix=[{"job": "restore", "start": "", "id": "restore", "name": "restore", "hopTimeout": 0}]' \
             | tee -a "$GITHUB_OUTPUT"
 
@@ -386,7 +397,6 @@ jobs:
         run: python3 bootc/tests/refused.py download "$RUNNER_TEMP/download-failed"
 
       - name: Upload the test graph
-        if: ${{ !inputs.restore }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: ${{ inputs.graph_artifact || 'vm-test-graph' }}
@@ -431,7 +441,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso sshpass zstd
 
       - name: Download the test graph
-        if: matrix.job != 'restore'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ${{ inputs.graph_artifact || 'vm-test-graph' }}
@@ -547,6 +556,7 @@ jobs:
           OPERATOR_TIMEOUT: "1800"
           KNOWN_UNITS: bootc/tests/vm/known-failed-units.txt
           INSTALLED_RELEASE: ${{ inputs.candidate_version }}
+          VM_GRAPH: ${{ env.VM_DIR }}/graph/upgrade-graph.json
         run: bootc/tests/vm/restore-test.sh "${{ steps.iso.outputs.iso }}"
 
       - name: Only a refused download?

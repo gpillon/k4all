@@ -4,7 +4,7 @@
 restore-test.sh.
 
     restore-checks.py facts < objects           {fact: value}, as JSON
-    restore-checks.py changed INSTALLED BEFORE
+    restore-checks.py changed INSTALLED BEFORE [FACT ...]
     restore-checks.py compare BEFORE AFTER
 
 facts: ``objects`` is what kubectl prints with -o json, one document after the other:
@@ -12,13 +12,15 @@ the ClusterConfig, the ReleaseManifest, the nodes, the workloads, and the object
 that the test made. A fact is one line for a person: "setting nodes.kubelet.maxPods".
 Exit 1 when the ClusterConfig or the ReleaseManifest is not there.
 
-changed: exit 0 when each fact of CHANGES has another value in BEFORE than in
+changed: exit 0 when each FACT (default: CHANGES) has another value in BEFORE than in
 INSTALLED. Else the test would prove nothing, and it says which one has not.
 
 compare: every fact that differs, with its value before the backup and after the
 restore. Exit 0: none does. Exit 1: a setting, the release or an object of the user
 differs, and nobody brings that back. Exit 3: only what the operator still works on can
-differ: components, workloads, the node.
+differ: components, workloads, the node. An installation writes each setting, and a
+cluster leaves out those that are not set: false, empty or not there. Such a
+difference counts too, and all of them are one line, below the real ones.
 """
 
 import argparse
@@ -31,6 +33,9 @@ CHANGES = ("setting features.virt.enabled", "setting nodes.kubelet.maxPods", "co
 # The facts that settle by themselves, by their first word.
 SETTLES = ("component", "workload", "node")
 GONE = "not there"
+NOT_SET = (GONE, "false", "", "{}", "[]")
+# In which order a person reads them, by their first word.
+ORDER = ("setting", "release", "object", "component", "node", "workload")
 
 
 def documents(text):
@@ -87,7 +92,8 @@ def facts_of(items):
 def differences(before, after):
     """[(fact, value before, value after)]"""
     return [(name, before.get(name, GONE), after.get(name, GONE))
-            for name in sorted(set(before) | set(after)) if before.get(name) != after.get(name)]
+            for name in sorted(set(before) | set(after), key=lambda name: (ORDER.index(name.split()[0]), name))
+            if before.get(name) != after.get(name)]
 
 
 def short(value):
@@ -111,7 +117,7 @@ def cmd_facts(_):
 def cmd_changed(args):
     old, new = read(args.installed), read(args.before)
     code = 0
-    for name in CHANGES:
+    for name in args.facts or CHANGES:
         was, now = old.get(name, GONE), new.get(name, GONE)
         same = was == now
         print("%s %s: %s as installed, %s before the backup"
@@ -123,8 +129,13 @@ def cmd_changed(args):
 def cmd_compare(args):
     before = read(args.before)
     found = differences(before, read(args.after))
+    unset = [name for name, was, now in found if was in NOT_SET and now in NOT_SET]
     for name, was, now in found:
-        print("✗ %s: %s before the backup, %s after the restore" % (name, short(was), short(now)))
+        if name not in unset:
+            print("✗ %s: %s before the backup, %s after the restore" % (name, short(was), short(now)))
+    if unset:
+        print("✗ not set, before and after, and written in another way: %s"
+              % ", ".join(name.partition(" ")[2] for name in unset))
     if not found:
         print("✓ all %d facts are as before the backup" % len(before))
         return 0
@@ -140,6 +151,8 @@ def main(argv=None):
         command = sub.add_parser(name)
         command.add_argument(first)
         command.add_argument(second)
+        if name == "changed":
+            command.add_argument("facts", nargs="*", metavar="fact")
         command.set_defaults(run=run)
     args = parser.parse_args(argv)
     return args.run(args)

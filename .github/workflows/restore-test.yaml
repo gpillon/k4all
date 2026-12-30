@@ -104,6 +104,7 @@ jobs:
       iso_source: release
       restore: true
       evidence_name: restore-test
+      graph_artifact: restore-test-graph
 
   result:
     name: result
