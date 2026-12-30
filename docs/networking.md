@@ -111,7 +111,7 @@ reboots by hand, the address is away for about 15 to 20 seconds: another
 control plane takes it only when kube-vip's lease has run out. The other
 control planes still answer on their own addresses. Before the reboot of an
 upgrade the node gives the address to another control plane, and it is away
-for about a second: see [Before a reboot](kube-vip.md#before-a-reboot). A change of the main bridge moves the
+for one to five seconds: see [Before a reboot](kube-vip.md#before-a-reboot). A change of the main bridge moves the
 address too: see
 [The bridge on the main interface](headlamp-plugin.md#the-bridge-on-the-main-interface).
 

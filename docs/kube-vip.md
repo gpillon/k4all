@@ -48,8 +48,8 @@ On the node that has it, `ip -4 -o addr show | grep 192.0.2.10/` shows the addre
 
 ## When the address does not answer
 
-**For about a second** that is normal in an upgrade: before the control plane that has the address reboots, it gives it to
-another one, see [Before a reboot](#before-a-reboot).
+**For one to five seconds** that is normal in an upgrade: before the control plane that has the address reboots, it gives it
+to another one, see [Before a reboot](#before-a-reboot).
 
 **For 15 to 20 seconds** that is normal, when the control plane that had it stops in another way: a reboot by hand, a
 fault. The lease has to run out before another one takes the address.
@@ -131,6 +131,8 @@ in a hop, in the rollback of a hop, and for the kernel arguments of the [node se
 `kube-vip.yaml` to `/etc/kubernetes/kube-vip.yaml.k4all-aside`, waits until another node answers at the address, stops the
 kubelet, and moves the file back for the next boot. A hop is done by the release that the node leaves, so a hop **from** a
 release before v2.8.6 does not do it.
+
+The address is away for one to five seconds: the others look at the lease every two to four seconds.
 
 The reboot goes on without it, and the address is away for 15 to 20 seconds, when
 
