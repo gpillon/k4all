@@ -1,7 +1,7 @@
 # Add and remove nodes
 
-A cluster starts with its bootstrap node. Others join it by hand: a command on a control plane makes a code, and a
-command on the new node takes it.
+A cluster starts with its bootstrap node. Others join it with a code: the console makes it, or a command on a control
+plane, and a command on the new node takes it.
 
 ## Before the first one joins
 
@@ -29,6 +29,36 @@ You then start an upgrade in Headlamp: see [upgrades.md](upgrades.md).
   see [LoadBalancer addresses from the control plane](networking.md#loadbalancer-addresses-from-the-control-plane).
 
 ## Add a node
+
+From k4all v2.8.6 the console does it: open **k4all > Add node** in Headlamp, as an administrator of the cluster.
+
+1. **Choose what the node is for**, a worker or a control plane. When the cluster cannot take a second control plane,
+   the page says so.
+2. **Install the machine** with the ISO that the page names: `k4all-worker` or `k4all-control`, of the release that your
+   nodes run. They ask nothing and erase the disk. `k4all-attended` with that role does the same and asks. The node
+   restarts once more after the installation, and then waits. See [install.md](install.md) for the ISO and the first
+   login.
+3. **Make the code.** A machine can join for 30 minutes, if you do not choose another time. For a control plane the page
+   asks once more, because that code opens the certificates of the cluster.
+4. **Log in to the machine and type what the page shows.** From v2.8.3 that is a command that asks for the code, and
+   then the code. For an older ISO it is one line with the code in it. The page knows the release of your nodes, and you
+   can choose the other form.
+5. **Wait on the page.** It shows the node some seconds after it has joined, and says when it is `Ready`, which takes
+   some minutes.
+
+The code is for one machine. It ends when a node has joined, when the time is over, and when you close the join on the
+page.
+
+**When the page says that more than one machine joined with the same code,** look at the nodes that it names. One that
+you do not know is a machine of somebody else: [remove it](#remove-a-node). The code of a control plane also gave it the
+certificates of the cluster, and they still work when the node is gone.
+
+The page lists the open and the closed requests. They are objects of the kind `NodeJoinRequest`, so `kubectl get
+nodejoinrequests` shows them too.
+
+## Add a node without the console
+
+For a cluster before v2.8.6, or one without Headlamp.
 
 **1. Take the ISO of the release that your nodes run.** On a node, the line `Release:` says it, not the line `Cluster:`:
 
@@ -90,6 +120,7 @@ A control plane takes your workloads as well: k4all removes the taint that would
 | What you see | What to do |
 |---|---|
 | `Not joining: see the error above about the API endpoint` | The node does not find the API address. A name has to resolve on each node: see [What to do](networking.md#what-to-do) |
+| the page says `Not used` | No machine used the code in time. Make another one. The machine did not change, so it does not have to be installed again |
 | five minutes without a word after `Running pre-flight checks`, then an error | The code has expired. Make a new one. The node did not change, so it does not have to be installed again |
 | a control plane whose join stopped halfway | Do not try again on top of it. The login prompt of the node says so: see [upgrades.md](upgrades.md) |
 

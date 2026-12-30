@@ -25,6 +25,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 | **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
+| **Add node** (v2.8.6) | Let one new machine join the cluster: a code for a worker or a control plane, what to type on the machine, the time that is left, and the node when it is there. For administrators of the cluster. See [add-and-remove-nodes.md](add-and-remove-nodes.md#add-a-node). |
 | **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
 | **Backups** (v2.7.5) | Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console. |
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
@@ -33,7 +34,7 @@ The Node page of Headlamp also gets a k4all section: role, release, upgrade
 phase, network interfaces and, from v2.7.7, one line about its bridges and
 networks.
 
-Every change opens a review first. The API server checks it (dry run), and
+Every change of a setting opens a review first. The API server checks it (dry run), and
 the review lists what changes and what that does to the cluster, with the
 YAML diff. Nothing is saved until you apply it. If someone else changed the
 same resource in the meantime, the review says so before anything is
@@ -811,7 +812,8 @@ read-only. The NFS servers and the default StorageClass need k4all-operator
 v0.7.0 (k4all v2.7.2), the Backups page k4all-operator v0.7.3 (k4all
 v2.7.5), and the Cloister and Galleria switches and MetalLB's
 announcements from control-plane nodes k4all-operator v0.7.4 (k4all
-v2.7.6), and the Network page k4all-operator v0.7.5 (k4all v2.7.7).
+v2.7.6), the Network page k4all-operator v0.7.5 (k4all v2.7.7), and the
+Add node page k4all-operator v0.9.0 (k4all v2.8.6).
 
 ## The CNI and the bridge on the main interface
 
