@@ -39,6 +39,9 @@
 #   syncManifest  apply this image's ReleaseManifest to the cluster after
 #                 the hop (bootstrap node)
 #   blocked       true withdraws a release: k4all-upgrade never picks it
+#   indexDigest   only when a release that is out has another image than nodes were
+#                 given, and that is meant: the digest of the new one.
+#                 docs/releasing.md, "An older release has another image"
 #   takenOverBy   a newer release: this one was tagged and never became Latest,
 #                 and its content goes out in that one, so no pin of that one
 #                 may be older. Only with `blocked: true`. Not in the published

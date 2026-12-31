@@ -124,7 +124,7 @@ A release that was Latest until a person made the one before it Latest again. Cl
 _Avoid_: rolled back (a node's rollback is something else), withdrawn, demoted
 
 **Rehearsal**:
-A run of a release's build and tests before the release, which no cluster takes by itself: a dispatch on the branch `test/vX.Y.Z` for a release with an image, or a prerelease with a suffix for a **Rehearsal cluster patch**. It is never a candidate and never promoted.
+A run of a release's build and tests before the release, which no cluster takes by itself: a dispatch on the branch `test/vX.Y.Z` for a release with an image, or a prerelease with a suffix for a **Rehearsal cluster patch**. Its image has a name of its own, `rehearsal-vX.Y.Z`. It is never a candidate and never promoted.
 _Avoid_: release candidate, dry run (a workflow that decides and changes nothing), trial (of an approval request)
 
 ## Moving a node

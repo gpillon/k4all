@@ -545,7 +545,9 @@ never blocked: [give it up](#giving-up-a-minor).
 
 "Re-run all jobs" for a published release does not build its image again, because
 nodes follow the tag and the graph has the digest. It only tests the published
-files again. No re-run uploads a file to a published release.
+files again. No re-run uploads a file to a published release. "Re-run" of the single
+job `build-image` or `push-manifest` stops before it pushes: the image of a release
+that is out never changes.
 
 A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
@@ -1135,6 +1137,10 @@ V=vX.Y.Z
 It worked when `git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"` prints nothing. Delete it in
 your own clone too, `git tag -d "$V"`: with the old one there, the next push sends the old commit.
 
+**Never start a job of this run again.** It pushes the image of the old commit under the name `vX.Y.Z`, and
+when the tag is there again, that image can get into the new release. No check sees it. So delete the run, once
+you know why it failed and before you tag again: `gh run delete <the number of the run> --repo gpillon/k4all`.
+
 ## Promoting a candidate
 
 A **candidate** is a release that is published with its final name, but that
@@ -1528,8 +1534,13 @@ The convention:
 - The rehearsal build of a release with an image, `vX.Y.Z`, is a dispatch
   on the branch `test/vX.Y.Z`:
   `gh workflow run build.yaml --ref test/vX.Y.Z -f version=vX.Y.Z -f build_iso=true`.
-  It pushes the image `vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
-  days, and publishes no GitHub release.
+  It pushes the image `rehearsal-vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
+  days, and publishes no GitHub release. Its ISOs are as the release's: a node that is
+  installed with one says that it runs the image `vX.Y.Z`. That name in the registry is
+  only for the build of the tag, so the jobs of a rehearsal can be started again at any
+  time, also when the release is out. A branch that starts at an old tag, as v2.8.3 or before
+  it, can have a build without this: see
+  ["A branch with an older build"](#a-branch-with-an-older-build).
 - The rehearsal of a cluster patch is a prerelease tag, `vX.Y.Z-rc.N`, on a
   `test/` branch. Its entry of `clusterPatches` lives only on that branch,
   never on main. A prerelease is a version with the suffix `-alpha`, `-beta`
@@ -1572,7 +1583,8 @@ To rehearse the cluster patch v2.9.1 on v2.9.0, before v2.9.0 is tagged:
    ```
 
 5. The build takes the path of a cluster patch, with four differences. The
-   image release needs no GitHub release. Its ISO is the newest one that a
+   image release needs no GitHub release: it has then the image of its
+   rehearsal build, `rehearsal-v2.9.0`. Its ISO is the newest one that a
    dispatch on `test/v2.9.0` kept and that ended green: when there is none,
    or it is older than 3 days, the build says which dispatch to run again.
    The VM test stops when that ISO is not the ISO of v2.9.0 (a dispatch with
@@ -1583,7 +1595,7 @@ To rehearse the cluster patch v2.9.1 on v2.9.0, before v2.9.0 is tagged:
    test names nothing, as a real cluster.
 6. The release is a prerelease, and never Latest. No cluster reads its
    graph by itself. A test cluster can, when its nodes run the image release
-   that the entry names (here the image `v2.9.0` of the rehearsal build):
+   that the entry names (here the image `rehearsal-v2.9.0` of the rehearsal build):
    set the tag's URL,
    `https://github.com/gpillon/k4all/releases/download/v2.9.1-rc.1/upgrade-graph.json`,
    in both places, `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes and
@@ -1640,9 +1652,41 @@ git ls-remote origin \
 ```
 
 The rehearsal build of the image release is another rehearsal, with its own
-leftovers: the branch `test/v2.9.0`, its runs, and the image tags `v2.9.0`,
-`v2.9.0-amd64` and `v2.9.0-arm64`, which the real build of v2.9.0 writes
+leftovers: the branch `test/v2.9.0`, its runs, and the image tags `rehearsal-v2.9.0`,
+`rehearsal-v2.9.0-amd64` and `rehearsal-v2.9.0-arm64`, which the next rehearsal of v2.9.0 writes
 over.
+
+### When the registry has both images
+
+The registry can have an image `vX.Y.Z` and another one `rehearsal-vX.Y.Z`. The VM test in a build takes the image
+that this build pushed. The lab, a VM test that a person starts, and the rehearsal of a cluster patch on
+`vX.Y.Z` ask GitHub:
+
+| On GitHub | The image that they take |
+|---|---|
+| the release is out | `vX.Y.Z` |
+| no tag `vX.Y.Z` | `rehearsal-vX.Y.Z`. The other one is left from a build whose tag was deleted |
+| the tag, and no release that is out | none: they stop. The build still runs, or it failed, and nobody can say which image is meant |
+
+In the last case wait for the release, or delete the tag
+(["When the build of a tag failed"](#when-the-build-of-a-tag-failed)). To test the image of that build all the same,
+give `vm-test.yaml` its digest as `candidate_digest`, or give `lab.yaml` a graph that has it as `graph`.
+
+### A branch with an older build
+
+A branch that starts at a tag, as the one of [an urgent patch](#an-urgent-patch-of-the-stream-before-it) or of
+[an exit patch](#an-exit-patch), has the build of that tag. When it has no `bootc/upgrade/not-released.sh`, a rehearsal
+on it pushes `vX.Y.Z`, the name of the release, and no job asks whether the release is out. So pick the merge
+that brought this file, before the rehearsal:
+
+```bash
+git fetch origin
+git log --merges --first-parent --format='%H %s' origin/main -- bootc/upgrade/not-released.sh | tail -1
+git cherry-pick -x -m 1 <that commit>
+```
+
+When it does not apply, as on an old stream, never start a job of any run of that branch or of its tag again
+by itself, and delete the runs of the rehearsal before you push the tag.
 
 ## When the upload of a release stalls
 
@@ -1664,3 +1708,44 @@ image and the ISOs again, which is allowed as long as nothing was published.
 GitHub makes the sha256 of a file after its upload. The job waits 12 minutes for it.
 When it stops with "GitHub has no sha256 yet", the files are there: do not delete the
 draft, and re-run the failed jobs later.
+
+## An older release has another image
+
+The image of a release never changes once nodes can get it. The upgrade graph has its digest, and the
+build of each release, with an image or without, checks this before it publishes anything:
+
+- An older release has the image that the graph of the Latest release gives it. If not, the build is red:
+  `v2.9.0: its image is sha256:..., and the graph of the release before gave nodes sha256:...`.
+  A release that never was Latest is not in that graph, so nothing compares its image.
+- The tag of the release that is built names the image that its own run pushed and tested. If not:
+  `v2.9.1: indexDigest is sha256:..., the registry has sha256:... for ghcr.io/gpillon/k4all-bootc:v2.9.1`.
+
+In both cases somebody pushed over the tag. Only the build of the tag `vX.Y.Z` pushes under that name, and
+only before the release is out. So look for a push by hand, and for a job that was started again in one of
+these two:
+
+- the run of a tag that was deleted (["When the build of a tag failed"](#when-the-build-of-a-tag-failed));
+- a run of ["a branch with an older build"](#a-branch-with-an-older-build).
+
+Then put the right image back, with a token that may write the package, and re-run the failed jobs:
+
+```bash
+V=vX.Y.Z             # the release that the error names
+OLD=sha256:...       # the right image: the digest after "gave nodes", or after "indexDigest is"
+IMAGE=ghcr.io/gpillon/k4all-bootc
+skopeo copy --all --preserve-digests "docker://$IMAGE@$OLD" "docker://$IMAGE:$V"
+```
+
+When the new image is meant, say so in the entry of that release in `bootc/upgrade/releases.yaml`:
+
+```yaml
+  - version: v2.9.0
+    indexDigest: sha256:...      # the new image
+```
+
+The build of a tag reads this file of its own commit, so to start its jobs again changes nothing. Merge the
+entry first. Then delete the tag of the red build, and tag the new commit: see
+["When the build of a tag failed"](#when-the-build-of-a-tag-failed).
+
+Nodes that go to v2.9.0 from then on get the new one. A node that runs v2.9.0 keeps the image that it has,
+and nothing tells it that there is another.
