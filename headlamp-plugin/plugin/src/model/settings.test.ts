@@ -135,6 +135,14 @@ describe('traefikExposure (mirror of the operator Traefik hook)', () => {
     );
   });
 
+  it('says who announces the dedicated IP: kube-vip from the new key on', () => {
+    const ha = { cluster: { ha: { type: 'kubevip' } } };
+    const ip = { dedicatedIP: '192.168.1.240', isDefault: true };
+    expect(traefikExposure({ ...ha, ingress: { traefik: ip } }).summary).toMatch(/by kube-vip\.$/);
+    expect(traefikExposure({ ...ha, ingress: { nginx: ip } }).summary).toMatch(/by MetalLB\.$/);
+    expect(traefikExposure({ ingress: { traefik: ip } }).summary).toMatch(/by MetalLB\.$/);
+  });
+
   it('goes through kube-vip on kube-vip HA clusters, and on the node address when not default', () => {
     const kubevip: ClusterConfigSpec = { ...spec(), cluster: { ha: { type: 'kubevip' } } };
     expect(traefikExposure(kubevip).kind).toBe('kube-vip');

@@ -5,6 +5,7 @@ import { FIELDS } from '../../model/fields';
 import { setIn } from '../../model/objects';
 import {
   effectiveIngress,
+  INGRESS_DOCS_URL,
   INGRESS_LABEL,
   IngressController,
   ingressExposure,
@@ -56,7 +57,8 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
   // Before the operator migrates the key (v0.4.2 and later, in the v2.4.0
   // sync), Traefik runs on the values it inherited; the first change saves
   // them to spec.ingress.traefik.
-  const inherited = isTraefik && current.source === 'nginx';
+  // The cluster is on them until a change is saved, so this asks `base`.
+  const inherited = isTraefik && before.source === 'nginx';
   // The key that k4all v2.9.0 takes out of the ClusterConfig, while it is there.
   const oldKey = isTraefik && !!base.ingress?.nginx;
   // Kubernetes does not change the class of a Service, and kube-vip needs one.
@@ -77,8 +79,12 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
           {newService ? (
             <>
               With kube-vip and a dedicated IP, the change to <Mono>spec.ingress.traefik</Mono>{' '}
-              needs a new Service of Traefik, and the ingress is away for a short time. The page
-              Networking of the documentation says how.
+              needs a new Service of Traefik, and the ingress is away for a short time. The update to
+              v2.9.0 stops until that is done.{' '}
+              <a href={INGRESS_DOCS_URL} target="_blank" rel="noreferrer">
+                How to do it
+              </a>
+              .
             </>
           ) : (
             <>
@@ -87,14 +93,14 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
             </>
           )}{' '}
           If your ClusterConfig comes from a file, for example in Git, change the key there before
-          that update.
+          the update to v2.9.0.
         </Alert>
       )}
       {oldKey && !inherited && (
         <Alert severity="warning">
           The ClusterConfig also has the old key <Mono>spec.ingress.nginx</Mono>. Traefik does not
-          use it, and the ClusterConfig of k4all v2.9.0 does not have it any more. If yours comes
-          from a file, for example in Git, take the key out there before the update to v2.9.0.
+          use it, and the update to k4all v2.9.0 takes it out. If your ClusterConfig comes from a
+          file, for example in Git, take the key out there before that update.
         </Alert>
       )}
       {!isTraefik && (

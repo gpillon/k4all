@@ -159,9 +159,15 @@ describe('IngressSection', () => {
       cluster: { ha: { type: 'kubevip' } },
       ingress: { nginx: { dedicatedIP: '192.168.1.240', isDefault: true } },
     };
-    render(<IngressSection {...sectionProps(old)} base={old} />);
+    const { unmount } = render(<IngressSection {...sectionProps(old)} base={old} />);
     expect(screen.getByText(/new Service of Traefik/)).toBeTruthy();
     expect(screen.queryByText(/and so does the update/)).toBeNull();
+    unmount();
+    // a change that is not saved yet changes nothing for the cluster
+    const edited = setIn(old, ['ingress', 'traefik'], { dedicatedIP: '192.168.1.240' });
+    render(<IngressSection {...sectionProps(edited)} base={old} />);
+    expect(screen.getByText(/new Service of Traefik/)).toBeTruthy();
+    expect(screen.queryByText(/also has the old key/)).toBeNull();
   });
 
   it('warns about the old key next to the new one, and only then', () => {

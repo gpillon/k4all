@@ -346,13 +346,20 @@ export function describeChanges(
     });
   }
   if (tBase.source !== 'traefik' && tDraft.source === 'traefik') {
+    // Kubernetes does not change the class of a Service, and kube-vip needs one.
+    const newService =
+      tBase.source === 'nginx' && base.cluster?.ha?.type === 'kubevip' && !!tDraft.dedicatedIP;
     add({
       key: 'ingress.traefik',
       label: 'Traefik settings',
       from: 'inherited',
       to: 'spec.ingress.traefik',
-      severity: 'info',
-      consequence: 'Traefik keeps the same values; from now on they are its own.',
+      severity: newService ? 'danger' : 'info',
+      consequence: newService
+        ? 'With kube-vip, Traefik needs a new Service for its dedicated IP: right after you save, delete ' +
+          'the old one with "kubectl -n traefik delete service -l k4all-ingress=traefik". No Ingress ' +
+          'answers on that address until the operator has made the new one, at most five minutes later.'
+        : 'Traefik keeps the same values; from now on they are its own.',
     });
   }
 

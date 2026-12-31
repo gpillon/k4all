@@ -96,6 +96,9 @@ export function effectiveTraefik(spec: ClusterConfigSpec): EffectiveTraefik {
   return pick(undefined, 'none');
 }
 
+export const INGRESS_DOCS_URL =
+  'https://github.com/gpillon/k4all/blob/main/docs/networking.md#ingress-traefik';
+
 /** The settings the active controller's hook reads. */
 export function effectiveIngress(
   spec: ClusterConfigSpec,
@@ -195,7 +198,10 @@ export function ingressExposure(
   if (t.dedicatedIP) {
     return {
       kind: 'dedicated',
-      summary: `LoadBalancer Service on ${t.dedicatedIP}, announced by MetalLB.`,
+      // With the old key the address is still MetalLB's, on every cluster.
+      summary: `LoadBalancer Service on ${t.dedicatedIP}, announced by ${
+        spec.cluster?.ha?.type === 'kubevip' && t.source === 'traefik' ? 'kube-vip' : 'MetalLB'
+      }.`,
     };
   }
   if (spec.cluster?.ha?.type === 'kubevip') {
