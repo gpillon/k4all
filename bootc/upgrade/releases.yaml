@@ -138,6 +138,19 @@ clusterPatches:
       reboot from now on. If you added a second IP pool to Calico's
       Installation, set calico to Unmanaged first. Change no network while it
       runs.
+  - version: v2.8.4
+    imageRelease: v2.8.3
+    notes: >-
+      A cluster patch with k4all-operator v0.8.4: no drain and no reboot, and
+      the nodes stay on v2.8.3. It repairs faults around upgrades, networks,
+      node settings and uninstalls: no control plane reboots while etcd would
+      lose its quorum by it, and a network whose first change failed can be
+      deleted. It brings the k4all add-on 0.7.3 for Headlamp, and Galleria
+      0.1.3, which stops a loss of data when an old Helm release is removed. With
+      Galleria, update its hub too, under Galleria > Setup: k4all does not do
+      that. No other component changes. If your nodes pull images from a
+      mirror, the release notes have the new ones. Change no network while it
+      runs.
 
 releases:
   - version: v2.2.4
