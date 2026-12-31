@@ -141,7 +141,7 @@ describe('rolloutPlan', () => {
       ['cp-1', 'none', 'kubelet'],
     ]);
     expect(plan.summary).toMatch(/without a drain/);
-    expect(plan.downtime).toMatch(/kubelet stops the pods above it/);
+    expect(plan.downtime).toMatch(/too low for the pods on a node is refused/);
   });
 
   it('speaks of a drain only where there is one', () => {
@@ -161,7 +161,7 @@ describe('rolloutPlan', () => {
     expect(actionLabel('drain-reboot', false)).toBe('drain, reboot');
   });
 
-  it('on a single node only cordons, and the containers keep running while they fit', () => {
+  it('on a single node only cordons, and the containers keep running', () => {
     const plan = rolloutPlan({
       base,
       draft: { nodes: { kubelet: { cpuManagerPolicy: 'static', reservedSystemCPUs: '0-1' } } },
@@ -172,7 +172,7 @@ describe('rolloutPlan', () => {
       expect.objectContaining({ node: 'cp-1', drain: 'cordon', restart: 'kubelet' }),
     ]);
     expect(plan.downtime).toMatch(
-      /the containers keep running, but kubelet stops a pod that no longer fits/
+      /the containers keep running\. Settings that the running pods do not fit are refused/
     );
     expect(plan.downtime).not.toMatch(/workloads stop/);
   });

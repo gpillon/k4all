@@ -296,13 +296,13 @@ export function rolloutPlan(input: {
   let downtime: string;
   if (action === 'restart') {
     downtime =
-      'A kubelet restart leaves the containers running, as long as max pods is not lower than the ' +
-      'pods that run on the node: kubelet stops the pods above it.';
+      'A kubelet restart leaves the containers running. A max pods that is too low for the pods on ' +
+      'a node is refused: the rollout does not start, and this page says why.';
   } else if (singleNode) {
     downtime =
       action === 'drain-reboot'
         ? 'Single node: it is only cordoned, and the workloads stop while it reboots, this dashboard and the API server included.'
-        : 'Single node: it is only cordoned (there is no other node). Only kubelet restarts, and the containers keep running, but kubelet stops a pod that no longer fits, for example when the CPUs that are not reserved are too few for all requests.';
+        : 'Single node: it is only cordoned (there is no other node). Only kubelet restarts, and the containers keep running. Settings that the running pods do not fit are refused: the rollout does not start, and this page says why.';
   } else {
     downtime =
       'Pods move to other nodes during each drain; workloads without a second replica are down while their node ' +
