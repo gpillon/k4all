@@ -28,6 +28,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `Warning:` | something to know about this hop. It goes on. Often a pod asks for more time than the reboot gives it | what the line says, and [VMs on a single node](upgrade-drains.md#vms-on-a-single-node) |
 | `Readiness:` | what the k4all-operator found when it checked the drain of this node | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `Install:   STOPPED:` | the first boot of a new node stopped | [A node that is installed again](upgrade-reinstall.md), or for its network [networking.md](networking.md#the-first-boot-checks-it-from-v272) |
+| `Install:   waits for the join:` | the node is in no cluster. Until it has joined one it takes no automatic update | [join it](add-and-remove-nodes.md#add-a-node), or update it by hand with `sudo k4all-upgrade run` |
 | `bootc busy` | another bootc command runs | [below](#bootc-busy-download-in-progress) |
 
 ## After a HOLD

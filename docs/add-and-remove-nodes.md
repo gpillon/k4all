@@ -41,7 +41,8 @@ ask nothing and erase the disk. The settings of the cluster, such as the CNI and
 takes them from the cluster. See [install.md](install.md) for the ISO and the first login.
 
 The node restarts once more after the installation, and then waits. Its name is `kube-worker-` or `kube-control-` with
-five characters.
+five characters. From v2.8.5 it takes no automatic update while it waits, so it does not get ahead of the cluster:
+`k4all-upgrade status` says `Install:   waits for the join`. `sudo k4all-upgrade run` still updates it.
 
 **3. Make the code**, on a control plane that works. Give the full path, and `sudo`: without it the script shows an
 error and prints a code that does not work.

@@ -1617,6 +1617,23 @@ def test_sync_manifest_from_the_cli_waits_for_the_operator(make_host):
     assert len(host.applied_manifests) == 1
 
 
+# The first boot of a restored node (#562): its unit has 10 minutes.
+def test_sync_manifest_no_wait_leaves_the_components_to_the_operator(make_host, monkeypatch):
+    host = make_host()
+    host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(NEW_MANIFEST))
+    host.release_manifest = json.loads(json.dumps(CLUSTER_CR))
+    host.operator_adopts = False
+    host._refresh_status()
+    assert run_cli(host, "sync-manifest", "--no-wait") == 2, "the operator is waited for"
+    assert host.applied_manifests == []
+
+    host.operator_adopts = True
+    host._refresh_status()
+    monkeypatch.setattr(ku.Upgrader, "_wait_components", None)     # a call would raise
+    assert run_cli(host, "sync-manifest", "--no-wait") == 0
+    assert len(host.applied_manifests) == 1
+
+
 # Review 2: with the operator Unmanaged its state is never Installed, and
 # every sync went to HOLD after 45 minutes.
 @pytest.mark.parametrize("where", ["cluster", "manifest"])
