@@ -241,6 +241,8 @@ def test_something_in_the_way_prepares_nothing_and_says_why(minor, before, why):
     decision, said, red = minor.plan()
     assert red == [] and (decision["action"], decision["go"]) == ("wait", "") and not minor.made()
     assert "Waits: " in said and why in said
+    # what to start again is this one, and no track of the patches
+    assert "track again" not in said and ("v2.8.2 is on its way" not in said or minor_release.START in said)
 
 
 @pytest.mark.parametrize("change_it", [

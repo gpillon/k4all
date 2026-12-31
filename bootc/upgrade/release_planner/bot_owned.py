@@ -272,8 +272,11 @@ def forgotten(pull, labels, reviews, events, now):
 def held(release, latest, track="cluster"):
     """Why ``track`` merges and prepares nothing while ``release`` (in_flight.Release) waits
     to become the Latest one. The same text in each run, so the track's issue says it once."""
-    again, wait = (AGAIN, "two weeks") if track == "cluster" else (
-        AGAIN.replace("cluster", "node"), "a week, or a quarter after the last Monday of the month")
+    again, wait = {
+        "cluster": (AGAIN, "two weeks"),
+        "node": (AGAIN.replace("cluster", "node"), "a week, or a quarter after the last Monday of the month"),
+        "minor": ("start this again with `gh workflow run minor-release.yaml --repo gpillon/k4all -f dry_run=false`",
+                  "a month")}[track]
     if release.hangs:
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
                 "it or give it up in `%s` (docs/releasing.md, \"One candidate at a time\"), then %s"
