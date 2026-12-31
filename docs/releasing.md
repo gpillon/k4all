@@ -641,7 +641,7 @@ the lab always tests it, from the release before it and from `minFrom`, and
 
 The notes have two parts that `cut` does not make again: the ones about the versions and the images of the cluster's
 components, which have to be the ones that `node-owned` made; and Fedora's packages, which only have to be a list of
-versions, because `main` can have a newer image by then.
+names and versions without a link, because `main` can have a newer image by then.
 
 **What it does when something comes in between:**
 

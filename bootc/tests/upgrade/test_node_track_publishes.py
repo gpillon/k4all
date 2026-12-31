@@ -17,7 +17,7 @@ from test_lab_workflow import WORKFLOWS
 from test_release_planner_bot_owned import Run
 from test_release_planner_candidates import RELEASES
 from test_release_planner_classify import BOT, change
-from test_release_planner_cut import HEAD, LATER, MERGE, NOW, RUN_URL, SHA, Judged, digest
+from test_release_planner_cut import HEAD, LATER, MERGE, NOW, SHA, Judged, digest
 from test_release_planner_node_track import CONTAINERFILE, HOLDS, HOST, NOTES, Node, Writing
 
 OWN = fragments.path_of(300)
@@ -180,6 +180,9 @@ def test_what_ships_nothing_and_a_newer_image_of_main_do_not_stop_it(owned):
 @pytest.mark.parametrize("path, old, new", [
     (NOTES, "| bash | 5.3-1.fc45 | 5.3-2.fc45 |", "| bash | [read this](https://x) | 5.3-2.fc45 |"),
     (NOTES, "| CRI-O | 1.36.2-1.fc45 |", "| CRI-O | 1.36.2-1.fc45, see x |"),
+    # only the characters of a name and a version, and GitHub makes a link of it
+    (NOTES, "| bash | 5.3-1.fc45 |", "| www.example.org | 5.3-1.fc45 |"),
+    (NOTES, "| bash | 5.3-1.fc45 |", "| bash | GH-1 |"),
     (NOTES, "</details>\n", "</details>\n\nAnd more.\n"),
     (NOTES, "is a node patch", "is a good node patch"),
     (RELEASES, "minFrom: v2.8.0\n    kubernetes: \"1.36.9\"", "minFrom: v2.7.0\n    kubernetes: \"1.36.9\""),
@@ -294,6 +297,13 @@ def with_text(tagging, path, old, new):
     tagging.now[path] = tagging.now[path].replace(old, new)
 
 
+def with_a_link(tagging):
+    """A person merged it like this, so main has it and the job before read it there."""
+    text = tagging.merge[NOTES].replace("| bash | 5.3-1.fc45 |", "| www.example.org | 5.3-1.fc45 |")
+    tagging.merge[NOTES] = tagging.now[NOTES] = text
+    tagging.told["notes"] = digest(text)
+
+
 def without_the_entry(tagging):
     tagging.now[RELEASES] = tagging.files[RELEASES]
 
@@ -306,6 +316,7 @@ def without_the_entry(tagging):
     (lambda t: with_text(t, RELEASES, "minFrom: v2.8.0\n    kubernetes: \"1.36.9\"",
                          "minFrom: v2.8.1\n    kubernetes: \"1.36.9\""), "changed the entry or the notes on main"),
     (without_the_entry, "changed the entry or the notes on main"),
+    (with_a_link, "something else where the packages of the images are"),
     (lambda t: t.now.update({RELEASES: t.now[RELEASES] + t.now[RELEASES][
         t.now[RELEASES].rindex("\n  - version: v2.8.2"):].replace("v2.8.2", "v2.8.3")}), "main lists `v2.8.3` too"),
     (lambda t: t.found.update(onMain=False, follows=False), "is not the merge into main"),

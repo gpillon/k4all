@@ -395,6 +395,7 @@ def test_a_fact_that_is_missing_is_red_and_never_nothing_new(node, name):
     lambda n: n.builds.__setitem__(0, ("cancelled", "2027-01-04T03:30:00Z")),
     lambda n: setattr(n, "built", "2026-12-28T03:20:11Z"),
     lambda n: n.packages.update(new=["bash\t`rm`"]),
+    lambda n: n.packages["new"].append("www.example.org\t1-1.fc45"),
     lambda n: n.packages.update(new=[]),
     lambda n: n.sources.pop("github:kubernetes/kubernetes"),
     lambda n: n.files.update({HOLDS: "holds: {}\n"}),

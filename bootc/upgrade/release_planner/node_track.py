@@ -54,6 +54,9 @@ BUILDS = ("push", "schedule", "workflow_dispatch")
 # Their versions are in the entry: main's image has the ones before the move.
 PINNED = ("kubeadm", "kubelet", "kubectl")
 FRAGMENT = "class: node\npreReboot: false\n"
+# What GitHub makes a link of, though it has only the characters of a name or a version. The
+# notes are the text of the release, and nobody reads them before the tag.
+LINK = re.compile(r"www\.|\bgh-\d", re.IGNORECASE)
 FIELDS = ("version", "kind", "minFrom", "kubernetes", "crio", "fedora", "syncManifest", "automatic")
 DOCS = "https://github.com/gpillon/k4all/blob/main/docs/releasing.md" \
     "#the-node-track-prepares-a-node-patch"
@@ -272,7 +275,7 @@ def packages(doc, now):
         found = {}
         for line in doc[side]["packages"]:
             match = re.fullmatch(r"([\w.+-]+)\t([\w.+:~^-]+)", line, re.ASCII)
-            if not match:
+            if not match or LINK.search(line):
                 raise FactError("the packages of %s are not a list of names and versions" % side)
             found.setdefault(match[1], []).append(match[2])
         if len(found) < 2:
@@ -365,7 +368,7 @@ def wrong_images(text, made):
                        ("ROWS", r"%s(?:\n%s)*" % (row, row))):
         others = others.replace(name, form)
     images = r"\| CRI-O \| %s \| %s \|\n\| Kernel \| %s \| %s \|" % ((cell,) * 4)
-    right = re.fullmatch(images, found[0], re.ASCII) and re.fullmatch(
+    right = not LINK.search(found[0] + found[-1]) and re.fullmatch(images, found[0], re.ASCII) and re.fullmatch(
         "%s|%s" % (others, re.escape(SAME % "DAY").replace("DAY", day)), found[-1], re.ASCII)
     return [] if right else ["the notes have something else where the packages of the images are"]
 
