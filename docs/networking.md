@@ -220,6 +220,14 @@ Without a dedicated IP, Traefik listens on ports 80 and 443 of all control plane
 when it is the default class. When it is not, it answers only on the address of
 one control plane.
 
+Before v2.4.0 the key was `spec.ingress.nginx`. From v2.9.0 the ClusterConfig does
+not have it any more:
+
+- The upgrade moves an old key that is still there to `spec.ingress.traefik`, or only
+  removes it when `spec.ingress.traefik` is set. Traefik keeps its dedicated IP.
+- `kubectl` refuses a file that has the old key. When your ClusterConfig comes from a
+  Git repository, change the key there before the upgrade to v2.9.0.
+
 In a kickstart they are `--ingress-traefik-ip`, `--no-ingress-traefik` and
 `--ingress-default=traefik|cilium`. From v2.8.0 the installer refuses the old
 `--ingress-nginx*` options and `--ingress-default=nginx`, and names the option to
