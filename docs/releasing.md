@@ -60,12 +60,14 @@ what it would do, and does nothing.
 | `autoMerge` | `bot-owned` | the merge of the pull request with the small updates: [CONTRIBUTING.md](../CONTRIBUTING.md#when-the-release-bot-merges-by-itself) |
 | `autoCut` | `cluster-patch` | the cut of a cluster patch: [below](#the-cluster-track-cuts-a-cluster-patch) |
 | `nodeTrack` | `pull-request`, `node-patch` | the pull request of a node patch, and with `node-patch` also its merge and the tag: [below](#the-node-track-prepares-a-node-patch) |
+| `minorRelease` | `pull-request` | the pull request of a minor, its build and its lab tests, and never its merge, its tag or its promotion: [below](#the-bot-prepares-a-minor) |
 | `criticalAdvisories` | `node-track` | the start of the node track for a critical security advisory: [below](#a-critical-advisory-starts-the-node-track) |
 | `readyUpdates` | `pull-requests` | a pull request for each bigger update: [below](#updates-that-need-the-maintainer) |
 | `updateAnswers` | `merge` | your answers "Later" and "No" are written by the bot |
 
 A person cuts a minor: merges the pull request with the entry and the notes, and pushes the tag. For a node patch the
-node track writes that pull request, and with `nodeTrack: node-patch` it does the rest too.
+node track writes that pull request, and with `nodeTrack: node-patch` it does the rest too. With `minorRelease: pull-request`
+the bot writes the one of a minor, and no more than that.
 
 More about the parts:
 
@@ -451,6 +453,7 @@ person, and nothing is lost:
 |---|---|
 | A candidate fails a test | every later release. A person writes which release follows it |
 | No lab is on | the candidate, and with it every later one. It goes on when a lab is back |
+| The pull request of a minor is open, the bot's too | every new patch: none is cut |
 | A minor waits for its approval | every patch, also an urgent one. A request ends after 30 days, and the next daily run asks again |
 | A release was taken back | every later one, until a person has made and promoted [the next one](#taking-a-release-back) |
 | The pull request with the small updates has a red check | these updates |
@@ -464,6 +467,8 @@ Before you go:
 
 - **Tag no minor.** Approve the one that waits, or give it up. A minor is the only thing that can hold a
   repair that is ready.
+- Leave no pull request of a minor open, and set `minorRelease` to `report-only`: else the bot can open one, and no
+  patch is cut while it is there.
 - Look at the status page, and answer what is open.
 - Look that a lab is on.
 - When nobody is there who could take a release back, decide whether patches go on. If not:
@@ -557,7 +562,7 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    Latest on Thursday. A minor waits for a click: see
    ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
    [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
-   `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
+   `-f cni=cilium`, and needs both. A minor needs [three](lab-tests.md#what-a-minor-needs). The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
 make v2.8.2 Latest. Say on its release that it failed, and ship the fix as v2.8.3,
@@ -739,7 +744,8 @@ gh workflow run minor-release.yaml --repo gpillon/k4all -f dry_run=false     # f
 
 By itself it runs on the second day of each month, and does something only when Kubernetes or Fedora, as `main` pins
 them, reach their end of life within four months. That is when the watch is red for the same reason. It then opens a pull
-request, and never writes an open one new, because each new one starts a build and three lab runs. A start by hand does.
+request, and never writes an open one new, because each new one starts a build and three lab runs. Nor does it open another
+one after you closed it, as long as the branch `bot/minor-release` is there. A start by hand does both.
 
 What the pull request, from `bot/minor-release`, changes:
 
@@ -772,7 +778,7 @@ The lab runs of the pull request do not count for the promotion. A minor becomes
 
 While the pull request is open, no cluster patch and no node patch is cut, as with
 [any release pull request](#one-candidate-at-a-time), and after eight days the tracks are red for that. Close it when the
-minor has to wait. It is not opened when a release is on its way or `main` is red: the summary says "Waits", with the
+minor has to wait, and leave its branch: then only a start by hand opens the next one. It is not opened when a release is on its way or `main` is red: the summary says "Waits", with the
 reason. It is **red** when a fact cannot be read, a change of a person has no fragment, `main` moves more than one of the
 two at once, or a minor was given up and [the next one](#the-next-minor) has to take its place: a person prepares that one.
 

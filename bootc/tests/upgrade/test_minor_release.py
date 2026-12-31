@@ -223,7 +223,24 @@ def test_the_clock_never_writes_an_open_one_new(minor):
     minor.pull(head="bot/minor-release", author=BOT)
     decision, said, red = minor.plan(event="schedule")
     assert red == [] and (decision["action"], decision["go"]) == ("nothing", "") and "#500 is open" in said
-    assert minor.plan()[0]["go"] == "write"
+    # it did not look at the tests of that one, which can be red: the issue about them stays open
+    issues = [{"number": 7, "title": "x", "body": "<!-- k4all-track: minor-release -->\n"}]
+    issue = lambda: json.loads(subprocess.run(      # noqa: E731
+        ["python3", os.path.join(REPO, "bootc/upgrade/release-planner.py"), "issue", "minor-release",
+         str(minor.path / "verdict.json"), "--run-url", RUN_URL], input=json.dumps(issues), capture_output=True,
+        text=True, check=True).stdout)["action"]
+    assert issue() == "none"
+    assert minor.plan()[0]["go"] == "write" and issue() == "close"
+
+
+def test_the_clock_opens_no_other_one_after_somebody_closed_it(minor):
+    minor.branches.append("bot/minor-release.2")
+    decision, said, red = minor.plan(event="schedule")
+    assert red == [] and (decision["action"], decision["go"]) == ("nothing", "")
+    assert "the branch `bot/minor-release.2` is there without a pull request" in said and minor_release.START in said
+    assert "leave its branch" in minor.plan()[0]["body"]
+    minor.branches[:] = ["bot/minor-release-notes"]
+    assert minor.plan(event="schedule")[0]["go"] == "write"
 
 
 NO = {

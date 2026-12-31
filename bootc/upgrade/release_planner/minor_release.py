@@ -23,8 +23,8 @@ import collections
 import datetime
 import re
 
-from release_planner import acceptances, bumps, classifier, cluster_patches, cut, entry
-from release_planner import lab_gate, ladder, node_track, versions
+from release_planner import acceptances, bot_branches, bumps, classifier, cluster_patches, cut, entry
+from release_planner import in_flight, lab_gate, ladder, node_track, versions
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
 from release_planner.holds import HOLDS, load_holds
@@ -39,6 +39,7 @@ ACCEPTANCES = "bootc/upgrade/acceptances.yaml"
 PACKAGES = "bootc/overlay/etc/yum.repos.d/kubernetes.repo"
 KIND_E2E = ".github/workflows/kind-e2e.yaml"
 FRAGMENT = "class: minor\npreReboot: false\n"
+BRANCH = in_flight.BRANCHES["minor"]
 FIELDS = ("version", "kind", "minFrom", "kubernetes", "crio", "fedora", "syncManifest")
 SOURCES = (cluster_patches.RELEASES, ladder.DOCS, CONTAINERFILE, PACKAGES, ACCEPTANCES)
 KUBERNETES, FEDORA = "Kubernetes", "Fedora"
@@ -388,8 +389,8 @@ def body(patch, row, left, lines, run_url):
         "2. When every check, the build and the lab are green, merge this, and tag the merge `%(version)s`.\n"
         "3. The tag publishes a prerelease. When its own tests and the lab are green, `approval.yaml` asks for your yes, "
         "or start `promotion.yaml` by hand.\n\n"
-        "While this is open, no patch is cut: one release at a time. Close it when it has to wait. To write it new from "
-        "`main` as it is now, start %(start)s.\n\n[How the bot prepares a minor](%(docs)s) · [The run](%(run)s)\n" % {
+        "While this is open, no patch is cut: one release at a time. Close it when it has to wait, and leave its branch: the "
+        "clock then opens no other. To write it new from `main` as it is now, start %(start)s.\n\n[How the bot prepares a minor](%(docs)s) · [The run](%(run)s)\n" % {
             "version": patch.version, "what": ": " + _what(patch, row) if _what(patch, row) else "",
             "said": bullets(said), "left": bullets(left + lines) or "Nothing is left.", "start": START,
             "docs": DOCS, "run": run_url})
@@ -429,8 +430,14 @@ def decide(facts, now, event, sections=None):
         world = cut.read_world(facts, now, "minor", False)
         plan = plan._replace(pull=world.pull, lines=list(world.left_out))
         if clock and world.pull:
-            return plan._replace(action=cut.NOTHING, pull=None, lines=[
+            return plan._replace(action=cut.NOTHING, lines=[
                 "#%d is open, and the clock never writes it new: start %s for that" % (world.pull, START)]), None, []
+        closed = [name for name in facts.json("branches.json") if bot_branches.is_one_of(BRANCH, name)]
+        if clock and closed:
+            # who merges one deletes its branch with it, and the bot does when it closes one
+            return plan._replace(action=cut.NOTHING, lines=[
+                "the branch `%s` is there without a pull request: somebody closed that one, and the clock opens no other. "
+                "Start %s for one, or delete the branch" % (closed[0], START)]), None, []
         failed = node_track.red_main(facts.json("main-runs.json"), now)
         holds = world.holds + ([failed] if failed else [])
         ships = classifier.classify("node", facts)

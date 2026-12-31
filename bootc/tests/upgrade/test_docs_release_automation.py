@@ -76,6 +76,14 @@ def test_the_page_has_each_switch():
                          for name in re.findall(r"`(\w+)`", line.rsplit("|", 2)[1])} == switches
 
 
+def test_the_page_for_people_has_each_switch_too():
+    with open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8") as fh:
+        switches = [key for key, value in yaml.safe_load(fh).items() if isinstance(value, str)]
+    with open(os.path.join(REPO, "docs/releasing.md"), encoding="utf-8") as fh:
+        table = fh.read().split("| Switch | On | What it turns on |")[1].split("\n\n")[0]
+    assert switches and [name for name in switches if "| `%s` |" % name not in table] == []
+
+
 def test_the_page_has_each_job_that_may_write():
     table = PAGE.split("## Who may write")[1].split("\n## ")[0].splitlines()
     assert [where for where, rights in RIGHTS.items() if "write" in rights

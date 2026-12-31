@@ -122,7 +122,7 @@ def _plan(args):
     go = ""
     if on and not dry and not red:
         go = plan.action if plan.action == cut.WRITE else \
-            command.CLOSE if plan.action == cut.NOTHING and plan.pull else ""
+            command.CLOSE if plan.action == cut.NOTHING and plan.pull and args.event != "schedule" else ""
     body = None
     if patch and not red:
         doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
@@ -143,7 +143,9 @@ def _plan(args):
             plan.version, cluster_patches.RELEASES, releases[releases.index("  - version: %s\n" % plan.version):],
             entry.NOTES % plan.version, "\n".join("> " + line for line in notes.splitlines()))
     print(verdict.markdown([(TITLE, red, lines)]) + more)
-    return red, [(TITLE, red, lines)]
+    # A run of the clock does not look at the tests of an open one: they can be red, and its issue stays.
+    unseen = ["the tests of #%d" % plan.pull] if plan.pull and args.event == "schedule" else []
+    return red, [(TITLE, red, lines)], unseen
 
 
 # --- the pull request ------------------------------------------------------------------------
@@ -161,7 +163,7 @@ def _pull_request(args):
         _read_plan(args.plan), Facts(args.github, None, None), Facts(None, None, args.repo), args.attempt,
         args.run_url, KIND)
     print(json.dumps(decision, indent=1, ensure_ascii=False))
-    return red, [(PULL, red, lines)]
+    return red, [(PULL, red, lines)], []
 
 
 def _paths(args):
@@ -177,7 +179,7 @@ def _paths(args):
     red += ["%s is not on main" % path for path in gone if not os.path.isfile(here(path))]
     if not red:
         print("\n".join(sorted(written) + gone))
-    return red, None
+    return red, None, []
 
 
 # --- its tests -------------------------------------------------------------------------------
@@ -190,7 +192,7 @@ def _tests(args):
     command.write(args.output, json.dumps([] if red else runs) + "\n")
     lines = [] if red else ["The lab runs %s" % minor_release.lab_gate.title_of(each) for each in runs] + cannot
     print(verdict.markdown([(TESTS, red, lines)]))
-    return red, [(TESTS, red, lines)]
+    return red, [(TESTS, red, lines)], []
 
 
 def run(args):
@@ -203,14 +205,14 @@ def run(args):
         print(str(due).lower())
         return 0
     try:
-        red, sections = {"plan": _plan, "pull-request": _pull_request, "paths": _paths, "tests": _tests}[args.mode](args)
+        red, sections, unseen = {"plan": _plan, "pull-request": _pull_request, "paths": _paths, "tests": _tests}[args.mode](args)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, FactError, PolicyError, PinError,
             EditError, EntryError) as exc:
         why = str(exc) if isinstance(exc, (FactError, EditError, EntryError)) else \
             "cannot read the plan, the build or the open pull requests: %r" % exc
-        red, sections = [why], [(TESTS if args.mode == "tests" else PULL, [why], [])]
+        red, sections, unseen = [why], [(TESTS if args.mode == "tests" else PULL, [why], [])], []
     for reason in red:
         error(reason)
     if getattr(args, "verdict", None) and sections:
-        verdict.write(args.verdict, TRACK, sections)
+        verdict.write(args.verdict, TRACK, sections, unseen=unseen)
     return 1 if red else 0
