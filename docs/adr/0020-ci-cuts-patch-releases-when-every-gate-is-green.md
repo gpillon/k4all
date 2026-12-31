@@ -56,6 +56,21 @@ track will cut the node patches the same way. A minor stays a person's decision.
 - **A cut is not a promotion.** The tag makes a prerelease. No cluster takes it by itself
   before it passes the lab and the other checks, and is promoted.
 
+## What is different for a node patch
+
+The node track ([#263](https://github.com/gpillon/k4all/issues/263)) uses the same steps and the same code. Three things
+differ, each because of what a node patch is:
+
+- **The tag is judged against `main` right before the merge, not against `main` of today.** The pull request takes out
+  the change fragments of what it ships, so after the merge nobody can make its files again. The merge is what the tag
+  ships, so what came to `main` later is no reason against it.
+- **Its own build has to be green too.** The required checks install no image. The build of the branch does, and the
+  bot reads its result and its VM tests by the commit of the pull request.
+- **The list of Fedora's packages is not made again.** It is of the newest image of `main`, which another build can
+  replace at any time, and the image of the release is built later still. The bot looks only at its form.
+
+With `nodeTrack: pull-request` a person merges and tags, as for a minor.
+
 ## Why a second pull request
 
 The build of a tag reads `releases.yaml` and the notes from the commit of the tag. So they

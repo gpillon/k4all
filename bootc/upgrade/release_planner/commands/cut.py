@@ -86,53 +86,73 @@ CLOSE = "close"
 # run_url): {title, body}, and fragment, the text of the change fragment, when it has one.
 # closing(run_url): the last comment. stops: whether one that a person stopped stays as it is.
 # by_hand: what a person does with one that has his work.
-Kind = collections.namedtuple("Kind", "branch is_on off texts closing stops by_hand")
+# What the steps after it have to know. track: its name. cuts: whether the bot merges and tags
+# (PolicyError), and cuts_off: the words when not. decide(facts, now, charts): the cut.Plan.
+# charts: whether this job has them. to_tag(facts, now): the same for the merge that is to be
+# tagged. files(plan, number): what the merge of that pull request gives main.
+# wrong_notes(text, made): what is wrong in the parts of the notes that nobody makes again.
+# build(facts, pull): why the build of its branch is not green. main(facts): the Facts with
+# main as it is now, for the switch. mine(facts, plan, version): the version whose entry waits
+# for the tag, or None. wrong_commit(facts, plan, told, commit): why that is not the one to tag.
+# message, tag_message: the texts of the merge and of the tag. again: how a person starts the
+# track, and undo: how he takes such an entry out.
+Kind = collections.namedtuple(
+    "Kind", "branch is_on off texts closing stops by_hand track cuts cuts_off decide to_tag files "
+    "wrong_notes build main mine wrong_commit message tag_message again undo")
+
+
+# After the pull request, for each track that cuts.
+STEPS = (("judge", "may the bot merge it"),
+         ("confirm", "the same again, right before the merge"),
+         ("refused", "GitHub did not merge it"),
+         ("gone", "a person merged it while the run looked"),
+         ("tag", "may the commit be tagged"),
+         ("untagged", "GitHub did not make the tag"))
 
 
 def add_arguments(parser):
     modes = parser.add_subparsers(dest="mode", required=True)
     for name, text in (("plan", "what the track does now"),
                        ("pull-request", "what to do with the release pull request"),
-                       ("paths", "the files of the release pull request"),
-                       ("judge", "may the bot merge it"),
-                       ("confirm", "the same again, right before the merge"),
-                       ("refused", "GitHub did not merge it"),
-                       ("gone", "a person merged it while the run looked"),
-                       ("tag", "may the commit be tagged"),
-                       ("untagged", "GitHub did not make the tag")):
-        mode = modes.add_parser(name, help=text)
-        if name != "paths":
-            mode.add_argument("--verdict", metavar="FILE",
-                              help="also write the verdict there, for the issue command")
-        if name not in ("pull-request", "paths", "untagged"):
-            mode.add_argument("--facts", required=True, metavar="DIR")
-        if name in ("plan", "judge", "confirm", "gone", "tag"):
-            mode.add_argument("--now", required=True, type=merge.time_of,
-                              metavar="YYYY-MM-DDTHH:MM:SSZ")
-        if name in ("plan", "pull-request", "paths", "judge", "confirm", "gone", "tag"):
-            mode.add_argument("--repo", default=REPO, metavar="DIR",
-                              help="the checkout of main (default: this one)")
-        if name == "plan":
-            mode.add_argument("--dry-run", required=True, choices=("true", "false"))
-            mode.add_argument("--output", required=True, metavar="DIR")
-        if name in ("pull-request", "paths"):
-            mode.add_argument("--plan", required=True, metavar="DIR")
-        if name == "pull-request":
-            mode.add_argument("--github", required=True, metavar="DIR")
-        if name == "judge":
-            mode.add_argument("--written", required=True, metavar="SHA")
-        if name in ("confirm", "refused", "tag", "untagged"):
-            mode.add_argument("--told", required=True, metavar="FILE")
-        if name in ("pull-request", "confirm", "tag"):
-            mode.add_argument("--attempt", required=True, type=int, metavar="N")
-        if name in ("pull-request", "confirm"):
-            mode.add_argument("--run-url", required=True)
-        if name == "tag":
-            mode.add_argument("--commit", required=True, metavar="SHA")
-        if name in ("refused", "untagged"):
-            mode.add_argument("--answer", required=True, metavar="FILE")
-        if name in ("judge", "confirm", "refused", "tag"):
-            mode.add_argument("--decision", required=True, metavar="FILE")
+                       ("paths", "the files of the release pull request")) + STEPS:
+        add_mode(modes, name, text)
+
+
+def add_mode(modes, name, text):
+    """The parser of the mode ``name``."""
+    mode = modes.add_parser(name, help=text)
+    if name != "paths":
+        mode.add_argument("--verdict", metavar="FILE",
+                          help="also write the verdict there, for the issue command")
+    if name not in ("pull-request", "paths", "untagged"):
+        mode.add_argument("--facts", required=True, metavar="DIR")
+    if name in ("plan", "judge", "confirm", "gone", "tag"):
+        mode.add_argument("--now", required=True, type=merge.time_of,
+                          metavar="YYYY-MM-DDTHH:MM:SSZ")
+    if name in ("plan", "pull-request", "paths", "judge", "confirm", "gone", "tag"):
+        mode.add_argument("--repo", default=REPO, metavar="DIR",
+                          help="the checkout of main (default: this one)")
+    if name == "plan":
+        mode.add_argument("--dry-run", required=True, choices=("true", "false"))
+        mode.add_argument("--output", required=True, metavar="DIR")
+    if name in ("pull-request", "paths"):
+        mode.add_argument("--plan", required=True, metavar="DIR")
+    if name == "pull-request":
+        mode.add_argument("--github", required=True, metavar="DIR")
+    if name == "judge":
+        mode.add_argument("--written", required=True, metavar="SHA")
+    if name in ("confirm", "refused", "tag", "untagged"):
+        mode.add_argument("--told", required=True, metavar="FILE")
+    if name in ("pull-request", "confirm", "tag"):
+        mode.add_argument("--attempt", required=True, type=int, metavar="N")
+    if name in ("pull-request", "confirm"):
+        mode.add_argument("--run-url", required=True)
+    if name == "tag":
+        mode.add_argument("--commit", required=True, metavar="SHA")
+    if name in ("refused", "untagged"):
+        mode.add_argument("--answer", required=True, metavar="FILE")
+    if name in ("judge", "confirm", "refused", "tag"):
+        mode.add_argument("--decision", required=True, metavar="FILE")
 
 
 # --- the notes ------------------------------------------------------------------------
@@ -160,12 +180,16 @@ def _plan(facts, now):
     return cut.decide(facts, now, lambda world: sections_of(facts, world))
 
 
+def _decide(facts, now, charts):
+    return _plan(facts, now) if charts else cut.decide(facts, now)
+
+
 def _is_on(facts):
     """Whether the switch is on, on the main of the checkout. PolicyError."""
     return load_auto_cut(facts.repo_path(POLICY))
 
 
-def _head(facts):
+def head_of(facts):
     """The commit of the checkout. FactError."""
     commit = facts.json("head.json").get("commit")
     if not bot_owned.SHA.fullmatch(str(commit)):
@@ -173,17 +197,18 @@ def _head(facts):
     return commit
 
 
-def _digest(text):
+def digest(text):
     """The sha256 of ``text``, a file as cut.read_text() gives it, or None."""
     return None if text is None else hashlib.sha256(
         text.encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def _no_tag(version, reasons):
+def no_tag(version, reasons, kind=None):
     """Why it is red that main has the entry of ``version``, and that nothing tags it."""
+    kind = kind or CLUSTER
     return ("main has the entry and the notes of %s, and no tag: %s. When that is over, %s: it makes "
-            "only the tag. If %s is not to come out, take its entry and its notes out of main"
-            % (version, "; ".join(bot_owned.short(reasons)), bot_owned.AGAIN, version))
+            "only the tag. If %s is not to come out, %s"
+            % (version, "; ".join(bot_owned.short(reasons)), kind.again, version, kind.undo))
 
 
 # --- plan ---------------------------------------------------------------------------------
@@ -217,18 +242,18 @@ def plan_now(facts, now, dry):
     """(the decision, the Plan, red reasons, lines)."""
     plan, unread = _plan(facts, now), []
     try:
-        on, head = _is_on(facts), _head(facts)
+        on, head = _is_on(facts), head_of(facts)
     except (PolicyError, FactError, AttributeError) as exc:
         on, head, unread = False, None, ["could not check: %s" % exc]
     red = plan.red + [why for why in unread if why not in plan.red]
     if plan.mine and not red and (plan.waits or not on):
-        red = [_no_tag(plan.mine, plan.waits + ([] if on else [OFF]))]
+        red = [no_tag(plan.mine, plan.waits + ([] if on else [OFF]))]
     go = ""
     if on and not dry and not red:
         go = plan.action if plan.action in (cut.WRITE, cut.TAG) else CLOSE if plan.pull else ""
     decision = {"action": cut.STOP if red else plan.action, "go": go, "version": plan.version,
                 "image": plan.image, "commit": head,
-                "notes": _digest(plan.files.get(entry.NOTES % plan.version)),
+                "notes": digest(plan.files.get(entry.NOTES % plan.version)),
                 "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "waits": [{"why": why, "since": plan.since.get(why)} for why in plan.waits]}
     lines = [] if red else [_next_step(plan, go, dry)]
@@ -252,14 +277,11 @@ def _texts(plan, facts, run_url):
         plan["version"], entry.image_release(doc, plan["version"]), run_url)}
 
 
-CLUSTER = Kind(in_flight.BRANCH, _is_on, OFF, _texts, cut.closing, False,
-               "and nothing is cut: merge it and tag %s on main")
-
-
-def pull_request(plan, github, facts, attempt, run_url, kind=CLUSTER):
+def pull_request(plan, github, facts, attempt, run_url, kind=None):
     """(the decision, red reasons, lines). plan: of the job without the key, which ran
     upstream's charts: only what to do and the version count, and the version is one.
     github: the Facts about the bot's branches. FactError, PolicyError, ValueError."""
+    kind = kind or CLUSTER
     decision = {"action": "none", "number": None, "head": None, "branch": None,
                 "stopAutoMerge": False, "title": None, "body": None, "comment": None,
                 "fragment": None}
@@ -302,15 +324,15 @@ def pull_request(plan, github, facts, attempt, run_url, kind=CLUSTER):
 
 
 # --- judge and confirm --------------------------------------------------------------------------
-def _pull_facts(facts):
+def pull_facts(facts):
     """The facts about the pull request, of bot-owned-facts.sh."""
     return Facts(os.path.join(facts.directory, "pull"), facts.today, None)
 
 
-def _merged(facts, files):
+def merged(facts, files):
     """{path: text} of ``files`` in what the merge of the pull request into main gives,
     and the diff to that. FactError, ValueError."""
-    theirs, texts = _pull_facts(facts), {}
+    theirs, texts = pull_facts(facts), {}
     entries = bot_owned.read_diff(merge.read_text(theirs, "merged-diff"))
     changed = {path for *_, path in entries}
     for path in files:
@@ -325,10 +347,10 @@ def _merged(facts, files):
     return texts, entries
 
 
-def _look(facts, pull, written, plan, now, notes=None):
+def _look(facts, pull, written, plan, now, kind, notes=None):
     """merge.Look on the release pull request. notes: the sha256 that its notes have, for a
     ``plan`` that does not know all of them."""
-    theirs, unknown = _pull_facts(facts), []
+    theirs, unknown = pull_facts(facts), []
 
     def ask(check, *args):
         found, unread = merge.checked(check, *args)
@@ -336,13 +358,14 @@ def _look(facts, pull, written, plan, now, notes=None):
         return found
 
     def wrong_files():
-        texts, entries = _merged(facts, plan.files)
-        wrong, path = cut.wrong_merge(entries, texts, plan.files), entry.NOTES % plan.version
-        if notes is not None and _digest(texts.get(path)) != notes:
+        files, path = kind.files(plan, pull["number"]), entry.NOTES % plan.version
+        texts, entries = merged(facts, files)
+        wrong = cut.wrong_merge(entries, texts, files)
+        if notes is not None and digest(texts.get(path)) != notes:
             wrong.append("%s is not the one that was made again before this" % bot_owned.cell(path))
-        return wrong
+        return wrong + kind.wrong_notes(texts.get(path), files[path])
 
-    others = ask(bot_owned.wrong_pull, pull, in_flight.BRANCH) + bot_owned.wrong_head(pull, written)
+    others = ask(bot_owned.wrong_pull, pull, kind.branch) + bot_owned.wrong_head(pull, written)
     others += ask(merge.read_commits, theirs, pull)
     others += ask(lambda: bot_owned.wrong_rules(theirs.json("rules.json")))
     others += plan.red
@@ -350,65 +373,72 @@ def _look(facts, pull, written, plan, now, notes=None):
         others += ask(wrong_files)
     elif not plan.red and plan.action != cut.WAIT:
         others.append("main needs no release pull request now")
-    on, unread = merge.checked(_is_on, facts)
+    on, unread = merge.checked(kind.cuts, kind.main(facts))
     unknown += unread
     return merge.Look(
         bot_owned.short(others), plan.waits,
-        ask(lambda: bot_owned.wrong_checks(theirs.json("checks.json"))),
-        ([] if on is True or unread else [OFF]) + ask(merge.read_stops, theirs, pull), unknown, [],
+        ask(lambda: bot_owned.wrong_checks(theirs.json("checks.json"))) + ask(kind.build, facts, pull),
+        ([] if on is True or unread else [kind.cuts_off]) + ask(merge.read_stops, theirs, pull), unknown, [],
         # with the switch off nothing waits for it
         ask(merge.read_forgotten, theirs, pull, now) if on is True else [])
 
 
-def _gone(plan, said):
+def _gone(plan, said, kind):
     """(red reasons, lines) when the release pull request is not open any more. When a
     person merged it, main has the entry, and no job of this run makes the tag."""
-    red = plan.red + ([_no_tag(plan.mine, [
+    red = plan.red + ([no_tag(plan.mine, [
         "the release pull request is not open any more, and this run did not merge it"]
-        + plan.waits)] if plan.mine else [])
+        + plan.waits, kind)] if plan.mine else [])
     return red, [said] + ["Waits: " + why for why in plan.waits if not red]
 
 
-def judge(facts, written, now):
+def judge(facts, written, now, kind):
     """(the decision, red reasons, lines)."""
     decision = {"number": None, "head": None, "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "merge": False, "text": None, "version": None, "notes": None}
     try:
-        pull = merge.read_pull(_pull_facts(facts))
+        pull = merge.read_pull(pull_facts(facts))
     except FactError as exc:
         return decision, ["could not check the release pull request: %s" % exc], []
     if pull is None:
-        red, lines = _gone(cut.decide(facts, now), "The bot has no open release pull request.")
+        red, lines = _gone(kind.decide(facts, now, False), "The bot has no open release pull request.",
+                           kind)
         return decision, red, lines
-    plan = _plan(facts, now)
-    yes, text, red, lines = merge.weigh(pull, _look(facts, pull, written, plan, now), True)
+    plan = kind.decide(facts, now, True)
+    notes = plan.files.get(entry.NOTES % plan.version)
+    if notes and cut.NOT_KNOWN in notes:
+        # a part of them is what nobody makes again: the ones that the merge gives count
+        texts, _ = merge.checked(merged, facts, [entry.NOTES % plan.version])
+        notes = texts[0].get(entry.NOTES % plan.version) if texts else None
+    yes, text, red, lines = merge.weigh(pull, _look(facts, pull, written, plan, now, kind), True, kind.again)
     decision.update(number=pull["number"], head=pull["head"], merge=yes, text=text,
                     version=plan.version,
-                    notes=_digest(plan.files.get(entry.NOTES % plan.version)))
+                    notes=digest(notes))
     if yes:
         lines.append("#%d is the release bot's: it wrote every changed line of %s, and would write "
                      "the same today." % (pull["number"], plan.version))
     return decision, red, lines
 
 
-def confirm(facts, told, now, attempt, run_url):
+def confirm(facts, told, now, attempt, run_url, kind):
     """(the decision, red reasons, lines)."""
-    plan = cut.decide(facts, now)       # no charts here
+    plan = kind.decide(facts, now, False)       # no charts here
 
     def look(pull, told):
-        found = _look(facts, pull, told["head"], plan, now, str(told.get("notes")))
+        found = _look(facts, pull, told["head"], plan, now, kind, str(told.get("notes")))
         if plan.version not in (None, told.get("version")):
             found.others.append("the next release is %s now, and not %s"
                                 % (plan.version, bot_owned.cell(str(told.get("version")))))
         return found
 
     decision, red, lines = merge.look_again(
-        _pull_facts(facts), told, now, attempt, in_flight.BRANCH, look,
-        lambda pull, found: merge.weigh(pull, found, True),
-        lambda pull, told: cut.merge_message(pull, told.get("version"), run_url), believes=False)
+        pull_facts(facts), told, now, attempt, kind.branch, look,
+        lambda pull, found: merge.weigh(pull, found, True, kind.again),
+        lambda pull, told: kind.message(facts, pull, told.get("version"), run_url), believes=False,
+        again=kind.again)
     if decision["number"] is None and not red:
-        red, lines = _gone(plan, lines[0])
-    if merge.checked(_is_on, facts)[0] is not True or attempt != 1:
+        red, lines = _gone(plan, lines[0], kind)
+    if merge.checked(kind.cuts, kind.main(facts))[0] is not True or attempt != 1:
         decision["comment"] = None      # then the bot writes nothing at all
     return decision, red, lines
 
@@ -441,7 +471,7 @@ def _not_the_one(facts, plan, told, commit):
         wrong.append("main changed after the notes were made, so they may miss a change: %s, which "
                      "makes them again" % bot_owned.AGAIN)
     releases, notes, _ = entry.paths(plan.version)
-    if _digest(cut.read_text(facts.repo_path(notes))) != told["notes"]:
+    if digest(cut.read_text(facts.repo_path(notes))) != told["notes"]:
         wrong.append("the notes on main are not the ones that were made again before this")
     for path in (releases, notes):
         text = cut.read_text(os.path.join(facts.directory, "commit", path))
@@ -451,38 +481,49 @@ def _not_the_one(facts, plan, told, commit):
     return wrong
 
 
-def tag(facts, told, commit, now, attempt):
+def tag(facts, told, commit, now, attempt, kind):
     """(the decision, red reasons, lines)."""
     decision = {"tag": False, "version": None, "commit": commit, "message": ""}
     red, untagged, lines = [], [], []
     try:
         told = _read_told(told)
         version = decision["version"] = told["version"]
-        plan = cut.decide(facts, now)       # no charts here
-        red += plan.red + merge.late(told, now, attempt)
-        waits = plan.waits + ([] if _is_on(facts) else [OFF])
+        plan = kind.to_tag(facts, now)      # no charts here
+        red += plan.red + merge.late(told, now, attempt, kind.again)
+        waits = plan.waits + ([] if kind.cuts(kind.main(facts)) else [kind.cuts_off])
         if not plan.red and not plan.waits:
-            red += _not_the_one(facts, plan, told, commit)
-        if waits and plan.mine:
-            untagged = [_no_tag(plan.mine, waits)]
+            red += kind.wrong_commit(facts, plan, told, commit)
+        mine = kind.mine(facts, plan, version)
+        if waits and mine:
+            untagged = [no_tag(mine, waits, kind)]
         else:
             lines = ["%s is not tagged: %s" % (version, why) for why in waits]
         decision["tag"] = not red and not waits
     except (FactError, PolicyError, KeyError, TypeError, AttributeError, ValueError) as exc:
         red.append("could not check: %s" % exc)
     if decision["tag"]:
-        decision["message"] = cut.tag_message(version)
+        decision["message"] = kind.tag_message(version)
         lines.append("The bot tags %s at %s. The build of the tag makes the release."
                      % (version, commit[:7]))
     return decision, ["%s is not tagged: %s" % (decision["version"] or "The release", why)
                       for why in red] + untagged, lines
 
 
-def _untagged(told, answer):
+def _untagged(told, answer, kind):
     with open(told, encoding="utf-8") as fh:
         version = json.load(fh)["version"]
     with open(answer, encoding="utf-8", errors="replace") as fh:
-        return [_no_tag(version, ["GitHub answered %s" % bot_owned.cell(fh.read()[:500])])]
+        return [no_tag(version, ["GitHub answered %s" % bot_owned.cell(fh.read()[:500])], kind)]
+
+
+CLUSTER = Kind(
+    in_flight.BRANCH, _is_on, OFF, _texts, cut.closing, False,
+    "and nothing is cut: merge it and tag %s on main", "cluster", _is_on, OFF, _decide,
+    to_tag=cut.decide, files=lambda plan, number: plan.files, wrong_notes=lambda text, made: [],
+    build=lambda facts, pull: [], main=lambda facts: facts,
+    mine=lambda facts, plan, version: plan.mine, wrong_commit=_not_the_one,
+    message=lambda facts, pull, version, run_url: cut.merge_message(pull, version, run_url),
+    tag_message=cut.tag_message, again=bot_owned.AGAIN, undo="take its entry and its notes out of main")
 
 
 def _of_the_plan(args):
@@ -518,31 +559,21 @@ def _of_the_plan(args):
 def run(args):
     if args.mode in ("pull-request", "paths"):
         return _of_the_plan(args)
-    title, decision, more = TITLE, None, ""
-    now = getattr(args, "now", None)
-    facts = Facts(getattr(args, "facts", None), now and now.date(), getattr(args, "repo", None))
     if args.mode == "plan":
-        decision, plan, red, lines = plan_now(facts, now, args.dry_run == "true")
+        decision, plan, red, lines = plan_now(Facts(args.facts, args.now.date(), args.repo), args.now,
+                                              args.dry_run == "true")
+        more = ""
         if decision["action"] in (cut.WRITE, cut.TAG):
             more = "\n" + shown(plan.version, plan.files)
             for path, text in plan.files.items():
                 write(os.path.join(args.output, "files", path), text)
         args.decision = os.path.join(args.output, "decision.json")
-    elif args.mode == "judge":
-        title, (decision, red, lines) = MERGE, judge(facts, args.written, now)
-    elif args.mode == "confirm":
-        title, (decision, red, lines) = MERGE, confirm(facts, args.told, now, args.attempt,
-                                                       args.run_url)
-    elif args.mode == "refused":
-        title, (decision, red, lines) = MERGE, merge.refused(_pull_facts(facts), args.told,
-                                                             args.answer)
-    elif args.mode == "gone":
-        title, (red, lines) = MERGE, _gone(cut.decide(facts, now),
-                                           "Somebody merged the release pull request.")
-    elif args.mode == "tag":
-        title, (decision, red, lines) = TAG, tag(facts, args.told, args.commit, now, args.attempt)
-    else:
-        title, red, lines = TAG, _untagged(args.told, args.answer), []
+        return _say(args, TITLE, decision, red, lines, "cluster", more)
+    return step(args, CLUSTER)
+
+
+def _say(args, title, decision, red, lines, track, more=""):
+    """Prints and writes what a step decided; its exit code."""
     if decision is not None:
         write(args.decision, json.dumps(decision, indent=1, ensure_ascii=False) + "\n")
     sections = [(title, red, lines)]
@@ -550,5 +581,26 @@ def run(args):
     for reason in red:
         error(reason)
     if args.verdict:
-        verdict.write(args.verdict, "cluster", sections)
+        verdict.write(args.verdict, track, sections)
     return 1 if red else 0
+
+
+def step(args, kind):
+    """One of STEPS, for a track; its exit code."""
+    title, decision, now = MERGE, None, getattr(args, "now", None)
+    facts = Facts(getattr(args, "facts", None), now and now.date(), getattr(args, "repo", None))
+    if args.mode == "judge":
+        decision, red, lines = judge(facts, args.written, now, kind)
+    elif args.mode == "confirm":
+        decision, red, lines = confirm(facts, args.told, now, args.attempt, args.run_url, kind)
+    elif args.mode == "refused":
+        decision, red, lines = merge.refused(
+            pull_facts(facts), args.told, args.answer,
+            lambda why: bot_owned.waits([why], [], [], True, kind.again))
+    elif args.mode == "gone":
+        red, lines = _gone(kind.decide(facts, now, False), "Somebody merged the release pull request.", kind)
+    elif args.mode == "tag":
+        title, (decision, red, lines) = TAG, tag(facts, args.told, args.commit, now, args.attempt, kind)
+    else:
+        title, red, lines = TAG, _untagged(args.told, args.answer, kind), []
+    return _say(args, title, decision, red, lines, kind.track)

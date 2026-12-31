@@ -1487,6 +1487,9 @@ def test_the_scripts_and_the_planner_name_the_same_branch():
     assert in_flight.BRANCH == "bot/release"
     with open(os.path.join(REPO, "bootc", "upgrade", "cut-facts.sh"), encoding="utf-8") as fh:
         text = fh.read()
-    assert "BOT_BRANCH=%s " % in_flight.BRANCH in text
+    # of the cluster track, when nobody names another one; the node track names its own
+    assert 'BOT_BRANCH="${BOT_BRANCH:-%s}" ' % in_flight.BRANCH in text
+    with open(os.path.join(REPO, "bootc", "upgrade", "bot-merge.sh"), encoding="utf-8") as fh:
+        assert " BOT_BRANCH=%s " % in_flight.BRANCHES["node"] in fh.read()
     assert "\nRELEASES=%s\n" % cluster_patches.RELEASES in text and "\nMANIFEST=%s\n" % MANIFEST in text
     assert cut.OTHER == 3

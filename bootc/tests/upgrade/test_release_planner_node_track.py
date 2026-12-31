@@ -637,19 +637,20 @@ WRITES = ("github.ref == 'refs/heads/main' && (github.event_name == 'schedule' |
           "inputs.dry_run == false)")
 
 
-def test_only_one_job_has_the_key_and_only_when_the_run_writes():
+def test_the_jobs_with_the_key_run_only_when_the_run_writes():
     jobs = WORKFLOW["jobs"]
     assert triggers(WORKFLOW) == {"schedule", "workflow_dispatch"}
     assert WORKFLOW[True]["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
-    assert [name for name, job in jobs.items() if "environment" in job] == ["pull-request"]
-    for name in ("pull-request", "candidate", "report"):
+    assert [name for name, job in jobs.items() if "environment" in job] == ["pull-request", "cut"]
+    for name in ("pull-request", "candidate", "node-owned", "cut", "report"):
         assert jobs[name]["if"].endswith(" && %s }}" % WRITES), name
     assert WORKFLOW["run-name"] == "${{ %s && 'Node track' || 'Node track, dry run' }}" % WRITES
-    text = yaml.safe_dump(jobs["pull-request"])
-    # the token has the rights of the cluster track's, and next to it only main's scripts run
-    assert re.findall(r"permission-[\w-]+: \w+", text) == ["permission-contents: write",
-                                                           "permission-pull-requests: write"]
-    assert "ref: main" in text and "helm" not in text and "podman" not in text
+    for name in ("pull-request", "cut"):
+        text = yaml.safe_dump(jobs[name])
+        # the token has the rights of the cluster track's, and next to it only main's scripts run
+        assert re.findall(r"permission-[\w-]+: \w+", text) == ["permission-contents: write",
+                                                               "permission-pull-requests: write"]
+        assert "ref: main" in text and "helm" not in text and "podman" not in text
     assert not re.search(r"gh (pr merge|release)|/git/(tags|refs)\b|\bgit tag\b", WORKFLOWS["node-track.yaml"])
 
 
@@ -670,7 +671,8 @@ def test_a_build_that_did_not_start_is_in_the_issue_of_the_track(tmp_path):
     script.write_text('echo "$1 $#"\ncat "${@: -1}"\n')
     proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
                           check=False, timeout=60, env=dict(os.environ, RUNNER_TEMP=str(tmp_path),
-                                                            PULL_REQUEST="success", CANDIDATE="failure"))
+                                                            PULL_REQUEST="success", CANDIDATE="failure",
+                                                            OWNED="skipped", CUT="skipped"))
     assert proc.returncode == 0, proc.stderr
     first, verdict = proc.stdout.split("\n", 1)
     [why] = json.loads(verdict)["red"]

@@ -52,7 +52,8 @@ from release_planner.policy import MANIFEST, PolicyError, load_components
 
 NOTHING, WAIT, STOP, WRITE, TAG = "nothing", "wait", "stop", "write", "tag"
 # What the job with the bot's key has in the place of the notes on the versions and the
-# images: it never renders upstream's charts. No text has this character.
+# images: it never renders upstream's charts. In the notes of a node patch it is in the place of
+# what our images have too. No text has this character.
 NOT_KNOWN = "\0"
 OTHER = 3       # exit code: nothing is red, and nothing may be cut
 
@@ -115,24 +116,24 @@ def _begun(doc):
             for row in doc.get(name) or [] if row.get("automatic") is True}
 
 
-def _is_the_bots(facts, doc, version):
-    """Whether the release bot wrote the entry of ``version`` and its notes, and nobody
-    changed them since."""
-    return _begun(doc).get(version) == "cluster" and \
+def _is_the_bots(facts, doc, version, track):
+    """Whether the release bot wrote the entry of ``version`` and its notes for ``track``, and
+    nobody changed them since."""
+    return _begun(doc).get(version) == track and \
         facts.json("written-by.json").get(version) == [bot_owned.EMAIL]
 
 
-def _entry(version, begun, track, when, now):
+def _entry(version, begun, track, tags, when, now):
     """The Hold of an entry on main without a tag that ``track`` does not tag."""
-    if begun and (begun, track) != ("cluster", "cluster"):
+    if begun and (begun != track or not tags):
         return in_flight.of_a_track(version, begun, when, now)
     return in_flight.entry(version, begun is not None, when, now)
 
 
-def read_world(facts, now, track="cluster"):
-    """The World, as ``track`` sees it: the release of the other one is somebody's. The node
-    track tags nothing, so ``mine`` is for the cluster track. now: a datetime, in UTC.
-    FactError."""
+def read_world(facts, now, track="cluster", tags_it=True):
+    """The World, as ``track`` sees it: the release of the other one is somebody's. tags_it:
+    whether the track tags what it began; else a person does, and there is no ``mine``. now: a
+    datetime, in UTC. FactError."""
     branch = in_flight.BRANCHES[track]
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
@@ -151,11 +152,11 @@ def read_world(facts, now, track="cluster"):
         holds += in_flight.drafts(latest.tag, [release.tag for release in releases
                                                if release.draft and release.tag not in tags])
         ready = in_flight.prepared(latest.tag, tags, listed)
-        mine = [version for version in ready if _is_the_bots(facts, doc, version)]
-        if len(ready) != 1 or track != "cluster":
+        mine = [version for version in ready if _is_the_bots(facts, doc, version, track)]
+        if len(ready) != 1 or not tags_it:
             mine = []       # one of them is not the bot's, or a person has to choose
         listed_since = facts.json("listed-since.json")
-        holds += [_entry(version, _begun(doc).get(version), track, listed_since[version], now)
+        holds += [_entry(version, _begun(doc).get(version), track, tags_it, listed_since[version], now)
                   for version in ready if version not in mine]
         pulls = _pulls(facts)
         theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now, branch)
@@ -279,13 +280,30 @@ def version_of(world):
             release.tag for release in world.releases})
 
 
+def not_known(text, made):
+    """[what ``text`` has in each place where ``made``, of the planner, has NOT_KNOWN], or None
+    when the rest is not the same. Both can be None: a file that is not there."""
+    if text is None or made is None:
+        return [] if text is made else None
+    first, *middle = made.split(NOT_KNOWN)
+    if not middle:
+        return [] if text == made else None
+    if not text.startswith(first):
+        return None
+    found, rest = [], text[len(first):]
+    for each in middle[:-1]:
+        there, known, rest = rest.partition(each)
+        if not known:
+            return None
+        found.append(there)
+    last = middle[-1]
+    return found + [rest[:len(rest) - len(last)]] if rest.endswith(last) else None
+
+
 def as_written(text, made):
     """Whether ``text`` is what the planner writes, ``made``; anything may be where that
     has NOT_KNOWN."""
-    before, hole, after = made.partition(NOT_KNOWN)
-    if not hole or text is None:
-        return text == made
-    return text.startswith(before) and text[len(before):].endswith(after)
+    return not_known(text, made) is not None
 
 
 def decide(facts, now, sections=None):
@@ -318,13 +336,16 @@ def decide(facts, now, sections=None):
 
 # --- the release pull request on top of main ---------------------------------------------------
 def wrong_merge(entries, merged, files):
-    """Why the merge of the pull request would not give main the three ``files`` and
-    nothing else. entries: the diff from main to that merge, of bot_owned.read_diff().
-    merged: {path: text} of the merge."""
+    """Why the merge of the pull request would not give main the ``files`` and nothing else.
+    One without a text goes. entries: the diff from main to that merge, of
+    bot_owned.read_diff(). merged: {path: text} of the merge."""
     wrong = ["%s changes too" % bot_owned.cell(path) for *_, path in entries if path not in files]
     for old, new, status, path in entries:
-        if path in files and (new != bot_owned.FILE or status not in "AM"
-                              or old not in (bot_owned.FILE, bot_owned.NONE)):
+        if path in files and files[path] is None:
+            if status != "D":
+                wrong.append("%s does not go" % bot_owned.cell(path))
+        elif path in files and (new != bot_owned.FILE or status not in "AM"
+                                or old not in (bot_owned.FILE, bot_owned.NONE)):
             wrong.append("%s is not changed as a file of text" % bot_owned.cell(path))
     return wrong + ["%s is not what the bot writes today" % bot_owned.cell(path)
                     for path in files if not as_written(merged.get(path), files[path])]

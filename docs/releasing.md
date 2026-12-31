@@ -29,7 +29,7 @@ unless the text says something else.
 | When | What happens by itself | Where you see it |
 |---|---|---|
 | Monday, from 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
-| Monday, from 04:47, in January, April, July and October | The node track prepares the node patch of the quarter: one pull request, and the tests of its image in VMs. A person merges and tags | the pull request from `bot/node-track`, the run of "Node track" |
+| Monday, from 04:47, in January, April, July and October | The node track prepares the node patch of the quarter: one pull request, and the tests of its image in VMs. With `node-patch` the bot merges it some hours later and tags the merge; else a person does | the pull request from `bot/node-track`, the run of "Node track" |
 | after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
 | several times a day | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
 | Thursday, from 00:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
@@ -59,12 +59,12 @@ what it would do, and does nothing.
 |---|---|---|
 | `autoMerge` | `bot-owned` | the merge of the pull request with the small updates: [CONTRIBUTING.md](../CONTRIBUTING.md#when-the-release-bot-merges-by-itself) |
 | `autoCut` | `cluster-patch` | the cut of a cluster patch: [below](#the-cluster-track-cuts-a-cluster-patch) |
-| `nodeTrack` | `pull-request` | the pull request of a node patch: [below](#the-node-track-prepares-a-node-patch) |
+| `nodeTrack` | `pull-request`, `node-patch` | the pull request of a node patch, and with `node-patch` also its merge and the tag: [below](#the-node-track-prepares-a-node-patch) |
 | `readyUpdates` | `pull-requests` | a pull request for each bigger update: [below](#updates-that-need-the-maintainer) |
 | `updateAnswers` | `merge` | your answers "Later" and "No" are written by the bot |
 
-A person cuts a node patch and a minor: merges the pull request with the entry and the notes, and pushes the tag. For
-a node patch the node track writes that pull request, with its switch on.
+A person cuts a minor: merges the pull request with the entry and the notes, and pushes the tag. For a node patch the
+node track writes that pull request, and with `nodeTrack: node-patch` it does the rest too.
 
 More about the parts:
 
@@ -87,7 +87,7 @@ More about the parts:
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
 | A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |
 | The pull request with the small updates, when the bot does not merge it | with a merge, or with one of the stops below | its next run updates it |
-| The pull request of a node patch | read the notes, wait for the build of its branch, merge it, and tag the merge: ["The node track prepares a node patch"](#the-node-track-prepares-a-node-patch) | the node patch does not ship. The cluster track waits too |
+| The pull request of a node patch, unless `nodeTrack` is `node-patch` | read the notes, wait for the build of its branch, merge it, and tag the merge: ["The node track prepares a node patch"](#the-node-track-prepares-a-node-patch) | the node patch does not ship. The cluster track waits too |
 | A new minor or major version of a component | with a merge, "Later" or "No": ["Updates that need the maintainer"](#updates-that-need-the-maintainer) | it does not ship |
 
 ## How to stop it
@@ -114,7 +114,7 @@ gh run list --workflow promotion.yaml --limit 5    # does one run, or wait? See 
 | **A bigger update of one component** | the answer "Later" or "No" | it never ships by itself, with or without the answer |
 | **What a switch turns on** | `report-only` for that switch in `bump-policy.yaml` | after the merge. The bot reads the switch again before it writes |
 | **The whole cluster track** | `gh workflow disable cluster-track.yaml`, and cancel its runs, the one that waits first | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
-| **The whole node track** | `gh workflow disable node-track.yaml`, and cancel its runs, the one that waits first. It never merges and never tags, so what it left is one pull request at most | at once |
+| **The whole node track** | `gh workflow disable node-track.yaml`, and cancel its runs, the one that waits first. What it left is one pull request at most, or a merge without a tag: the cluster track then waits, and says so | at once |
 | **The lab tests** | `gh workflow disable lab-candidate.yaml`. Then cancel its run: it waits for the end of the test, and starts the next one. Then cancel the run of `lab.yaml`. In another order one more test can start. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
 
 `gh workflow enable <the same file>` turns a workflow on again. `gh workflow list --all` shows those that
@@ -557,10 +557,18 @@ A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
 A node patch brings a new OS image: Fedora's updates, the newest patch of Kubernetes and of CRI-O, and what people
 changed on the nodes since the last image. Once in a quarter the node track (`.github/workflows/node-track.yaml`)
-prepares one. **It opens a pull request, and never merges or tags.**
+prepares one in a pull request.
 
-**The switch** is `nodeTrack` in `bootc/upgrade/bump-policy.yaml`. With `pull-request` the bot opens it. With
-`report-only` each run only shows the entry and the notes in its summary. So does a dry run, which a start by hand is:
+**The switch** is `nodeTrack` in `bootc/upgrade/bump-policy.yaml`. A run reads it on `main` again right before it merges
+and before it tags.
+
+| Value | What the bot does |
+|---|---|
+| `report-only` | each run only shows the version, the entry and the notes in its summary |
+| `pull-request` | it opens the pull request, and starts the build of its image. **A person merges it and tags the merge** |
+| `node-patch` | it also merges the pull request, when the required checks and that build are green, and tags the merge: [below](#the-bot-merges-and-tags-a-node-patch) |
+
+A dry run does as with `report-only`, and a start by hand is one:
 
 ```bash
 gh workflow run node-track.yaml --repo gpillon/k4all                      # a dry run
@@ -587,7 +595,7 @@ build of the tag can have a newer package still.
 **What it never changes**: the minor of Kubernetes or of CRI-O, and the major of Fedora: these make a minor release.
 Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release manifest, which the cluster track moves.
 
-**What you do with it:**
+**What you do with it**, with `pull-request`:
 
 1. Read the notes. You may change the text on the branch: with a commit of a person on it, the bot does not write it
    again, and its next run is red with that reason.
@@ -612,6 +620,42 @@ Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release 
 
 A pull request with the label `hold`, a draft, and one with "changes requested" stay as they are. A red run opens the
 one issue of the track. The watch is red when the track did not run in its quarter.
+
+### The bot merges and tags a node patch
+
+With `nodeTrack: node-patch` one run does all of it, in this order:
+
+1. `plan` and `pull request`: the pull request, as above.
+2. `candidate`: the build of its branch.
+3. `node-owned` waits for the required checks, and for that build. It makes the files again from `main` as it is then:
+   the version, `minFrom`, `syncManifest`, the notes, and the fragments that go. The bot may merge only when the merge
+   gives `main` exactly these. The build has to be green with a fresh install and a hop in a VM, and the merge commit has
+   its link.
+4. `cut` asks all of it again and merges. Then it looks at `main` right before that merge, makes the files once more,
+   and tags the merge. It is the only job of the four that can merge and tag, and it does not believe the others. The
+   cluster track's `cut` never runs at the same time.
+
+The tag starts what every node patch gets: the build publishes it as a prerelease and tests the published files,
+the lab always tests it, from the release before it and from `minFrom`, and
+[the promotion](#promoting-a-candidate) makes it Latest. Without a green lab test of that release it never does.
+
+The notes have two parts that `cut` does not make again: the ones about the versions and the images of the cluster's
+components, which have to be the ones that `node-owned` made; and Fedora's packages, which only have to be a list of
+versions, because `main` can have a newer image by then.
+
+**What it does when something comes in between:**
+
+| What | Then |
+|---|---|
+| A change that ships comes to `main` before the merge | red, and nothing is merged. The next run writes the pull request new |
+| The same in the seconds before the merge | red, and no tag: the issue says how to go on by hand |
+| A change comes to `main` after the merge | the tag is on the merge, so the change is for the next release |
+| A release of a person or of the cluster track is on its way, also one with the same number | it waits. After the merge that is red |
+| The label `hold`, a draft, "changes requested", or another value of the switch | nothing is merged |
+| The run ends between the merge and the tag, or a person merges the pull request | red. The next run finds the entry, and only tags that merge. Start it with `-f dry_run=false` |
+| Somebody starts an old run again | it merges and tags nothing |
+
+An entry or notes that a person changed on `main` are not the bot's any more: tag that release by hand.
 
 ## Cutting a cluster patch
 
@@ -1510,6 +1554,18 @@ run after an answer shows only through the issue.
 
 A switch is a line in a pull request of yours. Each of these things can be seen only on GitHub,
 and no test in this repository shows it.
+
+For `nodeTrack: node-patch`:
+
+1. With `pull-request`, one node patch went the whole way: the bot opened its pull request with the
+   second commit, the build started by itself, its VM tests are among the checks, and a person
+   merged and tagged it.
+2. `autoCut` cut a cluster patch by itself: the merge, the tag and the build of the tag are the same
+   steps.
+3. A dry run of "Node track" on `main` is green, and shows the version, the entry and the notes.
+4. A lab is on, or will be before the Thursday after: a node patch is not promoted without it.
+5. The first run with the switch on, in the first week of a quarter, is watched to its end. Its job
+   `node-owned` names the build that it waited for, and the tag is on the merge.
 
 For `updateAnswers: merge`:
 

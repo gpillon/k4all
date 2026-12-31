@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""When the node track prepares a node patch, and what is in its pull request (k4all#262).
+"""When the node track makes a node patch, and what is in its pull request (k4all#262, k4all#263).
 
 A node patch is a new OS image: Fedora's updates and the newest CRI-O patch, which each
 build takes by itself; the newest patches of the pins of the node image (Kubernetes, helm);
@@ -18,6 +18,17 @@ facts are the ones of cut.py, and with `node` and `packages` of bootc/upgrade/cu
   manifests/VERSION.yaml     the release manifest of each release of the newest stream
   packages.json              {old, new: {image, created, packages: ["name<TAB>version"]}}: the
                              packages of the last release's image, and of main's newest one
+
+What the track asks before the merge and before the tag has no packages.json: the notes then have
+cut.NOT_KNOWN where they tell of the images, and wrong_images() looks at the form of what is there.
+
+  pull/build.json   the builds of the last commit of the pull request, the newest first, of
+                    bootc/upgrade/build-facts.sh: [{id, status, conclusion, url, jobs: [{name,
+                    conclusion}]}]
+  the-merge.json    {commit, onMain, follows}: the merge to tag, whether it is one of main, and
+                    whether it follows the checkout, which is main right before it. What it
+                    changed is in pull/merged-diff and pull/merged/, as before the merge
+  now/              the policy, releases.yaml and the notes of main as it is now
 """
 
 import collections
@@ -25,14 +36,14 @@ import datetime
 import os
 import re
 
-from release_planner import bumps, classifier, cluster_patches, cluster_track, code, cut, entry
+from release_planner import bot_branches, bumps, classifier, cluster_patches, cluster_track, code, cut, entry
 from release_planner import fragments, in_flight, ladder, last_runs, versions
 from release_planner.entries import EntryError
 from release_planner.facts import FactError, read_file
 from release_planner.holds import HOLDS, load_holds
 from release_planner.manifest_edit import EditError
-from release_planner.policy import (MANIFEST, POLICY, PinError, PolicyError, build_args, load_pinned,
-                                    load_policy)
+from release_planner.policy import (MANIFEST, POLICY, PinError, PolicyError, build_args,
+                                    load_node_patches, load_pinned, load_policy)
 from release_planner.release_notes import REPOSITORY
 from release_planner.releases_edit import put_node_patch
 
@@ -47,6 +58,7 @@ FIELDS = ("version", "kind", "minFrom", "kubernetes", "crio", "fedora", "syncMan
 DOCS = "https://github.com/gpillon/k4all/blob/main/docs/releasing.md" \
     "#the-node-track-prepares-a-node-patch"
 START = "`gh workflow run node-track.yaml --ref main -f dry_run=false`"
+AGAIN = "start the node track again with " + START
 
 # The node patch that main would be. previous: the last release with an image. fields: of its
 # entry. moves: the build arguments. included: {pull request: its class}. early: whether main
@@ -154,6 +166,18 @@ def _updates(facts):
                     + [(each, "not yet: " + each["why"]) for each in found["notYet"] if each["group"]]]
     return [dict(pin, name=update["name"]) for group in groups for update in group["updates"]
             for pin in update["pins"]], red, lines
+
+
+def moves_to(text, facts):
+    """The moves from the build arguments of main to the ones of the Containerfile ``text``, as
+    _updates() has them. FactError."""
+    pinned, new = load_pinned(facts.repo_path), build_args(text)
+    moves = [{"pin": pin, "name": each.name, "from": pinned.get(pin), "to": new.get(pin)}
+             for each in entries(facts) for pin in each.pins if new.get(pin) != pinned.get(pin)]
+    wrong = cluster_track.wrong_moves(moves, load_policy(facts.repo_path(POLICY)), pinned, "node")
+    if wrong:
+        raise FactError("the versions of the image: %s" % "; ".join(wrong))
+    return moves
 
 
 def with_moves(text, moves):
@@ -293,18 +317,57 @@ def graph_notes(patch, doc, moves, operator):
                 " Updates of the cluster's components: %s." % said if said else ""))
 
 
+def _table(rows):
+    return "\n".join("| %s | %s | %s |" % row for row in rows)
+
+
 def _versions(patch, doc, found):
     old, new = _row(doc, patch.previous), patch.fields
-    rows = [("Kubernetes", old["kubernetes"], new["kubernetes"]),
-            ("Fedora", old["fedora"], "%s, with its updates" % new["fedora"])]
-    for title, names in (("CRI-O", ("cri-o" + new["crio"], "cri-o")), ("Kernel", ("kernel-core", "kernel"))):
+    rows = []
+    for title, names in (("CRI-O", ("cri-o" + new["crio"], "cri-o")),
+                         ("Kernel", ("kernel-core", "kernel"))) if found else ():
         name = next((name for name in names if name in found.new), None)
         if name is None:
             raise FactError("the image of main has no package %s" % names[0])
         rows.append((title, found.old.get(name, "none"), found.new[name]))
-    rows += [(move["name"], move["from"], move["to"]) for move in patch.moves
-             if move["name"] != "kubernetes"]
-    return "\n".join("| %s | %s | %s |" % row for row in rows)
+    return "\n".join(filter(None, [
+        _table([("Kubernetes", old["kubernetes"], new["kubernetes"]),
+                ("Fedora", old["fedora"], "%s, with its updates" % new["fedora"])]),
+        _table(rows) if found else cut.NOT_KNOWN,
+        _table([(move["name"], move["from"], move["to"]) for move in patch.moves
+                if move["name"] != "kubernetes"])]))
+
+
+SAME = ("No package changed in the image that was built from `main` on %s. The image of the release is "
+        "built later, and can have newer ones.")
+OTHERS = ("These packages changed since %s, on x86-64, in the image that was built from `main` on %s. The "
+          "image of the release is built later, and can have newer ones.\n\n<details><summary>%s "
+          "packages</summary>\n\n| Package | From | To |\n|---|---|---|\n%s\n\n</details>")
+
+
+def _packages(patch, found):
+    if found is None:
+        return cut.NOT_KNOWN
+    rows = [(name, old or "new", new or "removed") for name, old, new in found.rows]
+    return OTHERS % (patch.previous, found.built, len(rows), _table(rows)) if rows else SAME % found.built
+
+
+def wrong_images(text, made):
+    """Why the notes ``text`` do not have lists of versions where ``made`` has NOT_KNOWN: nobody
+    reads the packages of an image next to the key, and its newest one may be another one by now."""
+    found = cut.not_known(text, made)
+    if not found:
+        return []       # with other words around them: cut.wrong_merge() says so
+    day, cell = r"\d{4}-\d\d-\d\d", r"[\w.+:~^-]+(?:, [\w.+:~^-]+)*"
+    row = r"\| [\w.+-]+ \| %s \| %s \|" % (cell, cell)
+    others = re.escape(OTHERS % ("SINCE", "DAY", "COUNT", "ROWS"))
+    for name, form in (("SINCE", r"v[\d.]+"), ("DAY", day), ("COUNT", r"\d+"),
+                       ("ROWS", r"%s(?:\n%s)*" % (row, row))):
+        others = others.replace(name, form)
+    images = r"\| CRI-O \| %s \| %s \|\n\| Kernel \| %s \| %s \|" % ((cell,) * 4)
+    right = re.fullmatch(images, found[0], re.ASCII) and re.fullmatch(
+        "%s|%s" % (others, re.escape(SAME % "DAY").replace("DAY", day)), found[-1], re.ASCII)
+    return [] if right else ["the notes have something else where the packages of the images are"]
 
 
 def _upgrading(patch, doc):
@@ -332,11 +395,10 @@ CLASSES = {"node": "On the nodes", "cluster": "In the cluster"}
 
 
 def notes(patch, doc, sections, found):
-    """docs/release-notes/VERSION.md. sections: what `release-notes changes` prints."""
+    """docs/release-notes/VERSION.md. sections: what `release-notes changes` prints. found: the
+    Packages, or None when this job does not know them."""
     changes = ["- %s: %s." % (title, _links(numbers)) for name, title in CLASSES.items()
                for numbers in [sorted(n for n, each in patch.included.items() if each == name)] if numbers]
-    rows = "\n".join("| %s | %s | %s |" % (name, old or "new", new or "removed")
-                     for name, old, new in found.rows)
     return (
         "%s is a node patch: it has a new OS image, and each node reboots into it.\n\n"
         "The release automation of k4all made this release and these notes. Read upstream's notes of a "
@@ -346,21 +408,33 @@ def notes(patch, doc, sections, found):
         "### Fedora packages\n\n%s\n\n"
         "### Changes in k4all\n\n%s\n" % (
             patch.version, patch.previous, _versions(patch, doc, found), _upgrading(patch, doc), sections,
-            "These packages changed since %s, on x86-64, in the image that was built from `main` on %s. The "
-            "image of the release is built later, and can have newer ones.\n\n<details><summary>%d "
-            "packages</summary>\n\n| Package | From | To |\n|---|---|---|\n%s\n\n</details>"
-            % (patch.previous, found.built, len(found.rows), rows) if rows else
-            "No package changed in the image that was built from `main` on %s. The image of the release is "
-            "built later, and can have newer ones." % found.built,
-            "\n".join(changes) or "None since %s." % patch.previous))
+            _packages(patch, found), "\n".join(changes) or "None since %s." % patch.previous))
 
 
 def title(version):
     return "chore(release): %s" % version
 
 
-def body(patch, lines, run_url):
-    """The text of the pull request. lines: what does not move, and why."""
+BY_A_PERSON = (
+    "**A person merges this**, when the checks and that build are green, and then tags `%s` on the "
+    "merge. The tag ships all that `main` has then. When a change of the nodes or of the release "
+    "manifest came to `main` after this was written, the notes do not have it, and `syncManifest` can "
+    "be wrong: start the track again first, with %s.\n\n"
+    "The next run of the track writes this pull request new, from `main` as it is then. To "
+    "keep it as it is, add the label `hold`, make it a draft, or ask for changes in a review.\n\n")
+BY_THE_BOT = (
+    "**The bot merges this itself**, when the checks and that build are green, and tags `%s` on the "
+    "merge. Before each of the two it makes the files again from `main` as it is then, and stops when "
+    "they are not the same. The tag publishes a prerelease: no node takes it before the lab and the "
+    "promotion.\n\n"
+    "To stop it, add the label `hold`, make this a draft, or ask for changes in a review. With a commit of "
+    "a person in it, a person merges it too. The next run of the track, also with %s, writes one that "
+    "nobody stopped new.\n\n")
+
+
+def body(patch, lines, run_url, merges=False):
+    """The text of the pull request. lines: what does not move, and why. merges: whether the bot
+    merges it."""
     new = patch.fields
     said = ["`%s` %s → %s" % (move["pin"], move["from"], move["to"]) for move in patch.moves] or [
         "no pin of the node image moves: the build takes Fedora's and CRI-O's updates by itself"]
@@ -379,15 +453,45 @@ def body(patch, lines, run_url):
     return (
         "The node track prepares %s, a node patch: `main` as it is now, with a new OS image.\n\n%s\n\n"
         "The bot started a build of this branch: it makes the image and the ISOs, and tests a fresh "
-        "install and the hops in VMs. It publishes no release. Look at it among the checks.\n\n"
-        "**A person merges this**, when the checks and that build are green, and then tags `%s` on the "
-        "merge. The tag ships all that `main` has then. When a change of the nodes or of the release "
-        "manifest came to `main` after this was written, the notes do not have it, and `syncManifest` can "
-        "be wrong: start the track again first, with %s.\n\n"
-        "The next run of the track writes this pull request new, from `main` as it is then. To "
-        "keep it as it is, add the label `hold`, make it a draft, or ask for changes in a review.\n\n"
+        "install and the hops in VMs. It publishes no release. Look at it among the checks.\n\n%s"
         "[How the node track prepares a node patch](%s) · [The run](%s)\n"
-        % (patch.version, "\n".join("- " + line for line in said), patch.version, START, DOCS, run_url))
+        % (patch.version, "\n".join("- " + line for line in said),
+           (BY_THE_BOT if merges else BY_A_PERSON) % (patch.version, START), DOCS, run_url))
+
+
+def merge_message(pull, version, build, run_url):
+    """(subject, text) of the merge commit; nothing in it is from the pull request."""
+    return ("Merge pull request #%d from %s/%s" % (
+                pull["number"], pull["baseRepo"].partition("/")[0],
+                bot_branches.named(in_flight.BRANCHES["node"], pull["headRef"])),
+            "The node patch %s. Merged by the release bot itself: it wrote every changed line, and the\n"
+            "required checks and the build with its VM tests were green (k4all#263).\n\nBuild: %s\n"
+            "Verdict: %s\n" % (version, build, run_url))
+
+
+def tag_message(version):
+    return "K4All %s\n\nCut by the node track of the release automation (k4all#263).\n" % version
+
+
+# --- the build of the pull request ---------------------------------------------------------------
+# The jobs of build.yaml that have to be green, by the first words of their names.
+TESTED = (("a fresh install", "vm-test / fresh"), ("a hop", "vm-test / hop from "))
+
+
+def wrong_build(builds):
+    """Why the newest build of the pull request is no green one with its tests in VMs, as texts.
+    builds: build.json. One that skipped the tests is green for GitHub."""
+    if not builds:
+        return ["the build of its image did not start"]
+    build = builds[0]
+    said = "[the build of its image](%s)" % build["url"]
+    if build["status"] != "completed":
+        return ["%s did not end in time" % said]
+    if build["conclusion"] != "success":
+        return ["%s is red (%s)" % (said, build["conclusion"])]
+    green = [job["name"] for job in build["jobs"] if job["conclusion"] == "success"]
+    return ["%s did not test %s in a VM" % (said, what) for what, name in TESTED
+            if not any(each.startswith(name) for each in green)]
 
 
 def closing(run_url):
@@ -397,6 +501,12 @@ def closing(run_url):
 
 
 # --- the files --------------------------------------------------------------------------------
+def of_the_merge(plan, number):
+    """{path: text} that the merge of the pull request ``number`` gives main: the files of
+    ``plan``, None for a change fragment that goes, and the fragment of its own."""
+    return dict(plan.files, **{fragments.path_of(number): FRAGMENT})
+
+
 def files(patch, texts, graph, text):
     """{path: text}. texts: {path: text} of main. graph: the short notes. text: the notes.
     EditError, ValueError."""
@@ -452,16 +562,34 @@ def last_chance(event, today):
         event, today + datetime.timedelta(days=7))
 
 
-def decide(facts, now, event, sections):
-    """(cut.Plan, the Patch or None). action: nothing, wait, stop or write. sections(world):
-    as for cut.decide()."""
+def _the_tag(facts, plan, world, now):
+    """The Plan for a main that has the entry of the bot and no tag: what ``main`` got after that
+    merge is for the next release, so nothing is made again here. FactError."""
+    paths = (cluster_patches.RELEASES, entry.NOTES % world.mine)
+    failed = red_main(facts.json("main-runs.json"), now)
+    holds = world.holds + ([failed] if failed else [])
+    red = [hold.why + cut.since(hold.since) for hold in holds if hold.hangs]
+    return plan._replace(
+        action=cut.STOP if red else cut.WAIT if holds else cut.TAG, version=world.mine, red=red,
+        waits=[hold.why for hold in holds if not hold.hangs],
+        since={hold.why: hold.since for hold in holds},
+        files={path: cut.read_text(facts.repo_path(path)) for path in paths})
+
+
+def decide(facts, now, event, sections=None, images=True, merged=None):
+    """(cut.Plan, the Patch or None). action: nothing, wait, stop, write, or tag, when main has
+    the entry of the bot already. sections(world): as for cut.decide(). images: whether the job
+    has packages.json. merged: the Containerfile of the merge that is to be tagged: a patch that
+    upstream made since then is for the next release."""
     plan, patch = cut.Plan(cut.STOP, None, None, {}, [], [], [], {}, None, None), None
     try:
-        world = cut.read_world(facts, now, "node")
-        plan = plan._replace(pull=world.pull, lines=list(world.left_out))
+        world = cut.read_world(facts, now, "node", load_node_patches(facts.repo_path(POLICY)))
+        plan = plan._replace(pull=world.pull, mine=world.mine, lines=list(world.left_out))
+        if world.mine:
+            return _the_tag(facts, plan, world, now), None
         failed = red_main(facts.json("main-runs.json"), now)
         ships = classifier.classify("node", facts)
-        moves, unread, lines = _updates(facts)
+        moves, unread, lines = _updates(facts) if merged is None else (moves_to(merged, facts), [], [])
         holds = world.holds + [hold for hold in (failed, _a_minor(ships, facts)) if hold] \
             + _held(moves, facts, {each.name for each in load_policy(facts.repo_path(POLICY))})
         done = of_the_quarter(world.doc, facts.json("tag-dates.json"), now.date())
@@ -486,8 +614,8 @@ def decide(facts, now, event, sections):
         if plan.red or plan.waits:
             return plan._replace(action=cut.STOP if plan.red else cut.WAIT), None
         patch = make(facts, world, ships, moves)
-        text, problems = sections(world)
-        found = packages(facts.json("packages.json"), now)
+        text, problems = sections(world) if sections else (cut.NOT_KNOWN, [])
+        found = packages(facts.json("packages.json"), now) if images else None
         components, operator, _ = cut.moves_of(facts)
         texts = {path: cut.read_text(facts.repo_path(path)) for path in SOURCES}
         made = files(patch, texts, graph_notes(patch, world.doc, components, operator),

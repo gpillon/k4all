@@ -260,8 +260,8 @@ def _weigh(facts, pull, look):
     return weigh(pull, look._replace(unknown=unread + look.unknown), merges is True)
 
 
-def weigh(pull, look, merges):
-    """What _weigh() gives, for a Look. merges: whether the switch is on."""
+def weigh(pull, look, merges, again=bot_owned.AGAIN):
+    """What _weigh() gives, for a Look. merges: whether the switch is on. again: for the comment."""
     name, unknown = "#%d" % pull["number"], look.unknown
     said = ["%s waits for a human: %s" % (name, reason) for reason in look.others]
     red = (["could not check %s: %s" % (name, text) for text in unknown]
@@ -281,7 +281,7 @@ def weigh(pull, look, merges):
     merge = merges and not (red or look.others or look.releases or look.stopped)
     text = None if merge else bot_owned.waits(
         look.others + look.checks + ["could not check: " + each for each in unknown],
-        look.releases, look.stopped, merges)
+        look.releases, look.stopped, merges, again)
     return merge, text, red, lines
 
 

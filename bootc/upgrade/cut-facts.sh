@@ -1,5 +1,5 @@
 #!/bin/bash
-# cut-facts.sh DIR [notes] [node] [packages] [pull] [commit SHA]
+# cut-facts.sh DIR [notes] [node] [packages] [pull] [build] [commit SHA] [merge SHA]
 #
 # The facts of "release-planner.py cut", "entry", "in-flight" and "node-track" in the directory
 # DIR (release_planner/cut.py and node_track.py say what each file has): GitHub's releases and tags, the
@@ -16,16 +16,22 @@
 #   packages    also the packages of the image of the last release and of main's newest one.
 #               It pulls both with podman, some GB, and starts no service of them
 #   pull        also the release bot's open release pull request, in DIR/pull
-#               (bot-owned-facts.sh), with what its merge into this checkout would give:
+#               (bot-owned-facts.sh; BOT_BRANCH says of which track), with what its merge into this checkout would give:
 #                 merged-diff  git diff --raw -z to that tree
 #                 merged/      the files of that tree that the diff names
+#   build       also DIR/pull/build.json, the builds of the last commit of that pull request
+#               (build-facts.sh). After `pull`
 #   commit SHA  also commit.json, {commit, onMain} of the commit to tag. onMain: it is
 #               one of the merges into main, or what they started from, and no commit of
 #               a merged branch. And commit/, with releases.yaml and the notes that it has
+#   merge SHA   for a checkout of main right before the merge SHA: the-merge.json, {commit, onMain,
+#               follows}, where follows says whether that is so; what the merge changed, as for
+#               `pull`; and now/, with the policy, releases.yaml and the notes of main as it is
 #
 # It only reads. Runs in a checkout of main with its history and all tags, with
 # GH_TOKEN (contents, pull-requests and checks: read) and GITHUB_REPOSITORY. Only
-# a token with contents: write sees a draft release.
+# a token with contents: write sees a draft release. READ_TOKEN, when it is set, asks for the
+# runs of workflows (actions: read): the release bot has no right to them.
 set -uo pipefail
 
 UPGRADE="$(dirname "$(readlink -f "$0")")"
@@ -201,7 +207,7 @@ fetch_node_upstream() {
 
 # A fork's branch can be named main too, so only the runs of this repository.
 main_runs() {
-  gh api "repos/{owner}/{repo}/actions/workflows/build.yaml/runs?branch=main&status=completed&per_page=50" |
+  GH_TOKEN="${READ_TOKEN:-$GH_TOKEN}" gh api "repos/{owner}/{repo}/actions/workflows/build.yaml/runs?branch=main&status=completed&per_page=50" |
     jq -e '[.workflow_runs[] | select(.head_repository.full_name == .repository.full_name)
             | {id, event, conclusion, created_at}]'
 }
@@ -238,9 +244,9 @@ packages_json() {
 }
 
 pull() {
-  local head tree path
+  local head tree
   mkdir -p "$facts/pull"
-  BOT_BRANCH=bot/release bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
+  BOT_BRANCH="${BOT_BRANCH:-bot/release}" bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
   head="$(jq -r '.head // empty' "$facts/pull/pull.json")"
   [ -n "$head" ] || return 0
   # Two sides that do not merge have no tree: the planner then says that the diff is
@@ -250,11 +256,24 @@ pull() {
     status=1
     return 0
   fi
-  save pull/merged-diff git diff --raw -z --no-renames --no-abbrev --no-ext-diff HEAD "$tree"
-  git diff --name-only -z --no-renames --diff-filter=d HEAD "$tree" > "$facts/pull/names"
+  merged "$tree"
+}
+
+# merged TREE: what it changes of this checkout
+merged() {
+  local path
+  save pull/merged-diff git diff --raw -z --no-renames --no-abbrev --no-ext-diff HEAD "$1"
+  git diff --name-only -z --no-renames --diff-filter=d HEAD "$1" > "$facts/pull/names"
   while IFS= read -r -d '' path; do
-    save "pull/merged/${path}" git cat-file blob "${tree}:${path}"
+    save "pull/merged/${path}" git cat-file blob "${1}:${path}"
   done < "$facts/pull/names"
+}
+
+build() {
+  local head
+  head="$(jq -r '.head // empty' "$facts/pull/pull.json")"
+  [ -n "$head" ] || return 0
+  GH_TOKEN="${READ_TOKEN:-$GH_TOKEN}" save pull/build.json bash "$UPGRADE/build-facts.sh" "$head"
 }
 
 commit_json() {
@@ -273,13 +292,35 @@ commit() {
   fi
 }
 
+merge_json() {
+  local on_main=false follows=false
+  if [[ "$1" =~ ^[0-9a-f]{40}$ ]] &&
+      git rev-list --first-parent refs/cut/main | grep -xF "$1" > /dev/null; then
+    on_main=true
+    if [ "$(git rev-parse --verify --quiet "$1^1")" = "$(git rev-parse HEAD)" ]; then follows=true; fi
+  fi
+  jq -n --arg commit "$1" --argjson onMain "$on_main" --argjson follows "$follows" \
+    '{$commit, $onMain, $follows}'
+}
+
+merge() {
+  git fetch --quiet --no-tags origin "+refs/heads/main:refs/cut/main" || { status=1; return 0; }
+  save the-merge.json merge_json "$1"
+  mkdir -p "$facts/now" "$facts/pull"
+  git archive refs/cut/main -- "$RELEASES" docs/release-notes bootc/upgrade/bump-policy.yaml |
+    tar -x -C "$facts/now" || status=1
+  if [ "$(jq -r .follows "$facts/the-merge.json")" = true ]; then merged "$1"; fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     notes) notes ;;
     node) node ;;
     packages) save packages.json packages_json; rm -f "$facts/sides.part" ;;
     pull) pull ;;
+    build) build ;;
     commit) commit "$2"; shift ;;
+    merge) merge "$2"; shift ;;
     *) echo "cut-facts: unknown part '$1'" >&2; exit 1 ;;
   esac
   shift

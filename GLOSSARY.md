@@ -380,11 +380,11 @@ The GitHub App that writes for the release automation: it opens the bump pull re
 _Avoid_: automation user, `github-actions` (what the token of any workflow writes as)
 
 **Track**:
-One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, prepares the pull request of a node patch, which a person merges and tags) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
+One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, prepares the pull request of a node patch, which it or a person merges and tags) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
 _Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, stream (a stream is the releases that share `vX.Y`)
 
 **Automatic patch**:
-A cluster patch or a node patch that the release automation prepares from in-line updates. It cuts a cluster patch with no person involved; a node patch waits for a person's merge and tag. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
+A cluster patch or a node patch that the release automation prepares from in-line updates. With its switches on it cuts both with no person involved. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
 _Avoid_: bot release, unattended release, nightly
 
 **Release pull request**:
