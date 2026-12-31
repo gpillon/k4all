@@ -1041,6 +1041,31 @@ def generation_of(cr):
     return ((cr or {}).get("metadata") or {}).get("generation")
 
 
+def manifest_unseen(cr):
+    """Why the states in ``cr`` may be those of an earlier ReleaseManifest:
+    the k4all-operator has not ended a reconcile of the one that is there
+    now. None when it has, or when it does not tell.
+
+    It writes the generation on Ready at the end of a reconcile. Until then a
+    component whose version stays and whose values change is still Installed,
+    as before (#643). A reason that does not end a reconcile, such as
+    MigrationFailed, is given with the operator's message."""
+    generation = generation_of(cr)
+    for cond in ((cr or {}).get("status") or {}).get("conditions") or []:
+        if cond.get("type") != "Ready":
+            continue
+        seen = cond.get("observedGeneration")
+        if generation is None or seen is None:
+            return None
+        if seen < generation:
+            return "it has not looked at this ReleaseManifest yet"
+        if cond.get("status") != "True" \
+                and cond.get("reason") not in RECONCILE_ENDED_REASONS:
+            return "%s: %s" % (cond.get("reason") or "no reason",
+                               short_message(cond.get("message")) or "no message")
+    return None
+
+
 def component_checked(cr, name, replaced_generation):
     """True when the new operator ended a reconcile of the ReleaseManifest as
     it is now and left ``name`` Installed: what it had to apply for it, it
@@ -6639,6 +6664,7 @@ class Upgrader:
         if want:
             self._wait_operator(kc, want, state=state, **waits)
             self._replaced_generation = generation_of(self._release_manifest(kc))
+            waits["look"] = True
         host.log("ReleaseManifest sync 2/2: components")
         self._apply(kc, merged)
         if applied:
@@ -6777,14 +6803,17 @@ class Upgrader:
             return _plain(last.rsplit(":", 1)[1]) == _plain(want)
         return True
 
-    def _wait_components(self, kc, state=None, pause_waits=False):
+    def _wait_components(self, kc, state=None, pause_waits=False, look=False):
         """Wait until the components settle; the uninstalls the operator
         refuses, as "<component>: uninstall refused: <reason>".
 
         A component the operator reports Failed is retried by it, so the
         wait goes on until the deadline; each one is logged the first time
         it turns Failed, with the operator's message, and kept in the
-        hop's "failedComponents" while it stays Failed (#131)."""
+        hop's "failedComponents" while it stays Failed (#131).
+
+        ``look``: the operator runs and is waited for, so its states count
+        only after it has looked at the manifest as it is now."""
         host, deadline = self.host, self._deadline()
         logged = set()
         paused = None
@@ -6792,6 +6821,10 @@ class Upgrader:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
             settled, failed, waiting = components_settled(cr)
+            unseen = manifest_unseen(cr) if look and settled else None
+            if unseen:
+                settled = False
+                waiting = ["(k4all-operator: %s)" % unseen]
             messages = failed_component_messages(cr, failed)
             for name in failed:
                 if name not in logged:
@@ -6822,7 +6855,7 @@ class Upgrader:
                                    "minutes: %s"
                                    % (self.cfg["componentsTimeoutMinutes"],
                                       ", ".join(waiting)))
-            host.sleep(30)
+            host.sleep(5 if unseen else 30)
 
     def _keep_failed_components(self, state, messages):
         """Keep in the hop, or in the cluster patch sync, what is Failed
