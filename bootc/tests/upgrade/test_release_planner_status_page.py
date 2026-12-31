@@ -31,8 +31,8 @@ import test_release_planner_feed_text as feed_tests
 import test_release_planner_guest_escapes as escape_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
-from release_planner import (modules_of, promotion, site, status, status_html, status_texts,
-                             watch_checks)
+from release_planner import (bot_owned, classifier, cut, in_flight, modules_of, promotion, site,
+                             status, status_html, status_texts, watch_checks)
 from release_planner.commands import watch
 from release_planner.facts import Facts
 from release_planner.policy import POLICY, load_policy
@@ -703,15 +703,15 @@ def test_each_fact_that_the_script_can_leave_out_has_a_name():
     kept = set(re.findall(r'\bkeep "?([a-z-]+)\.json"? ', script))
     machines = script.partition("<< 'MACHINES'\n")[2].partition("\nMACHINES\n")[0]
     kept |= {"runs-" + line.split()[0] for line in machines.splitlines()} | {"upstream"}
-    assert len(kept) == 21 and "previous" in kept and "runs-update-answers" in kept
+    assert len(kept) == 22 and "previous" in kept and "runs-update-answers" in kept
     # and what the page itself calls missing
     with open(os.path.join(UPGRADE, "release_planner", "status.py"), encoding="utf-8") as fh:
         code = fh.read()
     kept |= set(re.findall(r'(?:self\._read\(|self\.missing\.append\()"([a-z-]+)"[,)]', code))
     kept |= {"runs-" + key for key, _ in status.MACHINES}
-    # without the choices an update has no button, and without the titles what is in preparation
-    # says so itself: the page is complete
-    assert kept - set(EN["facts"]) == {"choices", "titles"}
+    # without the choices an update has no button, and without the two others what is in
+    # preparation says so itself: the page is complete
+    assert kept - set(EN["facts"]) == {"choices", "titles", "cluster-waits"}
     assert "other" not in kept
 
 
@@ -4143,6 +4143,59 @@ def test_the_day_is_the_one_of_the_job_that_prepares_it(page):
     assert "Next run –" in preparation(page)
 
 
+def what_the_track_says():
+    """{kind: the reason in the words of the programs that write the plan of the cluster track}."""
+    now, day = datetime.datetime(2027, 1, 4, 10), "2027-01-04T09:00:00Z"
+    pull = {"number": 523, "author": "x", "headRef": "release/v2.8.3", "sameRepo": True, "created": day,
+            "permission": "admin"}
+    node = classifier._held_by(classifier.Change("#466", 466, "x", day, [], []), "node", None)
+    doc = {"givenUp": [{"version": "v2.9.0", "date": "2027-01-03", "wasLatest": False, "reason": "x"}]}
+    return {
+        "release": bot_owned.held(in_flight.Release("v2.8.3", False, day), "v2.8.2"),
+        "rehearsal": in_flight.rehearsals({"v2.8.2": day, "v2.9.0-rc.1": day}, now)[0].why,
+        "draft": in_flight.drafts("v2.8.2", ["v2.8.3"])[0].why,
+        "tag": in_flight.entry("v2.8.3", False, day, now).why,
+        "pull-request": in_flight.pulls("v2.8.2", [], [(pull, ["v2.8.3"])], now)[0][0].why,
+        "branch": in_flight.branches("v2.8.2", ["release/v2.8.3"], [], {"release/v2.8.3": day}, now)[0].why,
+        "node-change": cut._for_another_class(node, now).why,
+        "next-minor": cut._after_a_given_up_minor(
+            doc, "v2.9.0", classifier.waits_for_a_minor({"gaveUp": "v2.9.0"}), now).why}
+
+
+def test_the_page_says_what_the_cluster_track_waits_for(page):
+    said = what_the_track_says()
+    assert list(said) == [kind for kind, _ in status.WAITS]
+    for kinds in [[kind] for kind in said] + [["branch", "pull-request"], []]:
+        page.cluster_waits = {"day": "2027-01-04", "action": "wait" if kinds else "tag",
+                              "waits": [said[kind] for kind in kinds]}
+        page.make()
+        assert page.state["inPreparation"]["cluster"]["waits"] == {"day": "2027-01-04", "for": kinds}
+        sentences = " ".join(EN["preparation"]["waitsFor"][kind] for kind in kinds or ["nothing"])
+        assert "Waits for %s As of 4 January 2027." % sentences in preparation(page)
+    assert EN["preparation"]["waitsFor"]["pull-request"] == "An open release pull request comes first."
+
+
+def test_a_red_run_of_the_track_waits_for_its_finding(page):
+    page.cluster_waits.update(action="stop", waits=["something else"])
+    page.make()
+    assert "Waits for The finding of the last run comes first. As of 14 December" in preparation(page)
+
+
+@pytest.mark.parametrize("doc", [
+    None, "null", {}, {"day": "2027-01-04", "action": "wait", "waits": ["a reason that nobody knows"]},
+    {"day": "<b>", "action": "nothing", "waits": []}])
+def test_what_the_track_waits_for_is_not_available(page, doc):
+    page.make()
+    before = page.state
+    page.cluster_waits = doc
+    page.make()
+    assert "Waits for Not available" in preparation(page)
+    # a preview: nothing else on the page changes for it
+    assert page.state["inPreparation"]["cluster"].pop("waits") is None
+    before["inPreparation"]["cluster"].pop("waits")
+    assert page.state == before
+
+
 def test_the_section_is_above_the_upcoming_release_and_as_deep_as_it(page):
     page.a_published_patch()
     page.make()
@@ -5088,6 +5141,35 @@ def test_the_facts_are_only_read(tmp_path):
     assert not re.search(r"--method|--input|\bgh (issue|pr|release|run|workflow) ", text)
     assert re.findall(r"\bgh api (.*)", text) == [
         '"${repository}/actions/artifacts/${id}/zip" > "${work}/$2.zip" || return 1']
+
+
+def test_the_last_plan_of_the_cluster_track_is_a_fact(tmp_path):
+    def a_run_of(number, title="Cluster track", conclusion="success"):
+        return {"id": number, "created_at": "2027-01-04T06:00:00Z", "event": "schedule", "status": "completed",
+                "conclusion": conclusion, "display_title": title}
+    plan = {"action": "wait", "judged": "2027-01-04T06:20:00Z", "go": "", "waits": [
+        {"why": "#523 is an open release pull request", "since": "2026-12-28T00:00:00Z"}]}
+    # a dry run, a cancelled one, one of a week without work, and then the one with a plan
+    answers = dict({"cluster-track.yaml/runs": {"workflow_runs": [
+        a_run_of(26, "Cluster track, dry run"), a_run_of(25, conclusion="cancelled"), a_run_of(24), a_run_of(23)]},
+        "/actions/runs/24/artifacts?name=release": {"artifacts": []},
+        "/actions/runs/23/artifacts?name=release": {"artifacts": [{"id": 90, "expired": False}]},
+        "/actions/artifacts/90/zip": {"zip": {"decision.json": plan}}}, **ANSWERS)
+    _, files, _ = fetch(tmp_path, answers)
+    assert files["cluster-waits.json"] == {
+        "day": "2027-01-04", "action": "wait", "waits": ["#523 is an open release pull request"]}
+    # none has a plan: that is an answer. And without one of GitHub nobody knows
+    proc, files, _ = fetch(tmp_path, dict(answers, **{
+        "/actions/runs/23/artifacts?name=release": {"artifacts": [{"id": 90, "expired": True}]}}))
+    assert files["cluster-waits.json"] is None and "no cluster-waits.json" not in proc.stderr
+    for word in ("/actions/artifacts/90/zip", "/actions/runs/24/artifacts?name=release", "cluster-track.yaml/runs"):
+        proc, files, _ = fetch(tmp_path, dict(answers, **{word: None}))
+        assert "cluster-waits.json" not in files and "no cluster-waits.json" in proc.stderr
+    # the names that the workflow and the plan have
+    with open(os.path.join(REPO, ".github/workflows/cluster-track.yaml"), encoding="utf-8") as fh:
+        [step] = [step for step in yaml.safe_load(fh)["jobs"]["release"]["steps"]
+                  if "upload-artifact" in step.get("uses", "")]
+    assert step["with"]["name"] == "release" and step["with"]["path"] == "release/"
 
 
 def test_the_decision_about_the_waiting_release_is_a_fact(tmp_path):

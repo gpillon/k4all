@@ -142,6 +142,7 @@ class Status:
             for job in VM_JOBS]) for tag in self.tags}
         self.tag_pins = {"v2.7.7": dict(PINS, kubernetes="1.36.7", topolvm="17.3.0"),
                          "v2.7.8": dict(PINS, topolvm="17.3.0"), "v2.8.0": dict(PINS)}
+        self.cluster_waits = {"day": "2026-12-14", "action": "nothing", "waits": []}
         self.advisories = {"run": 900, "day": "2026-12-20", "lines": [
             "the kernel 7.0.4 (v2.8.0): nothing in the known exploited vulnerabilities",
             "Kubernetes 1.36.8 (v2.8.0): nothing in the Kubernetes CVE feed"]}
@@ -294,6 +295,7 @@ class Status:
                               for name in self.only_on_a_branch],
             "candidate": self.candidate, "promotion": self.promotion,
             "previous": {"unread": self.unread}, "advisories": self.advisories,
+            "cluster-waits": self.cluster_waits,
             "merged": [when(day) for day, _ in self.merged], "choices": self.choices,
             "titles": [{"number": number, "title": self.changes[number][1]}
                        for number in sorted(self.changes, reverse=True)[:40]]}

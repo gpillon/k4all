@@ -60,6 +60,10 @@ Facts (status-facts.sh fetches them; no fact stops the others):
     advisories.json  of the last weekly check: {run, day, lines: what it says of
                      the security problems that it does not call red}
 
+    cluster-waits.json  of the last run of the cluster track with a plan: {day, action,
+                     waits: [why]}, or null when no run has one. Without it the page
+                     does not know what the track waits for
+
     history/         of history-read.sh. Without it the pages say that the record of
                      the events is not available, and are complete without it
 
@@ -95,7 +99,8 @@ releases since v2.7.0, each with what its notes say. "inPreparation" has what is
 and comes after the newest release (k4all#536): {cluster, node, minor}, each {changes:
 [{number, title}] or null, more: how many are not listed}, and cluster also {merged,
 updates: versions of components, or null; unread: the components whose versions are not
-known; nextRun: of the job that prepares it}. null: not known. "unread" is for the next
+known; nextRun: of the job that prepares it; waits: {day, for: [...]}, what its last run
+waited for}. null: not known. "unread" is for the next
 page. "format" grows when a program that reads it would break.
 """
 
