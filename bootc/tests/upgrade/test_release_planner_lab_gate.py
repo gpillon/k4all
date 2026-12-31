@@ -630,6 +630,19 @@ def test_what_a_release_took_over_is_moved_by_it(world):
     assert (code, decision["version"]) == (PROMOTE, "v2.8.3")
 
 
+@pytest.mark.parametrize("without", [None, "calico", "cilium", *OTHERS["node"]])
+def test_a_node_patch_that_took_a_cluster_patch_over_passes_the_gates_of_both(world, without):
+    # the cluster patch moved Cilium, which needs the lab with it. The node patch needs its hop, always
+    moving(world, lab=None, cilium=MOVED)
+    world.block("v2.8.1", takenOverBy="v2.8.2")
+    moving(world, "v2.8.2", kind="node", lab=None, checks=[each for each in OTHERS["node"] if each != without])
+    for number, cni in enumerate(("calico", "cilium")):
+        if cni != without:
+            world.lab_run("v2.8.2", after=20 + 60 * number, cilium=cni == "cilium")
+    code, decision, _ = world.ask()
+    assert decision["version"] == "v2.8.2" and code == (STAY if without else PROMOTE), decision
+
+
 # (what the run with Calico left, what the one with Cilium left): whether one starts, and with what
 @pytest.mark.parametrize("calico, cilium, start, states, person", [
     # one after the other, and Calico first: every release needs that one

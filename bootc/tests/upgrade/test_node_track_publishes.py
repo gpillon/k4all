@@ -465,9 +465,11 @@ esac
 class NodeRun(Run):
     """One run of the node track."""
 
-    def __init__(self, github, attempt=1, event="workflow_dispatch", dry_run=False, ref="refs/heads/main"):
+    def __init__(self, github, attempt=1, event="workflow_dispatch", dry_run=False, ref="refs/heads/main",
+                 advisories=""):
         self.github, self.attempt, self.wait = github, attempt, None
-        self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref}
+        self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref,
+                      "inputs.advisories": advisories}
         self.sha = github.git(github.origin, "rev-parse", "main").strip()
         self.artifacts, self.jobs = github.path / "artifacts", {}
         shutil.rmtree(self.artifacts, ignore_errors=True)

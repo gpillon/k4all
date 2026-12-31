@@ -86,6 +86,7 @@ RIGHTS = {
     ("promotion.yaml", "promote"): "contents: write, actions: read",
     ("promotion.yaml", "report"): "contents: read, issues: write",
     ("ready-updates.yaml", "report"): "contents: read, issues: write",
+    ("release-watch.yaml", "node-patch"): "contents: read, pull-requests: read, actions: write",
     ("release-watch.yaml", "watch"): "contents: read, issues: write, actions: read",
     ("status-page.yaml", "ai"): "contents: read, id-token: write",
     ("status-page.yaml", "publish"): "contents: read, pages: write, id-token: write",

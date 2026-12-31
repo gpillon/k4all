@@ -1,7 +1,9 @@
 name: Node track
 # The facts about the last runs leave a dry run out, by this name (watch-facts/last-runs.sh
 # and status-facts.sh): it does none of the work.
-run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'Node track' || 'Node track, dry run' }}
+# And for which security advisories the watch started it is known by this name alone
+# (release_planner/critical.py).
+run-name: ${{ format('Node track{0}{1}{2}', inputs.advisories && ' for ' || '', inputs.advisories, !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false)) && ', dry run' || '') }}
 
 # The node track of the release automation (k4all#230): once in a quarter it makes a node
 # patch, a release with a new OS image. The release bot opens the pull request with the newest
@@ -54,6 +56,10 @@ on:
         description: "Dry run: say what it would do, and write nothing"
         type: boolean
         default: true
+      advisories:
+        description: "The critical security advisories that this is for, as: CVE-2026-1234, CVE-2026-5678"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -65,6 +71,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Of the watch, when it found a critical one (k4all#264), or of a person. Then the quarter can
+  # have a node patch already, and this one takes over a cluster patch that waits. cut-facts.sh reads it.
+  ADVISORIES: ${{ inputs.advisories }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:

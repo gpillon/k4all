@@ -13,7 +13,8 @@
 #               (image-facts.sh, it needs skopeo) and upstream's versions of what moved
 #   node        also what the node track needs: upstream's versions of the pins of the node
 #               image, the last builds of main, what each patch of the newest stream changed
-#               before the reboot, and the release manifests of that stream
+#               before the reboot, and the release manifests of that stream. And advisories.json,
+#               the list of the security advisories in the environment ADVISORIES, "CVE-..., CVE-..."
 #   packages    also the packages of the image of the last release and of main's newest one.
 #               It pulls both with podman, some GB, and starts no service of them
 #   pull        also the release bot's open release pull request, in DIR/pull
@@ -232,6 +233,7 @@ node() {
   local tag stream="${latest%.*}"
   save node-upstream.json fetch_node_upstream
   save main-runs.json main_runs
+  save advisories.json jq -n --arg all "${ADVISORIES:-}" '[$all | splits(" *, *") | select(. != "")]'
   save pre-reboot-releases.json "${PLANNER[@]}" pre-reboot --releases
   while IFS= read -r tag; do
     save "manifests/${tag}.yaml" git show "refs/cut/tags/${tag}:${MANIFEST}"

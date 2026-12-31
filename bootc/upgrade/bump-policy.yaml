@@ -121,6 +121,16 @@ autoCut: report-only
 # before the tag. Change the line itself: with a second one the run is red.
 nodeTrack: report-only
 
+# criticalAdvisories: whether the watch starts the node track for a critical security
+# advisory of what the nodes run (docs/releasing.md, "A critical advisory starts the node
+# track"):
+#   report-only  never: each run of the watch says what it would start
+#   node-track   it starts the node track at once, one time for each advisory. That run does
+#                what nodeTrack says, so with nodeTrack: report-only nothing is started
+# What counts is the value on main. Change the line itself: with a second one nothing is
+# started, and the run is red.
+criticalAdvisories: report-only
+
 # readyUpdates: whether the release bot opens a pull request for each update that needs
 # the maintainer (docs/releasing.md, "Updates that need the maintainer"):
 #   report-only    never: each run says which ones it would open, with their text
