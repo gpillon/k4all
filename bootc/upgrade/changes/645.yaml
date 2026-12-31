@@ -1,0 +1,3 @@
+class: cluster
+preReboot: false
+summary: With Cilium, the pods of a node with many pods get their network sooner after a reboot
