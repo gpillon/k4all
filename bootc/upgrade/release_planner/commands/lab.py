@@ -15,7 +15,8 @@ failed, error, no-lab and passed that one of them has:
            queue. It says nothing about the release: run it again
   error    neither: the job never queued, or the lab left no answer (it was
            switched off, the job ran into its timeout, the redaction refused),
-           or its answer is of another test than the one asked for
+           or its answer is of another test than the one asked for, or a hop from a
+           cluster patch never began, because the sync to that one was red
 
 With --run and --check-result it also writes the check result of the lab, which
 `promote` reads, when the run has the name of the lab test of a candidate
@@ -60,14 +61,16 @@ MUST_BE_RED = {
 def add_arguments(parser):
     parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
     parser.add_argument("--job", required=True, metavar="NAME", action="append",
-                        help="a lab job's name; with its --start and --result, once per hop")
+                        help="a lab job's name; with its --start, --image and --result, once per hop")
     parser.add_argument("--start", required=True, action="append",
                         help="that job's start release, or empty without a hop or a sync")
+    parser.add_argument("--image", required=True, action="append",
+                        help="the image release of a cluster patch that the hop starts from, else empty")
     parser.add_argument("--result", required=True, metavar="FILE", action="append",
                         help="the result.json of that job")
     parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
     parser.add_argument("--version", required=True, help="the release under test")
-    parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
+    parser.add_argument("--size", required=True, help="lab-2node, lab-3node or lab-3control; smoke has none")
     parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
     parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
     parser.add_argument("--cni", default="calico", help="calico or cilium; smoke has calico")
@@ -144,14 +147,26 @@ def workloads(result):
                            if (check.get("name"), check.get("result")) == ("pods", "WARN")})
 
 
-def with_cilium(result):
-    """What a user would have noticed on a cluster with Cilium."""
+ETCD = ("etcd-pods", "etcd-next")       # for a person: no release waits for them
+
+
+def noticed(result):
+    """What a user would have noticed on a cluster with Cilium, or with three control planes."""
     return ["%s: %s %s" % (check["name"], check["result"], check["text"]) for check in result.get("checks") or []
-            if check.get("node") == "cluster" and str(check.get("name")).split("-")[0] == "cni"]
+            if check.get("node") == "cluster" and (str(check.get("name")).split("-")[0] == "cni"
+                                                   or check.get("name") in (*lab_gate.WITH_CONTROLS, *ETCD))]
 
 
 WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgrade",
         "timer": "by the node's own timer"}
+
+
+def first_sync(sync):
+    """The sync that a hop from a cluster patch begins with."""
+    if "sync_seconds" not in sync:
+        return ["Before the hop: the sync to %s, which left no result" % sync.get("version")]
+    return ["Before the hop: %s. That step took %d minutes in all" % (sync_time(sync), minutes(sync, "seconds"))] + [
+        "In that sync, %s" % line for line in workloads(sync) + noticed(sync) if line.split()[1] == "WARN"]
 
 
 def sync_time(result):
@@ -214,7 +229,9 @@ def decide(jobs, name, result, asked):
             lines.append("%s: %s" % (
                 "WARN, the golden disks should have worked and did not"
                 if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
-        if "hop_seconds" in result:
+        if result.get("sync"):
+            lines += first_sync(result["sync"])
+        if "hop_seconds" in result and (result.get("sync") or {}).get("passed", True):
             lines.append(hop_time(result))
             lines += ["NOT TESTED: %s" % text for text in lab_gate.not_compared(result)]
             lines += drains_blocked(result)
@@ -229,7 +246,7 @@ def decide(jobs, name, result, asked):
             # What failed is in the failures. From golden disks that hop had Ceph.
             lines += ["In that hop, %s" % line for line in workloads(result["hop"])
                       if line.split()[1] == "WARN"]
-        lines += workloads(result) + with_cilium(result)
+        lines += workloads(result) + noticed(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s. It must turn red: %s"
                          % (result["fault"], MUST_BE_RED.get(result["fault"], "something")))
@@ -238,10 +255,17 @@ def decide(jobs, name, result, asked):
             return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
+        if asked.get("image") and (result.get("sync") or {}).get("passed") is not True:
+            return "error", ["The hop passed, and the result does not say that the sync to %s, which "
+                             "comes before it, did" % result["start"]], lines
         if asked["fault"] != "none":        # lab-result.py makes the job red
             return "failed", ["The fault %s broke nothing" % asked["fault"]], lines
         return "passed", [], ["The test passed"] + lines
     if result and not result["passed"] and conclusion == "failure":
+        if result.get("sync") and not result["sync"]["passed"]:
+            return "error", ["The hop never began: the sync to %s, which comes before it, was red. This says "
+                             "nothing about %s" % (result.get("start"), result.get("version"))] \
+                + (result.get("failures") or []), lines
         return "failed", ["The test failed"] + (result.get("failures") or []), lines
     steps = [step["name"] for step in job.get("steps") or []
              if step.get("conclusion") not in ("success", "skipped")]
@@ -278,9 +302,9 @@ def check_result(args, files, outcome, results):
     with open(args.check_result, "w", encoding="utf-8") as fh:
         json.dump(said, fh, indent=2)
         fh.write("\n")
-    kind = lab_gate.test_of(this)[0]
+    kind, _, cni = lab_gate.test_of(this)
     others = ["%s is %r, and the lab test of a candidate has %r" % (key, said[key], text)
-              for key, text in lab_gate.unnamed(kind).items() if said[key] != text]
+              for key, text in lab_gate.unnamed(kind, cni).items() if said[key] != text]
     if others:
         return title, [], ["This run does not count for %s: %s"
                            % (said["version"], "; ".join(others))]
@@ -291,18 +315,20 @@ def check_result(args, files, outcome, results):
 
 
 def run(args):
-    if not len(args.job) == len(args.result) == len(args.start):
-        print("release-planner: one --start and one --result for each --job", file=sys.stderr)
+    if not len(args.job) == len(args.result) == len(args.start) == len(args.image):
+        print("release-planner: one --start, one --image and one --result for each --job", file=sys.stderr)
         return 2
     sections, outcomes, results = [], set(), []
     files = json.loads(args.files) if args.files else {}
-    for name, start, path in zip(args.job, args.start, args.result):
+    for name, start, image, path in zip(args.job, args.start, args.image, args.result):
         asked = {"scenario": args.scenario, "version": args.version, "start": start,
                  "fault": args.fault,
                  "size": "" if args.scenario == "smoke" else args.size,
                  "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
         # A result with Calico does not say it.
         asked["cni"] = "" if args.cni == "calico" else args.cni
+        if args.scenario == "hop":
+            asked["image"] = image
         if args.scenario == "sync":
             asked["via"] = args.via
         if files and args.fault == "none":

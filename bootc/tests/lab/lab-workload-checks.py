@@ -7,7 +7,8 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
     lab-workload-checks.py ceph DIR --nodes N --since T
     lab-workload-checks.py guest-ready DIR [--stays]
     lab-workload-checks.py kubevirt DIR
-    lab-workload-checks.py guest DIR --nodes N [--sync]
+    lab-workload-checks.py guest DIR --nodes N [--sync] [--since T]
+    lab-workload-checks.py guest-log DIR [--since T]
     lab-workload-checks.py ceph-rollout DIR [--after SECONDS --of hop|sync] [--late [--since T]]
     lab-workload-checks.py ceph-cordon DIR --since T
     lab-workload-checks.py ceph-sync DIR --nodes N --since T
@@ -27,8 +28,9 @@ in a drain, and KubeVirt says that it cannot migrate.
 kubevirt: after the hop, KubeVirt and CDI (kubevirt.json, cdi.json) have finished
 their own update, and no guest still waits to be moved to a new virt-launcher.
 guest: after that. guest-before.json and console-before.txt are from before,
-vmis.json and vmims.json from now, console.log is all it ever wrote. The guest must
-have moved, not started again:
+vmis.json and vmims.json from now, console.log is all it ever wrote. T: when "before" was.
+A silence and a migration that were over by then do not count: a guest can have the sync
+before the hop behind it. The guest must have moved, not started again:
   - the same VirtualMachineInstance (a new start makes a new one), Running;
   - the same boot, which the guest says itself, on its console;
   - at least one migration, all of them over, and the last one good. Each is listed
@@ -36,8 +38,9 @@ have moved, not started again:
     own update, which moves every guest once more. A WARN: another cause; a guest
     that no drain had to move, because the update had moved it before; and one that
     failed before a good one, as KubeVirt's roll-out may end it without harm;
-  - it was never silent for more than SILENCE seconds, from its start until now. Lines
-    that reached the node's log late are told, and are no silence (begun);
+  - it was never silent for more than SILENCE seconds, from T until now. Lines
+    that reached the node's log late are told, and are no silence (begun). Exit 10 until
+    the line that ended it is CATCH_UP seconds old: late lines can still come;
   - it read back from its disk on Ceph all that it wrote.
 
 guest-log: only when the guest's console reached the node's log late, or was silent for
@@ -179,6 +182,11 @@ PACE, SILENCE = 10, 45
 # told. In 20 of 22 lab runs no line took one second; in run 51992221113 one took 4, and in
 # run 51985466077 nine took 4 to 63.
 LOG_DELAY = 3
+# Seconds after the line that ended a silence until that silence counts. A log that was held
+# comes back with its oldest line, and only the later ones say that the guest did not stop. Who
+# reads the log just then has a part of them, until the sampler's next round is over: a pause of
+# 10 s and two looks of 17 s at most. The rest is margin.
+CATCH_UP = 60
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
 # nothing may touch Ceph at all. PROPOSED and untested: how long one daemon of a kind
@@ -372,6 +380,23 @@ def heard(said, until):
         len(late), "s" if len(late) > 1 else "", max(late)[0], clock(max(late)[1])) if late else ""
 
 
+def heard_since(said, since):
+    """SAID without what was over at SINCE, if there is one: from the last line before it on."""
+    first = max((line["n"] for line in said if since and line["at"] <= when(since)), default=0)
+    return [line for line in said if line["n"] >= first]
+
+
+def moved_since(vmims, since):
+    """VMIMS without those that had ended at SINCE, if there is one."""
+    def over(item):
+        status = item.get("status") or {}
+        ended = (status.get("migrationState") or {}).get("endTimestamp") or item["metadata"].get("creationTimestamp")
+        return status.get("phase") in ("Succeeded", "Failed") and bool(ended) and when(ended) <= when(since)
+    if not since or "items" not in vmims:
+        return vmims
+    return dict(vmims, items=[item for item in vmims["items"] or [] if not over(item)])
+
+
 def the_guest(vmis):
     return next(iter(vmis.get("items") or []), None)
 
@@ -475,9 +500,10 @@ def cmd_kubevirt(args):
     return code
 
 
-def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=False, refused=()):
+def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=False, refused=(), since=None):
     """(exit code, level, text). SAID: spoken(), all of it. SYNC: after the sync of a
     cluster patch, which drains no node: the guest need not move. REFUSED: refused_migrations().
+    SINCE: when BEFORE was; see guest above.
     In a hop such a one is no news of the release: the operator drained a node while KubeVirt
     still replaced its own pods on another (k4all-operator #205), and KubeVirt tried again.
     That explains one or two of them, and not more than there are NODES."""
@@ -502,11 +528,15 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     if bad:
         return NEVER, "FAIL", ("the guest did not read back from Ceph what it wrote: %d of %d times"
                                % (bad, said[-1]["n"]))
-    quiet, log = heard(said, until)
+    lines = heard_since(said, since)
+    quiet, log = heard(lines, until)
     longest, start = max(quiet, default=(0, None))
-    if not sync and quiet and longest > SILENCE and quiet[-1][0] != longest:
-        return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
-    moved = moves(vmims, vmi["metadata"]["name"], refused)
+    ended = longest > SILENCE and quiet[-1][0] != longest
+    # one silence for each line, until the next one
+    fresh = ended and seconds(lines[quiet.index((longest, start)) + 1]["at"], until) <= CATCH_UP
+    if not sync and ended:
+        return LATER if fresh else NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
+    moved = moves(moved_since(vmims, since), vmi["metadata"]["name"], refused)
     failed = [move["text"] for move in moved if move["phase"] == "Failed"]
     known = [move["text"] for move in moved
              if (move["phase"], move["cause"], move["refused"]) == ("Failed", "drain", True)]
@@ -514,7 +544,7 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     cut = sum(1 for move in moved if move["phase"] in ("Succeeded", "Failed")) >= KEPT
     problems = []
     if sync:
-        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut, log)
+        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut, log, fresh)
     if phase != "Running":
         problems.append("the guest is %s" % phase)
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -549,8 +579,9 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
                           said[-1]["n"] - len({line["n"] for line in said}), log))
 
 
-def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log):
-    """The end of judge_guest for a sync: the same guest, the same boot, no bad round."""
+def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log, fresh):
+    """The end of judge_guest for a sync: the same guest, the same boot, no bad round. FRESH:
+    the longest silence ended less than CATCH_UP seconds ago."""
     if phase != "Running" or not said or quiet[-1][0] > SILENCE:
         return LATER, "FAIL", "the guest is %s" % phase if phase != "Running" else MUTE
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -567,7 +598,7 @@ def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log
     good = [move["text"] for move in moved if move["phase"] == "Succeeded"]
     text = "%s and never stopped; up for %s s, wrote and read back %d times, silent for %d s at most" % (
         "migrated live (%s)" % ", ".join(good) if good else "never moved", said[-1]["up"], said[-1]["n"], longest)
-    return 0, "WARN" if notes else "PASS", "; ".join(notes + [text]) + log
+    return LATER if fresh else 0, "WARN" if notes else "PASS", "; ".join(notes + [text]) + log
 
 
 def cmd_guest(args):
@@ -575,7 +606,7 @@ def cmd_guest(args):
         load(args.dir, "guest-before.json"), newest(spoken(load(args.dir, "console-before.txt"))),
         load(args.dir, "vmis.json"), load(args.dir, "vmims.json"),
         spoken(load(args.dir, "console.log")), now(), args.nodes, args.sync,
-        refused_migrations(load(args.dir, "guest-pods.json")))
+        refused_migrations(load(args.dir, "guest-pods.json")), args.since)
     line(level, "guest", text)
     return code
 
@@ -619,7 +650,8 @@ def judge_guest_log(said, until, samples):
 
 
 def cmd_guest_log(args):
-    found = judge_guest_log(spoken(load(args.dir, "console.log")), now(), load_samples(args.dir))
+    found = judge_guest_log(heard_since(spoken(load(args.dir, "console.log")), args.since), now(),
+                            load_samples(args.dir))
     if found:
         line(found[0], "guest-log", found[1])
     return 0
@@ -1226,6 +1258,7 @@ def main(argv=None):
             p.add_argument("--after", type=int)
             p.add_argument("--of", default="hop")
             p.add_argument("--late", action="store_true")
+        if name in ("guest", "guest-log", "ceph-rollout"):
             p.add_argument("--since")
         if name == "ceph-hop":
             p.add_argument("--hops", type=int, default=1)

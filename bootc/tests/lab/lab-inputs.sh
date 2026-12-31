@@ -1,9 +1,9 @@
 #!/bin/bash
-# lab-inputs.sh SCENARIO SIZE WORKLOADS FAULT [VIA [CNI]]: do these inputs of the lab
-# workflow fit together? Exit 1 and why not: before a lab waits or works for
-# nothing.
+# lab-inputs.sh SCENARIO SIZE WORKLOADS FAULT [VIA [CNI [PATCH]]]: do these inputs of the
+# lab workflow fit together? PATCH: the cluster patch that a hop starts from. Exit 1 and
+# why not: before a lab waits or works for nothing.
 set -euo pipefail
-SCENARIO=${1:?} SIZE=${2:?} WORKLOADS=${3:?} FAULT=${4:?} VIA=${5:-command} CNI=${6:-calico}
+SCENARIO=${1:?} SIZE=${2:?} WORKLOADS=${3:?} FAULT=${4:?} VIA=${5:-command} CNI=${6:-calico} PATCH=${7:-}
 no() { echo "$*" >&2; exit 1; }
 case "$WORKLOADS" in
     none) ;;
@@ -32,4 +32,8 @@ case "$FAULT" in
     cilium-agent) [ "$SCENARIO $CNI" = "sync cilium" ] || no "$FAULT is for the scenario sync with the CNI cilium" ;;
     ceph-unhealthy | lost-vmi | old-image) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
+esac
+# The sync before the hop is no test, and these break its cluster or its guest.
+case "${PATCH:+$FAULT}" in
+    no-join | lost-vmi | old-image) no "$FAULT is for a hop from a release, and $PATCH is a cluster patch" ;;
 esac

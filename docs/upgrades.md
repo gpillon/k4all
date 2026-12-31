@@ -1,1901 +1,270 @@
-# Upgrading k4all nodes
+# Upgrade a cluster
 
-k4all 2.x nodes are bootc images. An upgrade switches the node to a newer
-image and reboots it. Kubernetes, CRI-O and kubelet live inside the image, so
-an upgrade can also change the Kubernetes version. Doing that safely needs
-kubeadm, and `k4all-upgrade` takes care of it.
+For a cluster on v2.8.0 or later. A node on an older release first needs [old-releases.md](old-releases.md).
 
-## TL;DR
+There are two kinds of releases:
 
-On v2.2.4 or newer:
+- **A node release** is a new image of the node, with Fedora, CRI-O and Kubernetes in it. Each node downloads it and
+  reboots into it once. That is a **hop**.
+- **A cluster patch** changes only the components in the cluster. [No node reboots](upgrade-cluster-patches.md).
 
-```bash
-sudo k4all-upgrade status      # where am I, what is the policy
-sudo k4all-upgrade plan        # which releases would be visited
-sudo k4all-upgrade run         # do it now (reboots once per release)
-```
+## What happens by itself
 
-Over SSH, start a hop from v2.7.8 or older as a unit of its own. A plain `run`
-stops when its session is lost, and the node can stay NotReady:
+**With the default settings a node takes patches by itself**, on Saturday between 02:30 and 04:30 in its own time. A
+minor, such as v2.9.0, waits until you start it.
+
+**A cluster with workers needs more than that.** A worker cannot drain itself, so with the default settings its hop waits
+until somebody drains it. Set `mode: managed` on every node, once, and start each upgrade in Headlamp:
 
 ```bash
-sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes
-journalctl -fu k4all-upgrade-run       # the hop up to the reboot; Ctrl-C ends only the reading
-journalctl -u k4all-upgrade-resume     # after the reboot: "upgrade finished: ..."
+printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml     # this replaces the file
 ```
 
-On a release before v2.8.0 add `--to`, as in
-[old-releases.md](old-releases.md#stop-before-each-step).
+Another day or hour, or no release by itself: [the settings](upgrade-settings.md).
 
-The terminal shows only `Running as unit: k4all-upgrade-run.service`: an error
-is in the first log. After the reboot that unit "could not be found", which is
-normal, but its log is still there. The same command typed twice says `was
-already loaded` and does not disturb the first. If a session was lost in a
-plain `run`, see
-[The session was lost during a hop](#the-session-was-lost-during-a-hop).
+## Before the upgrade
 
-On v2.0 to v2.2.3 there is no `k4all-upgrade` yet: move to v2.2.4 first, as in
-[The bridge](old-releases.md#the-bridge-from-v20-to-v223). Other releases before v2.8.0 need a step by hand on some
-clusters: [old-releases.md](old-releases.md) has a table of them.
+1. Read the [notes](https://github.com/gpillon/k4all/releases) of each release on the way. They say when something has to
+   be done first.
+2. Look whether the cluster is well. Every node has to be `Ready`, and `status` has no line `HOLD:`:
+
+   ```bash
+   kubectl get nodes
+   sudo k4all-upgrade status
+   ```
+
+3. Make a backup on a control plane, and copy the file from `/var/opt/k4all/backups/` to another machine. **There is no
+   way back to an older release**: `k4all-upgrade` only goes forward.
+
+   ```bash
+   sudo k4all-backup.sh
+   ```
+
+4. Look what the reboots do to the workloads: databases with one instance, VMs, budgets. In Headlamp that is **Before you
+   upgrade** on the Upgrades page: see [The checks before an upgrade](upgrade-checks.md).
+
+## In Headlamp
+
+The way for every cluster, and the best one for more than one node:
+
+1. Open **k4all > Upgrades**, and choose a release. The page shows the hops up to it.
+2. Read the review: the order of the nodes, the drains, the reboots. Tick the box, and start.
+3. Follow it on the same page. **Pause** stops before the next node. **Stop** ends the upgrade after the node that is in
+   work.
+
+The nodes go one after the other: the bootstrap node, the other control planes, the workers. While the node that runs
+Headlamp reboots, the page loses its connection, and comes back. On a single node, everything is down until it is back.
+More about the page: [headlamp-plugin.md](headlamp-plugin.md#upgrading-the-cluster).
+
+## From the command line
+
+**One node:**
+
+```bash
+sudo k4all-upgrade status      # which release runs, what is in work, and what waits
+sudo k4all-upgrade plan        # which releases it would go through
+sudo k4all-upgrade run         # do it now, minors too: it asks once, then reboots once for each release
+```
+
+`sudo k4all-upgrade run --to v2.8.2` goes to that release and not further. A hop goes on when the SSH session is lost.
+
+**Several nodes**, from a control plane. It is the same as in Headlamp:
+
+```bash
+kubectl patch clusterupgrade k4all --type merge -p '{"spec":{"targetRelease":"v2.8.2"}}'
+kubectl get clusterupgrade k4all -w
+```
+
+The order, the drains, and the way without a ClusterUpgrade: [An upgrade of several nodes](upgrade-several-nodes.md).
+
+## While it runs
+
+A hop downloads the image, drains the node, reboots it, and then brings the components of the release. On the node:
+
+```bash
+sudo k4all-upgrade status
+journalctl -fu k4all-upgrade-resume      # after the reboot, up to "upgrade finished:"
+```
+
+`Waiting:` is no fault: the line says what it waits for, and it is tried again. Do not reboot the node by hand, and do not
+use `bootc upgrade`: with a new Kubernetes the node needs `kubeadm` before the reboot, and only `k4all-upgrade` runs it.
+
+## When it is over
+
+```bash
+sudo k4all-upgrade status      # "Release:" is the new one, and there is no HOLD
+kubectl get nodes              # Ready, and no SchedulingDisabled
+kubectl get releasemanifest k4all
+```
+
+After a cluster patch, `Release:` stays, and `Cluster:` on a control plane is the new one.
+
+Some days later each node removes the images that nothing uses any more:
+[Disk space and old images](upgrade-internals.md#disk-space-and-old-images).
+
+## When it does not go on
+
+`sudo k4all-upgrade status` has a line `HOLD:`, or `Waiting:` with the same reason for a long time. Look for it in [When an
+upgrade stops](upgrade-stopped.md). A node that does not get healthy on the new release goes back to the one before by
+itself, once, and waits.
 
 ## Versions: minor and patch
 
 | | Changes | How it is reached |
 |---|---|---|
-| **minor** (`v2.Y.0`) | the Kubernetes minor, the Fedora major or the CRI-O minor; replaces a platform component (e.g. the ingress controller); or carries a migration `bootc rollback` cannot undo (a CRD change that is not additive, the first component sync) | every minor is a mandatory stop |
-| **patch** (`v2.Y.z`) | fixes, tooling, Kubernetes patches, component patches inside the same lines, additive CRD changes (new optional fields) | patches inside a stream can be skipped |
+| **minor** (`v2.Y.0`) | the Kubernetes minor, the Fedora major or the CRI-O minor; or it replaces a platform component; or it brings a change that `bootc rollback` cannot take back | no upgrade skips one |
+| **patch** (`v2.Y.z`) | fixes, tools, Kubernetes patches, component patches inside the same lines, new optional fields in CRDs | an upgrade can skip patches |
 
-Kubernetes never moves more than one minor per release, and never in the
-same release as a Fedora major. Before it leaves a stream, a node always takes
-that stream's latest patch first. If no hop reaches that patch (its `minFrom`
-is a blocked release, say), the plan stops with no path instead of leaving the
-stream without it. The tools of v2.6.6 and before do not make this check, so CI
-refuses a graph in which a patch cannot be reached from its stream's minor
-release.
+No release brings more than one Kubernetes minor, or a new Kubernetes minor and a new Fedora major together. Before a
+node goes to the next minor it always takes the last patch of its own. When no path reaches that patch, the plan stops
+there.
 
-The 2.x upgrade path:
+**Once a minor is out, the one before gets no more patches.** With the default settings a node then stays where it is,
+without repairs, until you start the hop to the new minor.
+
+What changes in each release, in a few words. The [notes](https://github.com/gpillon/k4all/releases) have the rest:
 
 | Release | What changes |
 |---|---|
-| v2.2.4 | bridge: `k4all-upgrade` (the same tool in every later release), bootc timer masked, script fixes (Kubernetes 1.35, CRI-O 1.32, Fedora 43 unchanged) |
-| v2.3.0 | CRI-O 1.35, matching Kubernetes 1.35, plus the latest 1.35 patch; image names without a registry (`nginx:latest`) resolve on docker.io only |
-| v2.4.0 | first ReleaseManifest sync: k4all-operator v0.5.0 (ClusterUpgrade: from here every upgrade can run from the Headlamp plugin), the k4all Headlamp plugin, then every cluster component pinned and updated (intermediate versions where upstream needs them); kube-vip is the host's; Traefik replaces ingress-nginx, and k4all's routes and `spec.ingress` move to Traefik |
+| v2.2.4 | the bridge from v2.0 to v2.2.3: `k4all-upgrade` comes to the node |
+| v2.3.0 | CRI-O 1.35; image names without a registry are looked up on docker.io only |
+| v2.4.0 | all components are pinned; Traefik in place of ingress-nginx; the k4all pages in Headlamp |
 | v2.5.0 | Fedora 45 |
-| v2.6.0 | Kubernetes 1.36; ingress-nginx leaves the release manifest (v2.4.0 removed it from every cluster) |
-| v2.6.1 | patch with a ReleaseManifest sync: k4all-operator v0.5.1, which fixes the cleanup of the ingress-nginx namespace; `k4all-upgrade` matches an image staged by its index digest (`indexDigest` in the graph) |
-| v2.6.2 | patch: a 1.x node moves to 2.x by reinstalling with a backup (`k4all-backup.sh`, the installer's Restore), and the restored cluster keeps its components (Unmanaged); the first boot no longer hangs on Open vSwitch; same components as v2.6.1 |
-| v2.6.3 | patch: the installer's layout fits RAID controllers with a large optimal I/O size (a kept disk label reuses its BIOS boot partition), and the storage spoke shows when the layout could not be applied; same components as v2.6.2 |
-| v2.6.4 | patch with a ReleaseManifest sync: every node pins the kubelet's `--node-ip` to its own address (no pod-network InternalIP after ovs-bridge); k4all-operator v0.5.3: with the OVS bridge Cilium 1.20 names `ovs-bridge` in its devices (its agents start again at every boot), with KubeVirt VMs on the pod network reach ClusterIPs and DNS, with Multus secondary networks attach; it includes v0.5.2 (a component switched from Unmanaged to Managed follows its upgrade path from the version it runs); KubeVirt's operator and infra prefer control planes (the drain of a cluster's only control plane can end) |
-| v2.6.5 | patch with a ReleaseManifest sync: k4all-operator v0.5.4, whose KubeVirt emulation `auto` uses KVM on the nodes that have it (before, every cluster ran its VMs in software emulation); TopoLVM's `topolvm-node` waits for lvmd's socket instead of crash-looping on a new node; a first boot without network waits for it and keeps the DHCP domain; with firewalld on, each node opens the ports of the CNI it runs (`k4all-cni-firewalld`); new clusters accept 250 pods per node; `reinstall.sh --kubernetes` refuses on 2.x and a base reinstall no longer restores a local backup or re-applies the node's files over the cluster's |
-| v2.6.6 | patch with a ReleaseManifest sync: k4all-operator v0.5.7: turning Virtualization off is refused while VMs or their disks exist and otherwise lets KubeVirt and CDI uninstall themselves first (#94); KubeVirt/CDI feature gates kept on apply; a recreated TopoLVM StorageClass keeps its CDI StorageProfile (#80); no Failed status for a fresh KubeVirt/CDI (#81) or for a Helm release a stopped operator left pending; drains label their node and a budget that allows no disruption holds the hop (#86, #87); `k4all-upgrade` checks a saved plan before each hop (#73) |
-| v2.6.7 | patch with a ReleaseManifest sync: before the reboot each pod gets its own grace period (at most `podStopMaxSeconds`, 300 s), so VMs shut down cleanly on single-node clusters (#98); pods that declare no controller are named before anything changes: a CLI hop stops in PREFLIGHT, and k4all-operator v0.5.8's ClusterUpgrade waits instead of deleting them (#99); both protect the hops that start from v2.6.7 |
-| v2.7.0 | ReleaseManifest sync: k4all-operator v0.6.0 and the ClusterConfig settings for node settings (#60), KubeVirt gates and the VM state StorageClass, the metadata service and optional Rook/Ceph; Hangar replaces kubevirt-manager (what is still in use stays), Cairn for Ceph, the k4all addon 0.2.0 settings pages; new Cilium clusters take their pool from `podNetwork`, and `PodNetworkOverlap` reports an overlap (#72); every new field is optional, so the hop changes no setting (Kubernetes unchanged) |
-| v2.7.1 | patch with a ReleaseManifest sync: k4all-operator v0.6.1: virt-operator no longer rolls out twice at each KubeVirt apply (k4all-operator#44), the empty image catalog CRD kubevirt-manager's removal left is deleted (k4all-operator#45), Rook and snapshot-controller uninstalls are no longer refused with "cannot tell" when a CRD is gone (k4all-operator#47), Cilium keeps its API server address without kube-proxy, and the first upgrade of a Helm release k4all did not write last is held instead of dropping that release's values (`ValuesDropRefused`, #114); the k4all addon 0.2.1 says on the Node settings page when dedicated CPUs for VMs lack KubeVirt's `CPUManager` gate (#111); `k4all-upgrade status` no longer calls a newer release a rollback (#112) |
-| v2.7.2 | patch with a ReleaseManifest sync, additive CRD changes only: Kubernetes 1.36.7, the first patch whose hops run kubeadm (#132); k4all-operator v0.7.0: upgrade readiness (a report before every drain, the blockers of each node, fixes k4all applies with your approval and puts back afterwards, see [Before you upgrade](#before-you-upgrade-from-v272)), NFS StorageClasses ([nfs.md](nfs.md)) and the default StorageClass, Rook OSDs on named devices and logical volumes, the cephcsi build for CPUs below x86-64-v3, the crash collector, opt-in monitoring, CephFS and the `.mgr` pool of small clusters ([rook.md](rook.md)), the OVS bridge of a node that already has one (#116); Hangar 0.2.0 with its guest bridge ([guest-bridge.md](guest-bridge.md)), Cairn 0.1.2, the k4all addon 0.3.0; the preflight checks the thin pool (`maxThinPoolPercent`) and reads the operator's `drain-readiness` |
-| v2.7.3 | patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`): k4all-operator v0.7.1: Retry on a failed fix retries that fix only, and no retry applies again a fix answered otherwise (k4all-operator#100), management Unmanaged to Removed is refused (k4all-operator#104), the ingress address and the dashboard host come from a control plane (k4all-operator#103), a finished pod no longer counts in the readiness check's placement (k4all-operator#105); Hangar 0.3.0 with the remote desktop console ([guest-bridge.md](guest-bridge.md)), the k4all addon 0.3.1; `k4all-upgrade status` reads a verdict for the release the node runs as up to date (#191) |
-| v2.7.4 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 can be skipped): Fedora's package updates; with firewalld on, `k4all-cni-firewalld` keeps watching through the CNI rewrites at boot (#212); k4all-operator v0.7.2: a Retry soon after a put-back applies the fix before the cordon (k4all-operator#116), the readiness check names a VM that a drain may preempt on another node (k4all-operator#118), `completedAt` is kept for a node that finished its hop and written for a node a Stop lets go, so the PDB settle wait runs after them (k4all-operator#120), a PDB that selects no pod no longer holds the next node for the settle time (k4all-operator#123), a node mid-hop reads "is upgrading", not "stopping", while the graph cannot be read (k4all-operator#124), a CephCluster k4all created gets `continueUpgradeAfterChecksEvenIfNotHealthy` when every pool has one copy, so Rook updates a single node's OSDs ([rook.md](rook.md), k4all-operator#125); the k4all addon 0.3.2 reads "running for" only for a node that drains or upgrades (#207) |
-| v2.7.5 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 and v2.7.4 can be skipped): Fedora's package updates; k4all-operator v0.7.3: Velero backups behind `features.velero` (off by default), with Cellar 0.1.0, its console in Headlamp ([velero.md](velero.md)); with Virtualization on, Velero's server runs on amd64 nodes, since KubeVirt's Velero plugin is amd64 only; TopoLVM's VolumeSnapshotClass `topolvm-provisioner-snapshot` once the snapshot API is served (#134); the ClusterConfig status publishes the ingress IP, domain and IngressClass (k4all-operator#129); Cairn 0.3.0 names an exposed object store `s3-<store>.<ingress domain>`; the k4all addon 0.4.0 with the Backups page |
-| v2.7.6 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.5 can be skipped): Fedora's package updates; k4all-operator v0.7.4: hosted clusters with Cloister 0.1.3 behind `features.cloister` (off by default, [cloister.md](cloister.md)), the Galleria application store 0.1.1 behind `features.galleria` (off by default), MetalLB announcing from control-plane nodes on clusters of control planes only (`networking.loadBalancer.announceFromControlPlane`, [networking.md](networking.md)), CDI's upload proxy published through Traefik (k4all-operator#138); Hangar 0.3.1; the k4all addon 0.5.0 with the Cloister, Galleria and MetalLB settings |
-| v2.7.7 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.6 can be skipped): Kubernetes 1.36.8, so the hop runs kubeadm (CVE-2026-126533, CVE-2026-124275); Fedora's package updates, with crun and runc fixed (CVE-2026-133553, CVE-2026-151720); the QEMU guest agent on nodes that are VMs, without the calls that run commands or touch files (#274); no 5-minute wait for Cilium after a sync that leaves it as it was (#273); Rook 1.21.4 with Ceph v20.2.5, Argo CD 3.6.7 (two critical advisories fixed, GHSA-32j2-vqvw-hj3m and GHSA-43vj-mr2c-f2gw), Velero's chart 12.2.6, Cellar 0.1.1, Cloister 0.1.5 with its hosted clusters in Headlamp's list ([cloister.md](cloister.md)); k4all-operator v0.7.5 and the k4all addon 0.6.0 with the Network page: bridges, VLAN networks, connectivity tests and firewall openings on the nodes ([headlamp-plugin.md](headlamp-plugin.md#network-v277), #282); a control plane that joins gets the cluster's HA settings in its `/etc/k4all-config.yaml` |
-| v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
-| v2.8.0 | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
-| v2.8.1 | the first cluster patch, on v2.8.0: no OS image, no drain and no reboot ([cluster patches](#cluster-patches-from-v280)); k4all-operator v0.8.1, which calls a component Installed only when it runs; and the components that need no minor: Cilium 1.20.6, Rook 1.21.5 with Ceph v20.2.6, cert-manager 1.22, Headlamp 0.47 and metrics-server v0.9.2 |
-| v2.8.2 | cluster patch, on v2.8.0: k4all-operator v0.8.2, which repairs faults around Calico (the address of a node, the pod network), your own MetalLB pools, network changes and upgrades, and the k4all add-on 0.7.2 for Headlamp |
-| v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support 1.37 |
-
-Declarative `kubeadm init` and `join` (unattended join) come when they are
-ready; no release is planned for them.
-
-### When a stream ends
-
-Once v2.(Y+1).0 is out, the v2.Y stream gets no more patches. With the default `autoAllow: patch` a node
-then stays on the last v2.Y release, without repairs, until a person starts the hop to v2.(Y+1).0. So read
-the notes of each minor, and start it when it suits you.
-
-How releases are made, tested and taken back is in [releasing.md](releasing.md).
-
-### Giving up a minor
-
-A minor that turns out to be bad can leave the upgrade graph for good. Its number is not used again: v2.10.0
-takes the place of v2.9.0. The first lines of the release v2.9.0 on GitHub then say so, and why.
-
-- **Your cluster runs v2.8.** It goes from v2.8 to v2.10.0. If v2.9.0 was never the Latest release, v2.8 can
-  still get an urgent patch before that. You need nothing for it, no newer image and no newer operator. If
-  v2.9.0 was the Latest release for some time, there is no such patch: v2.10.0 is the next release for v2.8.
-- **Your cluster runs v2.9.0.** It stays as it is, and gets no repair: neither the node's tool nor the
-  k4all-operator does anything. When v2.10.0 is Latest, its nodes go there like the ones on v2.8. If v2.10.0
-  has an older version of a component, the update stops on HOLD, and the message names the annotation that
-  allows it ([No component goes back](#the-components-what-a-sync-keeps-and-what-it-refuses)).
-
-**When v2.10.0 has an older Kubernetes minor than v2.9.0** the text of the release v2.9.0 says it. That is
-possible only when v2.9.0 was never Latest, so only for a cluster that somebody installed from v2.9.0 by
-hand. A control plane never goes back a minor, and the way to every later release goes through v2.10.0. **So
-that cluster has to be installed again.** From v2.8.3 the tool refuses the hop in its preflight: the hop is
-on HOLD with this reason, and nothing was downloaded, drained or changed. In the mode `managed`, on a
-cluster with several nodes, the k4all-operator has drained the first node by then, and that node stays
-cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
-
-The tool refuses one more hop, with the reason "this node cannot go to ...": a node whose image went back after its
-control plane had got the newer Kubernetes. That cluster does not have to be installed again. The node needs
-a release with the Kubernetes minor of its control plane, or a newer one.
-
-## Automatic or on command
-
-The policy is `/etc/k4all-upgrade.yaml`. When that file is missing,
-`/usr/local/share/k4all-upgrade.yaml.default` applies:
-
-```yaml
-mode: auto          # auto | manual | managed
-autoAllow: patch    # patch | minor
-window:
-  days: [Sat]
-  start: "02:30"    # node local time
-  durationMinutes: 120
-# podStopMaxSeconds: 300   # from v2.6.7, see below
-# maxThinPoolPercent: 90   # from v2.7.2, see below
-```
-
-- `mode: auto`: `k4all-upgrade.timer` checks every 15 minutes, and inside the
-  window it runs the hops that `autoAllow` permits. With the default
-  (`patch`), minor releases wait for `k4all-upgrade run`. Set `autoAllow: minor`
-  to run everything automatically. A patch can also sync the ReleaseManifest
-  (v2.6.1 brings a new k4all-operator): that runs in the window too.
-- `mode: manual`: nothing happens until you run `k4all-upgrade run`.
-- `mode: managed`: the timer does nothing. Hops start only when the
-  k4all-operator asks for one (see
-  [Operator-driven upgrades](#operator-driven-upgrades-from-v240)), or with
-  `k4all-upgrade run`.
-
-In every mode the node also follows the k4all-operator's requests.
-
-A plan of the timer or of `k4all-upgrade run` is saved, and is checked on the
-upgrade graph before each hop: see [Saved plans](#saved-plans).
-
-`podStopMaxSeconds` (from v2.6.7, default 300) is the most time one pod gets
-to stop right before a reboot. Each pod gets its own grace period, at least
-30 seconds and at most this. The pods on the pod network stop first and the
-host-network ones after them, so the reboot waits at most twice this. On a single node the preflight warns about the
-pods that ask for more (`k4all-upgrade status`, `Warning:`, while the hop
-runs; from v2.7.2 the commit no longer keeps this advice, #119). A value that is
-not a whole number stops every command until it is fixed.
-
-`maxThinPoolPercent` (from v2.7.2, default 90) protects a node whose
-`/sysroot` or `/var` sits on a thin LV, as on nodes installed by 1.x. `df`
-sees only the filesystem: the thin pool under it can be almost full while
-`df` shows plenty, a hop downloads an image, and a full pool takes its
-filesystems down. The preflight reads the pool's data and metadata use
-(`lvs`) and stops in HOLD when either is above this percentage. The HOLD names
-the pool and both numbers. Free space in the pool (`fstrim --all`, which
-`fstrim.timer` runs weekly from v2.7.2) or extend it (`lvextend`), then
-`k4all-upgrade clear-hold && k4all-upgrade resume`. `100` turns the check off.
-To see the pools, run `sudo lvs -a -o vg_name,lv_name,lv_attr,pool_lv,data_percent,metadata_percent`:
-a thin pool's attributes start with `t`, a thin LV's with `V`.
-On a node installed with 2.x the pool of the cluster's volumes is another one,
-and the preflight does not check it: see [topolvm.md](topolvm.md).
-A value that is not a number above 0 and at most 100 stops every command until
-it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
-runs the preflight of the release it starts from.
-
-For the room itself, see [Disk space and old images](#disk-space-and-old-images).
-
-bootc ships its own `bootc-fetch-apply-updates.timer`, which runs
-`bootc upgrade --apply`. That command would reboot a node into a new
-Kubernetes minor without running kubeadm first, so k4all masks the timer.
-Don't unmask it.
-
-### Saved plans
-
-A plan of the timer or of `k4all-upgrade run` is saved, and its hops can wait:
-with `autoAllow: minor`, the rest of a plan waits for the next window. From
-v2.6.6, before a hop starts (also a hop that waited), the tool checks it on the
-graph it would plan with now: the published one, or offline the image's. The
-plan is made again from the committed release when a release was blocked
-since, a new patch now ends the stream, a `minFrom` was raised or, from v2.8.3,
-the published graph does not list the next release (it was
-[taken back](releasing.md#taking-a-release-back)). The new plan goes toward the same target
-or, for the timer, toward the latest release when that target is gone, within
-`autoAllow`. The log says `plan changed:` and why, and so does the plan's
-history (`k4all-upgrade status --json`).
-
-After a promotion, GitHub can serve the graph from before it for some minutes, and
-that graph does not list the new release either. So when the next release is only
-not listed, the tool reads the graph again after 2 minutes, and that answer counts.
-A release that is blocked needs no second look. The wait is that short because the
-node can be cordoned already. A good plan that is dropped all the same is made
-again: by the timer at its next pass in the window, or with `k4all-upgrade run`.
-
-A plan is dropped when nothing is left of it: a plan of the timer that has no
-hop it may run, and from v2.8.3 a plan of `run` whose target was taken back. The
-log says `plan dropped:` and why, and from v2.8.3 `status` has a `Dropped:`
-line. Nothing is on HOLD then: the timer plans again in its next window, and
-`k4all-upgrade run` makes a new plan. A plan of `run` whose target is blocked, or
-is listed but no path reaches it, goes to HOLD.
-
-From v2.8.3 the tool checks the graph once more when the image of the hop is
-downloaded, and when a hop goes on after a HOLD in its drain. When the release of
-the hop was blocked or taken back since, the tool gives the hop up: it removes the
-downloaded image, uncordons the node if it had cordoned it, lets the k4all-operator
-run again, and makes or drops the plan as above. A plan of `run` is dropped then,
-also when its target is blocked, and `run` ends with exit code 3.
-
-Two things can go wrong there. When the pause of the k4all-operator (the annotation
-`k4all.magesgate.com/upgrade-in-progress`) cannot be removed, or the node cannot be
-uncordoned, the hop goes to HOLD: `clear-hold` and `resume` give it up again. When
-the image cannot be removed, the log has a `WARNING:`, and the next hop stops in its
-preflight until the node was rebooted: a downloaded image does not survive a reboot.
-
-After that check the hop goes to its end: when Kubernetes changes, from the moment
-the tool prepares `kubeadm`, else from its drain. A hop that is on HOLD in its drain
-is checked again when it goes on, unless it has prepared `kubeadm`. From v2.8.3, a
-hop that goes on in one of these two steps and finds its image gone, after a reboot
-by hand for example, downloads it again first.
-
-When bootc cannot start the reboot, the hop is on HOLD in its drain, and the image can
-be set for the next boot already. A reboot by hand then boots the new release. From
-v2.8.3 `clear-hold` and `resume` see that, and go on with the checks after the reboot.
-
-A node that cannot read the published graph goes on with its plan. The image's
-graph lists no later release, so it cannot tell a release that was taken back from
-one that is newer than the image. The download needs a registry, not GitHub, and a
-node with a mirror of the images and no way to GitHub must still get its upgrades.
-
-A release that is not Latest, such as a candidate, is reached by its own graph:
-set `graphUrl` to it. The tool checks the plan on that graph, which lists it.
-
-The k4all-operator plans at every reconcile, and the agent checks each hop that it
-asks for before the hop starts, not after: the k4all-operator has cordoned and
-drained the node, and waits for the end of the hop.
-
-## What a hop does
-
-1. **Preflight.** The node runs the release the hop starts from, and no other
-   deployment is staged. There is enough space on `/sysroot` and `/var`
-   and, from v2.7.2, in the thin pool under them (`maxThinPoolPercent`).
-   The apiserver and all nodes are Ready. Right after a boot they may need a
-   minute: on control planes the tool waits up to 5 minutes
-   (`apiserverReadyTimeoutMinutes` in `/etc/k4all-upgrade.yaml`) before it
-   stops in HOLD with the failed `/readyz` checks. On multi-node clusters, the
-   order is respected (see below). From v2.6.6, a node that drains itself
-   stops in HOLD when a PodDisruptionBudget would keep its drain from ever
-   ending, and from v2.7.2 on the k4all-operator's verdict too (see
-   [Drains that never end](#drains-that-never-end)).
-   From v2.8.3, a hop to an older Kubernetes minor stops in HOLD: only a
-   [given-up minor](#giving-up-a-minor) can meet one.
-2. **Backup.** The tool runs `k4all-backup.sh` (etcd snapshot, PKI, configs)
-   and copies the kubelet config to
-   `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
-3. **Stage.** `bootc switch --download-only <image>`. It also adds the
-   annotation `k4all.magesgate.com/upgrade-in-progress` on the Node, so the
-   k4all-operator pauses. From v2.8.3 the tool then reads the upgrade graph again,
-   and gives the hop up when its release was blocked or taken back (see
-   [Saved plans](#saved-plans)).
-4. **Pre-reboot.** Only when Kubernetes changes, the control plane is upgraded
-   first: `kubeadm upgrade apply` on the bootstrap node, `kubeadm upgrade node`
-   on the others. kubeadm is the binary of the staged image. The kubelet stays
-   on the old version for now, which the Kubernetes version skew policy
-   allows. kubeadm writes the new version into `kubeadm-config` before its
-   addon phases, so from the tool of v2.7.2 on a hop resumed after a HOLD
-   here runs `kubeadm upgrade apply` again, unless it exited 0 in this hop
-   and kube-proxy, where kubeadm installed it, runs the new version. The tool
-   of v2.7.1 and earlier skips kubeadm once `kubeadm-config` names the
-   version. From the tool of v2.7.2 on, kubeadm first gets a
-   `/var/lib/kubelet/instance-config.yaml` where it would write an empty CRI
-   endpoint (see [kubelet's CRI endpoint](old-releases.md#kubelets-cri-endpoint-the-hop-into-v272)).
-5. **Drain and reboot.** Control planes drain themselves; a bootstrap node
-   alone in its cluster is not drained. A worker cannot drain itself: it
-   waits until someone drains it (see [Multi-node clusters](#multi-node-clusters)).
-   From v2.6.6 a node being drained carries the label
-   `k4all.magesgate.com/draining=true` from its cordon to its uncordon: the
-   k4all-operator tolerates the cordon (a single node must still run it), and
-   prefers the nodes without that label, so a drain that evicts it does not
-   put it back on the node that reboots.
-   Right before the reboot kubelet stops, and so do the pods still on the
-   node: DaemonSets, or all of them on a single node, its VMs included. From
-   v2.6.7 each pod gets its own `terminationGracePeriodSeconds` to exit, at
-   least 30 seconds and at most `podStopMaxSeconds` (see below). The pods on
-   the pod network stop first, in parallel, while the CNI agent still runs:
-   CRI-O tears a pod's network down before it stops its containers. The
-   host-network pods (the CNI agent, the static pods) stop after them, in
-   parallel. The reboot waits at most twice `podStopMaxSeconds`. A virt-launcher
-   pod has its VMI's grace period plus 30 seconds, and its guest shuts down
-   cleanly. Up to v2.6.6 every pod got 30 seconds, whatever it asked for
-   ([#98](https://github.com/gpillon/k4all/issues/98)). A guest that needed
-   longer lost QEMU halfway through its shutdown, as in a power cut. This
-   work runs before the reboot, so the tool of the release the node leaves
-   does it: a hop that starts from v2.6.6 or older still gives 30 seconds
-   (see [VMs on a single node](#vms-on-a-single-node)).
-   The log may say `kube-apiserver-<node> did not stop within 30 s: CRI-O
-   killed it`. This has been seen on control planes in more than one hop, and
-   those hops ended well.
-6. **Post-boot.** kubelet runs the new version, the node is Ready and the
-   apiserver answers. If not, the tool rolls back to the previous image once
-   (`bootc rollback`) and stops in HOLD. From v2.7.2, before these checks,
-   the tool gives kubelet CRI-O's socket back when a kubeadm left its
-   endpoint empty, and restarts it (see
-   [kubelet's CRI endpoint](old-releases.md#kubelets-cri-endpoint-the-hop-into-v272)).
-7. **Sync.** Only for releases that update cluster components. The
-   ReleaseManifest of the new image is applied to the cluster in two steps:
-   the operator first, then everything else. A failure here stops in HOLD;
-   it never rolls the OS back. A component whose uninstall the operator
-   refuses (from k4all-operator v0.5.7: KubeVirt with Virtualization off
-   while VMs exist, its status message starts with `uninstall refused:`)
-   does not hold the hop: it waits on you. The tool logs a WARNING, and
-   `k4all-upgrade status` shows it with the hop. From v2.7.2, before the
-   sync, the bootstrap node of a cluster with more than one node gives a
-   Cilium with kube-proxy replacement the API server's endpoint
-   (`KUBERNETES_SERVICE_HOST`, `_PORT`) when its agents have none, so the
-   workers find the API server again after its reboot (#172). After a manifest
-   sync that brought another k4all-operator, the bootstrap node of a cluster
-   with Cilium Managed waits until that operator has checked Cilium, 5
-   minutes at most, and restarts its Cilium agent if `cilium-config` changed.
-   The log says when it waits. Up to v2.7.6 it waited the whole 5 minutes, with nothing in
-   the log, when the release left Cilium as it was (#273).
-   Do not install another k4all-operator by hand, for example v0.8.0 on a
-   cluster that is still on v2.7.x: it comes with the k4all release. A sync
-   waits until the operator that runs is the one its release pins. On v2.7.x
-   that is an older one, so the sync of a hop to another v2.7 release, or
-   `sudo k4all-upgrade sync-manifest`, waits 45 minutes
-   (`componentsTimeoutMinutes`) and then stops with `k4all-operator <version>
-   not running after 45 minutes`.
-8. **Commit.** The annotation is removed and the next hop starts.
-
-The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
-`k4all-upgrade-resume.service` continues after every reboot.
-
-## Cluster patches (from v2.8.0)
-
-A cluster patch is a release with no OS image. It changes the cluster's
-ReleaseManifest and nothing on the nodes. The k4all-operator and the
-components update, so their pods restart. No node drains or reboots. The
-decision is [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md).
-
-**With a new Rook or Ceph, storage can wait for a moment.** Ceph's daemons
-restart one after the other, also after the end of the sync:
-
-- volumes stay in use. A new volume, a snapshot or an attachment can wait for 15
-  to 20 seconds at a time, while the mons elect a leader. That can happen some
-  times in the first minutes;
-- each node downloads the new Ceph image, 1.5 GB. If its disk is slow, programs
-  that write to it wait, and so do VMs with a disk on Ceph: up to about a minute
-  in the lab, where three nodes share one disk.
-
-A cluster patch belongs to one node release, its image release. `v2.8.1` can
-be a cluster patch of `v2.8.0`: the nodes stay on v2.8.0 and the cluster
-moves to v2.8.1. So a cluster has two releases:
-
-- the release of each node, which `k4all-upgrade status` shows as
-  `Release:`, and the Node shows in its `release` annotation. A cluster
-  patch never changes it;
-- the cluster's release, `spec.osImage.imageTag` of the cluster's
-  ReleaseManifest. `status` shows it as `Cluster:` on a control plane. A worker
-  may not read it, and its `status` says so from v2.8.3.
-
-```text
-Release:   v2.8.0
-Cluster:   v2.8.1 (cluster patch, synced 2027-01-16)
-```
-
-Each cluster patch carries the whole manifest, so the newest one is enough:
-the ones in between are skipped. A cluster patch that is blocked in the
-upgrade graph is skipped too, and the next one that is not blocked takes
-over. A cluster that already runs a blocked one stays on it. A node release
-that is blocked blocks its cluster patches with it: its clusters get none
-until the next node release.
-
-Hops come first. When a node release is ahead that the node may take, the
-node hops, and no cluster patch of the release it leaves is synced: the sync
-of the newer release carries its versions.
-
-### Who syncs it
-
-One node syncs a cluster patch: the sync node. It is the bootstrap node.
-When no Node of the cluster is a bootstrap node (the Node of a lost machine
-was deleted), it is the first Ready control plane by name. A bootstrap node
-that exists and is not Ready is not passed by: the cluster patch waits for
-it.
-
-The sync node fetches the manifest from the URL in the upgrade graph, into
-`/var/lib/k4all/upgrade/cluster-patch/`. The URL must be `https`. It checks
-the file before it applies it: its sha256 is the one in the graph, it is a ReleaseManifest for
-that cluster patch, and it does not move kube-vip. A file that fails a
-check is not applied. A node that reads only the graph in its image (the
-graph cannot be fetched) never syncs a cluster patch: that graph has no
-manifest.
-
-### The three modes
-
-| | Timer (`mode: auto`) | Command line | k4all-operator (`mode: managed`) |
-|---|---|---|---|
-| Who starts it | the timer on the sync node, inside the window | `sudo k4all-upgrade run` on the sync node | you, in the Upgrades page; the operator then asks the sync node |
-| What allows it | `autoAllow: patch` is enough: a cluster patch is a patch | your command | the ClusterUpgrade's target and your approvals |
-| When it cannot start | it waits and tries again at its next pass in the window | `run` ends with exit code 3 and "the sync cannot start yet; nothing changed" | the ClusterUpgrade waits, with its message |
-
-`k4all-upgrade plan` shows a cluster patch as its own line, after the hops:
-
-```text
-v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot
-```
-
-On another control plane the line ends with `: node <name> syncs it`. A
-worker cannot read the cluster's release and shows its own hops only. When
-nothing is ahead, `plan` says `v2.8.0 is already the latest reachable
-release; the cluster runs v2.8.1`. When the graph has a cluster patch and
-the cluster's release cannot be read (the API does not answer), neither
-command says that: `plan` shows `Not yet:   cannot tell whether cluster
-patch v2.8.1 is ahead: ...`, and `run` ends with exit code 3.
-
-`run` with no `--to` runs the hops to the newest release, then syncs that
-release's newest cluster patch. `run --to v2.8.1` runs the hops to v2.8.0,
-if any, then syncs v2.8.1. `run --to v2.8.0` runs hops only. After hops the
-sync may have to wait for the other nodes: `sudo k4all-upgrade resume` on
-the sync node tries again.
-
-During the sync the Node of the sync node shows `upgrade-phase: SYNC`.
-Nothing is cordoned. In managed mode the operator's request is
-`upgrade-target: <cluster patch>` on that Node, and the node answers
-`upgrade-done: <cluster patch>` once the components have settled.
-
-A prerelease (`v2.8.1-rc.1`) is the rehearsal of a cluster patch. No
-cluster takes one by itself: the timer and `run` with no `--to` skip it,
-`plan` does not show it, and it is never "the newest". It is synced only
-where it is asked for by name: `run --to v2.8.1-rc.1`, or a ClusterUpgrade
-whose target is that version. A cluster on a prerelease gets the release
-itself (`v2.8.1`) like any other cluster patch, and the next prerelease
-only by name. That holds while the upgrade graph still lists the
-prerelease the cluster runs: without its entry every cluster patch waits,
-also one asked for by name ("the cluster runs v2.8.1-rc.1, a release the
-upgrade graph does not list"). So a rehearsal's entry stays in its graph,
-blocked or not, until no cluster runs it. A prerelease may be built on a prerelease image
-(`v2.8.1-rc.1` on nodes of `v2.8.0-rc.2`): that is how a cluster patch is
-rehearsed before the release it follows. A cluster patch that is no
-prerelease is never built on one.
-
-### Why a cluster patch waits
-
-A sync starts only when all of this holds. Until then it waits: nothing
-changed, nothing is on HOLD, and the next pass tries again. `status` on the
-sync node says why:
-
-```text
-Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, every node must run v2.8.0
-```
-
-- **Every node runs the image release** and is Ready. One node that is
-  behind, off, or has not reported yet holds cluster patches for the whole
-  cluster.
-- **Nothing else large is in work.** No node is in an upgrade hop that has
-  started (also while it only downloads its image) or that is on HOLD, none
-  is asked for a hop by the k4all-operator, none is taking new node
-  settings, no bridge or network of the Network page is being rolled out or
-  waits to be confirmed, and no change of the CNI is in work. A hop that
-  only waits before its start (`upgrade-phase: PREFLIGHT`) holds nothing:
-  it has changed nothing, and it may itself wait for the sync node.
-- **The cluster is healthy enough.** The API server answers, and the
-  k4all-operator's readiness check has nothing that blocks (Ceph not
-  healthy, say).
-- **The k4all-operator applies components.** While a CNI is half removed,
-  or two CNIs are present, it leaves every component as it is
-  (ReleaseManifest `Ready` False, reason `ComponentsHeld`). A sync would
-  never end then. The wait shows the operator's own message.
-- **No sync is owed and no plan is open** on the sync node (see HOLD below).
-- **The manifest can be fetched** and passes its checks. A redirect that
-  leaves https is not followed, and a file larger than 4 MiB is not read.
-- **The upgrade graph lists the cluster's release.** A cluster that runs a
-  release the graph does not know is left alone.
-
-A bridge or network that was rolled out past a node (the node is not
-Ready, or does not report its network) waits for that node, and no timer
-ends that wait. The message names the object and the node, and the two ways
-out: bring the node back, or remove the Node object of a node that is gone
-for good.
-
-When the timer's sync waits, `status` also says when the reason was seen
-and what looks again, because the timer looks only inside its window:
-
-```text
-Waiting:   cluster patch v2.8.1, seen 2027-01-16 02:00; the timer tries again inside the window, or now: `k4all-upgrade resume`
-```
-
-An upgrade hop waits in the same way, in its PREFLIGHT, while a change of
-the CNI or a rollout of the node network is in work. A rollout that passed
-by the very node of the hop does not hold that hop. A hop that syncs the
-ReleaseManifest also waits there while the k4all-operator holds the
-components: before the reboot, where nothing has started, and not after
-it, where the sync would wait 45 minutes and end in a HOLD.
-
-### A cluster patch sync on HOLD
-
-Once the sync has started, a failure is a HOLD of the sync. Nothing is
-rolled back: the node did not change, and the operator does not move
-components back. `status` shows the reason and the components that failed,
-and the Node shows `upgrade-phase: HOLD`.
-
-```bash
-sudo k4all-upgrade resume                 # try again
-sudo k4all-upgrade clear-hold --abandon   # or forget the sync
-```
-
-When the k4all-operator asks for the cluster patch (managed mode),
-`clear-hold --abandon` also takes its request off the Node, as it does for a
-hop: the Node shows `upgrade-phase: ABANDONED`, and the sync is not started
-again until the operator asks again.
-
-In mode auto the timer does not know about the abandon: at its next pass
-inside the window it takes the same cluster patch again, and the same hop
-after an abandoned hop. To keep it away, set `mode: manual` in
-`/etc/k4all-upgrade.yaml` before the abandon, or wait for a graph that
-blocks that release.
-
-`resume` reads the upgrade graph first. When the manifest was already
-written, the cluster is on the cluster patch, and `resume` only waits for
-its components again. The tool reads the cluster's release to know that: a
-sync that stopped right after it wrote the manifest is not taken for one
-that never did. When the manifest was not written, and the cluster patch is
-blocked now, `resume` drops it and applies nothing.
-
-While a sync is on HOLD, `k4all-upgrade run` with nothing else ahead names
-the HOLD and ends with exit code 1, and `plan` shows it. Neither says "the
-latest reachable release" over a sync that failed.
-
-A sync that was interrupted goes on by itself, whoever started it: the
-session of `run --yes` dropped, the node rebooted, the tool was killed. The
-agent finds it within a minute (it holds the node's lock, so nothing else
-is working on that sync) and goes on with it; in `mode: auto` the timer
-does too. One case waits for you, as a HOLD: the k4all-operator asked for
-the sync, nothing was written in the manifest yet, and the operator no
-longer asks (a ClusterUpgrade that was cancelled). `resume` goes on with
-it, `clear-hold --abandon` forgets it.
-
-A HOLD of a sync does not need you on every cluster. A newer cluster patch
-of the same image release takes over by itself, and so does a hop to a
-newer node release: the node's history keeps the sync as `superseded`. The
-timer also drops a held sync whose cluster patch was blocked before its
-manifest was written.
-
-A hop that pauses the k4all-operator on another node while the sync waits
-for the components is not a failure. The sync goes on waiting, and that
-time does not count toward `componentsTimeoutMinutes`. This wait ends only
-when that hop does. The Node of the sync node says so in `upgrade-message`,
-and `status` shows it: `cluster patch v2.8.1 is being synced, and waits:
-the hop of node worker-2 pauses the k4all-operator, ...`. When that hop is
-on HOLD, fix it there.
-
-No sync moves the cluster's release back. `k4all-upgrade sync-manifest`, and
-the sync of a hop back into the image release after a `bootc rollback` by
-hand, apply nothing when the cluster already runs a newer release: the
-cluster keeps its cluster patch.
-
-### Clusters without internet
-
-Nothing more is built for them. The manifest's URL is in the upgrade graph.
-Keep your own copy of the graph, with your own URLs for the manifests, and
-point `graphUrl` to it in two places: `/etc/k4all-upgrade.yaml` on the
-nodes, and `spec.graphUrl` of the ClusterUpgrade for managed mode. Leave
-each `manifestSha256` as it is: it still binds the manifest you serve to
-the graph. Serve the manifests over `https`. A manifest on plain `http` is
-fetched only when `graphUrl` in `/etc/k4all-upgrade.yaml` is plain `http`
-too. Component images are not part of this, as today.
-
-## When something goes wrong (HOLD)
-
-If the HOLD says `the node rebooted but is still on` the old release, read
-[The session was lost during a hop](#the-session-was-lost-during-a-hop) first.
-
-`k4all-upgrade status` shows the reason. Fix the cause, then:
-
-```bash
-sudo k4all-upgrade clear-hold
-sudo k4all-upgrade resume
-```
-
-`status` also says since when, and in which phase:
-
-```text
-HOLD:      another deployment is already staged (quay.io/someone/else:1); remove it before upgrading
-Since:     2026-12-19T00:21:10 (PREFLIGHT); the agent looks again every minute while upgrade-target asks for it
-```
-
-A HOLD of PREFLIGHT is looked at again (from v2.8.0). The preflight of a
-hop refused it before anything started: nothing was downloaded, drained or
-changed. So the hop needs no `clear-hold`. Whoever owns the plan runs the
-preflight again, and the hop starts once the cause is gone. From v2.8.3 a plan of the
-timer or of `run` is first checked on the upgrade graph (see
-[Saved plans](#saved-plans)): when its release was blocked or taken back, the plan is
-made again or dropped, and the HOLD ends with it. So the timer takes the release that
-replaces one which this node can never start. A plan of `run` whose target is blocked
-stays on HOLD, because a person chose that target.
-
-- the timer, inside the window, for its own plan;
-- the agent, every minute, while the k4all-operator's `upgrade-target`
-  still asks for that hop. When the target is gone the plan is closed, and
-  another target takes its place. A graph that cannot be fetched for a
-  while changes nothing: the plan and its HOLD stay as they are. The agent
-  also takes over a plan of the timer or of `run` that is on HOLD in
-  PREFLIGHT when an `upgrade-target` arrives, as it takes over one that
-  waits: the plan is the operator's from then on, with no entry in the
-  history for the one it replaced;
-- `sudo k4all-upgrade resume`, for a plan of `run`, and at any time for the
-  other two, under the same rules.
-
-When the cause is gone and the preflight then meets a wait (another node
-has to go first, a CNI switch is in work), the HOLD ends and the hop waits:
-the Node and `status` show what it waits for now, not the old cause. Two
-cases keep the HOLD: bootc is busy, so nothing could be checked; and a HOLD
-for the drain this node runs itself (a budget that allows no disruption, a
-pod with no controller), which the preflight checks after its waits.
-
-Every other HOLD stays until `clear-hold`: a HOLD in a later phase, where
-something was done, and a plan that no path reaches any more, which needs
-your decision. Before v2.8.0 no HOLD was looked at again: a HOLD of
-PREFLIGHT whose cause was gone still stopped the next hop.
-
-To give up the remaining hops instead, run
-`sudo k4all-upgrade clear-hold --abandon`. A HOLD after the reboot keeps
-the k4all-operator paused (annotation `upgrade-in-progress`). A HOLD before
-the reboot leaves the cluster as it was: the operator runs again, and the
-hop pauses it once more if it goes on.
-
-A hop abandoned after its reboot leaves the node on the new release. When
-that release syncs its ReleaseManifest and the node is the bootstrap node,
-the sync has not run (or not to the end), and the next plan would start from
-the new release without it. So the node remembers it: `status` shows a
-`Sync:` line, `upgrade-message` says it, and `run`, the timer and the agent
-start no hop, not even an `upgrade-done` for that release, until the sync is
-done:
-
-```bash
-sudo k4all-upgrade sync-manifest
-```
-
-When the manifest reached the cluster some other way, `sudo k4all-upgrade
-clear-hold --sync-done` forgets the sync instead.
-
-While that sync is owed, no cluster patch is synced either. The HOLD of a
-cluster patch sync is another thing, with its own rules: see
-[A cluster patch sync on HOLD](#a-cluster-patch-sync-on-hold).
-
-### The new release booted before kubeadm was over
-
-A hop runs kubeadm on the old release, before its drain and its reboot. When a person
-boots the new release while the hop is on HOLD before that point, for example with
-`bootc switch <image> --apply`, the node has the new kubelet and the control plane can
-still run the old Kubernetes. From v2.8.3 `resume` does not go on then, whatever image
-the node booted with that version: the hop is on HOLD with `the node already runs
-<release>, but the hop stopped before its step with kubeadm was over`.
-
-What to do depends on one question: did somebody run `kubeadm upgrade` on this node
-since it runs the new release?
-
-**No.** Go back, and let the hop do its work. A control plane still has its pods and
-VMs, because the hop drains it only after kubeadm. So drain it first (a worker, and a
-node whose hop the k4all-operator asked for, are drained already):
-
-```bash
-kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
-```
-
-On a single node there is no other node for them: stop the VMs instead. Then, on the
-node:
-
-```bash
-sudo bootc rollback
-sudo systemctl reboot
-# once the node is back on the old release:
-sudo k4all-upgrade clear-hold
-sudo k4all-upgrade resume
-```
-
-The hop downloads the image again, runs kubeadm and reboots. What kubeadm did before
-the HOLD is not lost: it is in `/etc` of the old release. At the end the hop uncordons a
-control plane, and the k4all-operator uncordons a node of its own. A worker that you
-drained stays cordoned until you run `kubectl uncordon <node>`.
-
-After the rollback the tool of the old release runs. When that release is older than
-v2.8.3, its `resume` does not see that the downloaded image is gone, and the hop can end
-in a HOLD right before its reboot. So on such a release start the hop anew, in place of
-`clear-hold` and `resume`:
-
-```bash
-sudo k4all-upgrade clear-hold --abandon
-sudo k4all-upgrade run
-```
-
-When the k4all-operator asked for the hop, do not type `run`. After the abandon, retry
-the ClusterUpgrade, from a control plane:
-
-```bash
-kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite
-```
-
-**Yes, or you do not know.** Do not go back. `/etc` belongs to a release: the old one
-has the old static pods, and an older etcd would start on the data of a newer one. The
-hop cannot end by itself here, so a person has to look:
-
-1. Did kubeadm end without an error? Its output says so. An upgrade that failed in its
-   last steps can already show the new version everywhere else. If it failed, or nobody
-   knows, stop here: the control plane needs a repair first. The backup of the hop is in
-   `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
-2. When the node is a control plane, look at the pods of its own control plane. Do not
-   ask `kubectl version`: another control plane can answer it.
-
-   ```bash
-   kubectl -n kube-system get pods -l tier=control-plane \
-     --field-selector spec.nodeName=<node> \
-     -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image'
-   ```
-
-   The images of `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` have
-   the version that `kubelet --version` prints on the node. The image of `etcd` is the
-   one of a control plane that has done the hop, when there is one. If an image is
-   another one, stop here too.
-3. `kubectl get nodes` shows the node Ready. Then give the hop up on the node. It starts
-   from the new release after that:
-
-   ```bash
-   sudo k4all-upgrade clear-hold --abandon
-   ```
-
-4. On the bootstrap node, sync the manifest of the new release, which the hop did not do:
-
-   ```bash
-   sudo k4all-upgrade sync-manifest
-   ```
-
-5. A node that was drained stays cordoned after the abandon. From a control plane:
-
-   ```bash
-   kubectl uncordon <node>
-   kubectl label node <node> k4all.magesgate.com/draining-
-   ```
-
-   When the k4all-operator asked for the hop, retry the ClusterUpgrade instead, as above:
-   the operator then uncordons the node.
-
-## Disk space and old images
-
-The OS deployments, the container images, etcd and Rook's mon
-(`/var/lib/rook`) share the root filesystem. Two kinds of images live there:
-
-- **the OS images**, in the ostree repository (`/sysroot/ostree`). bootc keeps
-  the booted deployment, the one a rollback boots and a staged one, and removes
-  older ones by itself;
-- **the container images**, in CRI-O's store (`/var/lib/containers`). Every hop
-  pulls those of the new components and leaves the old ones. The kubelet removes
-  unused ones only when the filesystem is 85 % used. Ceph warns from 70 %
-  (`MON_DISK_LOW`), and that warning holds the next ClusterUpgrade
-  (`CephNotHealthy`).
-
-From v2.8.0 every node cleans up **once after each hop**.
-`k4all-image-prune.timer` starts `k4all-image-prune` every day around noon. It
-is idle until a hop has finished on the node (`k4all-upgrade` records it in
-`/var/lib/k4all/upgrade/state.json`). Then each daily run is one look at what is
-used. After 3 looks on 3 days in a row it makes one pass, and it is idle again
-until the next hop has finished. A node that never hops loses no image. A day
-without a look (the node was off) and a look that could not tell what is used
-start the 3 days again. A hop that finishes during them does too.
-
-The pass removes the images that all 3 looks found unused, and only while the
-filesystem is at least 60 % used. With less than that it removes nothing, and
-that was the pass. It keeps:
-
-- the image of every container, stopped ones too, and of every pod of the node,
-  also a pod that has not started yet;
-- the images of the static pods, and the images a release ships in
-  `/usr/local/share/k4all-images`: those of the booted OS deployment and of the
-  one a rollback boots;
-- the images CRI-O pins, and `localhost/` images;
-- every `docker.io/library/busybox` image. The k4all-operator starts short-lived
-  pods with it on a node (the firewall after a boot, a move of the API address, a
-  CNI switch), also when the node reaches no registry. An operator that runs with
-  another `--node-runner-image` needs that image pinned, as below.
-
-**Every removal assumes that the image can be pulled again.** Know these cases:
-
-- "Unused" means that none of the 3 looks, one a day, saw a pod or a container
-  with the image. A use between two looks is not seen: a Job whose pod is deleted
-  as soon as it ends, a workload scaled to zero, a stopped VM's containerDisk.
-  Their images can go, and are pulled again at the next use. So is the image of a
-  workload that moves to this node later.
-- An image you loaded by hand (`podman load`) under a registry's name looks like
-  any other. If that registry does not have it, name it `localhost/...`, or pin it
-  in CRI-O (`pinned_images` in a file of `/etc/crio/crio.conf.d/`).
-- A cluster without a registry in reach should turn the timer off:
-  `sudo systemctl disable --now k4all-image-prune.timer`. That stays so after a hop.
-
-It removes nothing while the API does not answer, while the node is not Ready or
-is cordoned, and while a hop is past its preflight. When CRI-O cannot read an
-image name in a pod (a typo), it says so in a `WARNING` and keeps every image with
-the same last name. See what it did, and what a run would do today:
-
-```bash
-journalctl -u k4all-image-prune.service
-sudo k4all-image-prune --dry-run         # the timer's run
-sudo k4all-image-prune --now --dry-run   # everything nothing uses now
-```
-
-### Free space now
-
-For example between two hops on the same day, while all workloads run:
-
-```bash
-sudo k4all-image-prune --now   # every image nothing uses now, however full the disk is
-```
-
-It keeps what the pass keeps, but does not wait for 3 looks. When it cannot tell
-what is used it prints `REFUSED` with the reason, on a cordoned node or in a hop on
-HOLD past its preflight for example, and exits 1. Then solve that first: uncordon
-the node, or finish the hop (see [HOLD](#when-something-goes-wrong-hold)). If the
-hop itself needs the space, remove single images that you know with
-`sudo crictl rmi <image>`.
-
-Before v2.8.0, so also before the hop into it, use `sudo crictl rmi --prune`
-on each node. It removes every image no container has, also one that a pod
-still waits to start with, so run it when all pods are Running. `df -h /var`
-shows the result.
-
-### A look every day, without a hop
-
-`--always` does not wait for a hop: it looks every day for ever, and removes an
-image as soon as 3 looks in a row found it unused, while the filesystem is at
-least 60 % used. It helps on a node where other things than hops leave images. It
-costs pulls: on a node that is always above 60 %, for its data for example, every
-image without a pod at noon goes after 3 days, again and again.
-
-```bash
-sudo systemctl edit k4all-image-prune.service
-# [Service]
-# ExecStart=
-# ExecStart=/usr/local/bin/k4all-image-prune --always
-```
-
-`--days` and `--used-percent` change the 3 days and the 60 % there, with
-`--always` or without it.
-
-## `bootc busy (download in progress)`
-
-`bootc status` waits while another bootc command runs. That is a hop that downloads its image, or a `bootc switch` or
-`bootc upgrade` that somebody started. From v2.7.2 `k4all-upgrade` does not wait with it:
-
-- `status`, the agent and the preflight give up after 30 seconds and say `bootc busy (download in progress)`. That is no
-  HOLD: the agent and the preflight try again by themselves, and `status` when you call it again;
-- the steps of a hop give up after 300 seconds. When that is just before kubeadm runs, kubeadm and its images come from
-  the internet and not from the new image. At another step the hop stops in [HOLD](#when-something-goes-wrong-hold). When
-  the download is over: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`.
-
-Wait for the download. `ps aux | grep bootc` shows which command it is.
-
-## Multi-node clusters
-
-From v2.4.0 a [ClusterUpgrade](#operator-driven-upgrades-from-v240) is the way
-to upgrade a cluster with more nodes: the k4all-operator takes the nodes in
-order, one at a time, drains each one and uncordons it once it is back. Set
-`mode: managed` on every node and start it from the Headlamp plugin. The
-bridge, v2.3.0 and v2.4.0 itself come before that operator, so they go node by
-node from the command line ([old-releases.md](old-releases.md), and below);
-later hops can too.
-
-### Hops from the command line
-
-A hop started with `sudo k4all-upgrade run` over SSH must not depend on
-that session. From v2.8.0 it does not: when the terminal goes away, the hop
-goes on, and its lines go to the journal (`journalctl -t k4all-upgrade`).
-`sudo k4all-upgrade status` from a new session shows where it is.
-
-The work of a hop before its reboot is done by the tool of the release the
-node leaves (ADR-0004). So for a hop that starts on a release before v2.8.0,
-the hop into v2.8.0 included, the old tool runs, and it dies with its
-session. There, start the hop as a unit of its own:
-
-```bash
-sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes
-journalctl -fu k4all-upgrade-run    # Ctrl-C ends the reading, not the hop
-```
-
-On a release before v2.8.0 add `--to`, as in
-[old-releases.md](old-releases.md#stop-before-each-step).
-
-After the reboot the hop never depends on a session: `k4all-upgrade-resume`
-goes on at boot.
-
-#### A hop that was stopped in the middle
-
-A tool that is stopped (its session with an old tool, a kill, a machine out
-of memory) writes no HOLD: the hop stays in the phase it was in, and
-nothing goes on with it. From v2.8.0 `status` says so:
-
-```text
-Upgrade:   target v2.8.1, phase DRAIN
-Hop:       v2.8.0 -> v2.8.1 (patch)
-Stopped:   the upgrade is not running: no k4all-upgrade works on this hop. `sudo k4all-upgrade resume` continues it
-```
-
-It is the last line of `status`, and it says what goes on with the hop:
-
-- **Before the reboot** (the line above): `sudo k4all-upgrade resume`.
-- **In the phase REBOOT, when the reboot did not come:** the line adds
-  `it REBOOTS the node into v2.8.1. It stops the pods first and does not
-  drain again`. That is what `resume` does there, also on a node whose
-  kubelet you started again and that you uncordoned. To give the hop up
-  instead: `sudo systemctl reboot`, then
-  `sudo k4all-upgrade clear-hold --abandon`.
-  When the release the node runs cannot be read (the line `Release:` says
-  `unknown`), the line says that instead: `resume` cannot tell whether the
-  reboot came, and ends in a HOLD with that error. Fix it first.
-- **After the reboot:** `Stopped:   no k4all-upgrade works on this hop now.
-  The unit k4all-upgrade-resume goes on with it after the reboot: ...`. On
-  a healthy hop this line shows for the first moments after the boot, until
-  that unit starts: wait for it. Do not run `resume` by hand then: the unit
-  would wait for it and give up. If the unit has ended,
-  `sudo systemctl start k4all-upgrade-resume` starts it again.
-
-`sudo k4all-upgrade resume` goes on from that phase. The steps before the
-reboot are made to be run again:
-
-| The tool stopped | What is left | `resume` |
-|---|---|---|
-| in PREFLIGHT or BACKUP | Nothing changed | Runs the step again |
-| in STAGE, while it downloads | A download that was cut | Downloads the image and goes on |
-| in PRE_REBOOT | The k4all-operator is paused. On a release with a new Kubernetes, kubeadm ran or was cut | Runs the step again. A `kubeadm upgrade apply` that ended is not run twice |
-| in DRAIN | The node is cordoned, some pods are evicted | Drains again, then reboots |
-| in REBOOT, before the reboot came (about a minute, while the pods are stopped) | The kubelet is stopped, pods are stopped, the node is NotReady. The downloaded image is still there | Runs the reboot step again: it stops the pods and **reboots the node** into the new release, with no new drain and no new cordon, and the hop ends as usual. The unit `k4all-upgrade-resume`, started by hand in that state, does the same |
-| in REBOOT, and the node was then rebooted by hand | The node runs the old release, healthy. The downloaded image is gone: it was only downloaded, and only the hop's own reboot applies it | A HOLD that says so. `clear-hold && resume` downloads the image again and goes on; `clear-hold --abandon` gives the hop up |
-| after the reboot | The node runs the new release | `k4all-upgrade-resume` goes on at boot. If that one was stopped too, `resume` |
-
-The tool knows whether the reboot came from the kernel's boot id, which it
-saves with the phase REBOOT, and from the release the node runs: a node on
-the new release has rebooted.
-
-**A hop that starts on v2.7.8 or older**, the hop into v2.8.0 included,
-runs the old tool before its reboot. That tool does not know whether the
-reboot came, and says nothing when it is stopped: see
-[The session was lost during a hop](#the-session-was-lost-during-a-hop).
-One step of that way out is the new tool's. When the downloaded image was
-applied by hand and the node boots v2.8.0 or later with the old tool's
-`HOLD: the node rebooted but is still on <old release>` in its state,
-`k4all-upgrade-resume` sees at boot that the node runs the new release,
-lifts that HOLD, and goes on with the checks after the reboot.
-`sudo k4all-upgrade resume` does the same. No other HOLD is lifted.
-
-Upgrade the bootstrap node first, then the other control planes, then the
-workers, one at a time. What `k4all-upgrade` refuses, and what is up to you:
-
-- On a control plane, a hop to a newer Kubernetes while the cluster
-  (`kubeadm-config`) is older, and any hop while the bootstrap node is
-  behind. The bootstrap node is the Node annotated
-  `k4all.magesgate.com/node-type: bootstrap`, or else the one named
-  `kube-bootstrap-*`. Its `k4all.magesgate.com/release` annotation says which
-  release it committed last; `k4all-upgrade` publishes it from v2.2.4 (the
-  agent, every minute). A bootstrap node without it (still before the
-  bridge) is checked on its kubelet version only, which misses the hops that
-  change no Kubernetes.
-- On a worker, only a hop to a newer Kubernetes while the apiserver is older.
-  A worker's `kubelet.conf` can read no other Node, so the tool cannot see
-  where the bootstrap node and the control planes are: moving them first is
-  up to you.
-- Nothing checks that the nodes go one at a time, nor that the previous node
-  is Ready again.
-
-When the bootstrap node is gone for good, the other control planes cannot
-take its place on their own: see
-[When the bootstrap node is lost](#when-the-bootstrap-node-is-lost).
-
-Every hop reboots the node, so every hop needs a drain. Control planes drain
-themselves with the admin kubeconfig and uncordon after the reboot. A worker
-(or a control plane without `admin.conf`) has `kubelet.conf`, which may not
-evict pods: its hop waits until the node is cordoned. Drain it from a
-control plane, with the label that keeps the k4all-operator off it:
-
-```bash
-kubectl label node <node> k4all.magesgate.com/draining=true
-kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
-```
-
-and the hop can start. A worker cannot read the PodDisruptionBudgets: if the
-drain does not end, see [Drains that never end](#drains-that-never-end).
-
-A wrong order and a missing drain are not a HOLD: they pass by themselves.
-The hop does not start and nothing is downloaded; `k4all-upgrade status`
-shows why (`Waiting:`), and so does the Node's `upgrade-message`.
-
-- A hop of `k4all-upgrade run` that cannot start yet leaves no plan behind:
-  the command says why and exits with 3; run it again once it can.
-- A hop that waits in a plan goes on by itself at the next pass of the timer
-  (mode `auto`, inside the window) or of the agent (while `upgrade-target`
-  asks for it; if the operator gives the hop up, the plan is closed). For a
-  try right now, `sudo k4all-upgrade resume`, under the same rules; a plan of
-  `run` goes on only that way.
-- At boot `resume` continues only hops past their reboot: a reboot for
-  another reason never starts a hop that waits.
-
-A bootstrap node without `admin.conf` cannot tell whether it is alone: it is
-not drained, with a warning in the log.
-
-The tool leaves your cordon alone, also after the reboot: once the node is
-back, uncordon it and remove the label (the end of the hop reminds you):
-
-```bash
-kubectl uncordon <node>
-kubectl label node <node> k4all.magesgate.com/draining-
-```
-
-#### The session was lost during a hop
-
-This is for a hop that starts on v2.7.8 or older, the hop into v2.8.0
-included: the tool of the release the node leaves does the work before the
-reboot, and it dies with the SSH session it was typed in. A hop started with
-`systemd-run` (see the [TL;DR](#tldr)) goes on without the session.
-
-**1. Is the tool still running?** On the node, without `sudo`:
-
-```bash
-pgrep -af 'k4all-upgrade (run|resume)'
-```
-
-A line means that it runs: do nothing and look again later. No output means
-that nothing runs. Do not look at the units with `systemctl is-active`: they
-are `inactive` too while a hop typed in a terminal goes on well. This does not
-see a hop that the timer or the k4all-operator started; those need no
-session.
-
-**2. Where did it stop?**
-
-```bash
-sudo k4all-upgrade status
-sudo bootc status --json | jq .status.staged    # null: no downloaded image waits
-```
-
-A healthy hop also shows `phase REBOOT` for a while, so do step 1 first. A
-staged image is an object with the new release (`"version"`) and
-`"downloadOnly": true`. The node can still show Ready for about a minute after
-the tool stopped.
-
-| `status` shows | The staged image | Do this |
-|---|---|---|
-| a phase before REBOOT (`STAGE`, `PRE_REBOOT`...), no HOLD | any | A below |
-| `phase REBOOT`, no HOLD, and the node is NotReady, or it soon will be | not `null` | B below |
-| `HOLD: the node rebooted but is still on <old release>` | not `null`: the node did **not** reboot, the message is wrong | B below |
-| the same HOLD, or `phase REBOOT` on the old release | `null`: the node was rebooted by hand, and that dropped the image | C below |
-
-**A. Go on.** As a unit, so that this session does not matter either:
-
-```bash
-sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade resume
-journalctl -fu k4all-upgrade-run
-```
-
-A download that was going on did not stop: bootc runs it in a unit of its own,
-and `resume` waits for it.
-
-**B. Do the reboot that the tool did not reach.** The kubelet is stopped, the
-containers still run, and the new image is ready. Do not run `resume` here, and
-do not use `systemctl reboot`: it drops the image.
-
-```bash
-sudo bootc upgrade --from-downloaded --apply
-```
-
-It prints `Staged deployment will now be applied on reboot`, and the node
-reboots at once into the new release. `k4all-upgrade-resume` then ends the hop.
-Follow it with `journalctl -fu k4all-upgrade-resume`, up to `upgrade finished:`
-and the release. If `status` still shows the HOLD after the boot:
-
-```bash
-sudo k4all-upgrade clear-hold    # "cannot read Node ...: connection refused" does no harm here
-sudo k4all-upgrade resume
-```
-
-With this command the shutdown stops the pods, not the tool, so they do not
-get the order and the times of a normal hop. The tool's own reboot step also
-resets the kubelet's CPU state when it must, and this command does not. That
-matters only for a hop that changes Kubernetes, on a node with
-[dedicated CPUs](node-settings.md#dedicated-cpus-for-vms). The hop from v2.7.8 to v2.8.0
-does not change Kubernetes.
-
-**C. Start the hop again.** The node is healthy on the old release:
-
-```bash
-sudo k4all-upgrade clear-hold --abandon
-sudo k4all-upgrade plan          # offers the hop again
-kubectl get nodes                # on a control plane
-```
-
-If the node shows `SchedulingDisabled`, the hop had drained it. Undo that
-first, on a control plane:
-
-```bash
-kubectl uncordon <node>
-kubectl label node <node> k4all.magesgate.com/draining-
-```
-
-Then start the hop as a unit, as in the [TL;DR](#tldr). The second download is
-short: most of the image is still on the disk.
-
-### Drains that never end
-
-A PodDisruptionBudget that allows no disruption (`disruptionsAllowed: 0`)
-although all its pods are healthy refuses every eviction of its pods, so the
-drain of their node never ends. The usual case is the primary of a
-single-instance CloudNativePG cluster: CNPG gives it the budget
-`<cluster>-primary` with `minAvailable: 1`, healthy at 1/1 and never
-disruptable. A Deployment of one replica with `minAvailable: 1` does the same.
-With more instances the primary budget is the same, but CNPG switches the
-primary over to a replica when its node is cordoned, and the drain ends.
-
-From v2.6.6 the drivers of a hop check this before they drain, and name each
-budget and pod. Pods of DaemonSets, terminating or not running pods, and
-budgets whose pods are on other nodes do not count; nor do budgets short of
-healthy pods (their pods are starting: the drain waits for them), nor a CNPG
-primary with a ready replica on another node.
-
-- `k4all-upgrade` on a node that drains itself stops in HOLD in the
-  preflight, before anything is downloaded:
-  `the drain of <node> would never end: PDB <namespace>/<name> allows no
-  disruption of pod <namespace>/<pod> ...`. Nothing was changed.
-- A [ClusterUpgrade](#operator-driven-upgrades-from-v240) does not cordon
-  the node, and its status message names the budget until it allows a
-  disruption.
-- A worker's `k4all-upgrade` cannot read the budgets (from v2.7.2 it shows
-  the k4all-operator's verdict, below); look for them before its drain:
-  `kubectl get pdb -A` (a `0` under ALLOWED DISRUPTIONS) and
-  `kubectl get pods -A -o wide --field-selector spec.nodeName=<node>`.
-
-A single-node cluster is not drained, and is not checked.
-
-**The k4all-operator's verdict (from v2.7.2).** From k4all-operator v0.7.0
-the operator checks each node for more than budgets: VMs that must move live
-and cannot, Ceph not healthy (which holds every node), budgets with too little room for
-the node's pods. It writes its verdict on each Node, in the annotation
-`k4all.magesgate.com/drain-readiness`, at each of its checks: at most 30
-minutes apart while a release is available or an upgrade runs. From v2.7.2
-`k4all-upgrade` reads it for a hop it drives itself on a cluster of more
-than one node. It runs no rules of its own, so its built-in check above
-stays, as the fallback.
-
-The tool uses the verdict when it is fresh: at most 35 minutes old (the
-operator's 30, plus 5 for that period and for clock skew), and for the hop's
-release or a later release of the plan. Otherwise the built-in check
-decides alone:
-
-- stale (older, or for another release): the log says
-  `the k4all-operator's readiness check of <node> is from <at> (for
-  <release>): too old, using the built-in check`, or `for another release
-  than this plan's`;
-- missing (an operator older than v0.7.0, or none): as in v2.7.1;
-- unreadable (not JSON, a format version other than 1, a field of the wrong
-  type): a WARNING in the log quotes its first 200 characters.
-
-What a fresh verdict changes:
-
-- On a node that drains itself, findings that block stop the hop in HOLD in
-  the preflight, before anything is downloaded:
-  `the k4all-operator holds the drain of <node>: 1 thing stops it (checked
-  <at>, for <release>): <finding>. Nothing was changed. Approve a fix in the
-  k4all addon (Upgrades) and run the upgrade as a ClusterUpgrade, or fix it
-  by hand (see ...)`. It ends with what to run after a fix by hand (below).
-  With none, the built-in check runs too: it is live and cheap.
-- A worker that waits for its drain says the verdict first in `Waiting:`:
-  `Node <node>: the k4all-operator found 1 thing that stops its drain
-  (checked <at>): <finding>. Fix it (the k4all addon, Upgrades), then drain
-  this node from a control plane.`
-- A hop of a ClusterUpgrade does not read it: the operator checked before
-  its cordon. A single node is not drained and never holds.
-
-A verdict is as old as the operator's last check. After a fix by hand, ask
-for a new check before `clear-hold` and `resume`, or the old verdict holds
-the hop again until the next one (the HOLD says so):
-
-```bash
-kubectl annotate clusterupgrade k4all k4all.magesgate.com/check-readiness=now --overwrite
-sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume
-```
-
-`k4all-upgrade status` and `k4all-upgrade plan` (after the hops) show the
-verdict on a node with a kubeconfig. On a single node it says what stops at
-the reboot:
-
-```text
-Readiness: 1 blocks, 12 disrupts (k4all-operator, checked 2026-11-24T01:12:25Z, for v2.8.0)
-           CNPGSingleInstance db/app-pg: single-instance CloudNativePG primary app-pg-1: PDB app-pg-primary allows no disruption
-```
-
-Up to 3 findings follow, the ones that block first. A stale verdict has
-`(stale)` after its time. Without one the line is `Readiness: no check yet; the
-k4all-operator makes one before it upgrades this node, and k4all-upgrade run uses
-its own` (before v2.8.3 `Readiness: not reported by the k4all-operator`); an
-unreadable one is `Readiness: unreadable annotation`, with why. A cluster patch
-drains nothing, so from v2.8.3 `plan` shows for it only a check that was made for
-that patch, and only on the node that syncs it. `status --json` has it under `readiness`: the
-verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
-`unknown` when the Node cannot be read).
-
-From v2.7.3, outside a plan, `status` reads a verdict for the release the
-node runs, or for an older one, as up to date, not stale (k4all#191). From
-v2.8.3 a control plane does the same after a cluster patch, for the release the
-cluster runs, when every node is Ready and on this node's release, and none is
-in an upgrade. The
-k4all-operator checks the newest release it can reach, every 30 minutes
-while there is one. After the last hop it has nothing newer to check, so
-its last verdict stays, for a release that is not ahead of the node, and
-ages:
-
-```text
-Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) was for v2.8.0, the release this node runs
-```
-
-Its findings are not shown: they were about a hop already done. For an
-older release the line ends `older than the release this node runs
-(v2.8.0)`. `status --json` keeps the verdict's `state` and adds
-`"upToDate": true`. Only a verdict for a release ahead of the node can be
-`(stale)`, when it is old, and `plan` on the latest reachable release says
-so and shows no verdict.
-
-A verdict for no release reads as up to date too, outside a plan. Its
-`release` is empty, or missing: the k4all-operator checked when it knew
-of no release ahead, a check asked by hand (`check-readiness`, or the
-addon's Check again) after the last hop (k4all-operator#112):
-
-```text
-Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) was for no release, none was ahead
-```
-
-`status --json` adds `"upToDate": true` to it as well. Such a verdict is
-about no hop, so it is never fresh: a hop's preflight leaves it out and
-runs the built-in checks, as for a stale one. Within a plan `status` and
-`plan` show it as stale, like any verdict for a release outside the plan,
-and its line ends `(stale), for no release)`.
-
-What runs before a reboot is the
-tool of the release the node leaves
-([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)): hops that start
-from v2.7.2 read the verdict, and the hop into v2.7.2 runs the built-in
-check of v2.7.1.
-
-k4all does not change a database's safety settings: whether it may be down
-while its node reboots is your call. For a single-instance CloudNativePG
-cluster, either let CNPG drop its budget for the hop:
-
-```bash
-kubectl -n <namespace> patch clusters.postgresql.cnpg.io <cluster> --type merge \
-  -p '{"spec":{"enablePDB":false}}'
-# ... the hop ...
-kubectl -n <namespace> patch clusters.postgresql.cnpg.io <cluster> --type merge \
-  -p '{"spec":{"enablePDB":true}}'
-```
-
-or use its maintenance window, which with `reusePVC: true` keeps the
-instance on its volume (a TopoLVM volume is local: the pod waits for its
-node to come back):
-
-```bash
-kubectl -n <namespace> patch clusters.postgresql.cnpg.io <cluster> --type merge \
-  -p '{"spec":{"nodeMaintenanceWindow":{"inProgress":true,"reusePVC":true}}}'
-# ... the hop ...
-kubectl -n <namespace> patch clusters.postgresql.cnpg.io <cluster> --type merge \
-  -p '{"spec":{"nodeMaintenanceWindow":{"inProgress":false}}}'
-```
-
-The database is down until the node is back. To keep it up instead, give
-the cluster a replica on another node (`instances: 2`) before the hop. Then
-`sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the node, or
-wait for the ClusterUpgrade to go on by itself.
-
-**The fixes the k4all-operator may apply (from v2.7.2).** In a
-ClusterUpgrade the operator can make the change above for you, with your
-approval, and put it back once the node is done: `cnpg-disable-pdb` and
-`cnpg-maintenance-window` are the two patches above, and `cnpg-add-replica`
-the second instance. See [Before you upgrade](#before-you-upgrade-from-v272).
-
-### Pods that declare no controller
-
-A pod that no controller owns makes `kubectl drain` refuse the whole drain
-(`cannot delete Pods that declare no controller (use --force to
-override)`), unless you add `--force`, which deletes it. Nothing recreates
-it. Examples are a pod of `kubectl run` and a `kubectl debug node/<node>`
-pod left running. Up to v2.6.6:
-
-- a ClusterUpgrade (k4all-operator v0.5.0 to v0.5.7) evicted it, and so
-  deleted it, without a word;
-- `k4all-upgrade` on a node that drains itself found out at DRAIN. That
-  comes after STAGE and PRE_REBOOT, so the node was already cordoned, its
-  image staged, and `kubeadm upgrade` already run on a hop that changes
-  Kubernetes.
-
-From v2.6.7 (k4all-operator v0.5.8,
-[#99](https://github.com/gpillon/k4all/issues/99)) the drivers name such
-pods before anything changes, and a hop waits instead of deleting them.
-Finished pods, static pods' mirrors, DaemonSet pods and terminating pods do
-not count.
-
-- `k4all-upgrade` on a node that drains itself stops in HOLD in the
-  preflight: `the drain of <node> would refuse the pods that declare no
-  controller: <namespace>/<pod> ...`. Nothing was changed.
-- A worker that waits for its drain names them first in `Waiting:`.
-- A ClusterUpgrade does not cordon the node while it runs one, and its
-  status message names them. A pod without a controller on a node already
-  being drained is not evicted either: the drain waits for it until its
-  timeout.
-
-This is a change: a ClusterUpgrade that used to delete such a pod now waits
-for you. Delete the pods (`kubectl delete pod -n <namespace> <pod>`), or
-recreate them under a controller (a Deployment, a Job) first. Then run
-`sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the node, or
-let the ClusterUpgrade go on by itself. A single-node cluster is not drained:
-kubelet starts such a pod again after the reboot. The CLI check helps the
-hops that start from v2.6.7 or later
-([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
-
-### VMs on a single node
-
-A single node is not drained, so its VMs run until the reboot. From v2.6.7
-each virt-launcher pod then gets its own grace period: the VMI's
-`terminationGracePeriodSeconds` (KubeVirt's default is 30) plus 30 seconds,
-at most `podStopMaxSeconds`. The preflight warns about the pods that ask for
-more, for example a Windows VM with 3600 seconds. A hop that starts from
-v2.6.6 or older gives every pod 30 seconds. On those releases, stop the VMs
-with a slow shutdown yourself before the hop: `virtctl stop <vm>`, and
-`virtctl start <vm>` after it. You can also set `mode: manual` and stop them
-before `k4all-upgrade run`.
-
-### Two control planes
-
-etcd keeps a quorum only with more than half of its members. With two control
-planes, etcd has two members and needs both: every reboot of a control plane
-(the bridge, each hop, a `kubeadm upgrade node`) takes etcd, and so the API,
-down until that node is back, also through the VIP. In the lab that was 35 to
-80 seconds per reboot. Workloads keep running, but nothing can change them
-meanwhile. Use one control plane or three.
-
-### When the bootstrap node is lost
-
-The bootstrap node is the control plane that created the cluster. In an
-upgrade it has jobs that no other node does: it goes first, it runs `kubeadm
-upgrade apply`, and it runs the manifest sync at the end of its hop. This
-section is for a cluster with three or more control planes whose bootstrap
-node is gone for good: a dead machine, a lost disk. A node that is only off
-comes back: wait for it.
-
-It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
-endpoint that reaches the other control planes. When the lost node held the
-VIP, the API is away for about 15 to 20 seconds, until another control plane takes
-it. When the endpoint is the bootstrap node's own name
-(`apiEndPointUseHostName`, [networking.md](networking.md)), every kubeconfig
-names the lost node, and this section does not cover it.
-
-What keeps working: etcd has two of its three members and keeps its quorum,
-so the API and the workloads go on. Every control plane can make a join
-command, so nodes can still join. The script is not in sudo's path, so give
-the full path. Without sudo it cannot read `admin.conf`: it shows an error and
-prints a join command all the same. Do not use that one.
-
-```bash
-sudo /var/opt/k4all/bin/generate_join.sh control
-```
-
-Every control plane takes its own etcd snapshot in a hop.
-
-For about 6 minutes after the loss, the pods of the lost node still show
-`Running`. Then they start on other nodes. The k4all-operator can be one of
-them, and so can TopoLVM's controller, CoreDNS and cert-manager.
-
-What stops, and when:
-
-| When | What happens |
-|---|---|
-| While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. When the k4all-operator ran on the lost node, it first shows `Idle` with no message for about 6 minutes, until the operator runs on another node. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
-| After the Node is deleted, a hop that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. Nothing warns: the tool writes `no bootstrap Node found` in its log, and a ClusterUpgrade ends Succeeded |
-| After the Node is deleted, a hop that changes Kubernetes | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
-| After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so do the names of k4all's own routes. Your own Ingresses keep the old `<ip>.nip.io` name, where nothing answers: change them by hand |
-
-The way out is to make another control plane the bootstrap node, by hand.
-
-**1. Delete the Node and its etcd member.** From a control plane:
-
-```bash
-kubectl get nodes -o custom-columns='NODE:.metadata.name,TYPE:.metadata.annotations.k4all\.magesgate\.com/node-type'
-kubectl delete node <lost-node>
-kubectl -n kube-system get pods -l component=etcd
-kubectl -n kube-system exec <etcd-pod> -- etcdctl \
-  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
-  --key /etc/kubernetes/pki/etcd/peer.key member list
-kubectl -n kube-system exec <etcd-pod> -- etcdctl \
-  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
-  --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>
-```
-
-The first command shows which Node has the type `bootstrap`. In the first
-minutes after the loss, `kubectl delete node` prints `deleted` and then waits
-for about 5 minutes: the Node has the finalizer `topolvm.io/node`, and
-TopoLVM's controller has to start on another node first. Do not interrupt it.
-
-`<etcd-pod>` is the etcd pod of a control plane that runs; `<member-id>` is
-the first column of the lost node's line in `member list`. After it,
-`kubectl get nodes` no longer lists the lost node, and `member list` shows one
-line for each control plane that is left, all `started`. Remove the member
-also when no upgrade is near: with one member dead, etcd cannot lose another.
-
-Two control planes have no member to spare. When one of them reboots, etcd has
-no quorum and the API is away: 50 to 56 seconds for each control plane in a
-hop. Join a third control plane soon.
-
-A machine that comes back after this step must not start as it is: its etcd
-member is gone. Install it again and join it as a new control plane.
-
-**2. Choose the control plane that takes over.** Without a dedicated ingress
-IP, the ingress IP follows the bootstrap node. Within half a minute after
-step 1 it is on the first control plane by name: take that node, and it does
-not move again.
-
-```bash
-kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.status.ingress.ip}{"\n"}'
-kubectl get nodes -o wide
-```
-
-**3. Write the node type.** On the chosen node:
-
-```bash
-cat /etc/node-type                     # control
-ls /opt/k4all/k8s-setup-init.done      # must exist
-echo bootstrap | sudo tee /etc/node-type
-```
-
-The file `k8s-setup-init.done` is what keeps the bootstrap node's first-boot
-step, `kubeadm init`, from ever running on this node. Every control plane
-that joined has it; if it is missing, stop here.
-
-`k4all-upgrade` reads the file each time it runs, so the node goes first and
-runs `kubeadm upgrade apply` and the manifest sync from now on. Within about a
-minute the node says so in the cluster, and the operator's upgrade order and
-the ingress IP follow that annotation:
-
-```bash
-kubectl get node <node> -o jsonpath='{.metadata.annotations.k4all\.magesgate\.com/node-type}{"\n"}'   # bootstrap
-```
-
-Change nothing else. The node keeps its name `kube-control-…`, which is
-harmless. Do not enable the bootstrap node's units by hand:
-`fck8s-operator-deploy.service` would apply this node's own
-`/etc/k4all-config.yaml` as the ClusterConfig. A k4all backup carries the
-node type, so a backup of this node taken before the change still restores it
-as a control plane.
-
-**4. If a hop went through without its sync.** Compare the cluster's release
-with the nodes':
-
-```bash
-kubectl get releasemanifest k4all -o jsonpath='{.spec.osImage.imageTag}{"\n"}'
-kubectl get nodes -o custom-columns='NODE:.metadata.name,RELEASE:.metadata.annotations.k4all\.magesgate\.com/release'
-```
-
-When every node reports one release and the first command prints an older
-one, the manifest sync of that release did not run (every 2.7 release syncs
-its manifest). Run it on a control plane that runs that release, the new
-bootstrap node or another one:
-
-```bash
-sudo k4all-upgrade sync-manifest
-```
-
-It applies the ReleaseManifest of the release the node runs: the operator
-first, then every component, and it waits for them. So do not run it on a
-node that is behind the others. When it ends, the first command prints the
-nodes' release.
-
-**5. The next hop** starts on the new bootstrap node, as on any cluster: see
-[Hops from the command line](#hops-from-the-command-line), or start a
-ClusterUpgrade.
-
-### The backup during the installation (from v2.8.3)
-
-The installer copies the backups of all disks into its memory, the newest first,
-because their disk may be formatted. Its page offers a restore only for a
-backup that it could copy whole. For another one it says why not, for example
-that there is not enough free memory. When the chosen backup cannot be copied to
-the new system at the end, the installer says so and asks whether to go on. The
-copy in memory may then be the only one, and it is gone when the machine
-restarts: the message says where it is, so that you can save it before you
-answer. The node has to be installed again to restore it.
-
-Before v2.8.3 the installer said nothing in these cases, and the node was set up
-as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
-of the backup on another machine or on a USB stick before you install a node
-again.
-
-### A restore that fails (from v2.8.0)
-
-A restore that fails for any reason stops the first boot: the bootstrap node
-does not make a new cluster, and a control plane or a worker does not join by
-itself. The reason and what to do are at the console's login prompt, at SSH
-logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
-`journalctl -u fck8s-restore`.
-
-- If the backup on this node is the only copy, first copy it to another place: a
-  new installation clears the disk. The message names the file.
-- The restore runs again at every boot until it succeeds. Fix the cause and
-  reboot, or install the node again.
-- Delete the archive and reboot only when the message says "Nothing was
-  restored", as for a refused backup. The node then restores the next backup
-  that it finds, and is a new install when there is none. After a
-  restore that stopped halfway the node has the backup's config, hostname and
-  certificates. Before v2.8.3 it would make a new cluster with them when the
-  archive is gone.
-- From v2.8.3 the node waits after a stop: it takes no role, no proxy and no
-  firewall settings from the installer, and the setup does not reboot it. Fix the
-  cause, or put a good copy in the place of the file, and reboot: the restore
-  then starts from the beginning. Before v2.8.3 the firewall, proxy and role
-  settings of the installer could stay on the node
-  ([#431](https://github.com/gpillon/k4all/issues/431)): there, install the node
-  again with a good copy of the backup.
-- A node that waits tries the restore again every few seconds, because kubelet
-  starts it. From v2.8.3 it reboots by itself when such a try succeeds, for example
-  after you put a good copy in the place of the file. The rest of the setup and
-  the network of the backup come after that reboot. When you take the file away
-  and put none in its place, the node waits: only a reboot makes it a new install.
-- From v2.8.3 no such try touches a node that is set up already. The one at the
-  boot still does: see the end of this section.
-- From v2.8.3 a node with a part of a backup on it does not become a new node when
-  the archive is gone: the first boot stops again and says so. A node that is
-  already set up goes on as it is.
-- Automatic updates do not know that the first boot is stopped. A node that waits
-  longer can take one, and reboot, in the upgrade window
-  ([#451](https://github.com/gpillon/k4all/issues/451)).
-- A backup of k4all 1.x does not bring back the settings of
-  `/etc/k4all-config.json`, such as the firewall, the proxy and the features.
-  Choose them in the installer as they were
-  ([#452](https://github.com/gpillon/k4all/issues/452)).
-- From v2.8.3 a restored node keeps the `/etc/k8s-config.yaml` of its backup, with
-  the cluster's networks and the names in `certSANs`. Before v2.8.3 it got the
-  template of a new node
-  ([#432](https://github.com/gpillon/k4all/issues/432)). To repair such a node,
-  take the file from the backup:
-  `tar -xzf BACKUP -O ./config/k8s-config.yaml`. Compare it with the one on the
-  node first, and keep a copy of that one. A file in the format `v1beta3` (k4all
-  up to 1.7) is converted: the old one stays as `/etc/k8s-config.yaml.v1beta3.bak`.
-- From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
-  cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
-  node was set up as a new one, and the only sign was the line "No backup
-  archive found" in the log. That could happen with a good backup too
-  ([#423](https://github.com/gpillon/k4all/issues/423)).
-- The node looks for a backup in `/var/opt/k4all/restore`, where the installer
-  puts the one you chose, and then in `/var/opt/k4all/backups`. The first
-  folder with such a file decides, and in it the last path by name: of one
-  node's backups next to each other the newest. When that file is not good, the
-  node takes no other one by itself, also not from the next folder. It does not
-  look on USB drives and data partitions: choose a backup that is there in the
-  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
-  as places where the node finds it by itself; do not count on that
-  ([#429](https://github.com/gpillon/k4all/issues/429)).
-
-**Before the hop into v2.8.0**, look for a node that was set up although its
-restore failed, which releases before v2.8.0 allowed. Its restore still runs,
-and fails, at every boot:
-
-```bash
-systemctl is-failed fck8s-restore
-```
-
-Where a node in the cluster says `failed`, tell it that there is nothing to
-restore:
-
-```bash
-touch /opt/k4all/restore.done
-```
-
-Otherwise, from v2.8.0, the units that need the restore fail with it at every
-boot; on the bootstrap node the one that refreshes the dashboard's routes is
-among them. From v2.8.3 the role dispatcher is too: the node then keeps the
-scripts of the older image. Do not only move the archive out of `/var/opt/k4all/restore`: the
-next boot would then restore the newest of the node's own backups in
-`/var/opt/k4all/backups`, over the running node.
-
-### The operator is not set up (from v2.8.0)
-
-The last step of the bootstrap node's first boot, `fck8s-operator-deploy`,
-installs the k4all-operator and creates the ClusterConfig and the
-ReleaseManifest from the node's files. When it fails, for example because the
-API server refuses a value of `/etc/k4all-config.yaml`, the node has a cluster
-in which nothing is installed. The reason, in the API server's words, is at
-the login prompt, at SSH logins and in `k4all-upgrade status`. Fix the cause
-and run `systemctl restart fck8s-operator-deploy`; a reboot tries again too.
-
-The steps before it say the same way that they do not go on:
-
-- `kubeadm init` (`fck8s-k8s-setup-init`) failed. It is tried again every 30
-  seconds, at most ten times in ten minutes, and at every boot. A try that stopped halfway leaves
-  files that the next one refuses; the message has the command to start over.
-- No node is Ready and schedulable after 10 minutes
-  (`fck8s-node-ready-and-schedulable`). The step waits on, and the first boot
-  goes on by itself.
-- The automatic join of a worker or a control plane failed
-  (`fck8s-auto-join`). It is tried again by itself, except on a control plane
-  whose join stopped halfway (below). This join exists only where
-  `/etc/k4all-config.json` carries `autoJoin` (k4all 1.x installs). On a 2.x
-  install the join is run with `join_cluster.sh`, by hand or by the tool that
-  installs the node.
-
-A message goes away when its step succeeds.
-
-#### A join that fails before it changes anything
-
-`join_cluster.sh` says so, with what to do, on a control plane and on a
-worker. A usual cause is a join command that has expired: a control plane's
-after 2 hours, a worker's after a day. With an expired token kubeadm waits
-five minutes without a word after `[preflight] Running pre-flight checks`,
-then fails. Make a new command on a control plane, with
-`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and use it on
-the node as below. That join changed nothing on the node, so it does not need to
-be installed again.
-
-#### The join code is a secret
-
-It has the join token (valid for a day) and, for a control plane, the key to the
-cluster's certificates (valid for 2 hours). `sudo` writes each command line to the
-journal of the node, and a journal can end in a log server or in a bug report.
-
-- From v2.8.3, run `sudo /var/opt/k4all/bin/join_cluster.sh` without an argument
-  and paste the code, on one line, when it asks. A program gives it on standard
-  input. `sudo` then writes nothing of the code to the journal.
-- Before v2.8.3, and when the code is an argument, the journal of the new node has
-  it. When others can read that journal and no join is under way, delete the
-  tokens on a control plane: `sudo kubeadm token list`, then for each one
-  `sudo kubeadm token delete <its first six characters>`. The key of the
-  certificates stops working after 2 hours by itself; to end it at once, delete the
-  Secret: `kubectl -n kube-system delete secret kubeadm-certs`.
-- The automatic join of a k4all 1.x install (`autoJoin`) still leaves the code in
-  the journal, also in v2.8.3: not in the text of the lines, but in their field
-  `_CMDLINE`, which `journalctl -o json` shows.
-
-#### A control plane whose join stopped halfway
-
-`kubeadm join` of a control plane first checks, then writes certificates and
-manifests on the node, then adds the node to the cluster's etcd. A join that
-fails in the checks (the endpoint, an expired token) changed nothing and is
-tried again. One that fails later is not: kubeadm refuses to start on what is
-left, and the node may have an etcd member that does not run. While such a
-member votes, a cluster that went from one control plane to two has no quorum
-without it. The node says so at the login prompt, also after a reboot.
-
-**First look whether the node is joined after all.** On a control plane that
-works, run `kubectl get nodes`. If the node is `Ready` with the role
-`control-plane`, do not reset it. k4all checks the same at each boot, on the
-node's own API server, and then takes the message away; it cannot while that
-API server does not answer. On the node:
-
-```bash
-sudo rm -f /opt/k4all/control-join.state
-sudo k4all-upgrade kube-vip-manifest --write --save-ha
-sudo reboot
-```
-
-The second command is what a plain `kubeadm join` leaves out and
-`join_cluster.sh` does: in a cluster with kube-vip this node then holds the
-API address too. It changes nothing in a cluster without kube-vip. A plain
-`kubeadm join` also leaves the node's control-plane taint, which k4all removes
-(`kubectl taint nodes <name> node-role.kubernetes.io/control-plane:NoSchedule-`),
-and no kubeconfig for `root` and `core`.
-
-If it is not joined, clean up in this order: `kubeadm reset` removes the etcd member only when it
-can read the node's data from the cluster, and it wipes the node's etcd data
-in any case.
-
-**1. Remove the etcd member**, from a control plane that works:
-
-```bash
-kubectl -n kube-system get pods -l component=etcd -o wide
-kubectl -n kube-system exec <etcd-pod> -- etcdctl \
-  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
-  --key /etc/kubernetes/pki/etcd/peer.key member list
-kubectl -n kube-system exec <etcd-pod> -- etcdctl \
-  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
-  --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>
-```
-
-`<etcd-pod>` is the etcd pod of a control plane that works. The member of the
-node that failed is the line with that node's address; it may have no name
-(`unstarted`). No such line: there is nothing to remove. When the API does not
-answer, etcd has lost its quorum: start the failed node again, with its kubelet
-and its etcd, before anything else, and do not reset it.
-
-**2. Clean the node that failed:** `sudo kubeadm reset --force`.
-
-**3. Join again.** On the control plane that works, `kubectl delete node
-<name>` if the node is listed. It can print `deleted` and then wait for about
-5 minutes: the Node has the finalizer `topolvm.io/node`, and TopoLVM's
-controller has to run to take it off. When it ran on the node that failed, it
-has to start on another node first. Do not interrupt the command. Go on only
-when `kubectl get nodes` no longer lists the node: a join while the old Node is
-still being deleted was never tried. Then make a new join command, with
-`sudo /var/opt/k4all/bin/generate_join.sh control`. Without `sudo` it shows an
-error and still prints a code: do not use that one. On the node, run
-`sudo /var/opt/k4all/bin/join_cluster.sh` and paste the code (before v2.8.3 the
-code is its argument).
-
-## Operator-driven upgrades (from v2.4.0)
-
-From v2.4.0 the k4all-operator can upgrade the whole cluster: set the target
-release on the `ClusterUpgrade` named `k4all` (or in the Headlamp plugin). The
-operator walks the hops one at a time, and for each hop one node at a time:
-the bootstrap node, then the other control planes, then the workers. For each
-node it cordons and drains it, then asks it for the hop through annotations on
-the Node. Set `mode: managed` on these nodes, so that they never start a hop on
-their own.
-
-On each node `k4all-upgrade-agent.timer` runs `k4all-upgrade agent` every
-minute and after boot (from v2.2.4; until an operator writes
-`upgrade-target`, it only publishes `release` and `node-type`, and from
-v2.7.2 `x86-64-level` on x86_64 nodes). The agent reads the node's own Node object, with
-`/etc/kubernetes/admin.conf` on control planes and
-`/etc/kubernetes/kubelet.conf` on workers. The Node name is the kubelet's
-(the `system:node:<name>` client certificate).
-
-| Annotation (`k4all.magesgate.com/…`) | Written by | Meaning |
-|---|---|---|
-| `upgrade-target` | operator | release of the hop this node must run now |
-| `upgrade-cordoned` | operator | the operator cordoned the node; it uncordons it once the node is past the reboot (SYNC or COMMIT), or after the hop |
-| `draining` (a label, from v2.6.6) | operator, node | `true` from the cordon to the uncordon (or the end of the hop): the operator's own pod prefers the other nodes |
-| `release` | node | release the node runs: the last committed hop |
-| `node-type` | node | `bootstrap`, `control` or `worker` (from `/etc/node-type`) |
-| `upgrade-phase` | node | phase of the hop in progress (`PREFLIGHT` … `COMMIT`), `HOLD` or `ABANDONED`; absent when idle |
-| `upgrade-message` | node | the reason for `HOLD` or `ABANDONED` |
-| `upgrade-reason` | node | next to `HOLD`: `TargetRejected` (the target is not a legal hop) or `RollbackRebooted` (the node rolled back); absent for any other HOLD |
-| `upgrade-done` | node | the target, once its hop is committed; removed when the operator removes `upgrade-target` |
-| `upgrade-in-progress` | node | the pause gate, as before |
-| `drain-readiness` (from v2.7.2) | operator | the operator's readiness verdict for this node: JSON, at most 2 KiB, `{"v":1,"at":…,"release":…,"blocks":N,"disrupts":N,"first":[…]}`, with up to 3 findings, those that block first. A check writes it when the verdict changes or the value is more than 10 minutes old, and checks run at most 30 minutes apart while a release is available or an upgrade runs. `k4all-upgrade` reads it (see [Drains that never end](#drains-that-never-end)) and never writes it |
-| `x86-64-level` (from v2.7.2) | node | x86_64 nodes only: the CPU's x86-64 level, `v1` to `v4`: the highest one glibc's loader reports supported (`/lib64/ld-linux-x86-64.so.2 --help`), else what the flags of `/proc/cpuinfo` add up to; found once per boot (`/run/k4all/x86-64-level`). The operator picks the cephcsi build for CPUs below x86-64-v3 from it (#121). Absent on aarch64, on nodes that run an older release, and when the node cannot tell |
-
-When `upgrade-target` names a newer release, the agent runs that hop in any
-mode, outside the window, and also when it is a minor. The node is not drained
-again, and on workers the admin kubeconfig is not needed. The k4all-operator
-is not scaled down either: it knows the pause gate. On the bootstrap node the
-component sync and its wait happen before the commit, so before
-`upgrade-done`. When the target is the release the node already runs,
-`upgrade-done` is written at once.
-
-The agent accepts only one legal hop: the release that `k4all-upgrade plan`
-would visit next. A target that is older, skips a minor or the latest patch of
-the stream, is blocked, or is not in the graph puts the node in `HOLD` with the
-reason in `upgrade-message` and `upgrade-reason: TargetRejected`, and nothing
-starts. A corrected target is picked up at the next minute.
-
-A HOLD during the hop works as described above: after `clear-hold` and
-`resume`, the operator goes on by itself. `clear-hold --abandon` also removes
-`upgrade-target` and writes `upgrade-phase: ABANDONED`. The node then does not
-retry on its own: retry from the operator. After a hop abandoned in SYNC on
-the bootstrap node, the retry is refused (`TargetRejected`) until
-`sync-manifest` has run on that node (see the HOLD section).
-
-To see what a node reports:
-
-```bash
-kubectl get node <name> -o jsonpath='{.metadata.annotations}'
-sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume
-```
-
-### The node that runs the operator (from v2.7.0)
-
-From k4all-operator v0.6.0 (k4all v2.7.0) the node that runs the operator's
-pod goes last among the nodes of its type. The bootstrap node still goes
-first, and the workers still go after the control planes. Its drain never
-counts the operator's own pod. Once every other pod has left the node, the
-operator evicts its own pod, and only then asks for the hop (#97). The next
-pod of its Deployment, the next leader, starts on another node: the
-`draining` label keeps it off this one. It waits for the old pod to go, then
-asks for the hop and drives the rest of the upgrade. Before v0.6.0 the leader
-went down with that node's reboot, and nothing drove the upgrade until the
-node was back.
-
-The operator evicts itself once per drain. It does so only when another node
-is Ready and schedulable, and never a pod put back on the node after the
-drain started. A single node is not drained, so nothing changes there.
-
-The node-settings rollout (see [Node settings](node-settings.md)) and a
-ClusterUpgrade never change two nodes at once. A ClusterUpgrade cordons no node while a node is in its
-node-settings step, and a node-settings step does not start during a
-ClusterUpgrade.
-
-## Before you upgrade (from v2.7.2)
-
-The operator looks at what the drain and the reboot of each node would do, before it drains the node. It holds a node
-whose drain could not end, and offers fixes: it applies one with your approval, and puts the change back when the node
-is done.
-
-In the addon this is *Before you upgrade* on the Upgrades page: see
-[headlamp-plugin.md](headlamp-plugin.md#before-you-upgrade-from-v272). With `kubectl`:
-
-```bash
-# ask for a check, then read what it found (a check takes some seconds)
-kubectl annotate clusterupgrade k4all k4all.magesgate.com/check-readiness=now --overwrite
-kubectl get clusterupgrade k4all -o jsonpath='{.status.readiness.message}'
-# what the upgrade waits for, then what holds each node
-kubectl get clusterupgrade k4all -o jsonpath='{.status.message}'
-kubectl get clusterupgrade k4all -o json |
-  jq '.status.nodes[] | select(.blockers) | {name, blockers}'
-```
-
-A check evicts nothing: every pod keeps running. A finding of the severity **Blocks** holds its node, and the node is
-not cordoned. Remove the cause, or answer in `spec.approvals`: apply a fix, or accept that it goes on without one. A
-finding that **Disrupts** says what goes down for the reboot, and holds nothing unless you ask for it with
-`spec.drain.confirmDisruptions`.
-
-All findings, the fixes, how to write an answer, and what k4all changes for them:
-[upgrade-checks.md](upgrade-checks.md).
-
-The operator applies fixes only in upgrades that it drives. A hop that `k4all-upgrade` drives itself reads the
-operator's verdict and stops, but applies nothing: see [Drains that never end](#drains-that-never-end).
-
-## The components: what a sync keeps, and what it refuses
-
-The sync of a release writes the ReleaseManifest, and the operator moves the components to it.
-
-- **It keeps** `custom` and `management: Unmanaged` of each component. Any other change that you made in the
-  ReleaseManifest is overwritten. Put your values into `spec.componentOverrides` of the ClusterConfig.
-- **The operator comes with the release.** Each release pins one k4all-operator. A newer one that is published changes
-  no cluster.
-- **No component goes back.** When a release pins a lower version than the one that is installed, the component stays as
-  it runs. It is Failed with `not downgrading: …`, and the ReleaseManifest has the condition `DowngradeRefused`, which
-  names it. The ReleaseManifest is not Ready then, and after 45 minutes a hop stops in
-  [HOLD](#when-something-goes-wrong-hold) on the bootstrap node. To allow it, for exactly that version:
-
-  ```bash
-  kubectl annotate --overwrite releasemanifest k4all k4all.magesgate.com/allow-downgrade="<component>=<version>"
-  ```
-
-  The annotation is one value for all components: write every entry that you still want, with commas between them. After
-  a HOLD go on with `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the bootstrap node.
-
-  A pin that is no version, such as `latest`, is never refused.
-- **An older operator does nothing.** When the cluster has seen a newer operator, whose migrations it does not know, it
-  leaves every component as it is, itself too. The ClusterConfig and the ReleaseManifest have the condition
-  `MigrationsAhead`, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the bootstrap node. The newer
-  operator has to come back, and there is no tried way to do that by hand: open an
-  [issue](https://github.com/gpillon/k4all/issues). A change of the ReleaseManifest does not help, because nobody acts on
-  it.
-- **A Helm step that was cut off is done again.** When the operator stops in the middle of an installation or an
-  upgrade, the next one waits a minute, then goes on: a first installation takes over what is there, and an upgrade goes
-  back to the last good revision and starts again. Nothing is uninstalled.
+| v2.6.0 | Kubernetes 1.36 |
+| v2.6.1 | patch: cleanup of ingress-nginx |
+| v2.6.2 | patch: a 1.x node is installed again with its backup |
+| v2.6.3 | patch: the installer and RAID controllers |
+| v2.6.4 | patch: node addresses, Cilium on the OVS bridge, KubeVirt with one control plane |
+| v2.6.5 | patch: KVM for VMs, TopoLVM, firewalld, 250 pods for each node |
+| v2.6.6 | patch: budgets that would hold a drain for ever; Virtualization is turned off safely |
+| v2.6.7 | patch: each pod gets its own time to stop; pods without a controller hold a drain |
+| v2.7.0 | node settings, Rook and Ceph, Hangar, Cairn |
+| v2.7.1 | patch: KubeVirt, Cilium without kube-proxy, your own values of a Helm release |
+| v2.7.2 | patch: Kubernetes 1.36.7, the checks before an upgrade, NFS, the guest bridge |
+| v2.7.3 | patch: fixes for drains, the remote desktop in Hangar |
+| v2.7.4 | patch: Fedora packages, firewalld with the CNI, fixes for drains |
+| v2.7.5 | patch: Velero and Cellar |
+| v2.7.6 | patch: Cloister, Galleria, MetalLB on control planes |
+| v2.7.7 | patch: Kubernetes 1.36.8, the Network page, security fixes |
+| v2.7.8 | patch: the last one of v2.7. Each later release takes nodes only from here |
+| v2.8.0 | no keepalived any more; KubeVirt 1.10; the first release with cluster patches |
+| v2.8.1 | the first cluster patch: Cilium, Rook and Ceph, cert-manager, Headlamp, metrics-server |
+| v2.8.2 | cluster patch: fixes for Calico, MetalLB, network changes and upgrades |
+| v2.8.3 | patch: Fedora packages, fixes for restores, joins and disks; an upgrade waits for Ceph |
+| v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support them |
 
 ## Moved
 
-These parts have a page of their own. Their headings stay here, because releases, tools and the wiki name them.
+These parts have a page of their own. Their headings stay here, because releases and tools name them.
 
-### Node settings (from v2.7.0)
+#### Multi-node clusters
 
-Max pods, the CPU manager, hugepages and the IOMMU, for all nodes: see [node-settings.md](node-settings.md).
+See [An upgrade of several nodes](upgrade-several-nodes.md).
 
-### kube-vip on HA clusters
+#### Operator-driven upgrades (from v2.4.0)
 
-**The bridge stopped, or the API address is gone?** The steps are in
-[old-releases.md](old-releases.md#kube-vip-on-ha-clusters). They are for a cluster on v2.2.3 or older, and for one that
-was installed with v2.2.4 or v2.3.0.
+See [With a ClusterUpgrade](upgrade-several-nodes.md#with-a-clusterupgrade).
 
-What k4all writes for kube-vip, and when: see [networking.md](networking.md#kube-vip-what-k4all-writes).
+#### Hops from the command line
 
-### kubelet's CRI endpoint: the hop into v2.7.2
+See [From the command line](upgrade-several-nodes.md#from-the-command-line).
+
+#### When the bootstrap node is lost
+
+See [When the bootstrap node is lost](upgrade-several-nodes.md#when-the-bootstrap-node-is-lost).
+
+#### When something goes wrong (HOLD)
+
+See [When an upgrade stops](upgrade-stopped.md).
+
+#### The new release booted before kubeadm was over
+
+See [its steps](upgrade-stopped.md#the-new-release-booted-before-kubeadm-was-over).
+
+#### Giving up a minor
+
+See [A minor that was given up](upgrade-settings.md#a-minor-that-was-given-up).
+
+#### The session was lost during a hop
+
+On v2.7.8 or older: see [old-releases.md](old-releases.md#the-session-was-lost-during-a-hop). From v2.8.0 the hop goes on.
+
+#### Drains that never end
+
+See [the page about drains](upgrade-drains.md#drains-that-never-end).
+
+#### Pods that declare no controller
+
+See [the page about drains](upgrade-drains.md#pods-that-declare-no-controller).
+
+#### Before you upgrade (from v2.7.2)
+
+See [The checks before an upgrade](upgrade-checks.md).
+
+#### Fixes and their modes
+
+See [The fixes](upgrade-checks.md#the-fixes) and [their modes](upgrade-checks.md#what-runs-without-asking-the-modes).
+
+#### Automatic or on command
+
+See [The settings of an upgrade](upgrade-settings.md).
+
+#### Saved plans
+
+See [Saved plans](upgrade-settings.md#saved-plans).
+
+#### What a hop does
+
+See [What a hop does](upgrade-internals.md#what-a-hop-does).
+
+#### The components: what a sync keeps, and what it refuses
+
+See [its rules](upgrade-internals.md#the-components-what-a-sync-keeps-and-what-it-refuses).
+
+#### Disk space and old images
+
+See [Disk space and old images](upgrade-internals.md#disk-space-and-old-images).
+
+#### Cluster patches (from v2.8.0)
+
+See [Cluster patches](upgrade-cluster-patches.md).
+
+#### A restore that fails (from v2.8.0)
+
+See [A restore that fails](upgrade-reinstall.md#a-restore-that-fails-from-v280).
+
+#### A control plane whose join stopped halfway
+
+See [its steps](upgrade-reinstall.md#a-control-plane-whose-join-stopped-halfway).
+
+#### Node settings (from v2.7.0)
+
+See [Node settings](node-settings.md).
+
+#### kube-vip on HA clusters
+
+**The bridge stopped, or the API address is gone?** See [old-releases.md](old-releases.md#kube-vip-on-ha-clusters). What k4all writes for kube-vip: [networking.md](networking.md#kube-vip-what-k4all-writes).
+
+#### The API address fixed on the bootstrap node's bridge
+
+See [networking.md](kube-vip.md#the-api-address-fixed-on-the-bootstrap-nodes-bridge).
+
+#### kubelet's CRI endpoint: the hop into v2.7.2
 
 See [old-releases.md](old-releases.md#kubelets-cri-endpoint-the-hop-into-v272).
 
-### Cilium with one control plane: before the hop into v2.7.2
+#### Cilium with one control plane: before the hop into v2.7.2
 
 See [old-releases.md](old-releases.md#cilium-with-one-control-plane-the-hop-into-v272).
 
-### keepalived: not supported from v2.8.0
+#### keepalived: not supported from v2.8.0
 
 See [old-releases.md](old-releases.md#keepalived-not-supported-from-v280).
 
-### Ingress: Traefik (v2.4.0)
+#### Ingress: Traefik (v2.4.0)
 
-The settings and the classes: see [networking.md](networking.md#ingress-traefik). The hop into v2.4.0, which replaces
-ingress-nginx, is in
-[old-releases.md](old-releases.md#traefik-takes-over-the-hop-into-v240).
+See [networking.md](networking.md#ingress-traefik), and for the hop [old-releases.md](old-releases.md#traefik-takes-over-the-hop-into-v240).
 
-### Things to know
+#### Things to know
 
-Each point is with its subject:
-
-- the address of a node, Cilium's values and the restart of its agents, firewalld: [networking.md](networking.md);
-- KVM or emulation, feature gates, turning Virtualization off: [virtualization.md](virtualization.md);
-- a Headlamp from 1.x, and the login token: [headlamp-plugin.md](headlamp-plugin.md#the-login-token);
-- `TOO_FEW_OSDS`: [rook.md](rook.md#small-clusters);
-- the StorageClass of TopoLVM and its chart: [topolvm.md](topolvm.md#when-you-change-the-class-or-the-chart);
-- `bootc busy`: [below its name](#bootc-busy-download-in-progress);
-- what a sync keeps, and what the operator refuses: [The
-  components](#the-components-what-a-sync-keeps-and-what-it-refuses).
+See [networking.md](networking.md), [virtualization.md](virtualization.md), [rook.md](rook.md#small-clusters), [topolvm.md](topolvm.md#when-you-change-the-class-or-the-chart) and, for the login token, [headlamp-plugin.md](headlamp-plugin.md#the-login-token).

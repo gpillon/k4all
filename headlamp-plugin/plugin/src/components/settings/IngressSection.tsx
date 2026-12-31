@@ -127,7 +127,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
           <Typography variant="body2">
             Result: {exposure.summary}
             {isTraefik &&
-              " Ingresses of class nginx keep working through Traefik's ingress-nginx provider."}
+              ' Traefik serves Ingresses of class nginx too, but understands only a part of their nginx annotations: check the rules that keep clients out.'}
           </Typography>
         </Stack>
       </Panel>

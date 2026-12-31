@@ -13,9 +13,9 @@ Prints one line for each thing that stands in the way:
 
 Exit 0 when nothing does, 3 when something does, and 1 when a person has to look, or when
 a fact is missing. That is for a tag, a pull request and an entry after 8 days, for a
-branch after 28, for a draft never, because it has no date, and at once for an entry that
-the release bot made and somebody changed. The facts are of bootc/upgrade/cut-facts.sh
-(release_planner/cut.py has their format).
+branch and a draft after 28, and at once for an entry that the release bot made and
+somebody changed. The facts are of bootc/upgrade/cut-facts.sh (release_planner/cut.py has
+their format).
 """
 
 from release_planner import REPO, cut, error

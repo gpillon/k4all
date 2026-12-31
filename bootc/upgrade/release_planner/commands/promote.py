@@ -38,14 +38,18 @@ writes one JSON object:
              not-set-up  nobody can be asked. It is red
            why is the reason in red, or null. request is what a click stands for
            (release_planner/approval.py), null while a check is red or missing
-  look     {command}: a release that does not come from main, as a patch of the stream before
-           a given-up minor, always waits for a person (release_planner/older_stream.py), or
-           null. command: the yes, which promotes it
+  look     {command, takenBack}: this release always waits for a person, or null. command: the
+           yes, which promotes it. Either it does not come from main, as a patch of the stream
+           before a given-up minor (release_planner/older_stream.py). Or it is the first one
+           after releases that were taken back from Latest: takenBack has these, the oldest
+           first, and is there only when that is the whole reason
   red      why it stays a prerelease
   person   why it waits for a person although nothing is broken: a rejected minor, or a
            patch with `look`, and each point to look at. It opens the issue of the promotion,
            as a red reason does
   lines    what else there is to say
+  unseen   what nobody could see now, and is no fault of a release: which upgrade graph nodes
+           download. Only there when it is so. The issue stays as it is then
 
 It is promoted when all of this holds: it is the only candidate and no newer final
 release is published, releases.yaml on main lists it, does not block it, and says
@@ -53,7 +57,8 @@ what became of the ones before it (release_planner/candidates.py), its own upgra
 graph has every block of main, and every check of its class is green on the assets
 that are published now (release_planner/promotion.py has the checks and the format
 of a result). With nothing to promote, the Latest release is compared with the
-record of its promotion.
+record of its promotion, and the graph that nodes download with the one of the
+Latest release.
 --candidate asks for one release by its tag. What is no candidate is then
 refused, and is not passed over in silence.
 
@@ -116,7 +121,8 @@ def run(args):
             json.dump(decision, fh, indent=2)
             fh.write("\n")
     if args.verdict:
-        verdict.write(args.verdict, "promotion", sections, decision["person"])
+        verdict.write(args.verdict, "promotion", sections, decision["person"],
+                      decision.get("unseen", ()))
     for reason in decision["red"]:
         error(reason)
     return EXIT[decision["action"]]

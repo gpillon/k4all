@@ -86,7 +86,7 @@ def wanted(state):
     logs, notes = [], []
     for item in state["items"]:
         data, run = item["data"], RUN.fullmatch(item["link"] or "")
-        if item["kind"] in ("run-failed", "weekly-failed") or (
+        if item["kind"] in ("run-failed", "main-failed", "weekly-failed") or (
                 item["kind"] == "stopped" and data["why"] in STOPPED_BY_A_RUN):
             if run:
                 logs.append({"item": item["id"], "kind": "log", "run": int(run.group(1))})
@@ -508,6 +508,28 @@ class Kept:
 
     def doc(self):
         return {"format": 1, "texts": dict(sorted(self.texts.items())), "months": self.months}
+
+
+class Lost(Exception):
+    """This month's count of questions was left somewhere, and nobody can read it."""
+
+
+def newest_store(rows):
+    """The artifact with the store to go on with, or None: the last one of the newest run. The
+    time alone does not do, because an old run that a person starts again leaves its old count
+    with a new time. GitHub sorts its list by a number that is not quite in the order of time,
+    and it has the artifacts of every run: also of one for a fork, whose branch can be named
+    main."""
+    def ours(run):
+        return run and run["head_branch"] == "main" and run["head_repository_id"] == run["repository_id"]
+    return max((row for row in rows if ours(row["workflow_run"])),
+               key=lambda row: (row["workflow_run"]["id"], row["created_at"]), default=None)
+
+
+def is_store(doc):
+    """Has it a count that Kept can go on with?"""
+    return isinstance(doc, dict) and doc.get("format") == 1 and isinstance(doc.get("months"), dict) \
+        and all(map(_is_count, doc["months"].values()))
 
 
 def _is_count(value):

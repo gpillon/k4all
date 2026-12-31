@@ -41,8 +41,9 @@ run-name: ${{ inputs.trial == true && 'A trial of the approval, nothing is publi
 
 on:
   schedule:
-    # In the afternoon in Europe, and before the status page of 16:23 UTC. Not on the
-    # full hour, when GitHub starts scheduled runs late.
+    # UTC. GitHub starts a run at its time at the earliest, as a rule hours later, so the
+    # request comes in the evening in Europe. When a run is left out, the one of the next
+    # day asks. The status page is made again after each run.
     - cron: "47 15 * * *"
   workflow_dispatch:
     inputs:
@@ -185,10 +186,12 @@ jobs:
     permissions:
       contents: write   # the release
       actions: read     # the check results, the request and its review
-    # One change of the Latest release at a time: the group of promotion.yaml.
+    # One change of the Latest release at a time: the group of promotion.yaml. queue: no run
+    # that comes later takes the place of a yes that waits.
     concurrency:
       group: promotion
       cancel-in-progress: false
+      queue: max
     outputs:
       candidate: ${{ steps.promote.outputs.candidate }}   # nothing: it is no candidate any more
       looked: ${{ steps.promote.outputs.looked }}         # true, or nothing: it ended before that
@@ -229,7 +232,7 @@ jobs:
     needs: [ask, approve, promote]
     # The issue is about the minor that waits: not after a click for a release that is no
     # candidate any more. A rejection is a failure of `approve`. A job `promote` that did
-    # not look, as when a third run of its group ends it, lost somebody's yes.
+    # not look, as when somebody cancels it, lost a yes.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (needs.ask.outputs.trial == 'true' || needs.ask.outputs.candidate != '' && (needs.approve.result != 'success' || needs.promote.outputs.candidate != '' || needs.promote.outputs.looked != 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

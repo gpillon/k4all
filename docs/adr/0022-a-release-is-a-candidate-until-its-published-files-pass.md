@@ -17,8 +17,8 @@ So publishing a release and giving it to clusters are two steps:
   are the ones that were tested.
 
 **A patch is promoted by itself**, on Thursday, when all is green and it is at least 24
-hours old. The first default maintenance window anywhere opens about 29 hours later, on
-Friday at 12:30 UTC. That is the time in which a person can still take a release back
+hours old. The first default maintenance window anywhere opens on Friday at 12:30 UTC, at
+least twelve hours later. That is the time in which a person can still take a release back
 before a node takes it.
 
 **A patch that does not come from main waits for a person,** such as one of the stream
@@ -26,6 +26,12 @@ before a given-up minor
 ([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)). It comes
 from main when the commit of its tag is on main's own line. A merge of a release branch into
 main does not count.
+
+**The first release after one that was taken back waits for a person.** It can be older than
+the repair: prepared before the bad release was blocked, and tagged after that. Then it has
+the block and not the repair, and its tests are as green as the ones of the bad release were.
+A person makes that release anyway, so one more command costs little. After it the
+promotion goes on by itself.
 
 **A minor waits for a person.** No path skips a minor
 ([ADR-0001](0001-minor-releases-are-mandatory-stops.md)), so a bad one cannot be blocked

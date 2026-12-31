@@ -385,9 +385,9 @@ A cluster with [Cilium](lab-tests.md#a-cluster-with-cilium) has sets of its own,
 The next test starts from the release that is Latest, so a promotion makes other golden
 disks useful. The CronJob `k4all-lab-golden`
 ([`golden-refresh.yaml`](../bootc/tests/lab/runner/kubevirt/golden-refresh.yaml)) looks once
-a day, at 09:41 UTC, two hours after the hour of the promotion. It reads the upgrade graph
-of the Latest release, and wants the sets of the newest release with an image and of its
-`minFrom`, each as `/lab-3node/ceph-vm` and as `/lab-3node/ceph-vm-cilium`. When one is
+a day, at 09:41 UTC. A release that becomes Latest later on that day is found on the next
+morning. It reads the upgrade graph of the Latest release, and wants the sets of the
+newest release with an image and of its `minFrom`, each as `/lab-3node/ceph-vm` and as `/lab-3node/ceph-vm-cilium`. When one is
 missing it runs `build-golden.sh`, first for the sets with Calico, which every release needs,
 and then for those with Cilium.
 

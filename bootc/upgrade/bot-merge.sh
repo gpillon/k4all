@@ -1,5 +1,5 @@
 #!/bin/bash
-# bot-merge.sh TOLD VERDICT [cut|answers]
+# bot-merge.sh TOLD VERDICT [cut|node-track|answers]
 #
 # Merges the release bot's pull request, when it still may, and writes the one
 # comment that says why it waits for a human. TOLD is the decision of
@@ -7,6 +7,7 @@
 # is not believed: "bot-owned confirm" looks at GitHub and at main again, right
 # before the merge. GitHub merges only the commit that was judged, and only when
 # main's required checks are green. With "cut" it is the release pull request, with
+# "node-track" the one of a node patch, for which GH_TOKEN needs actions: read too, with
 # "answers" the one with the maintainer's answers, and the planner's command is that
 # one and not "bot-owned". No other pull request of the bot has a command here.
 # The step's output "commit" is the merge that it made, or nothing.
@@ -48,6 +49,10 @@ mkdir "$WORK/facts"
 if [ "$COMMAND" = cut ]; then
   # with the bot's token, which only reads here: another one sees no draft release
   GH_TOKEN="${BOT_TOKEN:?}" bash "$UPGRADE/cut-facts.sh" "$WORK/facts" pull || true
+elif [ "$COMMAND" = node-track ]; then
+  own="${GH_TOKEN:?}"     # it reads the runs of the build, and the bot's token cannot
+  READ_TOKEN="$own" GH_TOKEN="${BOT_TOKEN:?}" BOT_BRANCH=bot/node-track \
+    bash "$UPGRADE/cut-facts.sh" "$WORK/facts" node pull build || true
 elif [ "$COMMAND" = answers ]; then
   bash "$UPGRADE/answer-facts.sh" "$WORK/facts" pull || true
 else

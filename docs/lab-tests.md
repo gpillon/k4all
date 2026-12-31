@@ -14,8 +14,9 @@ are too small for that, so it runs on a machine that somebody lends
 | on every pull request | linters and unit tests; the operator's end-to-end test in kind, when the pull request changes the release manifest or that test | the same |
 | after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` when that is another one |
 | after that, with the published files | kind again, and the sync in a VM again | kind again, and the VM tests again |
-| the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, and one from its `minFrom` when that is another one |
-| the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule |
+| the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, which can be [a cluster patch](#a-hop-from-a-cluster-patch), and one from its `minFrom` when that is another one |
+| the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule; for a minor always |
+| the lab, on three control planes | no | the hop from the newest release with an image before it: [for a minor](#what-a-minor-needs) |
 
 The promotion makes no release Latest before all that applies to it is green. Nobody has to start any
 of it: see [The lab test of a candidate](#the-lab-test-of-a-candidate). Every Sunday a VM test looks
@@ -28,8 +29,12 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 **What no program tests:**
 
 - arm64. Its images are built, and never started;
-- the hop of a cluster that has a cluster patch. Every test hops from a release with an image, although most
-  clusters have the cluster patch while that is Latest;
+- the hop of a cluster on an older cluster patch than the newest one before the release;
+- the sync of a cluster patch on a cluster that is on an older one: every sync starts from the image release;
+- the sync of a cluster patch on a cluster of one node, by the timer or through the operator: the VM test starts it with
+  `k4all-upgrade run`;
+- what comes after a sync on HOLD: `resume`, `clear-hold --abandon`, or a newer release that takes its place. The fault
+  [`cilium-agent`](#a-cluster-with-cilium) ends in such a HOLD when the cluster patch moves Cilium, and goes no further;
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
 - the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;
@@ -159,16 +164,20 @@ copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
    | The candidate | The run |
    |---|---|
    | a cluster patch | `sync`, `lab-3node`, `ceph-vm`, `via` = `operator`, from its image release |
-   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release before it, and from its `minFrom` when that is another one |
+   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release or cluster patch before it, and from its `minFrom` when that is another one |
 
    When that run is green, a release that
    [changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) gets a second
-   one, the same with `cni` = `cilium`.
+   one, the same with `cni` = `cilium`. The workflow waits for the end of the run that it started, for
+   5 hours and 40 minutes at most, and looks again as soon as that run is green. After any other end,
+   and after a longer run, the next look by the clock does it. The end of a run that somebody started by
+   hand starts nothing.
 
 2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
-   it, and the next look starts another one, for as long as the release waits.
-3. The job `report` of that run, on a hosted runner, compares what the lab says with what was
-   asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
+   it, and the next look starts another one, for as long as the release waits. The two hops of
+   a run are two jobs, and each has its own 24 hours.
+3. The job `report` of that run, on a hosted runner, waits for all its hops. It compares what
+   the lab says with what was asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
    published files that the lab used, and the inputs of the run. The second run leaves its own.
 4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
    the day of its publication. A lab that is off is no fault of the release. For a program, such
@@ -194,6 +203,10 @@ the same test waits or runs, a green one does not count: somebody started it bec
 The name does not say the size, so a run on two nodes holds the promotion too. Cancel it when
 nobody needs it.
 
+For a hop the lab reads in the release's own graph where it starts. The result names the releases, and has
+the sha256 of that graph. So a green run counts with the hops that it made, also when another rule would
+make other ones today.
+
 **What is no result.** A run that is green without a check that a release needs is red: a
 sync that compared no component, a sync without the check of the operator before it, a hop in
 which no drain moved the guest, an update of Ceph or KubeVirt that did not finish
@@ -209,7 +222,7 @@ compared.
 | The last run | Then |
 |---|---|
 | no lab took it in 24 hours | again, without a limit |
-| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up | once more, and then only by hand |
+| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up, or its cluster patch | once more, and then only by hand |
 | the test failed: the candidate had a part in what is red | never by itself. Read the run. Ship the fix as the next release or, when it was the lab's fault, start it by hand |
 
 Each of the two tests has its own row here: the one with Cilium starts again without the other.
@@ -290,6 +303,16 @@ starts by itself.
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
 
+### What a minor needs
+
+Every node of every cluster goes through a minor, so it needs three green lab tests of its published files, whatever it
+changes: the hops with Calico, the same with Cilium, and a hop on a cluster with three control planes (size
+`lab-3control`). They run one after the other, and each starts by itself. Without one of them the promotion is red,
+also when a person starts it by hand.
+
+The third one needs a `lab.yaml` that has that size. Without it nothing starts the test, the promotion says so, and no
+minor can become Latest ([#437](https://github.com/gpillon/k4all/issues/437)).
+
 ### A release that moves Cilium is tested twice
 
 A cluster has one network, so one lab test says nothing about the other. A release needs two green
@@ -308,8 +331,10 @@ ones, first with Calico and then with Cilium, when, for a cluster on one of
   have on the older release. The rules are those of the operator. The release manifest is left out,
   because its entries are the first point.
 
-Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
-after the first one is green, so three hours later at most: one lab does one job at a time. The
+Nobody has to do anything for it. `lab-candidate.yaml` starts the second run as soon as the first
+one is green: one lab does one job at a time. When the first one took longer than 5 hours and 40
+minutes, or somebody started it by hand, the next look does it. That comes by
+[GitHub's clock](release-automation.md#githubs-clock), so it can be hours later. The
 promotion says why there are two, with the names of the files, five at most, waits for both, and
 names both in "What was tested" of the release. A release that has no change
 about Cilium needs the first test only. If somebody tests it with Cilium all the same and that test
@@ -344,11 +369,11 @@ promotion and the status page all have the answer from there. For a look at one 
 bootc/upgrade/release-planner.py lab-since --graph upgrade-graph.json --version v2.8.2 --latest v2.8.1
 ```
 
-The size, the workloads and `start` depend only on the class of the release, and the lab starts from
-the first of the two: a sync from the image release, and of the hops one from the oldest release with
-one hop, blocked or not. No lab starts from a cluster patch, which has no ISO. So when Latest is one,
-a cluster on Latest takes a way that no run takes. What moves on it moves in the lab too, except what
-the release takes back.
+The size, the workloads and `start` depend only on the class of the release. A sync starts from the
+first of the two, the image release. So when Latest is a cluster patch and the next one is one too, a cluster
+on Latest takes a way that no run takes. What moves on it moves in the lab too, except what the release
+takes back. The hops start from both: one from the oldest release with one hop, blocked or not, and one from
+the newest release or cluster patch, which is Latest.
 
 ## The install scenario
 
@@ -405,11 +430,12 @@ candidate; v2.7.2 or later, the first with a readiness report):
 gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f start=v2.7.6
 ```
 
-With `start=both` one dispatch tests two hops: from the newest release before the
-candidate, and from the candidate's `minFrom` in the graph. Each is a job of its
-own, with the artifact `lab-hop-from-VERSION`; with one lab the second waits for
-the first, and runs also when the first is red. When both are the same release,
-there is one hop, as without `both`.
+With `start=both` one dispatch tests two hops: from the newest release or cluster
+patch before the candidate, and from the candidate's `minFrom` in the graph. A
+prerelease of a cluster patch and a blocked one are on no cluster, so they do not
+count. Each hop is a job of its own, with the artifact `lab-hop-from-VERSION`;
+with one lab the second waits for the first, and runs also when the first is
+red. When both are the same release, there is one hop, as without `both`.
 
 1. a GitHub runner finds the upgrade graph, cuts off what is newer than the
    candidate, and checks that the start release reaches it;
@@ -486,12 +512,14 @@ A cluster with two nodes has one such node, for about 10 minutes. The hop that a
 the same checks, in `hop/`. The looks are in `evidence/cluster/old-image.jsonl`, and the cluster's
 warnings at the end in `old-image-events.json`.
 
-**A candidate that is not a release yet** needs its image, under its version as
-the tag, and a graph with the image's digest:
+**A candidate that is not a release yet** needs its image and a graph with the
+image's digest. The image has its version as the tag, or is the one of its rehearsal,
+`rehearsal-vX.Y.Z`. When the registry has both,
+[releasing.md](releasing.md#when-the-registry-has-both-images) says which one the lab takes:
 
 - `graph` empty: the published graph, plus the candidate's entry in
   `releases.yaml` of the branch you start the workflow from, plus the digest
-  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  that this image has now. Start it from the candidate's branch (`--ref`). A
   download of the release's own graph that fails is treated as "no release" too:
   the log of the job Release says which graph it took;
 - `graph` = the https URL of a graph that has the candidate, for example the
@@ -500,6 +528,31 @@ the tag, and a graph with the image's digest:
 
 **With `workloads=ceph-vm`** (`lab-3node` only) the cluster also has what is hardest to upgrade:
 Rook/Ceph and a guest.
+
+### A hop from a cluster patch
+
+Most clusters have the newest cluster patch when a node patch comes. It has no ISO, so with `start` = a cluster
+patch the job has two steps, on the same cluster:
+
+```bash
+gh workflow run lab.yaml --ref main -f scenario=hop -f size=lab-3node -f workloads=ceph-vm \
+  -f version=v2.8.3 -f start=v2.8.2
+```
+
+1. The lab starts the image release of the cluster patch, from its golden disks when it has them, and syncs the
+   cluster patch: [the sync scenario](#the-sync-scenario) with `via` = `operator` and all its checks. With Ceph
+   and a guest it waits for both after the sync. The cluster stays on.
+2. The hop goes on from what the sync left. Its state "before" is taken there: the versions, the images and the
+   budgets that the hop is compared with, the SELinux denials that are not new, and the time from which the
+   guest may not be silent. A silence or a migration of the guest during the sync is a matter of the sync.
+
+The report says how long each of the two took. When the first step is red the hop does not begin, and the outcome
+is `error`: that says nothing about the candidate. A green hop whose result does not say that the sync was green is
+`error` too. The lines of the sync are in `sync/` of the artifact, as a run of `sync` has them. A graph of your
+own (the input `graph`) needs the digest of the image release too.
+
+`fault` breaks the hop, never the sync. `no-join`, `lost-vmi` and `old-image` would break the cluster of the
+sync too, so they are refused: start the hop from a release for them.
 
 ### Ceph in a hop
 
@@ -596,6 +649,7 @@ and when, and it stays a PASS. What else can happen to the two clocks:
 |---|---|
 | the guest is paused, or its disk hangs, for more than 45 s | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
 | one after the other, for more than 45 s together | red, when the uptime stops or goes on. When it makes up for it later, it can be a PASS that tells of late lines |
+| the log comes back, and only the first of the late lines are there yet | no verdict: the lab looks again. A silence counts when the line that ended it is more than 60 seconds old. This holds for a sync too |
 | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
 | from some line on, the log is behind until the end | red: it looks like a pause |
 | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
@@ -609,6 +663,9 @@ how long the CPU limit held the container then. About as long as the lines were 
 the limit. Much shorter: it was something else. The line is a PASS, or a WARN when nobody read
 it, and never red. It helps most when `guest` is red, because that can be the log alone.
 A guest that booted again has no such line: `guest` says that it did.
+
+A cirros guest that a person makes for a test of their own needs a cloud-init disk (`cloudInitNoCloud`, also
+an empty one). Without it the guest looks for its data for about 16 minutes before its SSH server starts.
 
 ### The evidence of a hop
 
@@ -913,6 +970,7 @@ How long a run with Cilium takes, on three nodes:
 | the same, without golden disks | an hour |
 | the same, without golden disks, broken with `cilium-agent` | nearly two hours: the operator gives up after 48 minutes |
 | hop with Ceph and a guest, without golden disks | 80 minutes, of which the hop half an hour |
+| hop from a cluster patch with Ceph and a guest, from golden disks | an hour: half for the start and the sync, half for the hop |
 
 When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
 

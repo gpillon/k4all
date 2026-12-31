@@ -47,6 +47,7 @@ class Main:
         self.older_stream = True        # Latest has the rules for a patch of an older stream
         self.operator = "v0.8.1"        # what the release manifest pins
         self.shipped = {}       # {pull request: the class in its fragment} since the last image
+        self.for_people = ""    # more lines of each fragment
 
     def cluster(self, version, image="v2.8.0", **fields):
         """A cluster patch in releases.yaml, with no tag yet."""
@@ -99,7 +100,7 @@ class Main:
         (facts / "older-stream.json").write_text(json.dumps(
             {"latest": self.latest, "olderStream": self.older_stream}))
         (facts / "fragments.json").write_text(json.dumps({"latest": self.latest, "fragments": [
-            {"path": "bootc/upgrade/changes/%d.yaml" % number, "text": "class: %s\npreReboot: false\n" % its_class}
+            {"path": "bootc/upgrade/changes/%d.yaml" % number, "text": "class: %s\npreReboot: false\n%s" % (its_class, self.for_people)}
             for number, its_class in self.shipped.items()]}))
         (facts / "releases.json").write_text(json.dumps([
             {"tagName": tag, "isDraft": draft, "isPrerelease": prerelease,
@@ -628,14 +629,101 @@ def test_what_was_latest_before_is_blocked_without_a_name(main, known_by):
         "on v2.8.2" in main.pull()[1]
     entry = "  - version: v2.8.2\n"
     main.text = main.text.replace(entry, entry + "    blocked: true\n")
-    # its entry is still there, so the check of the pins (ADR-0010) compares them
+    # its entry is still there, so the check of the pins (ADR-0010) compares them. Whether the
+    # reason to take it back is gone, no check knows
     green, said = main.pull()
-    assert green and "by hand" not in said
+    look = "v2.8.2 was promoted before and is blocked: check by hand that v2.8.3 has the repair"
+    assert green and look in said and "older than in" not in said
     for field in ("takenOverBy", "fixedBy"):
         plain, main.text = main.text, main.text.replace(entry, entry + "    %s: v2.8.3\n" % field)
         green, said = main.pull()
         assert not green and "leave only `blocked: true` on v2.8.2" in said
         main.text = plain
+
+
+def test_the_build_says_what_only_a_person_knows_after_a_release_that_was_taken_back(main):
+    # v2.8.4 can be older than the repair: it was prepared before, and main blocked the two since
+    main.cluster("v2.8.2", blocked=True).tag("v2.8.2").cluster("v2.8.3", blocked=True).tag("v2.8.3")
+    main.records += ["v2.8.2", "v2.8.3"]
+    main.cluster("v2.8.4").tag("v2.8.4", published=False).write()
+    assert main.build("v2.8.4") == (True, "".join(
+        "warning: %s was promoted before and is blocked: check by hand that v2.8.4 has the repair\n" % old
+        for old in ("v2.8.2", "v2.8.3")))
+    # nothing is said any more after it
+    main.tag("v2.8.4").latest = "v2.8.4"
+    main.cluster("v2.8.5").tag("v2.8.5", published=False).write()
+    assert main.build("v2.8.5") == (True, "")
+
+
+def test_which_releases_were_taken_back_before_a_release():
+    listed = {version: candidates.Entry("cluster", False, True, "%s is blocked" % version, None, None, None, None)
+              for version in ("v2.8.2", "v2.8.3", "v2.8.10")}
+    assert candidates.taken_back("v2.8.11", listed, {"v2.8.10", "v2.8.2", "v2.8.3"}) == [
+        "v2.8.2", "v2.8.3", "v2.8.10"]
+    assert candidates.taken_back("v2.8.3", listed, {"v2.8.10", "v2.8.2", "v2.8.3"}) == ["v2.8.2"]
+    assert candidates.needs_a_person("v2.8.3", []) is None
+    # its promotion stopped halfway, or nobody blocked it yet: main does not say that it is bad
+    listed["v2.8.10"] = listed["v2.8.10"]._replace(why=None)
+    assert candidates.compare_by_hand("v2.8.11", listed, {"v2.8.10"}) == [
+        "v2.8.10 was promoted before: check by hand that v2.8.11 has the repair"]
+
+
+# --- main blocks the release that is Latest ----------------------------------------------------
+STILL_LATEST = "v2.8.1 is the Latest release, and main blocks it: check by hand that %s has the repair"
+
+
+@pytest.fixture
+def bad(main):
+    """Nobody took v2.8.1 back, so the schedule promotes the next patch: only words can help."""
+    main.text = main.text.replace("  - version: v2.8.1\n", "  - version: v2.8.1\n    blocked: true\n")
+    return main
+
+
+@pytest.mark.parametrize("make, version", [("cluster", "v2.8.2"), ("node", "v2.8.2"), ("minor", "v2.9.0")])
+def test_the_release_after_a_blocked_latest_one_has_a_reminder(bad, make, version):
+    getattr(bad, make)(version)
+    green, said = bad.pull()
+    assert green and "%s may be built" % version in said and said.count(STILL_LATEST % version) == 1
+    # the build of its tag says it too, also when somebody runs it again
+    for published in (False, True):
+        bad.tag(version, published)
+        assert bad.build(version) == (True, "warning: %s\n" % (STILL_LATEST % version))
+
+
+def test_nothing_else_has_that_reminder(bad):
+    # the release that is Latest itself, when its build runs again
+    assert bad.build("v2.8.1") == (True, "")
+    # an exit patch, for clusters of the stream before
+    assert candidates.while_latest_is_blocked("v2.7.9", "v2.8.1", candidates.entries(
+        yaml.safe_load(bad.text))[0]) == []
+    # an older one is Latest again: that has the reminder of a release that was taken back
+    bad.latest = "v2.8.0"
+    bad.releases["v2.8.1"] = (False, True)
+    bad.records.append("v2.8.1")
+    green, said = bad.cluster("v2.8.2").pull()
+    assert green and "v2.8.1 was promoted before and is blocked: check by hand" in said
+    assert "is the Latest release" not in said
+    # a newer one is Latest
+    bad.tag("v2.8.2").latest = "v2.8.2"
+    bad.cluster("v2.8.3").tag("v2.8.3", published=False).write()
+    assert bad.build("v2.8.3") == (True, "")
+
+
+def test_a_good_latest_release_asks_for_no_look(main):
+    green, said = main.cluster("v2.8.2").pull()
+    assert green and "by hand" not in said
+    main.tag("v2.8.2", published=False).write()
+    assert main.build("v2.8.2") == (True, "")
+
+
+def test_a_latest_release_that_was_given_up_refuses_the_next_one(main):
+    # that says more than a reminder
+    main.node("v2.8.2").tag("v2.8.2").give_up("v2.8.2").latest = "v2.8.2"
+    main.releases["v2.8.2"] = (False, False)
+    green, said = main.cluster("v2.8.3").pull()
+    assert not green and "v2.8.2 was given up, and it is the Latest release" in said
+    assert candidates.while_latest_is_blocked("v2.8.3", "v2.8.2", candidates.entries(
+        yaml.safe_load(main.text))[0]) == []
 
 
 def test_a_takeover_of_what_is_latest_by_now_is_not_built(main):
@@ -765,8 +853,19 @@ def test_a_class_that_nobody_can_read_is_not_the_one_of_a_patch(main, text):
     goes_on, said = main.build("v2.8.2", write=False)
     assert not goes_on and "could not check" in said
     # the release itself can have deleted it
-    assert ("450.yaml` must have the keys `class` and `preReboot`, and no other. Put that file back with a class"
+    assert ("450.yaml` must have the keys `class` and `preReboot`. Put that file back with a class"
             in said) is ("class: big" in str(text))
+
+
+@pytest.mark.parametrize("release_class", ["node", "minor"])
+def test_a_line_for_people_changes_no_answer(main, release_class):
+    main.shipped = {450: release_class}
+    main.node("v2.8.2")
+    pull, build = main.pull(), tagged(main, "v2.8.2")
+    main.for_people = "summary: A line for people.\nhideUntilRelease: true\n"
+    assert main.build("v2.8.2") == build and build[0] is (release_class == "node")
+    main.tags.remove("v2.8.2")
+    assert main.pull() == pull
 
 
 def test_after_its_first_release_a_stream_has_patches(main):
@@ -1119,12 +1218,11 @@ def test_the_hops_start_before_the_one_that_was_taken_over(main, tmp_path, old):
     for entry in own["releases"]:
         entry["indexDigest"] = "sha256:" + "ab" * 32
 
-    def starts(graph):
-        return {hop["start"] for hop in vm_graph.lab_hops(ku, graph, "v2.8.3", "both")}
-    # in a VM before the publishing and after it (vm-test.yaml), and in the lab
-    for found in (set(vm_graph.start_releases(ku, latest, listed, "v2.8.3")),
-                  set(vm_graph.start_releases(ku, own, own, "v2.8.3")), starts(own)):
-        assert found == {"v2.8.0"}
+    # in a VM before the publishing and after it (vm-test.yaml)
+    for found in (vm_graph.start_releases(ku, latest, listed, "v2.8.3"), vm_graph.start_releases(ku, own, own, "v2.8.3")):
+        assert found == ["v2.8.0"]
+    # and in the lab, which also has the cluster patch that is Latest
+    assert {hop["start"] for hop in vm_graph.lab_hops(ku, own, "v2.8.3", "both")} == {"v2.8.0", "v2.8.1"}
     (hop,) = ku.plan_path(ku.load_graph(own), "v2.8.0", "v2.8.3")
     assert hop.version == "v2.8.3" and hop.sync_manifest
     # it is the takeover that says so: a node release that waits would be a start

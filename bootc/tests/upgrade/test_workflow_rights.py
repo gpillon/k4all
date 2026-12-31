@@ -65,7 +65,7 @@ RIGHTS = {
     ("approval.yaml", "promote"): "contents: write, actions: read",
     ("approval.yaml", "report"): "contents: read, actions: read, issues: write",
     ("build.yaml", "build-image"): "contents: read, packages: write",
-    ("build.yaml", "push-manifest"): "packages: write",
+    ("build.yaml", "push-manifest"): "contents: read, packages: write",
     ("build.yaml", "build-iso"): "contents: read, packages: read",
     ("build.yaml", "vm-test"): "contents: read, actions: read",
     ("build.yaml", "vm-summary"): "contents: read, actions: read",
@@ -76,15 +76,23 @@ RIGHTS = {
     ("build.yaml", "published-vm-sync"): "contents: read, actions: read",
     ("build.yaml", "published-vm-test"): "contents: read, actions: read",
     ("cluster-track.yaml", "report"): "contents: read, issues: write",
+    ("docs-site.yaml", "write"): "contents: write",
     ("headlamp-plugin.yaml", "image"): "contents: read, packages: write",
     ("history.yaml", "write"): "contents: write",
     ("lab-candidate.yaml", "start"): "contents: read, actions: write",
+    ("lab-candidate.yaml", "next"): "contents: read, actions: write",
+    ("minor-release.yaml", "candidate"): "actions: write",
+    ("minor-release.yaml", "lab"): "actions: write",
+    ("minor-release.yaml", "report"): "contents: read, issues: write",
+    ("node-track.yaml", "candidate"): "actions: write",
+    ("node-track.yaml", "report"): "contents: read, issues: write",
     ("promotion.yaml", "promote"): "contents: write, actions: read",
     ("promotion.yaml", "report"): "contents: read, issues: write",
     ("ready-updates.yaml", "report"): "contents: read, issues: write",
+    ("release-watch.yaml", "node-patch"): "contents: read, pull-requests: read, actions: write",
     ("release-watch.yaml", "watch"): "contents: read, issues: write, actions: read",
     ("status-page.yaml", "ai"): "contents: read, id-token: write",
-    ("status-page.yaml", "publish"): "pages: write, id-token: write",
+    ("status-page.yaml", "publish"): "contents: read, pages: write, id-token: write",
     ("update-answers.yaml", "reply"): "contents: read, issues: write, pull-requests: read",
     ("update-answers.yaml", "report"): "contents: read, issues: write",
     ("vm-test.yaml", "plan"): "contents: read, actions: read",
@@ -454,6 +462,14 @@ def test_only_the_checks_of_a_pull_request_are_cancelled():
     # replaces (test_release_path.py), and whoever starts the kind e2e by hand again, for
     # the same version, wants the new one.
     assert cancelled(WORKFLOWS) == [("build.yaml", "push"), ("kind-e2e.yaml", "workflow_dispatch")]
+
+
+def test_no_run_takes_the_place_of_one_that_waits_to_promote():
+    # The job after an approval waits in this group. A block without `queue: max` cancels what
+    # waits, also what came from another workflow.
+    found = {(name, block.get("queue"), block["cancel-in-progress"]) for name, doc in DOCS.items()
+             for block in blocks(doc) if re.search(r"(^|')promotion($|')", block["group"])}
+    assert found == {("promotion.yaml", "max", False), ("approval.yaml", "max", False)}
 
 
 CHECKS = {name: doc for name, doc in DOCS.items() if "pull_request" in triggers(doc)}

@@ -880,6 +880,35 @@ def test_what_looks_is_there_before_the_test_and_ends_after_it(three):
     wait_until(lambda: not [p for p in cluster.children(three) if os.path.exists("/proc/%d/exe" % p)])
 
 
+def test_a_hop_after_a_sync_is_looked_at_from_its_own_beginning(three):
+    # In the same cluster, with the same probes, whose log goes on. In the sync a node stood still and
+    # an agent went away: that is told there, and the hop has nothing of it.
+    (three / "guest").touch()
+    (three / "agents").write_text(agent("control", 5).replace("kube-b", "kube-control"))
+    (three / "clock").write_text("3")
+    assert cni(three, "before").returncode == 0
+    first = int((three / "state" / "watch" / "pid").read_text())
+    pods = json.loads((three / "facts" / "pods.json").read_text())
+    pods["items"][-3]["metadata"]["uid"] = "uid-new"
+    base.write(three / "facts", {"pods.json": pods})
+    (three / "log-worker1").write_text("".join(looks(p, stop=range(20, 40)) for p in ("service", "policy", "guest")))
+    assert cni(three, "after").returncode == 0, of_cluster(three)
+    assert "worker1 20 s" in of_cluster(three)["cni-service"][1]
+    wait_until(lambda: not os.path.exists("/proc/%d/exe" % first))
+    (three / "out").rename(three / "sync")
+    # the agents that the watcher knows are on the node, and none of them goes now
+    (three / "agents").write_text("")
+    base.write(three / "facts", {"agents.json": {"items": pods["items"][-3:]}})
+    (three / "clock").write_text("60")
+    for command in ("before", "after"):
+        proc = cni(three, command, *["--hop"] * (command == "after"))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (three / "out/evidence/cluster/cni-began.txt").read_text() == at(60) + ".000Z\n"
+    found = of_cluster(three)
+    assert "worker1 0 s" in found["cni-service"][1] and found["cni-agents"][0] == "PASS", found
+    assert int((three / "state" / "watch" / "pid").read_text()) != first
+
+
 def test_a_first_look_right_after_the_install_asks_cilium_only(three):
     proc = cni(three, "first")
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -1027,11 +1056,20 @@ esac
 """
 
 
+def put(path, text):
+    """A new text for a file that the program under test reads all the time. The
+    program sees the old one or the new one, never the start of one and the end
+    of the other."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    new.rename(path)
+
+
 @pytest.fixture
 def control(tmp_path):
     (tmp_path / "kubectl").write_text(KUBECTL)
     (tmp_path / "kubectl").chmod(0o755)
-    (tmp_path / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1= ")
+    put(tmp_path / "agents", "11111111-a=kube-b= 22222222-b=kube-w1= ")
     (tmp_path / "pod").write_text("False 2026-12-25T23:00:01Z\n")
     with connected(tmp_path) as proc:
         yield tmp_path, proc
@@ -1057,7 +1095,7 @@ def test_a_pod_is_made_where_an_agent_goes_away_and_only_there(control):
     there, proc = control
     assert next(proc.stdout) == next(proc.stdout) == "alive\n" and not (there / "applied").exists()
     (there / "no-api").touch()          # once: it asks again
-    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     assert row(proc, "agent")[1:3] == ["22222222-b", "kube-w1"]
     wait_until(lambda: (there / "applied").exists())
     said = row(proc, "waits"), row(proc, "waits")
@@ -1079,7 +1117,7 @@ def test_a_pod_that_nobody_could_ask_for_is_not_said_to_wait(control):
     asked = "get pods -l new=new-22222222"
     assert next(proc.stdout) == next(proc.stdout) == "alive\n"       # it has looked once
     (there / "pod").rename(there / "away")
-    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     wait_until(lambda: (there / "calls").read_text().count(asked) >= 2)
     (there / "away").write_text("True 2026-12-25T23:01:18Z\n")
     (there / "away").rename(there / "pod")
@@ -1093,7 +1131,7 @@ def test_a_pod_that_nobody_could_ask_for_is_not_said_to_wait(control):
 def test_a_pod_that_is_not_there_yet_waits(control):
     there, proc = control       # the API answers, and has none
     (there / "pod").write_text("")
-    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     said = []
     while "waits" not in said and len(said) < 40:
         said.append(row(proc, "")[0])
@@ -1117,11 +1155,11 @@ def test_an_agent_that_went_between_two_looks_is_seen_too(control):
 def test_an_agent_that_went_between_two_connections_is_seen_too(tmp_path):
     (tmp_path / "kubectl").write_text(KUBECTL)
     (tmp_path / "kubectl").chmod(0o755)
-    (tmp_path / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1= ")
+    put(tmp_path / "agents", "11111111-a=kube-b= 22222222-b=kube-w1= ")
     (tmp_path / "pod").write_text("True 2026-12-25T23:00:09Z\n")
     with connected(tmp_path) as proc:
         assert next(proc.stdout) == next(proc.stdout) == "alive\n"
-    (tmp_path / "agents").write_text("33333333-c=kube-b= 22222222-b=kube-w1= ")
+    put(tmp_path / "agents", "33333333-c=kube-b= 22222222-b=kube-w1= ")
     with connected(tmp_path) as proc:
         assert row(proc, "agent")[1:3] == ["11111111-a", "kube-b"]
         assert row(proc, "new-pod")[1:3] == ["11111111-a", "kube-b"]
@@ -1130,14 +1168,14 @@ def test_an_agent_that_went_between_two_connections_is_seen_too(tmp_path):
 
 def test_a_pod_that_never_gets_ready_stays_for_its_events(control):
     there, proc = control
-    (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b=2026-12-25T23:00:00Z ")
     assert row(proc, "new-pod") == ["new-pod", "11111111-a", "kube-b", "2026-12-25T23:00:00Z", "never"]
     assert row(proc, "alive") == row(proc, "alive") and not (there / "deleted").exists()
 
 
 def test_the_pod_of_one_node_does_not_wait_for_the_one_of_another(control):
     there, proc = control
-    (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b=2026-12-25T23:00:00Z 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     rows = [next(line for line in proc.stdout if line.split()[0] not in ("alive", "waits")).split()[:2] for _ in range(4)]
     assert sorted(rows[:2]) == [["agent", "11111111-a"], ["agent", "22222222-b"]]
     assert sorted(rows[2:]) == [["new-pod", "11111111-a"], ["new-pod", "22222222-b"]]
@@ -1269,10 +1307,10 @@ def test_the_steps_with_cilium_take_no_time_that_a_hop_has_not():
     with open(os.path.join(LAB, "lab-hop.sh"), encoding="utf-8") as fh:
         text = fh.read()
     sums = dict(re.findall(r"^(BEFORE_HOP|AFTER_HOP)=\$\(\((.*)\)\)$", text, re.M))
-    begin = text.index("\nif limited")
+    begin = text.index("\ninstalled() {")
     for step, name in (("cni before", "BEFORE_HOP"), ("cni after", "AFTER_HOP")):
         # each ends when the steps before it had to
-        given = set(re.findall(r'limited "\$(\w+)"', text[begin:text.index(step + " ", begin)]))
+        given = set(re.findall(r'limited "\$(\w+_TIMEOUT)"', text[begin:text.index(step + " ", begin)]))
         whole = sums[name].replace("BEFORE_HOP", sums["BEFORE_HOP"])
         assert given == set(whole.split(" + "))
         assert re.search(r"SCENARIO_TIMEOUT=\$%s with_cilium within \d+ %s" % (name, step), text)
@@ -1288,7 +1326,7 @@ def test_the_limits_of_the_steps_leave_time_for_what_they_wait_for(script):
     limits = {step: int(names.get(limit, limit)) for limit, step in re.findall(
         r'(?:within|limited) "?\$?(\w+)"? cni (first|before|after)', text)}
     # the first look takes its time from the install
-    assert re.search(r'^if (?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
+    assert re.search(r'^ *(?:if )?(?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
                      r' +&& SCENARIO_TIMEOUT=\$UP_TIMEOUT with_cilium within \d+ cni first "\$OUT"', text, re.M)
     assert limits["first"] > inside["FIRST_TIMEOUT"] + 60
     assert limits["before"] > inside["ANSWER_TIMEOUT"] + 60

@@ -16,12 +16,14 @@ run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest rele
 #   hop      the same cluster from the ISOs of the start release, then a hop to
 #            the candidate through the operator's ClusterUpgrade, and the checks
 #            on every node and the cluster. The candidate may be a release, or
-#            an image that has none yet: see the input graph. With start
-#            "both" the run has a hop from the newest release before the
-#            candidate and one from its minFrom, each in a job and an artifact of
-#            its own; a lab does them one after the other. With workloads the
-#            cluster has Ceph and a guest that must migrate. It starts from golden
-#            disks of the start release when the lab has them
+#            an image that has none yet: see the input graph. The start may be a
+#            cluster patch: then the job begins with its sync, by the operator and
+#            with all the checks of the scenario sync, and the hop goes on from what
+#            that leaves. With start "both" the run has a hop from the newest release
+#            or cluster patch before the candidate and one from its minFrom, each in a
+#            job and an artifact of its own; a lab does them one after the other. With
+#            workloads the cluster has Ceph and a guest that must migrate. It starts
+#            from golden disks of the start release when the lab has them
 #   sync     the same cluster, then the sync of a cluster patch: a release with
 #            a new manifest and no image, so no node reboots. When the start
 #            release is not its image release, the hop's steps come first. It
@@ -55,7 +57,7 @@ on:
         description: The release under test, vX.Y.Z; for a hop, the candidate; for a sync, the cluster patch, always needed (empty = the Latest or, when that is a cluster patch, its image release)
         default: ""
       start:
-        description: Hop, the release to install and hop from (empty = the newest before the candidate; both = that one and the candidate's minFrom, two hops). Sync, the release to install (empty = the image release of the cluster patch, else it hops there first)
+        description: Hop, the release to install and hop from, or a cluster patch, to which its image release is synced first (empty = the newest release before the candidate; both = two hops, from the newest release or cluster patch before the candidate, and from the candidate's minFrom). Sync, the release to install (empty = the image release of the cluster patch, else it hops there first)
         default: ""
       graph:
         description: Hop, the URL of an upgrade graph that has the candidate (empty = the candidate release's own, or without a release the published one plus the image with the candidate's tag). Sync, of one that lists the cluster patch (empty = the cluster patch's own release)
@@ -103,7 +105,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.graph.outputs.version }}
-      # [{name, start}]: the lab jobs, and the release a hop starts from
+      # [{name, start, image}]: the lab jobs, and what a hop starts from. image only when
+      # that is a cluster patch: the release to install
       hops: ${{ steps.graph.outputs.hops }}
       # Hop and sync, the sha256 of {graph: as published, given: as the lab gets
       # it, manifest: of the cluster patch}
@@ -140,12 +143,16 @@ jobs:
       - name: The upgrade graph of the test   # better red here than in a lab
         id: graph
         env:
+          GH_TOKEN: ${{ github.token }}   # release-checks.py: is the release out?
           SCENARIO: ${{ inputs.scenario }}
           VERSION: ${{ inputs.version || steps.latest.outputs.install }}
           VERSION_ASKED: ${{ inputs.version }}
           START: ${{ inputs.start }}
           GRAPH_URL: ${{ inputs.graph }}
           FAULT: ${{ inputs.fault }}
+          SIZE: ${{ inputs.size }}
+          WORKLOADS: ${{ inputs.workloads }}
+          CNI: ${{ inputs.cni }}
           LAB_VIA: ${{ inputs.via }}
           RELEASES: https://github.com/${{ github.repository }}/releases
           IMAGE: ghcr.io/${{ github.repository }}-bootc
@@ -170,9 +177,8 @@ jobs:
             echo "the graph of the release ${VERSION}"
           elif [ "$SCENARIO" = hop ]; then
             # As in vm-test.yaml: the entry of this branch's releases.yaml.
-            echo "${VERSION} is no release: the published graph, and the image with its tag"
-            DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" \
-              --format '{{json .Manifest}}' | jq -r .digest)"
+            echo "${VERSION} is no release: the published graph, and its image or its rehearsal's"
+            DIGEST="$(python3 bootc/upgrade/release-checks.py image "$IMAGE" "$VERSION" --rehearsal)"
             get "${RELEASES}/latest/download/upgrade-graph.json"
             mv graph/found.json graph/published.json
             python3 bootc/tests/vm/vm-graph.py graph graph/published.json \
@@ -205,6 +211,11 @@ jobs:
             -o graph/upgrade-graph.json)"
           HOPS="$(python3 bootc/tests/vm/vm-graph.py hops \
             graph/found.json "$VERSION" --from "$START")"
+          # A hop from a cluster patch begins with the sync to it (lab-hop.sh).
+          for PATCH in $(jq -r '.[] | select(.image) | .start' <<<"$HOPS"); do
+            bootc/tests/lab/lab-inputs.sh hop "$SIZE" "$WORKLOADS" "$FAULT" command "$CNI" "$PATCH"
+            LAB_VIA=operator bootc/tests/lab/lab-sync-graph.sh graph/upgrade-graph.json "$PATCH" "" "$RUNNER_TEMP/sync"
+          done
           FILES="$(jq -nc --arg graph "$(sha graph/found.json)" \
             --arg given "$(sha graph/upgrade-graph.json)" '{graph: $graph, given: $given}')"
           { echo "version=$(jq -r '.path[-1]' <<<"$PLAN")"
@@ -219,7 +230,7 @@ jobs:
         run: |
           set -euo pipefail
           for installs in $(jq -r --arg version "$VERSION" \
-              '.[].start | if . == "" then $version else . end' <<<"$HOPS"); do
+              '.[] | .image // .start | if . == "" then $version else . end' <<<"$HOPS" | sort -u); do
             gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets -- "$installs" > release.json
             for kind in bootstrap worker; do
               jq -e --arg iso "k4all-${kind}-${installs}-x86_64.iso.zst" \
@@ -358,9 +369,9 @@ jobs:
                 --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA" --cni "$CNI" --files "$FILES"
                 --asked-start "$START" --run run.json --check-result lab.json)
           [ -z "$UNTESTED" ] || ARGS+=(--untested "$UNTESTED")
-          while read -r name start; do
-            ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
-          done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")
+          while read -r name start image; do
+            ARGS+=(--job "$name" --start "$start" --image "$image" --result "result/lab-$name/result.json")
+          done < <(jq -r '.[] | "\(.name) \(.start) \(.image // "")"' <<<"$HOPS" | grep . || echo "$SCENARIO")
           python3 bootc/upgrade/release-planner.py lab --jobs jobs.json "${ARGS[@]}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the result for the promotion

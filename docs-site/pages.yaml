@@ -1,0 +1,232 @@
+# Which pages of docs/ are on the documentation site, and where in its menu. Read by
+# bootc/upgrade/docs_site/text.py; docs/documentation-site.md is the guide.
+#
+# The site is for people who run k4all, and has nothing about how k4all is made. A page of a
+# release that is neither in `users` nor in `developers` stops the publication: whoever adds a
+# page to docs/ says here for whom it is.
+#
+# For a release with a folder docs/user/ the folder decides, and not these lists. Then `users`
+# only gives a page its place in the menu, and one that is not here comes last.
+#
+# A group has `pages`, or `parts` with a name and pages each, which are folders in the menu:
+#
+#   - group: Addons
+#     parts:
+#       - part: Made for k4all
+#         pages:
+#           - page: addons/hangar        # docs/addons/hangar.md
+#
+# page: the file without .md. label: its name in the menu. question: what it answers, for the
+# start page. A release that does not have a page has no such row.
+
+users:
+  - group: Install and upgrade
+    pages:
+      - page: install
+        label: Install
+        question: How does a machine become a node?
+      - page: add-and-remove-nodes
+        label: Add and remove nodes
+        question: How does a node join the cluster, and how does it leave?
+      - page: upgrades
+        label: Upgrade a cluster
+        question: How does a new release reach the nodes?
+      - page: upgrade-several-nodes
+        label: Several nodes
+        question: In which order do the nodes go, and what if the bootstrap node is lost?
+      - page: upgrade-stopped
+        label: When an upgrade stops
+        question: What does the message mean, and how does the upgrade go on?
+      - page: upgrade-drains
+        label: Pods that hold a drain
+        question: Which pods and VMs stop a drain, and what happens to them?
+      - page: upgrade-cluster-patches
+        label: Cluster patches
+        question: How does a release without a reboot reach the cluster?
+      - page: upgrade-settings
+        label: Settings of an upgrade
+        question: How is an upgrade automatic, at another hour, or held back?
+      - page: upgrade-internals
+        label: How an upgrade works
+        question: What happens in each step, and what does it do to the disk?
+      - page: upgrade-reinstall
+        label: Install a node again
+        question: What helps when a restore, a first boot or a join stops?
+      - page: upgrade-checks
+        label: Checks before an upgrade
+        question: What does "Before you upgrade" say about the workloads?
+      - page: old-releases
+        label: From an old release
+        question: What does a cluster before v2.8.0 need first?
+  - group: Network and nodes
+    pages:
+      - page: networking
+        label: Networking
+        question: How are the addresses, the CNI, the ingress and the bridges set?
+      - page: kube-vip
+        label: The API address
+        question: How does the API stay reachable with several control planes?
+      - page: keepalived-to-kube-vip
+        label: From keepalived to kube-vip
+        question: How does a cluster with keepalived get ready for v2.8.0?
+      - page: metallb
+        label: Load balancer addresses
+        question: How does a Service get an address of its own?
+      - page: proxy
+        label: Proxy
+        question: How does a node reach the internet through a proxy?
+      - page: node-settings
+        label: Node settings
+        question: How are max pods, dedicated CPUs, hugepages and the IOMMU changed?
+  - group: Storage and backups
+    pages:
+      - page: topolvm
+        label: TopoLVM
+        question: How full is the thin pool on the disk of a node?
+      - page: rook
+        label: Rook and Ceph
+        question: How do volumes live on Ceph, on the disks of the nodes?
+      - page: nfs
+        label: NFS
+        question: How do volumes live on an NFS server?
+      - page: velero
+        label: Backups with Velero
+        question: How is a backup of the cluster made and brought back?
+  - group: Virtual machines
+    pages:
+      - page: virtualization
+        label: Virtualization
+        question: How do virtual machines run on the cluster?
+      - page: guest-bridge
+        label: Guest bridge
+        question: How does one look into a running virtual machine?
+  - group: Headlamp and clusters
+    pages:
+      - page: headlamp-plugin
+        label: The k4all pages in Headlamp
+        question: What can be done from the web pages of the cluster?
+      - page: cloister
+        label: Hosted clusters
+        question: How do Kubernetes clusters run inside the cluster?
+  - group: Addons
+    parts:
+      - part: Made for k4all
+        pages:
+          - page: addons/cloister
+            label: Cloister
+            question: How do whole Kubernetes clusters run inside this one?
+          - page: addons/hangar
+            label: Hangar
+            question: What can be done with virtual machines in the browser?
+          - page: addons/cellar
+            label: Cellar
+            question: Can I get it back, and how?
+          - page: addons/galleria
+            label: Galleria
+            question: How are applications found and installed?
+          - page: addons/cairn
+            label: Cairn
+            question: Is the data on Ceph safe, and how is it managed?
+      - part: From other projects
+        pages:
+          - page: addons/argocd
+            label: Argo CD
+            question: How do applications follow a Git repository?
+          - page: addons/calico
+            label: Calico
+            question: What is the default network of the pods?
+          - page: addons/cilium
+            label: Cilium
+            question: What does the other network of the pods offer?
+          - page: addons/cert-manager
+            label: cert-manager
+            question: Where do TLS certificates come from?
+          - page: addons/gateway-api
+            label: Gateway API
+            question: Who serves a Gateway?
+          - page: addons/headlamp
+            label: Headlamp
+            question: What is the web page of the cluster?
+          - page: addons/kube-vip
+            label: kube-vip
+            question: Who holds the API address with several control planes?
+          - page: addons/kubevirt
+            label: KubeVirt and CDI
+            question: What runs the virtual machines?
+          - page: addons/kubevirt-manager
+            label: kubevirt-manager
+            question: Where did the old VM console go?
+          - page: addons/metallb
+            label: MetalLB
+            question: How does a Service get an address of the local network?
+          - page: addons/metrics-server
+            label: metrics-server
+            question: Where do the CPU and memory charts come from?
+          - page: addons/multus-cni
+            label: Multus
+            question: How does a pod get a second network?
+          - page: addons/csi-driver-nfs
+            label: NFS CSI driver
+            question: What puts volumes on an NFS server?
+          - page: addons/nmstate
+            label: nmstate
+            question: What sets the network of the nodes?
+          - page: addons/ovs-cni
+            label: OVS CNI
+            question: What connects a VM to a bridge or a VLAN?
+          - page: addons/rook-ceph
+            label: Rook and Ceph
+            question: What makes one storage out of the disks of several nodes?
+          - page: addons/snapshot-controller
+            label: snapshot-controller
+            question: What takes snapshots of volumes?
+          - page: addons/topolvm
+            label: TopoLVM
+            question: Where does a volume go by default?
+          - page: addons/traefik
+            label: Traefik
+            question: What serves an Ingress?
+          - page: addons/velero
+            label: Velero
+            question: What makes the backups?
+
+# These stay on GitHub. A link to one of them leads there, at the tag of the release.
+developers:
+  - README
+  - documentation-site
+  - how-k4all-is-built
+  - lab-runner
+  - lab-tests
+  - release-automation
+  - release-history
+  - releasing
+  - security-advisories
+  - status-page-ai-texts
+
+# Parts of a page for users that are for the people who make k4all. The site leaves them out,
+# with everything below their headings, and a link to one leads to GitHub.
+developerSections:
+  upgrades:     # up to v2.8.2. Later they are in releasing.md
+    - How releases are cut
+    - Cutting a node patch or a minor
+    - Cutting a cluster patch
+    - Blocking a cluster patch
+    - One candidate at a time
+    - Promoting a candidate
+    - Approving a minor
+    - Rehearsing a release
+    - When the upload of a release stalls
+    - Before the v2.8.0 tag
+
+# The parts of README.md that are the page "Install".
+install:
+  - Requirements
+  - Which ISO
+  - Installation
+  - Post-install
+  - Debugging a failed installation
+  - Multi-node
+
+# Links that lead nowhere already at the tag of a release, each with its reason. Any other one
+# stops the publication. The link then leads to the page, or to docs/ on GitHub.
+deadLinks: []

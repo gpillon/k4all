@@ -7,9 +7,9 @@
 # name, its assets, its upgrade graph, its manifest, the check results that the
 # build of its tag left, and the lab runs since its publication with their
 # results; for the Latest release its assets, its manifest and the records of
-# its promotions; and for each release that the prerelease is compared with
-# ("release-planner.py lab-since": Latest, and an older one) its assets, its manifest,
-# and GitHub's comparison of the k4all-operator of the two, when they have not the
+# its promotions; the upgrade graph that nodes download now; and for each release that
+# the prerelease is compared with ("release-planner.py lab-since": Latest, and an older
+# one) its assets, its manifest, and GitHub's comparison of the k4all-operator of the two, when they have not the
 # same one, and of their images, when the prerelease has one. For
 # the maintainer's yes to a minor (release_planner/approval.py): the commit of the
 # prerelease's tag, the protection of the environment, and the requests that runs of
@@ -17,7 +17,8 @@
 # for a patch of the stream before a minor that was given up where its commits come from
 # (branch-facts.py): only a person promotes what does not come from main. A file is there
 # only when its fetch succeeded: the planner turns a gap into a red reason, or into a lab
-# test with Cilium too. Exit 1 when something is missing.
+# test with Cilium too. What an earlier run left in OUT is taken away first. Exit 1 when
+# something is missing.
 #
 # With "next" only what says which release is on its way: the releases, the tags
 # and the assets of each of those prereleases; whether the Latest release has the rules
@@ -25,11 +26,14 @@
 # image has; and branch-facts.py of this checkout, when its releases.yaml prepares such a
 # patch. For "release-planner.py next-release" and "take-over" (k4all#255).
 #
-# It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
+# It only reads. Needs gh (GH_TOKEN with contents: read and actions: read), curl,
 # git in a checkout of the repository, python3 and jq.
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all), and GITHUB_RUN_ID, the run
 # it is in, or nothing. For the tests: K4ALL_REPO, the tree with releases.yaml (default:
 # this one), and BRANCH_FACTS_REPO, the repository of branch-facts.py (default: this one).
+#
+# The graph that nodes download is no gap when nobody could fetch it: no exit 1. The
+# planner says so, and it is no fault of a release.
 set -uo pipefail
 
 mkdir -p "$1" && OUT="$(cd "$1" && pwd)" || exit 1
@@ -38,6 +42,12 @@ REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 status=0
+
+# A fact of an earlier run is no answer of today, and nobody could tell the two apart. Only
+# what this script writes: a person names the directory.
+rm -rf "$OUT"/{releases,tags,older-stream,fragments,branch}.json "$OUT/approval" \
+  "$OUT"/v*/{release,commit,on-main,branch,upgrade-graph}.json "$OUT"/v*/k4all-release.yaml \
+  "$OUT"/v*/{records,since,results,lab} || exit 1
 
 # keep FILE COMMAND...: the command's output as FILE, if it succeeded
 keep() {
@@ -92,7 +102,7 @@ lab() {
     if [ "${run#*:}" != completed ]; then
       run="${run%%:*}"
       gh api "repos/$REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-        --jq '.jobs | map({name, labels, runner_name})' > "$3/$run-jobs.json" || return 1
+        --jq '.jobs | map({name, labels, runner_name, status})' > "$3/$run-jobs.json" || return 1
       continue
     fi
     run="${run%%:*}"
@@ -294,6 +304,14 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
         --dir "$OUT/$tag/records" || status=1
     fi
   done
+  rm -f "$OUT/nodes-graph.json"
+  if curl -fsSL --retry 2 --max-time 60 -o "$WORK/graph" \
+      "https://github.com/$REPOSITORY/releases/latest/download/upgrade-graph.json" &&
+      [ -s "$WORK/graph" ]; then
+    mv "$WORK/graph" "$OUT/nodes-graph.json"
+  else
+    echo "promote-facts: could not see which upgrade graph nodes download" >&2
+  fi
   older_stream
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do

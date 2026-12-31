@@ -76,9 +76,15 @@ is the way to see whether the access works:
 A run asks for one text at most, a month has 40 questions, and a text is asked for twice at most,
 after a refusal of the model once. So a month costs less than 6 dollars. Each question counts before
 it is asked, that of a trial too, and also when the job then fails before it could ask. The artifact
-`ai-texts` of the run has the count and the texts. When it cannot be read, nothing is asked. The
-limit of the Claude Console comes on top. It is the only one that holds when the count is wrong: one
-question in each of 35 runs a day can cost 160 dollars a month.
+`ai-texts` of the run has the count and the texts, for 60 days. The next run takes the one that the
+newest run left. So the question of an old run that a person starts again is not counted.
+
+When a run of this month left a count and it cannot be read, nothing is asked, also no trial, until it
+can be read or until the next month, and the summary of each run says so. The very first run finds no
+count and no run before it, and starts at 0.
+
+The limit of the Claude Console comes on top. It is the only one that holds when the count is wrong:
+one question in each of 35 runs a day can cost 160 dollars a month.
 
 ## What is not trusted
 

@@ -4,7 +4,7 @@ Used by `cluster-bump`; nothing here reads a file or the network."""
 
 import re
 
-from release_planner import bumps, one_line
+from release_planner import TRACKS, bumps, one_line
 from release_planner.holds import decision
 from release_planner.policy import read_steps
 
@@ -19,13 +19,13 @@ NO_PROOF = ("That says who wrote the lines, not that the new versions are good. 
             "of %d days and the required checks." % bumps.MINIMUM_AGE_DAYS)
 
 
-def choose(bump):
+def choose(bump, track="cluster"):
     """(groups, reasons) from the output of `bump`: the groups the cluster
     track may move, and why it leaves the others to a human. The node track's
-    groups are not its business."""
+    groups are not its business. With ``track`` "node" it is the other way round."""
     groups, reasons = [], []
     for group in bump["inLine"]:
-        if group["track"] != "cluster":
+        if group["track"] != track:
             continue
         by_hand = [update["byHand"] for update in group["updates"] if update["byHand"]]
         if by_hand:
@@ -74,13 +74,13 @@ def _is_in_line(move, same):
                 and (digest is None or DIGEST.fullmatch(digest["to"])))
 
 
-def wrong_moves(moves, policy, components):
+def wrong_moves(moves, policy, components, track="cluster"):
     """Why ``moves`` are not the ones of a bump, as texts. Only what the policy
     and the numbers tell: which application a chart has, and how old a version
     is, is upstream's to say."""
     known = {}      # {pin: how many of its numbers stay the same}
     for entry in policy:
-        if entry.track != "cluster" or entry.by_hand or entry.line == "none":
+        if entry.track != track or entry.by_hand or entry.line == "none":
             continue
         steps = [pin for pin, _ in read_steps(components, entry)]
         known.update(dict.fromkeys(list(entry.pins) + steps, 1 if entry.line == "chart" else 2))
@@ -88,7 +88,7 @@ def wrong_moves(moves, policy, components):
     wrong = []
     for move in moves:
         if move["pin"] not in known:
-            wrong.append("%s is no pin that the cluster track moves" % move["pin"])
+            wrong.append("%s is no pin that the %s moves" % (move["pin"], TRACKS[track]))
         elif not _is_in_line(move, known[move["pin"]]):
             wrong.append("%s from %s to %s is not in line"
                          % (move["pin"], move["from"], move["to"]))

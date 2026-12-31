@@ -1074,7 +1074,7 @@ def test_the_refresh_comes_after_the_promotion_and_makes_what_the_lab_test_start
     from release_planner import lab_gate
     assert UPGRADE
     with open(os.path.join(REPO, ".github", "workflows", "promotion.yaml"), encoding="utf-8") as fh:
-        [promotion] = yaml.safe_load(fh)[True]["schedule"]
+        promotion = yaml.safe_load(fh)[True]["schedule"][0]     # and what a later one promotes, on the next day
     cron = only("golden-refresh.yaml", "CronJob")["spec"]
     (minute, hour, *days), (at, promoted, *_) = cron["schedule"].split(), promotion["cron"].split()
     assert cron["timeZone"] == "Etc/UTC" and days == ["*", "*", "*"]
@@ -1082,8 +1082,9 @@ def test_the_refresh_comes_after_the_promotion_and_makes_what_the_lab_test_start
     with open(os.path.join(KUBEVIRT, "refresh-golden.sh"), encoding="utf-8") as fh:
         [kinds] = re.findall(r"KINDS:-([\w/ -]+)", fh.read())
     [first] = {"%(size)s/%(workloads)s" % test for test in lab_gate.TESTS.values()}
-    # in the order of the tests: every release needs the first one
-    assert kinds.split() == [first + ("" if cni == lab_gate.CALICO else "-" + cni) for cni in lab_gate.WITH]
+    # in the order of the tests: every release needs the first one. Three control planes are installed each time
+    assert kinds.split() == [first + ("" if cni == lab_gate.CALICO else "-" + cni)
+                             for cni in lab_gate.WITH if cni != lab_gate.CONTROLS]
 
 
 def test_the_refresh_may_read_no_secret_and_change_no_runner():

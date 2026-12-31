@@ -13,8 +13,12 @@ the first-parent line from TAG to HEAD, oldest first, it writes
     merged       when it was merged, in UTC, or null
     paths        the files it changes against its first parent, a moved file
                  with both names
+    releases     for each tag on it {tag, prerelease, assets}, as its release on
+                 GitHub says: prerelease is null, and assets, the names of its
+                 files, is empty, while nothing is published
 
-into {"since": TAG, "changes": [...]}. GitHub is asked for the pull request,
+into {"since": TAG, "tags": [...], "changes": [...]}. tags: all that the
+repository has, also on other branches. GitHub is asked for the pull request,
 not the commit message: "(#273)" in a message is often an issue. In the first
 seconds after a merge GitHub may not know it yet: a commit of the last minutes
 that has none is asked for again, a few times.
@@ -61,6 +65,30 @@ def merged_with(commit, pulls):
     return (exact or merged or [None])[0]
 
 
+def releases():
+    """The releases of GitHub, the newest first."""
+    return json.loads(github_api.gh_api("repos/{owner}/{repo}/releases?per_page=100"))
+
+
+def tags_of(repo):
+    """{commit: [the tags on it]}."""
+    found = {}
+    for row in git(repo, "for-each-ref", "refs/tags",
+                   "--format=%(objectname) %(*objectname) %(refname:strip=2)").splitlines():
+        tag_or_commit, commit, tag = row.split(" ")
+        found.setdefault(commit or tag_or_commit, []).append(tag)
+    return found
+
+
+def published(tag, found):
+    """What a change says of the release ``tag``. found: of releases()."""
+    for release in found:
+        if release["tag_name"] == tag and not release["draft"]:
+            return {"tag": tag, "prerelease": release["prerelease"],
+                    "assets": [asset["name"] for asset in release["assets"]]}
+    return {"tag": tag, "prerelease": None, "assets": []}
+
+
 def is_fresh(repo, commit, now):
     """Whether GitHub merged ``commit`` in the last minutes."""
     committer, when = git(repo, "log", "-1", "--format=%ce %ct", commit).split()
@@ -84,9 +112,9 @@ def start_of(repo, tag):
     return git(repo, "merge-base", ref, "HEAD").strip()
 
 
-def fetch(repo, tag, pulls_of):
+def fetch(repo, tag, pulls_of, releases=releases):
     ref = start_of(repo, tag)
-    changes, waits = [], list(WAITS)
+    changes, waits, tags = [], list(WAITS), tags_of(repo)
     for commit in git(repo, "rev-list", "--first-parent", "--reverse",
                       ref + "..HEAD").split():
         pull = merged_with(commit, pulls_of(commit))
@@ -99,8 +127,13 @@ def fetch(repo, tag, pulls_of):
                         "pullRequest": pull["number"] if pull else None,
                         "author": pull["user"]["login"] if pull else None,
                         "merged": pull["merged_at"] if pull else None,
-                        "paths": [path for path in paths.split("\0") if path]})
-    return {"since": tag, "changes": changes}
+                        "paths": [path for path in paths.split("\0") if path],
+                        "releases": tags.get(commit, [])})
+    # most runs have no tag to ask about
+    found = releases() if any(change["releases"] for change in changes) else []
+    for change in changes:
+        change["releases"] = [published(name, found) for name in change["releases"]]
+    return {"since": tag, "tags": sorted(set(sum(tags.values(), []))), "changes": changes}
 
 
 def main():

@@ -529,6 +529,8 @@ export function RolloutPanel(props: {
   onPause: (paused: boolean) => void;
   /** The operator has upgrade readiness (v0.7.0). */
   readiness?: boolean;
+  /** An Accept keeps a fix in mode auto from being applied (v0.8.3, acceptStopsAuto). */
+  acceptStopsAuto?: boolean;
   /** spec.nodes.rollout.approvals. */
   approvals?: NodeRolloutApproval[];
   /** Apply fix / Accept, for a user who may patch the ClusterConfig; absent: read-only. */
@@ -608,7 +610,7 @@ export function RolloutPanel(props: {
             binding={binding}
             onAnswer={binding ? props.onAnswer : undefined}
             onInstead={binding ? props.onInstead : undefined}
-            context={{ records: view.records }}
+            context={{ records: view.records, acceptStopsAuto: props.acceptStopsAuto }}
             busy={props.busy}
           />
         ))}

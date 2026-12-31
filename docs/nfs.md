@@ -1,7 +1,6 @@
 # NFS storage
 
-From k4all v2.7.2 (k4all-operator v0.7.0) k4all can use NFS servers you
-already run, a Linux server or a NAS, as shared storage. It installs
+k4all can use NFS servers that you already run, a Linux server or a NAS, as shared storage. It installs
 csi-driver-nfs and makes one StorageClass per server entry. The volumes
 are shared filesystems (ReadWriteMany): several pods on several nodes use
 the same files, and VMs on them can move live.
@@ -13,7 +12,7 @@ and says what is wrong in plain words, on the k4all addon's Storage page.
 ## Turn it on
 
 On the k4all addon's Storage page (`/k4all/settings/storage#nfs`, see
-[headlamp-plugin.md](headlamp-plugin.md#nfs-servers-v272)), or in the
+[headlamp-plugin.md](headlamp-plugin.md#nfs-servers)), or in the
 ClusterConfig:
 
 ```yaml
@@ -27,8 +26,9 @@ spec:
           share: /srv/k4all          # the export
 ```
 
-`enabled: true` installs csi-driver-nfs 4.13.6 in the namespace `csi-nfs`.
-Without Virtualization or Rook, it also installs the snapshot controller.
+`enabled: true` installs csi-driver-nfs in the namespace `csi-nfs`, and the
+snapshot controller, if Virtualization, Rook or Velero have not installed it
+already.
 Each entry of `classes` becomes a StorageClass named after it, at most 32.
 
 | Field | Default | What it is |
@@ -157,7 +157,7 @@ The operator removes the annotation once the probes have started.
 An NFSv4 client and server can send owners as numbers or as names
 (`user@domain`). k4all needs numbers. Containers run as numeric users that
 neither side knows by name: with names, every file reads as nobody (65534)
-and every `chown` fails with `Invalid argument`. v2.7.2 has no setting for
+and every `chown` fails with `Invalid argument`. k4all has no setting for
 the nodes' idmap domain, and on knfsd a shared domain fixes the reads only.
 
 - knfsd sends numbers by default, with `sec=sys`. If
@@ -195,8 +195,8 @@ k4all nodes run SELinux enforcing, and every pod gets its own categories.
 - The server's filesystem decides, not the export: the exports of one
   filesystem share one mount on the node, and the first one mounted decides
   whether there are labels.
-- `context=` is refused in `mountOptions`: csi-driver-nfs's node plugin did
-  not apply it in the tests.
+- `context=` is refused in `mountOptions`: csi-driver-nfs's node plugin does
+  not apply it.
 
 ## The hard-mount trap
 
@@ -220,7 +220,7 @@ it. Everything goes on by itself once the server is back.
 ## Changing and removing an entry
 
 - `server` and `share` cannot change. To use another server or export, add a
-  new entry. Moving volumes between classes comes in a later release.
+  new entry. k4all does not move volumes from one class to another.
 - Changing `subDir`, `reclaimPolicy`, `onDelete` or `mountPermissions`
   recreates the StorageClass. Its volumes are not touched, and the class's
   CDI StorageProfile is saved and put back.
@@ -239,8 +239,8 @@ it. Everything goes on by itself once the server is back.
 ## The default StorageClass
 
 `spec.storage.defaultClass` names the class of the claims that name none:
-`topolvm-provisioner`, `ceph-rbd`, or an NFS entry. Left out, TopoLVM stays
-the default, as before v2.7.2.
+`topolvm-provisioner`, `ceph-rbd`, or an NFS entry. Left out, TopoLVM is the
+default.
 
 ```yaml
 spec:
@@ -255,9 +255,9 @@ does, and the `topolvm` component's message says so. Another StorageClass
 marked as the default by someone else stays marked: Kubernetes then uses the
 newest one, and the Storage page warns.
 
-## Not in v2.7.2
+## What k4all does not do
 
-- an ID mapping setting for servers that send names;
+- map IDs for servers that send names;
 - NFSv3 and Kerberos;
-- moving a volume from one StorageClass to another (a later release);
-- an NFS server from k4all's own Ceph.
+- move a volume from one StorageClass to another;
+- offer its own Ceph as an NFS server.
