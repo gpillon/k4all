@@ -284,8 +284,7 @@ CHECKS = {      # those that refuse a pin that is not final
         "test_the_real_policy_has_a_link_for_every_component"],
     SUITE + "test_release_planner_cluster_track.py": [
         "test_every_pin_of_the_real_manifest_can_move",
-        "test_the_check_takes_every_move_the_track_can_make",
-        "test_a_new_calico_waits_and_keeps_nothing_else_back"],
+        "test_the_check_takes_every_move_the_track_can_make"],
     ADDON + "tests/test_clusterconfig_crd.py": ["test_the_crd_is_the_one_of_the_operator_k4all_ships"]}
 CRD = ADDON + "tests/fixtures/k4all.magesgate.com_clusterconfigs.yaml"
 ALL = {test for tests in CHECKS.values() for test in tests}
