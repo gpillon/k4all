@@ -161,16 +161,6 @@ components:
   # --- Networking ---
   calico:
     source: github:projectcalico/calico
-    # Do not move it: when Calico's entry in the release manifest changes, the
-    # operator applies Calico again. Up to v0.8.1 that can give the pods of a
-    # cluster with its own podNetwork addresses of the wrong network
-    # (gpillon/k4all-operator#213). Until gpillon/k4all-operator#214 is fixed it
-    # deletes a second IP pool that an admin added to Calico's Installation, and
-    # the pods in it lose their way to the outside. It waits for an operator
-    # with both fixes. So change nothing in that entry, by hand either. No
-    # update is looked for in its upgradePath meanwhile. To lift it, delete this
-    # line and the hold on calico in holds.yaml.
-    line: none
     # pkg/components/calico.go of the tigera-operator that the version pins
     moreImages:
       "3.33": >-
@@ -379,10 +369,8 @@ components:
   # --- k4all's own projects: the same rules; tagging them stays human ---
   k4all-operator:
     source: github:gpillon/k4all-operator
-    # DefaultNodeRunnerImage in internal/controller/node_runner.go, and
-    # defaultToolsImage in internal/controller/hooks/nfs_hook.go. For one
-    # version: a patch can move busybox. Delete moreImages here when the
-    # operator's install.yaml has both arguments.
+    # From v0.8.4 the operator's install.yaml names both images. The texts for
+    # the versions before stay: the notes of those releases need them.
     imageArgs: [--node-runner-image, --tools-image]
     moreImages:
       "0.8.0": &operator-0-8 >-
@@ -392,6 +380,8 @@ components:
         an NFS server
       "0.8.1": *operator-0-8
       "0.8.2": *operator-0-8
+      "0.8.3": *operator-0-8
+      "0.8.4": the images that it starts by itself are named in its `install.yaml`
     nodeImage: true
     byHand: >-
       the images that the operator starts by itself, in `moreImages` of

@@ -113,7 +113,9 @@ sudo k4all-upgrade clear-hold --abandon   # or give the sync up
 
 - **`resume` reads the upgrade graph first.** When the manifest was written before, it only waits for the components
   again. When it was not, and the cluster patch is blocked, it drops the sync and applies nothing.
-- **Given up, in `mode: managed`**: the sync does not start again until the operator asks again.
+- **Given up, in `mode: managed`**: the sync does not start again until the operator asks again. From v2.8.4 the whole
+  upgrade stops until you act on the ClusterUpgrade: see
+  [A step that you gave up](upgrade-several-nodes.md#a-step-that-you-gave-up).
 - **Given up, in `mode: auto`**: the timer takes the same cluster patch again at its next look inside the window. It is
   the same with a hop. To keep it away, set `mode: manual` before you give it up.
 - **What ends such a HOLD without you**: a newer cluster patch of the same image release, or a hop to a newer node

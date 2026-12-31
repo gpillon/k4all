@@ -247,7 +247,7 @@ The ClusterConfig's condition `VeleroReady` says whether Velero can back up:
 | `NotManaged` | False | the release's `velero` component is `Unmanaged` or `Removed`: k4all neither installs nor checks it |
 | `NotInRelease` | False | the cluster's release does not list Velero: upgrade the cluster |
 | `UninstallRefused` | False | Velero is turned off but stays installed while a backup or a restore runs; the message says what runs |
-| `VeleroUninstalling` | False | Velero is turned off and its uninstall waits for another component, or failed and is tried again |
+| `VeleroUninstalling` | False | Velero is turned off and is being uninstalled, or its uninstall waits for another component, or failed and is tried again |
 | `CheckFailed` | Unknown | k4all could not read Velero's objects |
 
 ```bash

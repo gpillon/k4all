@@ -190,6 +190,11 @@ an upgrade or has settings that do not fit, when `spec.nodes` changes, and when 
 An upgrade and the rollout also wait for each other's changes to be put back. The message of the one that waits names the
 change, and says what to do.
 
+**No node starts while a change of the node network is in work** (from v2.8.4), on that node or on another one: the reason
+is `NetworkChangeInWork`, and the message names the NetworkBridge or the ClusterNetwork. The rollout goes on when the
+change is over, or confirmed. A change that failed holds nothing, unless it still waits to be confirmed or is being
+undone. A Cilium agent that k4all restarts after such a change holds the rollout too, for 5 minutes at most.
+
 ## When it does not go on
 
 ```bash
@@ -213,6 +218,7 @@ why not:
 | `Paused` | `spec.nodes.rollout.paused` is true |
 | `Invalid` | the settings do not fit a node: change them |
 | `UpgradeInProgress` | an upgrade runs, or has a change to put back. The rollout goes on after it |
+| `NetworkChangeInWork` (from v2.8.4) | a change of the node network is in work, or waits to be confirmed. The rollout goes on after it. The message names the object |
 | `NodeRefused` | a node refuses the settings, or could not apply them. If it was drained, it stays cordoned. The message says why. Remove the cause: the node tries again within a minute, or after its next boot when it booted without the kernel arguments. Or change the settings: the operator then lets the node go |
 | `DrainBlocked` | a finding that blocks has no fix that you can approve, or a fix failed. `perNode[].blockers` names it: [a budget](upgrade-drains.md#drains-that-never-end), [a pod that declares no controller](upgrade-drains.md#pods-that-declare-no-controller), a VM that must move live and cannot, or Ceph that is not healthy, which holds every node. Repair the cause, or let the node go on with an Accept, where the finding offers one |
 | `WaitingForApproval` | a fix waits for your answer in `spec.nodes.rollout.approvals` |

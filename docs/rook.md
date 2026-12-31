@@ -198,7 +198,9 @@ filesystem.
 **Set it by hand** when pools of one copy sit beside pools of more copies
 (or erasure-coded ones): k4all then sets nothing, and the OSDs stall as
 above. Rook's operator log says "OSD N is not ok-to-stop. will try updating
-it again later".
+it again later". From v2.8.4 the
+[check before an upgrade](upgrade-checks.md#what-it-can-find) says so, with the
+finding `RookUpdateStalls`: it names the pool and the field.
 
 ```sh
 kubectl -n rook-ceph patch cephcluster rook-ceph --type merge \
