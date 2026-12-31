@@ -672,6 +672,7 @@ EN = {
             "nothing": "Nothing.",
             "finding": "The finding of the last run comes first.",
             "release": "A release that is not the latest one yet comes first.",
+            "taken-back": "The maintainer's decision on a release comes first.",
             "rehearsal": "A release in rehearsal comes first.",
             "draft": "A draft release comes first.",
             "tag": "A release without its tag comes first.",

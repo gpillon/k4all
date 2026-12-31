@@ -199,6 +199,7 @@ REASONS = (
 # What the cluster track waits for, by the first words of its plan (cut.py, in_flight.py).
 WAITS = (
     ("release", r"the release v\S+ is on its way"),
+    ("taken-back", r"the release v\S+ was promoted before"),
     ("rehearsal", r"the rehearsal v\S+ is tagged"),
     ("draft", r"v\S+ is a draft release"),
     ("tag", r"releases\.yaml on main lists v"),

@@ -31,7 +31,7 @@ import test_release_planner_feed_text as feed_tests
 import test_release_planner_guest_escapes as escape_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
-from release_planner import (bot_owned, classifier, cut, in_flight, modules_of, promotion, site,
+from release_planner import (classifier, cut, in_flight, modules_of, promotion, site,
                              status, status_html, status_texts, watch_checks)
 from release_planner.commands import watch
 from release_planner.facts import Facts
@@ -4242,7 +4242,8 @@ def what_the_track_says():
     node = classifier._held_by(classifier.Change("#466", 466, "x", day, [], []), "node", None)
     doc = {"givenUp": [{"version": "v2.9.0", "date": "2027-01-03", "wasLatest": False, "reason": "x"}]}
     return {
-        "release": bot_owned.held(in_flight.Release("v2.8.3", False, day), "v2.8.2"),
+        "release": cut.held(in_flight.Release("v2.8.3", False, day), "v2.8.2", []),
+        "taken-back": cut.held(in_flight.Release("v2.8.3", False, day), "v2.8.2", ["v2.8.3"]),
         "rehearsal": in_flight.rehearsals({"v2.8.2": day, "v2.9.0-rc.1": day}, now)[0].why,
         "draft": in_flight.drafts("v2.8.2", ["v2.8.3"], {"v2.8.3": day}, now)[0].why,
         "tag": in_flight.entry("v2.8.3", False, day, now).why,
