@@ -64,7 +64,7 @@ for it.
 | [`sync`](#the-sync-scenario) | a cluster patch | `version`, `start`, `size`, `workloads`, `via`, `cni` |
 
 `size` is `lab-3node`, `lab-2node` or `lab-3control`: one control plane with two workers or one, or
-[three control planes](#three-control-planes). `workloads` = `ceph-vm` adds Rook/Ceph and a KubeVirt guest, and
+[three control planes](#three-control-planes). `lab-3small`, for `install` only, is `lab-3node` with less memory in each node. `workloads` = `ceph-vm` adds Rook/Ceph and a KubeVirt guest, and
 needs three nodes. Without the two a run has two nodes and no workloads, and does not count for a release.
 `cni` = `cilium` makes [a cluster with Cilium](#a-cluster-with-cilium). `fault`
 breaks something on purpose, to see the test red. `fresh=true` installs the start release also when the
@@ -392,7 +392,7 @@ the newest release or cluster patch, which is Latest.
 
 ## The install scenario
 
-`install` with a size installs one control plane and two workers (`lab-3node`)
+`install` with a size installs one control plane and two workers (`lab-3node`, or `lab-3small` on a smaller lab)
 or one (`lab-2node`), or [three control planes](#three-control-planes) (`lab-3control`), from the ISOs of a release, the Latest or the one in
 `version`, and nobody touches them:
 
