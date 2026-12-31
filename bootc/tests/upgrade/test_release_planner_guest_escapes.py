@@ -712,7 +712,8 @@ def test_no_step_of_a_release_waits_for_a_check_named_like_the_watch(world):
     names = set(jobs) | {job["name"] for job in jobs.values()}
     needed = set(bot_owned.REQUIRED) | set(results.JOBS) | set(results.JOBS.values()) | {
         check for checks in promotion.CHECKS.values() for check in checks}
-    assert names == {"watch", "node-patch", "node patch"} and not names & needed
+    assert names == {"watch", "node-patch", "node patch", "images", "images of the components"}
+    assert not names & needed
 
 
 @pytest.mark.parametrize("conclusion", ["success", "failure"])
