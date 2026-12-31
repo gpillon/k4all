@@ -4,8 +4,7 @@
 
 """K4All configuration spoke for Anaconda's graphical interface."""
 
-import logging
-
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.ui.gui.spokes import NormalSpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 
@@ -13,9 +12,10 @@ from com_k4all_installer.api_endpoint import (
     API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
 )
 from com_k4all_installer.categories.k4all import K4AllCategory
+from com_k4all_installer.completeness import missing_settings, nobody_is_there, report
 from com_k4all_installer.constants import K4ALL
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 __all__ = ["K4AllSpoke"]
 
@@ -66,7 +66,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
         self._cluster_frame = self.builder.get_object("clusterSettingsFrame")
         self._ha_frame = self.builder.get_object("haSettingsFrame")
         self._api_control_ep_entry = self.builder.get_object("apiControlEndpointEntry")
-        self._api_control_subnet_entry = self.builder.get_object("apiControlEndpointSubnetEntry")
         self._network_frame = self.builder.get_object("networkSettingsFrame")
         self._pod_network_entry = self.builder.get_object("podNetworkEntry")
         self._service_network_entry = self.builder.get_object("serviceNetworkEntry")
@@ -270,8 +269,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
 
             if self._api_control_ep_entry:
                 self._api_control_ep_entry.set_text(self._k4all_module.ApiControlEndpoint)
-            if self._api_control_subnet_entry:
-                self._api_control_subnet_entry.set_text(self._k4all_module.ApiControlEndpointSubnetSize)
             if self._pod_network_entry:
                 self._pod_network_entry.set_text(self._k4all_module.PodNetwork)
             if self._service_network_entry:
@@ -326,8 +323,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
 
             if self._api_control_ep_entry:
                 self._k4all_module.SetApiControlEndpoint(self._api_control_ep_entry.get_text().strip())
-            if self._api_control_subnet_entry:
-                self._k4all_module.SetApiControlEndpointSubnetSize(self._api_control_subnet_entry.get_text().strip())
             if self._pod_network_entry:
                 self._k4all_module.SetPodNetwork(self._pod_network_entry.get_text().strip())
             if self._service_network_entry:
@@ -363,7 +358,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             if self._ingress_traefik_ip:
                 self._k4all_module.SetIngressTraefikDedicatedIP(self._ingress_traefik_ip.get_text().strip())
             if self._ingress_cilium_ip:
-                self._k4all_module.SetIngressCiliumDedicatedIP(self._ingress_cilium_ip.get_text().strip())
+                self._k4all_module.SetIngressCiliumDedicatedIP(
+                    self._ingress_cilium_ip.get_text().strip() if cilium_on else "")
 
         except Exception:
             log.error("K4All spoke: error during apply", exc_info=True)
@@ -377,36 +373,10 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
 
     @property
     def completed(self):
-        role = self._get_role()
-        if role not in ("bootstrap", "control", "worker"):
-            return False
-
-        if self._k4all_module:
-            try:
-                ha = self._k4all_module.HaType
-                if ha != "none":
-                    vip = self._k4all_module.ApiControlEndpoint
-                    subnet = self._k4all_module.ApiControlEndpointSubnetSize
-                    if not vip or not subnet:
-                        return False
-
-                # Both ingress controllers can't use the same empty IP (cluster IP conflict on ports 80/443)
-                if role == "bootstrap":
-                    traefik_on = self._k4all_module.IngressTraefikEnabled
-                    cilium_on = self._k4all_module.IngressCiliumEnabled
-                    if not traefik_on and not cilium_on:
-                        return False
-                    if traefik_on and cilium_on:
-                        traefik_ip = self._k4all_module.IngressTraefikDedicatedIP
-                        cilium_ip = self._k4all_module.IngressCiliumDedicatedIP
-                        if not traefik_ip and not cilium_ip:
-                            return False
-                        if traefik_ip and cilium_ip and traefik_ip == cilium_ip:
-                            return False
-            except Exception:
-                pass
-
-        return True
+        missing = missing_settings(self._k4all_module)
+        if missing and nobody_is_there():
+            report(missing)
+        return not missing
 
     @property
     def mandatory(self):
@@ -425,9 +395,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             parts = [f"Role: {role}", f"CNI: {cni}"]
             if ha != "none":
                 vip = self._k4all_module.ApiControlEndpoint
-                subnet = self._k4all_module.ApiControlEndpointSubnetSize
-                if vip and subnet:
-                    parts.append(f"HA: {ha} (VIP: {vip}/{subnet})")
+                if vip:
+                    parts.append(f"HA: {ha} (VIP: {vip})")
                 else:
                     parts.append(f"HA: {ha} — VIP required!")
 

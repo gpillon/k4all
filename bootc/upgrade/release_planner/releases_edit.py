@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Changes releases.yaml as a text, for the release bot: it blocks a release
 (k4all#255), or writes the entry of a cluster patch that the cluster track cuts
-(k4all#257). Only the lines of that entry change: a YAML round trip would lose the
+(k4all#257), or of a node patch that the node track prepares (k4all#262). Only the lines of that entry change: a YAML round trip would lose the
 comments and the layout."""
 
 import copy
@@ -56,11 +56,41 @@ def block(text, version, field, release):
 WIDTH = 78      # of the lines of releases.yaml
 
 
+def _notes_text(notes):
+    return "    notes: >-\n%s\n" % textwrap.fill(
+        " ".join(notes.split()), WIDTH, initial_indent=" " * 6, subsequent_indent=" " * 6,
+        break_long_words=False, break_on_hyphens=False)
+
+
 def _entry_text(version, image, notes):
-    return ("  - version: %s\n    imageRelease: %s\n    automatic: true\n    notes: >-\n%s\n"
-            % (version, image, textwrap.fill(
-                " ".join(notes.split()), WIDTH, initial_indent=" " * 6,
-                subsequent_indent=" " * 6, break_long_words=False, break_on_hyphens=False)))
+    return "  - version: %s\n    imageRelease: %s\n    automatic: true\n%s" % (
+        version, image, _notes_text(notes))
+
+
+def put_node_patch(text, fields, notes):
+    """``text`` with the entry of a node patch at the end of `releases`, which is the end of
+    the file. fields: what it has besides its notes, `version` first. EditError, and no text,
+    when that cannot be done."""
+    import yaml
+    doc = yaml.safe_load(text)
+    if _rows(doc, fields["version"]):
+        raise EditError("releases.yaml lists %s already" % fields["version"])
+    lines = "".join("%s%s: %s\n" % ("    " if number else "  - ", name, value if name != "kubernetes"
+                                    and name != "crio" else '"%s"' % value)
+                    for number, (name, value) in enumerate(
+                        (name, str(value).lower() if isinstance(value, bool) else value)
+                        for name, value in fields.items()))
+    text = text.rstrip("\n") + "\n\n" + lines + _notes_text(notes)
+    wanted = copy.deepcopy(doc)
+    wanted["releases"].append(dict(fields, notes=" ".join(notes.split())))
+    try:
+        written = yaml.safe_load(text)
+    except yaml.YAMLError:
+        written = None
+    if written != wanted:
+        raise EditError("the list `releases` is not the end of releases.yaml, or it is not written as "
+                        "before: add the entry of %s by hand" % fields["version"])
+    return text
 
 
 def put_cluster_patch(text, version, image, notes):

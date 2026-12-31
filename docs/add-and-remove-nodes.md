@@ -379,6 +379,6 @@ kubectl delete node <node>
 kubectl get nodes
 ```
 
-The command can print `deleted` and then wait for some minutes, until TopoLVM has cleaned up. Do not interrupt it.
+The command can print `deleted` and then wait, because TopoLVM's controller removes the finalizer `topolvm.io/node` of the Node. When its one pod was on the node that you remove, this takes about six minutes, until Kubernetes has started the pod on another node. Do not interrupt it.
 
 **Do not start the machine again as it is.** To use it again, install it, and join it as a new node.

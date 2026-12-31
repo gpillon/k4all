@@ -1,0 +1,3 @@
+class: node
+preReboot: false
+summary: A node with too little room on /boot says so before it is drained, when its image is downloaded ahead.

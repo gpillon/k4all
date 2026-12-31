@@ -21,14 +21,17 @@ both of them.
 The VIP is a free address of the nodes' network, outside the range of the DHCP server. No machine has it.
 
 **With the attended ISO**, on the page **K4All Kubernetes** of the first node: set **High Availability** to KubeVIP, and
-fill in **Control Plane VIP** and **VIP Subnet Size**.
+fill in **Control Plane VIP**. Up to v2.8.4 the page also asks for **VIP Subnet Size**. Nothing uses
+it: type 32.
 
 **With a kickstart:**
 
 ```
-%addon com_k4all_installer --role=bootstrap --ha=kubevip --api-control-endpoint=192.0.2.10 --api-control-endpoint-subnet=24
+%addon com_k4all_installer --role=bootstrap --ha=kubevip --api-control-endpoint=192.0.2.10
 %end
 ```
+
+Up to v2.8.4, add `--api-control-endpoint-subnet=24`: without it the installer stops.
 
 The other control planes need no setting: they get kube-vip when they join, see
 [add-and-remove-nodes.md](add-and-remove-nodes.md). The other ways to set the endpoint, and what a name needs, are in

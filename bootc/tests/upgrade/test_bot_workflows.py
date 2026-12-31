@@ -114,9 +114,11 @@ def test_upstreams_charts_are_never_rendered_next_to_the_key():
     # what these jobs run asks cut-facts.sh for no notes, and only `notes` renders them. The
     # commit is of another job: it stays one word, which cannot ask for more.
     texts = texts_of_the_bot()
-    for name, asks in (("bot-merge.sh", "pull"), ("cut-release.sh", '\\\n    ${commit:+commit "$commit"}')):
+    for name, asks in (("bot-merge.sh", ["pull", "node pull build"]), ("cut-release.sh", ['"${parts[@]}"'])):
         assert re.findall(r'cut-facts\.sh" (.*(?:\\\n.*)?) \|\| true$', texts[name], re.M) == [
-            '"$WORK/facts" ' + asks], name
+            '"$WORK/facts" ' + each for each in asks], name
+    assert re.findall(r"\bparts\+?=\((.*)\)", texts["cut-release.sh"]) == [
+        "", "node", 'merge "$commit"', 'commit "$commit"']
     assert re.findall(r"^(\w+)\(\)(?=.*\n(?:  .*\n|\n)*?.*chart-facts)", texts["cut-facts.sh"], re.M) == \
         ["notes"]
 
@@ -144,9 +146,11 @@ def test_the_scripts_that_judge_and_merge_are_never_the_ones_of_the_pull_request
     # and of their scripts, only those that write a pull request change their
     # work tree, before anybody can have pushed to it
     texts = texts_of_the_bot()
-    # after the merge a second work tree has main, and nothing else
-    main = ("  git fetch --quiet --no-tags origin main\n"
-            '  git worktree add --quiet --detach "$WORK/main" FETCH_HEAD\n')
+    # after the merge a second work tree has main, and nothing else: for a node patch the one
+    # right before a merge that git found on main
+    assert re.findall(r"\bat=(\S+?);?(?:\s|$)", texts["cut-release.sh"]) == ["FETCH_HEAD", '"${commit}^1"']
+    assert 'if is_on_main "$commit"; then at="${commit}^1"; fi' in texts["cut-release.sh"]
+    main = '  git worktree add --quiet --detach "$WORK/main" "$at"\n'
     assert main in texts["cut-release.sh"]
     texts["cut-release.sh"] = texts["cut-release.sh"].replace(main, "").replace(
         'git worktree remove --force "$WORK/main"', "")
@@ -283,6 +287,7 @@ def test_the_facts_are_of_the_branch_that_the_planner_names():
 
 def test_the_scripts_know_the_names_that_the_planner_gives():
     kinds = {"CLUSTER_BRANCHES": BRANCH, "RELEASE_BRANCHES": in_flight.BRANCH,
+             "NODE_BRANCHES": in_flight.BRANCHES["node"],
              "ANSWER_BRANCHES": answers.BRANCH, "UPDATE_BRANCHES": ready.PREFIX + "metallb"}
     assert BRANCH == bot_owned.BRANCH
     for name, first in kinds.items():

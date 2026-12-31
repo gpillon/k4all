@@ -4,12 +4,12 @@
 
 """K4All Storage & Backup spoke for Anaconda's graphical interface."""
 
-import logging
 import os
 import threading
 
 from gi.repository import GLib, Gtk
 
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.ui.gui.spokes import NormalSpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 from pyanaconda.modules.common.constants.services import STORAGE
@@ -23,7 +23,7 @@ from com_k4all_installer.storage_layout import (
     build_kickstart_layout, existing_biosboot_partitions,
 )
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 __all__ = ["K4AllStorageSpoke"]
 

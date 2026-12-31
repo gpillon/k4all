@@ -59,6 +59,8 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # The name that the image of this build is pushed under.
+      image_tag: ${{ steps.version.outputs.image_tag }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       is_tag: ${{ steps.version.outputs.is_tag }}
       # image, or cluster-patch for a version that releases.yaml lists in
@@ -70,6 +72,16 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Only a rehearsal pins a test build
+        # A tag, or main, with bootc/upgrade/test-pins.yaml stops here, before anything
+        # is built (k4all#514). The build of a branch test/... goes on, and names what
+        # it tests. release-planner.py rehearsal-pins --help
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-planner.py rehearsal-pins \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF"
 
       - name: Extract version
         id: version
@@ -85,6 +97,17 @@ jobs:
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+          # Nodes and graphs find the image of a release by its version, so only the
+          # run of that tag pushes it. Every other build that has the version of a
+          # release, as a rehearsal, has a name of its own (k4all#526). It is pushed
+          # long after this step, and again when its jobs are started again.
+          IMAGE_TAG="${VERSION}"
+          if [[ "${VERSION}" =~ ^(v[0-9]|latest$) ]] &&
+             [ "${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}" != "tag ${VERSION}" ]; then
+            IMAGE_TAG="rehearsal-${VERSION}"
+          fi
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+
           IS_TAG="false"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             IS_TAG="true"
@@ -98,9 +121,9 @@ jobs:
           fi
 
       - name: Refuse to rebuild a released version
-        # A dispatch with the version of a tag (the version input, or a run
-        # on the tag itself) would push that release's images again, over
-        # the ones nodes follow by tag. Only the push of a tag builds it.
+        # A dispatch on the tag itself would push that release's images again,
+        # over the ones nodes follow by tag: only the push of a tag builds it.
+        # And with the version of a tag there is nothing left to rehearse.
         if: github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -174,8 +197,8 @@ jobs:
   # k4all-release.yaml pins exists (each image for amd64 and arm64), and
   # none is a prerelease, a moving tag or a local image (--final). A bad pin
   # stops the release here, in minutes, not after the ISOs. Any other build
-  # only passes through: test/* branches and rc tags pin rc builds on
-  # purpose, and dispatches, schedules and main pushes publish no release.
+  # only passes through: test/* branches pin test builds on purpose
+  # (test-pins.yaml), and dispatches, schedules and main pushes publish no release.
   # The step is skipped, not the job: build-iso and release need it, and a
   # skipped job would skip them on every other build. Pull requests get the
   # same check as a report (release-pins.yaml). If the tag was pushed before
@@ -274,6 +297,15 @@ jobs:
           # k4all-operator keeps the version committed in the file: each k4all
           # release pins its own operator, and the image build refuses "latest".
 
+      - name: Is a release with this image out already?
+        # "Re-run" of this job alone, in the run of a release that is out, stops here:
+        # the job version is not asked again then. In every build, so that the
+        # question works on the day of a release too.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.version.outputs.image_tag }}
+        run: bootc/upgrade/not-released.sh "$IMAGE_TAG"
+
       - name: Build and push (${{ matrix.arch }})
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6.19.2
         with:
@@ -285,7 +317,7 @@ jobs:
           push: true
           provenance: false
           tags: |
-            ${{ env.IMAGE_NAME }}:${{ needs.version.outputs.version }}-${{ matrix.arch }}
+            ${{ env.IMAGE_NAME }}:${{ needs.version.outputs.image_tag }}-${{ matrix.arch }}
           # Not for a tag: nobody checks who wrote a layer that is in the cache. It costs a
           # release no time: its version is in the environment of every RUN, so the cache
           # has none of them.
@@ -299,12 +331,16 @@ jobs:
     needs: [version, build-image]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
     outputs:
-      # The multi-arch index digest of the version's tag (vm-test checks the
-      # booted image against it).
+      # The multi-arch index digest of the image (vm-test checks the booted
+      # image against it, and the release job puts it in the upgrade graph).
       digest: ${{ steps.manifest.outputs.digest }}
     steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
@@ -312,27 +348,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Is a release with this image out already?
+        # As in build-image.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.version.outputs.image_tag }}
+        run: bootc/upgrade/not-released.sh "$IMAGE_TAG"
+
       - name: Create multi-arch manifest
         id: manifest
         run: |
-          VERSION="${{ needs.version.outputs.version }}"
-          docker manifest create "${{ env.IMAGE_NAME }}:${VERSION}" \
-            "${{ env.IMAGE_NAME }}:${VERSION}-amd64" \
-            "${{ env.IMAGE_NAME }}:${VERSION}-arm64"
-          docker manifest push "${{ env.IMAGE_NAME }}:${VERSION}"
+          IMAGE_TAG="${{ needs.version.outputs.image_tag }}"
+          docker manifest create "${{ env.IMAGE_NAME }}:${IMAGE_TAG}" \
+            "${{ env.IMAGE_NAME }}:${IMAGE_TAG}-amd64" \
+            "${{ env.IMAGE_NAME }}:${IMAGE_TAG}-arm64"
+          docker manifest push "${{ env.IMAGE_NAME }}:${IMAGE_TAG}"
           # The digest of the index just pushed, read back from the registry.
-          DIGEST="$(docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          DIGEST="$(docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${IMAGE_TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
           case "${DIGEST}" in
             sha256:*) echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::no index digest for ${VERSION}: '${DIGEST}'"; exit 1 ;;
+            *) echo "::error::no index digest for ${IMAGE_TAG}: '${DIGEST}'"; exit 1 ;;
           esac
           echo "index digest: ${DIGEST}"
 
           # :latest moves only to the pinned bridge release (see LATEST_PIN)
-          if [ "${{ needs.version.outputs.is_tag }}" = "true" ] && [ "${VERSION}" = "${LATEST_PIN}" ]; then
+          if [ "${{ needs.version.outputs.is_tag }}" = "true" ] && [ "${IMAGE_TAG}" = "${LATEST_PIN}" ]; then
             docker manifest create "${{ env.IMAGE_NAME }}:latest" \
-              "${{ env.IMAGE_NAME }}:${VERSION}-amd64" \
-              "${{ env.IMAGE_NAME }}:${VERSION}-arm64"
+              "${{ env.IMAGE_NAME }}:${IMAGE_TAG}-amd64" \
+              "${{ env.IMAGE_NAME }}:${IMAGE_TAG}-arm64"
             docker manifest push "${{ env.IMAGE_NAME }}:latest"
           fi
 
@@ -415,8 +458,15 @@ jobs:
       - name: Pull bootc image for BIB
         run: |
           OCI_IMAGE="${{ env.IMAGE_NAME }}:${{ env.VERSION }}-${{ matrix.arch }}"
-          echo "Pulling ${OCI_IMAGE}..."
-          sudo podman pull "${OCI_IMAGE}"
+          PUSHED="${{ env.IMAGE_NAME }}:${{ needs.version.outputs.image_tag }}-${{ matrix.arch }}"
+          echo "Pulling ${PUSHED}..."
+          sudo podman pull "${PUSHED}"
+          # A node keeps the name that its ISO was built with. That of a rehearsal
+          # is the release's, on this runner only: k4all-upgrade reads the version
+          # from it.
+          if [ "${PUSHED}" != "${OCI_IMAGE}" ]; then
+            sudo podman tag "${PUSHED}" "${OCI_IMAGE}"
+          fi
 
       - name: Build ISO (${{ matrix.mode }} / ${{ matrix.arch }})
         run: |
@@ -635,12 +685,18 @@ jobs:
 
       - name: Build upgrade graph and bridge script
         if: steps.published.outputs.published == 'false'
+        env:
+          # What this run pushed, and the VM test installed. Not what the tag
+          # names by now: when that is another image, the next step is red.
+          DIGEST: ${{ needs.push-manifest.outputs.digest }}
         run: |
           python3 -m pip install --user pyyaml
-          # every listed release must already be in the registry; the
-          # cluster patches keep the manifest and the sha256 that the graph
-          # of the Latest release gives them (release-graph.sh)
+          # every listed release must already be in the registry, with the
+          # image that the graph of the Latest release gives it; the
+          # cluster patches keep the manifest and the sha256 of that graph
+          # (release-graph.sh)
           bootc/upgrade/release-graph.sh isos/upgrade-graph.json \
+            --digest "${VERSION}=${DIGEST}" \
             --resolve-digests --require-digests
           # indexDigest, never digest: k4all-upgrade up to v2.6.0 stops in
           # HOLD on a release named by digest (see build-graph.py)
@@ -934,9 +990,18 @@ jobs:
           # Kept with the assets: the release job publishes only while the
           # graph before is still this one.
           GRAPH_BEFORE: out/graph-before.json
+          GH_TOKEN: ${{ github.token }}   # release-checks.py: is the image release out?
+          REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
         run: |
           set -euo pipefail
-          bootc/upgrade/release-graph.sh out/upgrade-graph.json \
+          ARGS=()
+          if [ "$REHEARSAL" = true ]; then
+            # Its image release may be a rehearsal too, with an image of its own name.
+            DIGEST="$(python3 bootc/upgrade/release-checks.py image "$IMAGE_NAME" \
+              "$IMAGE_RELEASE" --rehearsal)"
+            ARGS=(--digest "${IMAGE_RELEASE}=${DIGEST}")
+          fi
+          bootc/upgrade/release-graph.sh out/upgrade-graph.json "${ARGS[@]}" \
             --resolve-digests --require-digests \
             --manifest "${VERSION}=out/k4all-release.yaml" \
             --manifest "${IMAGE_RELEASE}=${RUNNER_TEMP}/image-release.yaml"
@@ -948,9 +1013,14 @@ jobs:
         # Each indexDigest is the registry's; each manifestSha256 is the
         # sha256 of its manifest: the published asset of an older cluster
         # patch, the file just stamped for this one.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
         run: |
+          ARGS=()
+          if [ "$REHEARSAL" = true ]; then ARGS=(--rehearsal "$IMAGE_RELEASE"); fi
           python3 bootc/upgrade/release-checks.py graph out/upgrade-graph.json \
-            --manifest "${VERSION}=out/k4all-release.yaml"
+            --manifest "${VERSION}=out/k4all-release.yaml" "${ARGS[@]}"
 
       - name: Where the VM test takes the ISO of the image release from
         # The published release, or, for a rehearsal whose image release is
@@ -1088,14 +1158,19 @@ jobs:
         # Otherwise: run all the jobs again, so that the VM test syncs the
         # new graph.
         if: steps.published.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ needs.cluster-patch.outputs.rehearsal }}
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           bootc/upgrade/graph-before.sh "$RUNNER_TEMP/graph-before-now.json"
           python3 bootc/upgrade/release-path.py unchanged \
             assets/graph-before.json "$RUNNER_TEMP/graph-before-now.json"
+          ARGS=()
+          if [ "$REHEARSAL" = true ]; then ARGS=(--rehearsal "$IMAGE_RELEASE"); fi
           python3 bootc/upgrade/release-checks.py graph assets/upgrade-graph.json \
-            --manifest "${VERSION}=assets/k4all-release.yaml"
+            --manifest "${VERSION}=assets/k4all-release.yaml" "${ARGS[@]}"
 
       - name: Release body
         # bootc/upgrade/release-body-cluster-patch.md (no ISO table, no

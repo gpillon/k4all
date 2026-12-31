@@ -269,6 +269,15 @@ kill() {
 """
 # `timeout -k 30 6` ends its command once the hop has been asked for, not after 6 s.
 TIMEOUT = r"""#!/bin/bash
+# lab-sampler.sh is a program of its own, and a whole hop takes seconds here: one that starts late
+# would see nothing of it. So lab-hop.sh's hop begins once the sampler has written a line. After
+# two minutes, or with $C/no-samples, it begins without one: the scripts must say what is missing.
+if [ "${4##*/} ${5:-} ${7:-}" = "lab-cluster-upgrade.sh hop $C/out" ]; then
+    for ((try = 0; try < 2400; try++)); do
+        if [ -s "$7/evidence/cluster/samples.jsonl" ] || [ -e "$C/no-samples" ]; then break; fi
+        command sleep 0.05
+    done
+fi
 [ "$3" = 6 ] || exec /usr/bin/timeout "$@"
 shift 3
 setsid "$@" &
@@ -467,13 +476,15 @@ def test_an_install_whose_fault_broke_nothing_is_red(lab):
     script.write_text(text.replace('[ "${LAB_FAULT:-}" = no-join ]', "false"))
     proc = install(lab, "lab-2node", LAB_FAULT="no-join")
     assert proc.returncode == 1, proc.stdout
-    assert result(lab)["failures"] == ["the fault no-join broke nothing: the join of the last worker is not red"]
+    assert result(lab)["failures"] == ["the fault no-join broke nothing: the join of the last node is not red"]
 
 
 FAULTS = {"no-join": None, "stuck-pdb": ("cluster", "readiness-before"), "failed-unit": ("worker2", "systemd"),
           "ceph-unhealthy": ("cluster", "ceph"), "lost-vmi": ("cluster", "guest"),
           "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync"),
-          "cilium-agent": ("cluster", "cni"), "old-image": ("cluster", "old-image")}
+          "cilium-agent": ("cluster", "cni"), "old-image": ("cluster", "old-image"),
+          "etcd-away": ("cluster", "etcd-members"), "address-away": ("cluster", "api-address"),
+          "etcd-stays-away": ("cluster", "etcd-members")}
 
 
 def write_result(tmp_path, fault, lines, code=1, failures="", times=""):
@@ -500,13 +511,13 @@ def test_every_fault_of_the_workflow_has_a_check_that_it_must_turn_red():
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_fault_that_broke_nothing_is_red_and_says_so(tmp_path, fault):
     checks = {node: "".join("PASS %-18s fine\n" % name for name in (
-        "systemd", "ceph", "guest", "sync", "readiness-before", "cni", "old-image"))
+        "systemd", "ceph", "guest", "sync", "readiness-before", "cni", "old-image", "etcd-members", "api-address"))
               for node in ("control", "worker1", "worker2", "cluster")}
     code, got = write_result(tmp_path, fault, checks, code=0, times="install 5\n")
     assert code == 1 and got["passed"] is False
     [failure] = got["failures"]
     assert failure.startswith("the fault %s broke nothing: " % fault), failure
-    assert (FAULTS[fault] or ("", "the join of the last worker"))[1] + " is not red" in failure
+    assert (FAULTS[fault] or ("", "the join of the last node"))[1] + " is not red" in failure
 
 
 @pytest.mark.parametrize("fault", FAULTS)
@@ -526,7 +537,7 @@ def test_a_fault_that_did_its_work_has_its_own_line_only(tmp_path, fault):
      "broke nothing: systemd is not red"),
     ("lost-vmi", {"cluster": "FAIL hop x\n"}, "", "proved nothing: there is no verdict of guest"),
     ("no-join", {}, "cannot fetch the worker ISO of v2.7.7\n",
-     "proved nothing: there is no verdict of the join of the last worker"),
+     "proved nothing: there is no verdict of the join of the last node"),
     # the OSD stopped, and the sync was not held: that fault did break something
     ("hold", {"cluster": "FAIL held the sync started\n"}, "", "proved nothing: there is no verdict of sync"),
 ])
@@ -733,6 +744,21 @@ def test_only_the_installer_s_vm_gets_a_monitor(tmp_path, name, directory, monit
                           env=dict(os.environ, LAB_QEMU=str(real), WORK_DIR=work))
     assert proc.stdout.splitlines() == args + (
         ["-monitor", "unix:%s/monitor.sock,server=on,wait=off" % work] if monitor else [])
+
+
+def test_the_installer_s_vm_gets_a_port_for_its_log_when_somebody_asks(tmp_path):
+    real = tmp_path / "real"
+    real.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+    real.chmod(0o755)
+    for name, wanted in (("k4all-install", True), ("k4all-boot", False)):
+        proc = subprocess.run([os.path.join(TESTS, "lab", "qemu", "qemu-system-x86_64"), "-name", name, "-x"],
+                              capture_output=True, text=True, check=True,
+                              env=dict(os.environ, LAB_QEMU=str(real), WORK_DIR="/w", INSTALLER_LOG="/w/installer.log"))
+        # the last of all: QEMU gives the places in order, and the network card is named after its own
+        assert proc.stdout.splitlines()[-6:] == [
+            "-device", "virtio-serial-pci", "-chardev", "file,id=installer,path=/w/installer.log",
+            "-device", "virtserialport,chardev=installer,name=org.fedoraproject.anaconda.log.0"] if wanted else (
+                proc.stdout.splitlines() == ["-name", name, "-x"])
 
 
 def test_a_red_node_does_not_hide_the_others(lab):

@@ -2,7 +2,8 @@
 # lab-cluster.sh up VERSION SIZE     install a k4all cluster from the ISOs of
 #                                    the release VERSION, without a person: one
 #                                    control plane and the workers of SIZE
-#                                    (lab-3node: two, lab-2node: one). Exit 0
+#                                    (lab-3node: two, lab-2node: one), or three
+#                                    control planes (lab-3control). Exit 0
 #                                    when all have joined and are Ready
 # lab-cluster.sh serve GRAPH         serve the upgrade graph GRAPH to the nodes,
 #                                    until `down`, and make every node read it,
@@ -38,10 +39,16 @@
 # kickstart. So the control plane is installed with the kickstart of its own ISO, where
 # only that word is another one (lab-cni-checks.py). The workers take the cluster's.
 #
-# The published ISOs have no way to give a worker its cluster. So the join is
+# lab-3control: three control planes and no worker, and kube-vip gives the API an address of
+# its own, LAB_API_IP. An admin asks for that too when the first node is installed, so it is
+# in the same kickstart (lab-control-checks.py). The other two are installed from the ISO for
+# a control plane, as it is published. These disks are never golden: the install and the two
+# joins are a part of what this size is for.
+#
+# The published ISOs have no way to give a node its cluster. So the join is
 # the README's, over SSH: generate_join.sh here, join_cluster.sh there.
 #
-# LAB_FAULT=no-join: the last worker never joins, to see a scenario red.
+# LAB_FAULT=no-join: the last node never joins, to see a scenario red.
 # shellcheck disable=SC2154 # LAB_*: from network.env
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +64,7 @@ MEM_DEFAULT=12288
 [ "$WORKLOADS" = none ] || MEM_DEFAULT=13312    # three fit in 48 GiB, just
 export MEM_MB="${NODE_MEM_MB:-$MEM_DEFAULT}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${NODE_DISK:-100G}"
 JOIN_TIMEOUT="${JOIN_TIMEOUT:-600}"     # seconds, for the command on one worker
+CONTROL_JOIN_TIMEOUT="${CONTROL_JOIN_TIMEOUT:-1200}"    # on a control plane: etcd gets a member too
 READY_TIMEOUT="${READY_TIMEOUT:-900}"   # from the last join to all Ready
 POLL="${POLL:-10}"
 # An installer's console that ends at "Starting ... Switch Root..." for this long
@@ -75,6 +83,10 @@ say() { echo "$(date -u +%T) $*"; }
 # A failure while golden disks are tried is no verdict: an install follows.
 failure() { say "${TRYING:-FAIL} $*"; echo "$*" >>"$CLUSTER_DIR/failures"; }
 nodes() { cat "$CLUSTER_DIR/nodes"; }
+kind_of() { # NAME: which ISO it is installed from, and what it is then
+    case "$1" in control) echo bootstrap ;; control*) echo control ;; *) echo worker ;; esac
+}
+three_controls() { grep -qx control2 "$CLUSTER_DIR/nodes"; }
 address() { "$HERE/lab-network.sh" node "$1" | cut -d' ' -f3; }
 on() { # NAME CMD...
     local ip
@@ -106,9 +118,14 @@ start_node() { # NAME ROLE COMMAND...
 
 start_install() { # NAME
     # stalled() looks at the install, and has a remedy.
-    local kind=worker qemu env=("INSTALL_STALL_SECONDS=0")
-    [ "$1" != control ] || kind=bootstrap
-    [ "$kind $CNI" != "bootstrap cilium" ] || env+=("KS_FILE=$CLUSTER_DIR/cilium.ks" "HTTP_PORT=$KS_PORT")
+    local kind qemu ks="" env=("INSTALL_STALL_SECONDS=0")
+    kind=$(kind_of "$1")
+    if [ "$kind" = bootstrap ]; then
+        [ "$CNI" != cilium ] || ks=cilium.ks
+        ! three_controls || ks=kube-vip.ks      # made from cilium.ks when the cluster has Cilium
+    fi
+    [ -z "$ks" ] || env+=("KS_FILE=$CLUSTER_DIR/$ks" "HTTP_PORT=$KS_PORT")
+    ! three_controls || env+=("INSTALLER_LOG=$CLUSTER_DIR/$1/installer.log")
     # With a monitor, for nudge. Without one the install is the same.
     ! qemu=$(command -v qemu-system-x86_64) || env+=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
     if [ "$WORKLOADS" != none ]; then
@@ -119,9 +136,18 @@ start_install() { # NAME
     say "$1: installing"
 }
 
-cilium_kickstart() { # CLUSTER_DIR/cilium.ks, from the bootstrap ISO
-    xorriso -osirrox on -indev "$CLUSTER_DIR/iso/bootstrap.iso" -extract /osbuild.ks "$CLUSTER_DIR/iso.ks" 2>/dev/null \
-        && "$HERE/lab-cni-checks.py" kickstart <"$CLUSTER_DIR/iso.ks" >"$CLUSTER_DIR/cilium.ks"
+iso_kickstart() { # CLUSTER_DIR/iso.ks, from the bootstrap ISO
+    xorriso -osirrox on -indev "$CLUSTER_DIR/iso/bootstrap.iso" -extract /osbuild.ks "$CLUSTER_DIR/iso.ks" 2>/dev/null
+}
+
+cilium_kickstart() { # CLUSTER_DIR/cilium.ks
+    iso_kickstart && "$HERE/lab-cni-checks.py" kickstart <"$CLUSTER_DIR/iso.ks" >"$CLUSTER_DIR/cilium.ks"
+}
+
+kube_vip_kickstart() { # CLUSTER_DIR/kube-vip.ks, with Cilium when the cluster has it
+    local from="$CLUSTER_DIR/cilium.ks"
+    if [ "$CNI" = calico ]; then iso_kickstart && from="$CLUSTER_DIR/iso.ks" || return 1; fi
+    "$HERE/lab-control-checks.py" kickstart "$LAB_API_IP/${LAB_SUBNET#*/}" <"$from" >"$CLUSTER_DIR/kube-vip.ks"
 }
 
 boots() { # NAME BOOT_ID BOOT_TIME of each node
@@ -241,6 +267,12 @@ install_again() { # NAME: exit 1, with the failure, when it cannot be
     unset "SINCE[$1]" "NUDGED[$1]"
 }
 
+# Why an installer gave up, when its kickstart lets it tell (lab-control-checks.py).
+installer_says() { # NAME
+    sed -n '/k4all-lab: the installer gives up/,/k4all-lab: that is all/p' "$CLUSTER_DIR/$1/install-serial.log" 2>/dev/null \
+        | tr -d '\r' | sed "s/^/    [$1] /" || true
+}
+
 wait_installed() {
     local name waiting bad=0
     local -A SINCE=() NUDGED=()
@@ -248,10 +280,12 @@ wait_installed() {
     while [ -n "$waiting" ]; do
         for name in $waiting; do
             if [ -s "$CLUSTER_DIR/$name/up" ]; then
+                rm -f "$CLUSTER_DIR/$name/installer.log"
                 if [ "$(cat "$CLUSTER_DIR/$name/up")" = 0 ]; then say "$name: is on"
                 else failure "$name: its checks after the install failed"; bad=1; fi
             elif ! alive "$name"; then
                 failure "$name: the install or the first boot failed"; bad=1
+                installer_says "$name"
             elif stalled "$name"; then
                 ! install_again "$name" || continue
                 bad=1
@@ -268,12 +302,14 @@ wait_installed() {
 }
 
 join() { # NAME
-    local code
+    local code kind limit=$JOIN_TIMEOUT
+    kind=$(kind_of "$1")
+    [ "$kind" = worker ] || limit=$CONTROL_JOIN_TIMEOUT
     say "$1: joining"
     # sudo writes command lines to the journal, which is public later: the
-    # code, with its token, goes through stdin only.
+    # code, with its token and a control plane's key, goes through stdin only.
     code=$(on control "sudo env HOME=/root KUBECONFIG=/etc/kubernetes/admin.conf \
-            /var/opt/k4all/bin/generate_join.sh worker --unattended" \
+            /var/opt/k4all/bin/generate_join.sh $kind --unattended" \
             2>"$CLUSTER_DIR/$1/generate-join.log" | grep '^kubeadm join ' | base64 -w0) || true
     if [ -z "$code" ]; then
         failure "$1: the control plane made no join command"
@@ -281,10 +317,10 @@ join() { # NAME
         return 1
     fi
     # shellcheck disable=SC2016 # the node's shell expands it
-    if ! timeout "$JOIN_TIMEOUT" "$0" ssh "$1" \
+    if ! timeout "$limit" "$0" ssh "$1" \
             'sudo env HOME=/root bash -c '\''read -r code; exec /var/opt/k4all/bin/join_cluster.sh "$code"'\' \
             <<<"$code" >"$CLUSTER_DIR/$1/join.log" 2>&1; then
-        failure "$1: join_cluster.sh failed, or took more than ${JOIN_TIMEOUT}s"
+        failure "$1: join_cluster.sh failed, or took more than ${limit}s"
         tail -40 "$CLUSTER_DIR/$1/join.log" | sed 's/^/    /'
         return 1
     fi
@@ -305,20 +341,20 @@ wait_ready() {
 }
 
 up() { # VERSION SIZE
-    local names kinds start name kind pids=() bad=0
+    local names kinds="bootstrap worker" golden=${USE_GOLDEN:-} start name kind pids=() bad=0
     case "$2" in
         lab-3node) names="control worker1 worker2" ;;
         lab-2node) names="control worker1" ;;
-        *) echo "SIZE is lab-3node or lab-2node, not '$2'" >&2; return 2 ;;
+        lab-3control) names="control control2 control3" kinds="bootstrap control" golden="" ;;
+        *) echo "SIZE is lab-3node, lab-2node or lab-3control, not '$2'" >&2; return 2 ;;
     esac
-    kinds="bootstrap worker"
     mkdir -p "$CLUSTER_DIR"
     : >"$CLUSTER_DIR/times"
     : >"$CLUSTER_DIR/failures"
     : >"$CLUSTER_DIR/stalls"
     tr ' ' '\n' <<<"$names" >"$CLUSTER_DIR/nodes"
     # A node that must not join cannot come from a cluster it is in.
-    if [ "${USE_GOLDEN:-}" = true ] && [ "${LAB_FAULT:-}" != no-join ] && from_golden "$1" "$2"; then
+    if [ "$golden" = true ] && [ "${LAB_FAULT:-}" != no-join ] && from_golden "$1" "$2"; then
         return 0
     fi
 
@@ -333,6 +369,8 @@ up() { # VERSION SIZE
     say "the ISOs of $1 are here"
     [ "$CNI" = calico ] || cilium_kickstart \
         || { failure "the bootstrap ISO of $1 has no kickstart that could ask for Cilium"; return 1; }
+    ! three_controls || kube_vip_kickstart \
+        || { failure "the bootstrap ISO of $1 has no kickstart that could ask for kube-vip"; return 1; }
 
     start=$SECONDS
     for name in $names; do
@@ -350,6 +388,7 @@ up() { # VERSION SIZE
     echo "install $((SECONDS - start))" >>"$CLUSTER_DIR/times"
     # As generate_join.sh does when a person runs it.
     for name in ${names#control }; do
+        [ "$(kind_of "$name")" = worker ] || continue
         on control "$KC label node --overwrite $(on "$name" hostname) node-role.kubernetes.io/worker="
     done
     say "$(nodes | wc -l) nodes of $1 are Ready after $((SECONDS - start)) s"
@@ -421,9 +460,14 @@ logs() { # OUT
         fi
     done
     # No check reads it. It is no .gz: one that is cut off would stop the upload (lab-redact.py).
-    mkdir -p "$1/evidence/control"
-    timeout 90 "$0" ssh control sudo sh -s collect etcd <"$HERE/lab-keep-ceph-logs.sh" \
-        >"$1/evidence/control/etcd.log" || say "control: not all of etcd's log"
+    for name in $(nodes | grep ^control); do
+        mkdir -p "$1/evidence/$name"
+        timeout 90 "$0" ssh "$name" sudo sh -s collect etcd <"$HERE/lab-keep-ceph-logs.sh" \
+            >"$1/evidence/$name/etcd.log" || say "$name: not all of etcd's log"
+        ! three_controls || timeout 60 "$0" ssh "$name" \
+            "sudo sh -c 'tail -c 5000000 /var/log/pods/kube-system_kube-vip-*/kube-vip/*.log'" </dev/null \
+            >"$1/evidence/$name/kube-vip.log" 2>&1 || say "$name: not all of kube-vip's log"
+    done
 }
 
 stop() {
@@ -451,7 +495,7 @@ switch_off() { # NAME: exit 1 when it is not gone
 
 down() {
     local name
-    for name in $(nodes 2>/dev/null) graph watch; do switch_off "$name" || true; done
+    for name in $(nodes 2>/dev/null) graph watch control-watch control-ready; do switch_off "$name" || true; done
 }
 
 COMMAND="${1:-}"

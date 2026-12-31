@@ -212,6 +212,8 @@ export interface ChangeContext {
   mainBridgePutBack?: boolean;
   /** true: the operator refused to turn features.ovsCni off (condition SecondaryNetworks). */
   ovsCniPutBack?: boolean;
+  /** true: the cluster has one node, which is cordoned and never drained. */
+  singleNode?: boolean;
 }
 
 /** The two install fields whose change the cluster's state explains (model/cni.ts). */
@@ -399,7 +401,7 @@ export function describeChanges(
     const fmt = (v: unknown) => FIELD_FORMAT[fieldKey]?.(v) ?? formatValue(v, info?.fallback);
     let effect =
       path[0] === 'nodes' && path[1] !== 'rollout' && nodeAction
-        ? NODE_ACTION_EFFECT[nodeAction]
+        ? (ctx.singleNode ? SINGLE_NODE_ACTION_EFFECT : NODE_ACTION_EFFECT)[nodeAction]
         : FIELD_EFFECT[fieldKey]?.(after) ?? installFieldEffect(fieldKey, after, ctx);
     // A cleared kubelet field gets back what kubelet-config had before k4all.
     const cleared =
@@ -493,14 +495,33 @@ const NODE_ACTION_EFFECT: Record<NodeAction, Effect> = {
   'drain-restart': {
     severity: 'danger',
     consequence:
-      'Every node, one at a time, is drained and its kubelet restarts with a fresh CPU manager ' +
-      'state. The plan above lists the order.',
+      'Every node, one at a time, is drained and its kubelet restarts. The plan above lists the ' +
+      'order.',
   },
   'drain-reboot': {
     severity: 'danger',
     consequence:
       'Every node, one at a time, is drained and reboots with the new kernel arguments. The plan ' +
       'above lists the order.',
+  },
+};
+
+/** The same on a cluster of one node, which is cordoned and not drained. */
+const SINGLE_NODE_ACTION_EFFECT: Record<NodeAction, Effect> = {
+  restart: {
+    severity: 'warning',
+    consequence: 'kubelet restarts, without a cordon: running pods keep running.',
+  },
+  'drain-restart': {
+    severity: 'warning',
+    consequence:
+      'The node is cordoned and its kubelet restarts: running pods keep running, and settings that ' +
+      'they do not fit are refused.',
+  },
+  'drain-reboot': {
+    severity: 'danger',
+    consequence:
+      'The node is cordoned and reboots with the new kernel arguments: the workloads stop.',
   },
 };
 

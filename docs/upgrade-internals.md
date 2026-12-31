@@ -21,20 +21,24 @@ it is waited for. The node makes the checks that the hop makes before its own do
 - An older node is drained first and downloads in its hop. So is a node that gives no answer for 5 minutes.
 
 1. **Preflight.** Nothing is changed yet. The hop waits, or stops in HOLD, unless:
-   - no other image is staged, and there is enough space;
+   - no other image is staged, and there is enough space, from v2.8.5 also [on `/boot`](#room-on-boot);
    - the API server answers and all nodes are Ready. After a boot that can take a minute, so a control plane waits up to 5;
    - it is this node's turn: see [Hops from the command line](upgrade-several-nodes.md#from-the-command-line);
    - on a control plane, no bridge or network of the Network page is in work. From v2.8.5 the hop also waits for a change
      that nobody confirmed and that could not be undone on a node, until that is repaired or accepted.
-     `k4all-upgrade status` has the network, the node and the command that accepts it;
+     `k4all-upgrade status` has the network, the node and the command that accepts it. The tool of an older release does
+     not wait for that. So with several control planes, make no network change with a time to confirm until every control
+     plane runs v2.8.5;
    - the drain of this node can end: see [Drains that never end](upgrade-drains.md#drains-that-never-end);
    - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one;
    - from v2.8.5, the release is at most one Kubernetes minor ahead of the control plane of this node. Only a control plane that
      [a restore left behind](upgrade-stopped.md#the-control-plane-is-older-than-the-kubelet) can meet one.
 2. **Backup**, to `/var/lib/k4all/upgrade/backup/<from>-<to>/`. On a control plane that is etcd, the certificates and the
    settings, on a worker the settings of the kubelet.
-3. **Stage.** The node downloads the image, or finds the one that it downloaded before its drain. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
-   the k4all-operator. From v2.8.3 the tool then [reads the graph again](upgrade-settings.md#saved-plans).
+3. **Stage.** The node downloads the image, or finds the one that it downloaded before its drain. It gets the annotation
+   `k4all.magesgate.com/upgrade-in-progress`, which pauses the k4all-operator. From v2.8.3 the tool then
+   [reads the graph again](upgrade-settings.md#saved-plans). From v2.8.5 it checks `/boot` again before that annotation, with
+   the real size of the new system.
 4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
    the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
    supports that. After a HOLD here, `kubeadm` runs again, unless it had ended well.
@@ -64,8 +68,9 @@ it is waited for. The node makes the checks that the hop makes before its own do
    - An API server that does not answer is no failure: the node waits for it, and `status` says so as `Waiting:`.
    - To a release before v2.8.6 only the bootstrap node syncs: see [When the bootstrap node is
      lost](upgrade-several-nodes.md#when-the-bootstrap-node-is-lost).
-   - A component with `uninstall refused:` holds nothing. It waits for you, and `status` shows it: see
-     [virtualization.md](virtualization.md#turn-it-off).
+   - A component with `uninstall refused:` holds nothing, and from v2.8.5 neither does one that waits behind it
+     (`uninstall queued:`). It waits for you, and `status` shows it: see
+     [Components that are turned off](#components-that-are-turned-off).
    - After a new operator, and with a Cilium that k4all manages, the node waits until that operator has checked Cilium, 5
      minutes at most. It restarts its own Cilium agent when the settings changed.
    - The operator comes with the release. If you install another one by hand, the sync waits 45 minutes for the one that the
@@ -91,6 +96,7 @@ sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the nod
 | `upgrade-target` | operator | the release that this node has to go to now |
 | `upgrade-download` | operator | the release whose image this node downloads now, before its drain. It starts no hop, and goes when `upgrade-target` comes |
 | `upgrade-download-state` | node | the answer: `<release> Downloading`, `<release> Done` or `<release> Failed: <why>` |
+| `upgrade-asked` (from v2.8.4) | operator | the step that it asked this node for, and the target of that upgrade. It stays when you [give the step up](upgrade-several-nodes.md#a-step-that-you-gave-up), so the operator knows that. It goes when the step is done, with a retry, a Stop or another target |
 | `upgrade-cordoned` | operator | who cordoned the node: the operator uncordons only what it cordoned |
 | `draining` (a label) | operator, node | `true` from the cordon to the uncordon. The operator's own pod prefers other nodes |
 | `upgrade-in-progress` | node | the operator changes no component while a node has it |
@@ -131,6 +137,21 @@ The sync of a release writes the ReleaseManifest, and the operator moves the com
 - **A Helm step that was cut off is done again.** When the operator stops in the middle of an installation or an
   upgrade, the next one waits a minute, then goes on: a first installation takes over what is there, and an upgrade goes
   back to the last good revision and starts again. Nothing is uninstalled.
+
+### Components that are turned off
+
+The status of each component is in the ReleaseManifest:
+
+```bash
+kubectl get releasemanifest k4all -o json | jq '.status.components | map_values({state, message})'
+```
+
+| `message` has | What it means, and what to do |
+|---|---|
+| `uninstall refused: <reason>` | something would be lost, such as [your VMs](virtualization.md#turn-it-off), or (from v2.8.4) a manifest that says what to delete cannot be read. The component stays as it is, and is uninstalled when the reason is gone. When the manifest does not come back: delete the objects of the component by hand, or keep them, and set the component `Unmanaged` |
+| `its install had failed half way, and this stays in the cluster: …` (from v2.8.4) | the feature was turned off after an install that failed. The message names what is there. k4all does not delete it, because some of it can be yours. Turn the feature on again, or delete by hand what nothing uses: the message goes within an hour after that. An Event `LeftInCluster` says the same |
+
+Neither holds an upgrade.
 
 ## Disk space and old images
 
@@ -187,3 +208,110 @@ It keeps what the pass keeps, but does not wait for 3 looks. When it cannot tell
 node or in a hop on HOLD past its preflight, it prints `REFUSED` with the reason and exits with 1. Then uncordon the
 node, or finish the hop: see [HOLD](upgrade-stopped.md). If the hop itself needs the space, remove single
 images that you know with `sudo crictl rmi <image>`.
+
+### Room on /boot
+
+`/boot` is a small filesystem of its own. It holds the kernel, the initramfs and, on arm64, the device trees of each OS
+image that the node can boot: the one that runs, and the one of a rollback. k4all's installer makes it 1 GiB. It is
+smaller on a node with a layout of your own, or on one that began as Fedora CoreOS (350 MB).
+
+The files of a new system come to `/boot` only while the node shuts down for the reboot of the hop. When the space is
+short, ostree first removes the system of the rollback. When that is not enough either, **the node boots the old release
+again**, after its drain, and with a new Kubernetes after `kubeadm`. The hop is then on HOLD with `the node rebooted but
+is still on …`, and `journalctl -b -u ostree-boot-complete` has the reason.
+
+From v2.8.5 the tool counts first, and stops in HOLD with `/boot is too full for …`:
+
+- **before the download**, with the size of the system that runs. The size of the new one is not known yet;
+- **after the download**, with the real size, before `kubeadm` and the drain of the tool. A new system with the same
+  kernel, initramfs and device trees as one that is there needs no room.
+
+From v2.8.6 the image is downloaded before the k4all-operator drains the node. Both checks are then made before that drain
+too: the download fails with the same words, and the node keeps its pods. Once there is room, the upgrade goes on.
+
+It counts what is free, and what ostree removes by itself: every system except the one that runs and pinned ones. 4 MiB
+have to stay free. There is no setting for it.
+
+```bash
+df -h /boot
+sudo du -sh /boot/ostree/*     # one folder for each system
+sudo ostree admin status       # "Pinned: yes": ostree never removes this one
+```
+
+- Is a system pinned that you do not need? `sudo ostree admin pin --unpin <number>`, where the first line of `ostree admin
+  status` is number 0.
+- Are there files of your own in `/boot`? Move them away.
+- Otherwise `/boot` is too small. [Install the node again](upgrade-reinstall.md), with k4all's layout. For an arm64 node on
+  its way to v2.8.5 there is [a way without a new
+  installation](#a-small-boot-on-arm64-on-the-way-to-v285).
+
+Do not delete anything under `/boot/ostree` by hand. The boot entries need these files, and ostree copies missing device
+trees again at the next hop. The only exception is step 3 [below](#a-small-boot-on-arm64-on-the-way-to-v285).
+
+**On arm64**, an image before v2.8.5 has 106 MB of device trees, and needs 218 MB on `/boot`. From v2.8.5 the images have
+none, as Fedora CoreOS from Fedora 45, and need about 112 MB. The tool of a release before v2.8.5 does not look at `/boot`,
+so check it yourself before a hop from there: two systems have to fit.
+
+#### A small /boot on arm64, on the way to v2.8.5
+
+An arm64 node on v2.8.0 reaches v2.8.5 through v2.8.3, whose image has the device trees. With a `/boot` of 350 MB, v2.8.3
+does not fit beside v2.8.0. It fits when the device trees stay away from `/boot`: ostree copies none, for any system, when it
+finds `OSTREE_SYSROOT_DEBUG=no-dtb` in its environment.
+
+> **Know what this is before you use it.** The switch is an aid for testing in ostree's source, not a setting that ostree
+> documents or promises to keep. It is tried on one arm64 node (UEFI, ACPI) with a `/boot` of 350 MB, which the
+> k4all-operator updated from v2.8.0 to v2.8.3, and on a test VM (x86_64 with the device trees of v2.8.3, ostree 2026.4).
+> The way back is tried only on the VM. Have a [backup](upgrade-reinstall.md) on another machine and a console at the node.
+> The other way is to install the node again.
+
+1. Look whether the node can do without the files, and which ostree it has:
+
+   ```bash
+   ls -d /sys/firmware/acpi/tables                       # is there: the firmware describes the hardware itself
+   sudo grep -r '^devicetree ' /boot/loader/entries/     # prints nothing: no boot entry loads a device tree
+   ostree --version | head -2                            # 2026.4 is the one of the test VM
+   ```
+
+   Is one of the first two different? Then stop here: this node may need a device tree to boot.
+
+2. Turn the switch on for systemd and all that it starts. That covers the step in the shutdown, which writes to `/boot`,
+   and `k4all-upgrade`, with its own way back too. The file goes along into the new system:
+
+   ```bash
+   sudo mkdir -p /etc/systemd/system.conf.d
+   printf '[Manager]\nDefaultEnvironment=OSTREE_SYSROOT_DEBUG=no-dtb\n' |
+     sudo tee /etc/systemd/system.conf.d/50-ostree-no-dtb.conf
+   sudo restorecon -R /etc/systemd/system.conf.d
+   sudo systemctl daemon-reload
+   sudo systemd-run -q --wait --pipe env | grep OSTREE   # OSTREE_SYSROOT_DEBUG=no-dtb
+   ```
+
+   **When the last command prints nothing, stop here**: the switch is not on, and the device trees would be copied.
+
+3. Take the device trees away that are on `/boot` already. Do this only with the switch on: without it ostree copies them
+   again at the next hop.
+
+   ```bash
+   sudo unshare -m sh -c "mount -o remount,rw /boot; find /boot/ostree/*/dtb -mindepth 1 -delete"
+   df -BM /boot                                          # about 112 MB used by one system
+   ```
+
+4. Make the hop to v2.8.3 as [always](upgrades.md). After the reboot `sudo bootc status` has the new release and the old
+   one as the rollback, and `df -BM /boot` says about 224 MB used.
+5. Go on to v2.8.5, whose image has no device trees. Remove the switch when no system in `sudo bootc status` is older than
+   v2.8.5:
+
+   ```bash
+   sudo rm /etc/systemd/system.conf.d/50-ostree-no-dtb.conf
+   sudo systemctl daemon-reload
+   ```
+
+**The way back** to the release before needs the switch too:
+
+```bash
+sudo systemd-run --wait --pipe bootc rollback && sudo systemctl reboot
+```
+
+**Do not type `sudo bootc rollback` alone.** A shell does not have the switch, so that command copies the device trees and
+ends with `No space left on device`. `/boot` is then full, and the boot entries are as before. To clean up, run
+`sudo ostree admin cleanup` and the first command of step 3.

@@ -269,16 +269,20 @@ def forgotten(pull, labels, reviews, events, now):
 
 
 # --- a release on its way ------------------------------------------------------------
-def held(release, latest):
-    """Why nothing merges while ``release`` (in_flight.Release) waits to become
-    the Latest one. The same text in each run, so the track's issue says it
-    once."""
+def held(release, latest, track="cluster"):
+    """Why ``track`` merges and prepares nothing while ``release`` (in_flight.Release) waits
+    to become the Latest one. The same text in each run, so the track's issue says it once."""
+    again, wait = {
+        "cluster": (AGAIN, "two weeks"),
+        "node": (AGAIN.replace("cluster", "node"), "a week, or a quarter after the last Monday of the month"),
+        "minor": ("start this again with `gh workflow run minor-release.yaml --repo gpillon/k4all -f dry_run=false`",
+                  "a month")}[track]
     if release.hangs:
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
                 "it or give it up in `%s` (docs/releasing.md, \"One candidate at a time\"), then %s"
-                % (release.tag, in_flight.NORMAL.days, latest, RELEASES, AGAIN))
+                % (release.tag, in_flight.NORMAL.days, latest, RELEASES, again))
     return ("the release %s is on its way, and Latest is still %s. This waits for the next run after "
-            "its promotion, up to two weeks. To be faster, %s" % (release.tag, latest, AGAIN))
+            "its promotion, up to %s. To be faster, %s" % (release.tag, latest, wait, again))
 
 
 # --- what the job with the bot's key was told --------------------------------------------
@@ -313,10 +317,11 @@ def listed(reasons):
     return "\n".join("- " + one_line(reason) for reason in short(reasons))
 
 
-def waits(reasons, on_the_way, stopped, merges):
+def waits(reasons, on_the_way, stopped, merges, again=AGAIN):
     """The comment that says why the pull request waits. on_the_way: the
     releases that it waits for, when nothing is wrong. stopped: how a person
-    stopped it. merges: whether the bot merges anything by itself."""
+    stopped it. merges: whether the bot merges anything by itself. again: how a person starts
+    the track again."""
     only_a_release, reasons = not reasons, reasons + on_the_way
     if stopped:
         text = ("Somebody stopped this:\n\n%s\n\nThe release bot leaves it open, keeps it up to "
@@ -329,7 +334,7 @@ def waits(reasons, on_the_way, stopped, merges):
     elif merges:
         text = ("This waits for a human. The release bot did not merge it:\n\n%s\n\nMerge it by "
                 "hand, or %s: it makes a new commit and looks again. Close it when somebody else's "
-                "work is in it: the next run then opens a new one." % (listed(reasons), AGAIN))
+                "work is in it: the next run then opens a new one." % (listed(reasons), again))
     elif reasons:
         text = REPORT_ONLY + "Otherwise it would not merge it now either:\n\n" + listed(reasons)
     else:

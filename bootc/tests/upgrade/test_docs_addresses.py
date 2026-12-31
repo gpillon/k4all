@@ -469,3 +469,9 @@ def test_a_wrong_link_between_our_own_pages_is_seen(link, target, problem):
 
 def test_an_example_of_a_link_is_no_link():
     assert broken_links({"docs/a.md": "`[text](page.md)`\n```\n[text](page.md)\n```\n"}) == []
+
+
+def test_no_page_waits_for_the_name_of_a_release():
+    """A page written before its release is cut has vNEXT for it. On main the release has its name."""
+    found = git("grep", "-nw", "vNEXT", "--", "*.md").stdout.decode()
+    assert not found, "write the release's name in place of vNEXT:\n" + found

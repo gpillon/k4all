@@ -606,7 +606,8 @@ def test_a_restore_test_is_the_only_job_of_its_run(tmp_path, env, matrix):
 
 # --- the cluster patch that no release has -----------------------------------------------
 def test_the_made_up_cluster_patch_is_one_that_the_cluster_takes(tmp_path):
-    (tmp_path / "graph.json").write_text(json.dumps(real_graph("v2.8.2")))
+    newest = "v2.8.998"     # newer than each release of releases.yaml, also a later one
+    (tmp_path / "graph.json").write_text(json.dumps(real_graph(newest)))
     with open(os.path.join(REPO, "bootc/overlay/usr/local/share/k4all-release.yaml"), encoding="utf-8") as fh:
         image = fh.read()
     (tmp_path / "image.yaml").write_text(image)
@@ -617,12 +618,12 @@ def test_the_made_up_cluster_patch_is_one_that_the_cluster_takes(tmp_path):
             [sys.executable, os.path.join(VM, "vm-graph.py"), "next-patch", tmp_path / "graph.json", release,
              tmp_path / "image.yaml", "--manifest-url", url, "--output-dir", out],
             capture_output=True, text=True, check=False)
-    proc = next_patch("v2.8.2")
+    proc = next_patch(newest)
     assert (proc.returncode, proc.stdout) == (0, "v2.8.999\n"), proc.stderr
     data = (out / "k4all-release.yaml").read_bytes()
     entry = json.loads((out / "upgrade-graph.json").read_text())["clusterPatches"][-1]
     assert (entry["version"], entry["imageRelease"], entry["manifest"], entry["manifestSha256"]) == (
-        "v2.8.999", "v2.8.2", url, hashlib.sha256(data).hexdigest())
+        "v2.8.999", newest, url, hashlib.sha256(data).hexdigest())
     # nothing but the release is another one
     made, old = yaml.safe_load(data), yaml.safe_load(image)
     assert made["spec"]["osImage"].pop("imageTag") == "v2.8.999"

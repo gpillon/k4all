@@ -23,6 +23,7 @@ import base64
 import collections
 import datetime
 import fcntl
+import filecmp
 import hashlib
 import ipaddress
 import json
@@ -32,6 +33,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1013,6 +1015,8 @@ def _plain(version):
 # Removed), because its uninstall would break what runs on it: KubeVirt while
 # VMs exist. The component stays Installed at the version it runs.
 UNINSTALL_REFUSED = "uninstall refused: "
+# ... and that of one that goes after another one, which it names.
+UNINSTALL_QUEUED = re.compile(r"uninstall queued: waiting for (\S+) to be ")
 # The reasons k4all-operator gives the ReleaseManifest's Ready condition at the
 # end of a reconcile, once it looked at every component (setReadySummary). The
 # others, like UpgradeInProgress or MigrationFailed, come before that.
@@ -1050,6 +1054,25 @@ def uninstall_refusals(cr):
     return refused
 
 
+def behind_refusals(cr):
+    """{component}: those whose uninstall waits for one that the operator
+    refuses to uninstall, directly or behind others that wait for it."""
+    observed = (((cr or {}).get("status") or {}).get("components")) or {}
+    behind = {}
+    for name, st in observed.items():
+        queued = UNINSTALL_QUEUED.match((st or {}).get("message") or "")
+        if queued:
+            behind[name] = queued.group(1)
+    kept = {name for name, _ in uninstall_refusals(cr)}
+    found = set()
+    while True:
+        more = {name for name, first in behind.items()
+                if first in kept | found} - found
+        if not more:
+            return found
+        found |= more
+
+
 def failed_component_messages(cr, names):
     """{component: the operator's message, one bounded line} for ``names``."""
     observed = (((cr or {}).get("status") or {}).get("components")) or {}
@@ -1063,12 +1086,14 @@ def components_settled(cr):
     A component is settled when the operator reports it in a final state
     and, for a pinned version, has installed exactly that version. One
     whose uninstall the operator refuses is settled too: it waits on the
-    user (delete what runs on it, or set it Unmanaged), not on the hop.
+    user (delete what runs on it, or set it Unmanaged), not on the hop. So
+    is one that is queued behind it: k4all-metadata, which has another
+    version in every release with a new operator, behind KubeVirt.
     """
     spec = ((cr or {}).get("spec") or {}).get("components") or {}
     status = (cr or {}).get("status") or {}
     observed = status.get("components") or {}
-    refused = {name for name, _ in uninstall_refusals(cr)}
+    refused = {name for name, _ in uninstall_refusals(cr)} | behind_refusals(cr)
     failed, waiting = [], []
     for name, comp in sorted(spec.items()):
         management = comp.get("management") or "Managed"
@@ -1103,6 +1128,36 @@ def components_settled(cr):
 def generation_of(cr):
     """The generation of an object's spec, None when it has none."""
     return ((cr or {}).get("metadata") or {}).get("generation")
+
+
+def manifest_unseen(cr):
+    """Why the states in ``cr`` may be those of an earlier ReleaseManifest:
+    the k4all-operator has not ended a reconcile of the one that is there
+    now. None when it has, or when it does not tell.
+
+    It writes the generation on Ready at the end of a reconcile. Until then a
+    component whose version stays and whose values change is still Installed,
+    as before (#643). A reason that does not end a reconcile, such as
+    MigrationFailed, is given with the operator's message. Nobody waits for
+    an Unmanaged k4all-operator: whoever runs it may have stopped it."""
+    operator = (((cr or {}).get("spec") or {}).get("components") or {}).get(
+        OPERATOR_COMPONENT) or {}
+    if not operator.get("version") or operator.get("management") == "Unmanaged":
+        return None
+    generation = generation_of(cr)
+    for cond in ((cr or {}).get("status") or {}).get("conditions") or []:
+        if cond.get("type") != "Ready":
+            continue
+        seen = cond.get("observedGeneration")
+        if generation is None or seen is None:
+            return None
+        if seen < generation:
+            return "it has not looked at this ReleaseManifest yet"
+        if cond.get("status") != "True" \
+                and cond.get("reason") not in RECONCILE_ENDED_REASONS:
+            return "%s: %s" % (cond.get("reason") or "no reason",
+                               short_message(cond.get("message")) or "no message")
+    return None
 
 
 def component_checked(cr, name, replaced_generation):
@@ -1246,6 +1301,15 @@ class Host:
         while not os.path.exists(target):
             target = os.path.dirname(target) or "/"
         return shutil.disk_usage(target).free / (1024 ** 3)
+
+    def boot_space(self):
+        """(bytes that root can still write, block size) of /boot; None when
+        /boot is on the filesystem of /sysroot, whose own check is enough."""
+        boot = self.path("/boot")
+        if os.stat(boot).st_dev == os.stat(self.path(OSTREE_REPO)).st_dev:
+            return None
+        found = os.statvfs(boot)
+        return found.f_bfree * found.f_frsize, found.f_bsize
 
     # --- processes -------------------------------------------------------
     def run(self, argv, check=True, input_text=None, timeout=None):
@@ -1484,6 +1548,131 @@ def current_version(host, status=None, timeout=BOOTC_STATUS_TIMEOUT):
         return version
     raise UpgradeError("cannot tell which k4all release this node runs; pass "
                        "--from vX.Y.Z")
+
+
+# =========================================================================
+# Room on /boot
+# =========================================================================
+# ostree copies the kernel, the initramfs and the device trees of a new system
+# to /boot, a small filesystem, only while the node shuts down for its reboot
+# (ostree-finalize-staged.service). When they do not fit, nothing says so
+# before that: the node boots the old system again, after its drain and after
+# kubeadm. So the hop counts them first, as ostree does then
+# (auto_early_prune_old_deployments, on by default from ostree 2023.7): when
+# the space is short it removes the systems there that it does not keep, that
+# of the rollback above all, before it writes the new one.
+BOOT_SYSTEMS = "/boot/ostree"
+BOOT_ENTRIES = "/boot/loader/entries"
+# ostree wants 1 MiB beside the files. The rest is for folders and entries.
+BOOT_SPARE = 4 * 1024 ** 2
+# In /usr/lib/modules/<kernel> of a system -> below /boot/ostree/<system>
+BOOT_FILE_NAMES = {"vmlinuz": "vmlinuz-%s", "initramfs.img": "initramfs-%s.img",
+                   ".vmlinuz.hmac": ".vmlinuz-%s.hmac",
+                   "aboot.img": "aboot-%s.img", "devicetree": "devicetree-%s"}
+
+BootRoom = collections.namedtuple("BootRoom", "need free freed")
+
+
+def _files_below(top, prefix=""):
+    """{prefix + path below ``top``: full path} of its regular files."""
+    found = {}
+    for folder, _, names in os.walk(top):
+        for name in names:
+            full = os.path.join(folder, name)
+            if stat.S_ISREG(os.lstat(full).st_mode):
+                found[prefix + os.path.relpath(full, top)] = full
+    return found
+
+
+def boot_files(host, entry):
+    """{name below /boot/ostree/<system>: file} of what ostree copies to /boot
+    for a deployment (an entry of `bootc status`)."""
+    ostree = entry["ostree"]
+    modules = host.path("/sysroot/ostree/deploy/%s/deploy/%s.%s/usr/lib/modules"
+                        % (ostree["stateroot"], ostree["checksum"],
+                           ostree["deploySerial"]))
+    kernels = [name for name in os.listdir(modules)
+               if os.path.exists(os.path.join(modules, name, "vmlinuz"))]
+    if len(kernels) != 1:
+        raise ValueError("%d kernels in %s" % (len(kernels), modules))
+    folder = os.path.join(modules, kernels[0])
+    files = {there % kernels[0]: os.path.join(folder, here)
+             for here, there in BOOT_FILE_NAMES.items()
+             if os.path.exists(os.path.join(folder, here))}
+    if "devicetree-" + kernels[0] not in files:
+        files.update(_files_below(os.path.join(folder, "dtb"), "dtb/"))
+    return files
+
+
+def _kept_on_boot(host, status):
+    """The folders of BOOT_SYSTEMS that ostree keeps when it writes a new
+    system: the running one, pinned ones, and those of another stateroot. A
+    folder that no boot entry names goes too."""
+    booted = _deployment(status, "booted")["ostree"]
+    goes = set()
+    for entry in [_deployment(status, "rollback")] + \
+            (_deployment(status, "otherDeployments") or []):
+        ostree = (entry or {}).get("ostree")
+        if ostree and not entry.get("pinned") \
+                and ostree["stateroot"] == booted["stateroot"]:
+            goes.add("%s.%s" % (ostree["checksum"], ostree["deploySerial"]))
+    kept, seen = set(), set()
+    for name in os.listdir(host.path(BOOT_ENTRIES)):
+        link = re.search(r"\sostree=(/ostree/boot\.\d+/([^/\s]+)/([0-9a-f]+)/\d+)",
+                         host.read(BOOT_ENTRIES + "/" + name))
+        if not link:
+            continue
+        deployment = os.path.basename(
+            os.readlink(host.path("/sysroot" + link.group(1))))
+        seen.add(deployment)
+        if deployment not in goes:
+            kept.add("%s-%s" % link.group(2, 3))
+    if "%s.%s" % (booted["checksum"], booted["deploySerial"]) not in seen:
+        raise ValueError("no boot entry of the running system in " + BOOT_ENTRIES)
+    return kept
+
+
+def boot_room(host, status, staged=None):
+    """The BootRoom (bytes) for the system of a hop: what it needs on /boot,
+    what is free there, and what ostree frees by itself. ``staged``: its
+    deployment, once it is downloaded. Before that nobody knows its size, and
+    the running system stands for it. None: /boot has no room of its own."""
+    space = host.boot_space()
+    if space is None:
+        return None
+    free, block = space
+
+    def room_of(files):
+        return sum(-(-os.lstat(f).st_size // block) * block
+                   for f in files.values())
+
+    new = boot_files(host, staged or _deployment(status, "booted"))
+    systems = {name: _files_below(host.path(BOOT_SYSTEMS + "/" + name))
+               for name in os.listdir(host.path(BOOT_SYSTEMS))
+               if re.search(r"-[0-9a-f]{64}$", name)}
+    if staged:
+        for files in systems.values():
+            # The same kernel, initramfs and device trees: ostree uses them.
+            if files.keys() == new.keys() and all(
+                    filecmp.cmp(new[name], files[name], shallow=False)
+                    for name in new):
+                return BootRoom(0, free, 0)
+    kept = _kept_on_boot(host, status)
+    return BootRoom(room_of(new), free, sum(
+        room_of(files) for name, files in systems.items() if name not in kept))
+
+
+def boot_full_message(room, hop, staged):
+    """The refusal of a hop that finds too little room on /boot."""
+    mib = 1024 ** 2
+    return ("/boot is too full for %s: its kernel and what belongs to it need "
+            "%s%d MiB there, and there is room for %d MiB (%d free, and %d "
+            "that the hop frees by itself). The node would boot %s again. "
+            "What to do: docs/upgrade-internals.md, Room on /boot"
+            % (hop["to"], "" if staged else "about ",
+               -(-(room.need + BOOT_SPARE) // mib),
+               (room.free + room.freed) // mib, room.free // mib,
+               room.freed // mib, hop["from"]))
 
 
 def node_role(host):
@@ -4757,6 +4946,7 @@ class Upgrader:
             raise UpgradeError(never)
         self._check_room((load_download(host) or {}).get("took")
                          if staged else None)
+        self._check_boot_room(hop, status, staged)
         role = self._role()
         kc = self._kubeconfig()
         nodes = []
@@ -4987,6 +5177,20 @@ class Upgrader:
                     % (name, " and ".join(under), _pct(data), _pct(meta), most,
                        CONFIG_FILE))
 
+    def _check_boot_room(self, hop, status, staged):
+        """Refuse a hop whose system does not fit on /boot. ``staged``: its
+        deployment, None before the download. Where the room cannot be told,
+        the hop goes on without this check, and the log says so."""
+        try:
+            room = boot_room(self.host, status, staged)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.host.log("cannot check the room on /boot (%s: %s)"
+                          % (type(exc).__name__, exc))
+            return
+        if room and room.need \
+                and room.need + BOOT_SPARE > room.free + room.freed:
+            raise UpgradeError(boot_full_message(room, hop, staged))
+
     def _node_pods(self, kc, what):
         """The pods on this node, or None when they cannot be read (logged:
         cannot check ``what``)."""
@@ -5122,9 +5326,11 @@ class Upgrader:
     # --- STAGE -----------------------------------------------------------
     def stage(self, state):
         host, hop = self.host, state["hop"]
-        staged = _deployment(bootc_status(host), "staged")
-        if not staged:
-            self._download(hop["image"])
+        status = bootc_status(host)
+        if not _deployment(status, "staged"):
+            status = self._download(hop["image"])
+        # Now its size is known, and nothing of the cluster has changed.
+        self._check_boot_room(hop, status, _deployment(status, "staged"))
         forget_download(host)       # from here on the image is the hop's
         hop["startedAt"] = hop.get("startedAt") or host.now().isoformat(
             timespec="seconds")
@@ -5136,9 +5342,11 @@ class Upgrader:
         host = self.host
         host.log("downloading %s" % image)
         host.run(["bootc", "switch", "--download-only", image], timeout=3600)
-        staged = _deployment(bootc_status(host), "staged")
+        status = bootc_status(host)
+        staged = _deployment(status, "staged")
         if not staged or not _same_image(staged, image):
             raise UpgradeError("bootc did not stage %s" % image)
+        return status
 
     def download_ahead(self, state, release, begins):
         """Download the image of ``release`` for the hop that the
@@ -5151,7 +5359,10 @@ class Upgrader:
         staged = _deployment(status, "staged")
         record = load_download(host) or {}
         mine = same_target(record.get("release"), release)
+        current = current_version(host, status)
+        hop = {"from": current, "to": release}
         if mine and staged and _same_image(staged, record["image"]):
+            self._check_download_on_boot(hop, status, record)
             return
         if mine and record.get("failedAt"):
             since = host.now() - datetime.datetime.fromisoformat(
@@ -5163,7 +5374,6 @@ class Upgrader:
             raise UpgradeError(stopped)
         refuse_while_sync_pending(state)
         refuse_while_cluster_sync(state)
-        current = current_version(host, status)
         graph = self.graph_loader()
         answer, why = agent_cluster_target(self, graph, current, release)
         if answer != "hop":
@@ -5180,6 +5390,7 @@ class Upgrader:
             record = {"release": release,
                       "free": {where: host.free_gib(where)
                                for where, _ in ROOM_FOR_A_HOP}}
+        self._check_boot_room(hop, status, staged)
         record["image"] = image
         for key in ("failedAt", "reason"):
             record.pop(key, None)
@@ -5187,7 +5398,7 @@ class Upgrader:
         begins()
         try:
             if not staged:
-                self._download(image)
+                status = self._download(image)
         except UpgradeError as exc:
             host.log(str(exc))          # with the command and all bootc said
             record.update(reason=bootc_reason(str(exc)),
@@ -5197,8 +5408,18 @@ class Upgrader:
         record["took"] = {where: max(0, free - host.free_gib(where))
                           for where, free in record["free"].items()}
         save_download(host, record)
+        self._check_download_on_boot(hop, status, record)
         host.log("the image of %s is downloaded; the hop starts once the "
                  "k4all-operator has drained the node" % release)
+
+    def _check_download_on_boot(self, hop, status, record):
+        """The room on /boot for the image that was downloaded ahead, now that
+        its size is known: or the node would be drained for a hop that stops
+        there. Each pass asks until it fits, and none after that."""
+        if not record.get("fitsBoot"):
+            self._check_boot_room(hop, status, _deployment(status, "staged"))
+            record["fitsBoot"] = True
+            save_download(self.host, record)
 
     def _pause_for_hop(self, state):
         """The pause annotation, and an older operator scaled to zero when
@@ -7722,7 +7943,10 @@ class Upgrader:
         A component the operator reports Failed is retried by it, so the
         wait goes on until the deadline; each one is logged the first time
         it turns Failed, with the operator's message, and kept in the
-        hop's "failedComponents" while it stays Failed (#131)."""
+        hop's "failedComponents" while it stays Failed (#131).
+
+        The states count only after the operator has looked at the manifest
+        as it is now (``manifest_unseen``)."""
         host, deadline = self.host, self._deadline()
         logged = set()
         paused = None
@@ -7730,6 +7954,11 @@ class Upgrader:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
             settled, failed, waiting = components_settled(cr)
+            unseen = manifest_unseen(cr) if settled else None
+            turn = 5 if unseen else 30
+            if unseen:
+                settled = False
+                waiting = ["(k4all-operator: %s)" % unseen]
             messages = failed_component_messages(cr, failed)
             for name in failed:
                 if name not in logged:
@@ -7749,7 +7978,7 @@ class Upgrader:
             if pause_waits:
                 paused = self._operator_paused(paused, state)
             if paused:
-                deadline += datetime.timedelta(seconds=30)
+                deadline += datetime.timedelta(seconds=turn)
             # Failed components are retried by the operator; give up only at
             # the deadline.
             elif host.now() >= deadline and failed:
@@ -7760,7 +7989,7 @@ class Upgrader:
                                    "minutes: %s"
                                    % (self.cfg["componentsTimeoutMinutes"],
                                       ", ".join(waiting)))
-            host.sleep(30)
+            host.sleep(turn)
 
     def _keep_failed_components(self, state, messages):
         """Keep in the hop, or in the cluster patch sync, what is Failed
@@ -9624,7 +9853,8 @@ def bootc_reason(text):
 
 
 def load_download(host):
-    """{"release", "image", "free", "took", "failedAt", "reason"}, or None."""
+    """{"release", "image", "free", "took", "fitsBoot", "failedAt", "reason"},
+    or None."""
     if not host.exists(DOWNLOAD_FILE):
         return None
     try:

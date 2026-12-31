@@ -8,9 +8,11 @@
  * from the fields that change (spec §6.1-6.2):
  *   restart       kubelet.maxPods only: kubelet restarts, no drain;
  *   drain-restart CPU manager, reserved CPUs, topology manager: drain, kubelet
- *                 restarts with a fresh CPU manager state;
+ *                 restarts;
  *   drain-reboot  hugepages, IOMMU (kernel arguments): drain, reboot.
- * A single node is only cordoned (nothing to move the pods to).
+ * A single node is only cordoned (nothing to move the pods to). A kubelet that
+ * restarts leaves the containers running, but stops the pods that do not fit
+ * its new settings any more (k4all-operator#245).
  */
 
 import { DrainBlock, parseDrainBlock } from './drainBlock';
@@ -159,11 +161,16 @@ export function actionFor(fields: string[]): NodeAction | null {
   return best;
 }
 
-export const ACTION_LABEL: Record<NodeAction, string> = {
+const ACTION_LABEL: Record<NodeAction, string> = {
   restart: 'kubelet restart, no drain',
   'drain-restart': 'drain, kubelet restart',
   'drain-reboot': 'drain, reboot',
 };
+
+/** What a node does, in a few words. A single node is cordoned and not drained. */
+export function actionLabel(action: NodeAction, singleNode: boolean): string {
+  return singleNode ? ACTION_LABEL[action].replace(/^drain,/, 'cordon,') : ACTION_LABEL[action];
+}
 
 // ------------------------------------------------------------- The plan
 
@@ -197,10 +204,17 @@ const SUMMARY: Record<NodeAction, string> = {
   restart: 'kubelet restarts on each node in turn, without a drain: running pods keep running.',
   'drain-restart':
     'Each node in turn is cordoned and drained (PodDisruptionBudgets respected), kubelet ' +
-    'restarts with a fresh CPU manager state, then the node is uncordoned and the next one starts.',
+    'restarts, then the node is uncordoned and the next one starts.',
   'drain-reboot':
     'Each node in turn is cordoned and drained (PodDisruptionBudgets respected), reboots with ' +
     'the new kernel arguments (a few minutes), then is uncordoned and the next one starts.',
+};
+
+const SINGLE_NODE_SUMMARY: Record<NodeAction, string> = {
+  restart: 'kubelet restarts, without a cordon: running pods keep running.',
+  'drain-restart': 'The node is cordoned, kubelet restarts, then the node is uncordoned.',
+  'drain-reboot':
+    'The node is cordoned, reboots with the new kernel arguments (a few minutes), then is uncordoned.',
 };
 
 function olderThan(release: string | undefined, than: string): boolean {
@@ -282,18 +296,21 @@ export function rolloutPlan(input: {
   });
   let downtime: string;
   if (action === 'restart') {
-    downtime = 'Nothing stops: a kubelet restart leaves the containers running.';
+    downtime =
+      'A kubelet restart leaves the containers running. A max pods that is too low for the pods on ' +
+      'a node is refused: the rollout does not start, and this page says why.';
   } else if (singleNode) {
     downtime =
       action === 'drain-reboot'
         ? 'Single node: it is only cordoned, and the workloads stop while it reboots, this dashboard and the API server included.'
-        : 'Single node: it is only cordoned (there is no other node), and workloads stop while kubelet restarts with the new CPU settings.';
+        : 'Single node: it is only cordoned (there is no other node). Only kubelet restarts, and the containers keep running. Settings that the running pods do not fit are refused: the rollout does not start, and this page says why.';
   } else {
     downtime =
       'Pods move to other nodes during each drain; workloads without a second replica are down while their node ' +
       (action === 'drain-reboot' ? 'drains and reboots.' : 'drains.');
   }
-  return { action, fields, steps, singleNode, summary: SUMMARY[action], downtime };
+  const summary = (singleNode ? SINGLE_NODE_SUMMARY : SUMMARY)[action];
+  return { action, fields, steps, singleNode, summary, downtime };
 }
 
 // --------------------------------------------- Clearing a kubelet field
@@ -627,7 +644,7 @@ export function rolloutView(cc: ClusterConfigObject): RolloutView {
 /** What to do when the NodeSettingsRollout condition holds the rollout, by its reason. */
 const ROLLOUT_GUIDANCE: Record<string, string> = {
   Invalid:
-    'The settings do not fit the nodes (the message says why): fix them on this page; nothing was applied.',
+    'The settings do not fit the nodes, or the pods on them (the message says why): fix them on this page. The nodes that are not done yet keep the settings they have.',
   UpgradeInProgress:
     'A cluster upgrade runs: the rollout goes on by itself once it is done (they never run together).',
   NodeRefused:
