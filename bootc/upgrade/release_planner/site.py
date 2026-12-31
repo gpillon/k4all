@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What every page of the status site shares (k4all#394): the layout, the
 colours, the typeface and the signs, the escaping, the links that are allowed,
-and the warning of a page that is out of date. The site is a folder of pages with
-no library and no request; index.html is the page of today
-(release_planner/status_html.py).
+and the warning of a page that is out of date. The pages have no library and make no
+request. The home page is at the root (home_html.py), the status pages are in the folder
+releases/, and docs-site-add.sh adds docs/. All have the same bar at the top.
 
 A page is made of tag(), which escapes every text that is not made by tag()
 itself. So a text from outside can be passed on as it is, but it is never put
@@ -14,6 +14,7 @@ Links, and every string of the facts through without_secrets().
 import base64
 import hashlib
 import html
+import json
 import os
 import re
 import urllib.parse
@@ -25,10 +26,19 @@ OLD_AFTER_HOURS = 26
 NAME = "k4all"
 OURS = "https://github.com/gpillon/k4all"
 RUNS = OURS + "/actions/workflows/status-page.yaml"
-# The links at the end of each page, by their key in the texts.
-FOOTER = (("repository", OURS), ("docs", OURS + "/tree/main/docs"),
-          ("releases", OURS + "/releases"), ("wiki", OURS + "/wiki"), ("data", "status.json"),
+# The folder of the status pages. status.json and history.json stay above it: programs read
+# them there, and the next run finds them there in the artifact.
+FOLDER = "releases"
+# The links at the end of each status page, by their key in the texts. docs/ is the documentation
+# of the releases: docs-site-add.sh puts it there, or a page that says why it is not there.
+FOOTER = (("repository", OURS), ("docs", "../docs/"),
+          ("releases", OURS + "/releases"), ("wiki", OURS + "/wiki"), ("data", "../status.json"),
           ("runs", RUNS))
+
+
+def place(name):
+    """Where a file of the status site is, from the root of the site."""
+    return "%s/%s" % (FOLDER, name) if name.endswith(".html") else name
 
 
 # --- HTML ------------------------------------------------------------------------
@@ -203,22 +213,40 @@ def sign(name, *classes):
                class_=" ".join(("sign", name) + classes))
 
 
-STYLE = _typeface() + ":root{color-scheme:light dark;" + _variables("light") + """}
+# What the home page and the small pages of the documentation have too.
+BASIS = _typeface() + ":root{color-scheme:light dark;" + _variables("light") + """}
 @media (prefers-color-scheme:dark){:root{""" + _variables("dark") + """}}
-*{box-sizing:border-box}
+*,::before,::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{margin:0;background:var(--page);color:var(--text);
 font:400 1.0625rem/1.5 "Sofia Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 overflow-wrap:break-word}
 .wide{width:min(72rem,100% - 3rem);margin-inline:auto}
-h1,h2,h3,p,ul,ol,dl,dd,table{margin:0;padding:0}
-ul,ol{list-style:none}
-h2{font-size:1.625rem;font-weight:700;line-height:1.2;letter-spacing:-.01em}
-h3{font-size:1.25rem;font-weight:700;line-height:1.3}
 a{color:var(--link);text-underline-offset:.18em;text-decoration-thickness:1px}
 a:hover{text-decoration-thickness:2px}
 a:focus-visible,summary:focus-visible{outline:3px solid var(--link);outline-offset:3px;
 border-radius:2px}
+.bar{display:flex;flex-wrap:wrap;gap:0 2rem;align-items:center;justify-content:space-between;
+padding-block:1rem}
+.bar .name{color:var(--text);font-size:1.5rem;font-weight:800;line-height:1.2;letter-spacing:-.02em;
+text-decoration:none}
+.bar .doors-of{display:flex;gap:0 1.6rem}
+.bar .doors-of a{padding:.2rem 0;border-bottom:.1875rem solid transparent;text-decoration:none}
+.bar .doors-of a:hover{border-color:var(--rule)}
+.bar .doors-of a[aria-current]{color:var(--text);font-weight:700;border-color:var(--link)}
+@media (max-width:60rem){
+body{font-size:1rem}
+.wide{width:calc(100% - 2.25rem)}
+.bar{padding-block:.75rem}
+.bar .doors-of{gap:0 1.1rem}
+}
+"""
+
+STYLE = BASIS + """
+h1,h2,h3,p,ul,ol,dl,dd,table{margin:0;padding:0}
+ul,ol{list-style:none}
+h2{font-size:1.625rem;font-weight:700;line-height:1.2;letter-spacing:-.01em}
+h3{font-size:1.25rem;font-weight:700;line-height:1.3}
 .quiet{color:var(--quiet)}
 .unseen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
 white-space:nowrap}
@@ -241,14 +269,14 @@ stroke-linecap:round;stroke-linejoin:round}
 
 .head{background:var(--card);overflow:hidden}
 .mast{display:flex;flex-wrap:wrap;gap:.15rem 2rem;align-items:baseline;
-justify-content:space-between;padding-block:1.4rem 0}
+justify-content:space-between;padding-block:1rem 0}
 .mast h1{font-size:1.75rem;font-weight:400;line-height:1.2}
-.mast h1 b{font-weight:800;letter-spacing:-.02em}
 .mast p,.mast .made{color:var(--quiet)}
-nav{display:flex;flex-wrap:wrap;gap:0 1.6rem}
-nav a{text-decoration:none;padding:.2rem 0;border-bottom:.1875rem solid transparent}
-nav a:hover{border-color:var(--rule)}
-nav a[aria-current]{color:var(--text);font-weight:700;border-color:var(--link)}
+.mast nav{display:flex;flex-wrap:wrap;gap:0 1.6rem}
+.mast nav a{text-decoration:none;padding:.2rem 0;border-bottom:.1875rem solid transparent}
+.mast nav a:hover{border-color:var(--rule)}
+.mast nav a[aria-current]{color:var(--text);font-weight:700;border-color:var(--link)}
+.mast .made{flex-basis:100%;margin-top:.35rem}
 
 .condition{display:flex;gap:.5em;align-items:flex-start;margin-top:2.25rem;font-size:2.25rem;
 font-weight:700;line-height:1.15;letter-spacing:-.015em;text-wrap:balance}
@@ -360,6 +388,19 @@ table~.quiet{margin-top:.9rem}
 .c-last{width:12%}
 .c-result{width:23%}
 
+.preparation h3{font-size:1.625rem;line-height:1.2}
+.preparation h4,.preparation h5{margin:0;font-size:inherit}
+.preparation h4{font-size:1.25rem;line-height:1.3}
+.preparation h5{font-weight:400;color:var(--quiet)}
+.preparation article{padding:1.35rem 0;border-bottom:1px solid var(--rule)}
+.preparation dl{margin-top:.3rem}
+.part{display:grid;grid-template-columns:8.5rem 1fr;gap:0 1rem;padding-block:.12rem}
+.part>div{min-width:0}
+.part li{padding-block:.1rem;max-width:44rem}
+.part summary{font-weight:600;margin-top:.35rem}
+.part .more{color:inherit}
+.part .more p{margin-top:.35rem;color:var(--quiet)}
+
 .releases{--rail:.625rem;--stop:1.75rem}
 .release{position:relative;display:grid;grid-template-columns:11rem 1fr;gap:0 2rem;
 padding:0 0 2.5rem 3rem}
@@ -442,9 +483,7 @@ color:var(--quiet)}
 .next dl{margin-top:.9rem}
 }
 @media (max-width:60rem){
-body{font-size:1rem}
-.wide{width:calc(100% - 2.25rem)}
-.mast{padding-top:1rem}
+.mast{padding-top:.5rem}
 .condition{margin-top:1.25rem;font-size:1.5rem;line-height:1.15}
 .condition .sign{margin-top:0}
 .counts{gap:.1rem .8rem;padding:0;font-size:1rem}
@@ -494,6 +533,7 @@ background:repeating-linear-gradient(var(--edge) 0 .4rem,transparent .4rem .8rem
 .notes .thing+.thing{margin-top:1.1rem}
 .thing dl{margin-top:.6rem}
 dl div{grid-template-columns:7.5rem 1fr}
+.part{display:block;margin-top:.6rem}
 .foot ul{margin-top:1rem}
 .release{display:block;padding:0 0 2rem 2.35rem}
 .when{display:flex;flex-wrap:wrap;gap:0 .7rem;align-items:baseline}
@@ -527,7 +567,7 @@ main>.wide>section{margin-top:2.1rem}
 .mast .made{font-size:.9375rem;order:1}
 .links{gap:.6rem .95rem}
 .button{padding-inline:1rem}
-nav{order:2;flex-basis:100%;gap:0 .5rem;margin-top:.35rem;font-size:.9rem;
+.mast nav{order:2;flex-basis:100%;gap:0 .5rem;margin-top:.35rem;font-size:.9rem;
 justify-content:space-between}
 .next dl{margin-top:.6rem}
 .next dl div{display:flex;flex-wrap:wrap;gap:0 .75rem}
@@ -566,13 +606,39 @@ def _hash(text):
     return "'sha256-%s'" % base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()
 
 
-POLICY = ("default-src 'none'; script-src %s; style-src %s; img-src data:; base-uri 'none'; "
-          "font-src data:; form-action 'none'" % (_hash(SCRIPT), _hash(STYLE)))
+def policy(script, style):
+    """Only this script and this style may run, and nothing may be loaded."""
+    return ("default-src 'none'; script-src %s; style-src %s; img-src data:; base-uri 'none'; "
+            "font-src data:; form-action 'none'" % (_hash(script), _hash(style)))
+
+
+POLICY = policy(SCRIPT, STYLE)
 
 
 # --- a page --------------------------------------------------------------------------------------------
 def made_at(texts, made):
     return texts["made"].format(day=day(texts, made.date(), None), time=made.strftime("%H:%M"))
+
+
+def bar(root, current):
+    """The bar at the top of every page of k4all: the name leads to the home page, and there is a
+    link to each part. root: the way to the root of the site. current: the part of this page."""
+    return tag("header", tag("a", NAME, href=root or "./", class_="name"), tag("nav", [
+        tag("a", name, href=link, aria_current="true" if name == current else None)
+        for name, link in (("Documentation", root + "docs/latest/"), ("Releases", "%s%s/" % (root, FOLDER)),
+                           ("GitHub", OURS))], class_="doors-of", aria_label=NAME), class_="bar wide")
+
+
+def forward(target, words):
+    """A small page that leads to another one. The script keeps the anchor and the question of the
+    address, which the plain way loses."""
+    script = "location.replace(%s+location.search+location.hash)" % json.dumps(target)
+    return "<!doctype html>\n%s\n" % tag(
+        "html", tag("head", tag("meta", charset="utf-8"), tag("title", NAME),
+                    tag("meta", name="robots", content="noindex"),
+                    tag("script", Html(script)),
+                    tag("noscript", tag("meta", http_equiv="refresh", content="0; url=" + target))),
+        tag("body", tag("p", tag("a", words, href=target))), lang="en")
 
 
 def page(texts, made, title, content, pages=(), current=None, band=None):
@@ -595,11 +661,9 @@ def page(texts, made, title, content, pages=(), current=None, band=None):
                          tag("p", texts["oldText"].format(made=made_at(texts, made)), " ",
                              tag("a", texts["oldLink"], href=RUNS)), class_="wide"),
               class_="old-note", id="old", role="alert", hidden=True)
-    name, what = texts["name"]
     mast = tag(
-        "div", tag("h1", tag("b", name), " ", what),
+        "div", tag("h1", texts["name"][1]),
         tag("nav", links, aria_label=texts["navigation"]) if links[1:] else None,
-        tag("p", texts["about"]),
         tag("div", made_at(texts, made), " ",
             tag("span", id="age", data_new=texts["ageNew"], data_hours=texts["ageHours"],
                 data_days=texts["ageDays"], data_clock=texts["wrongClock"]),
@@ -609,7 +673,7 @@ def page(texts, made, title, content, pages=(), current=None, band=None):
         "div", tag("div", tag("p", texts["madeNote"]), tag("p", texts["source"])),
         tag("ul", [tag("li", tag("a", texts["footer"][key], href=link)) for key, link in FOOTER]),
         class_="wide"), class_="foot")
-    body = tag("body", old, tag("header", mast, class_="head"),
+    body = tag("body", old, tag("div", bar("../", "Releases"), mast, class_="head"),
                tag("main", tag("div", tag("div", band, class_="wide"), class_="head") if band
                    else None, tag("div", content, class_="wide")),
                foot, tag("script", Html(SCRIPT)))

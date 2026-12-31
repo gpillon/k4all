@@ -23,8 +23,9 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 import github_api       # planner.py has put it on the path
-from status_facts import (APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
-                          a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
+from status_facts import (AROUND, APPS, CHECKS, HOLDS, MANIFEST, NOW, OLD, PINS, RELEASES, SCENARIOS, WEB, Status,
+                          a_lab_run, a_run, a_red_build, an_issue, four_colours, stopped_in_the_lab, write,
+                          write_pins)
 import test_release_planner_advisories as advisories_tests
 import test_release_planner_feed_text as feed_tests
 import test_release_planner_guest_escapes as escape_tests
@@ -223,6 +224,7 @@ def yellow_misses_the_next_thursday(page):
     page.runs["cluster"].insert(0, a_run("2026-12-30", event="workflow_dispatch"))
     page.runs["watch"].insert(0, a_run("2026-12-27"))
     page.runs["vm-weekly"].insert(0, a_run("2026-12-27"))
+    page.runs["build"].insert(0, a_run("2026-12-30"))
     page.runs["lab"].insert(0, a_lab_run("2026-12-30T12:00:00Z"))
     page.thursday_will("nothing")
 
@@ -509,6 +511,10 @@ def red_run_failed(page):
     page.runs["cluster"] = [a_run("2026-12-21", "failure")]
 
 
+def red_main_failed(page):
+    page.runs["build"] = [a_red_build()]
+
+
 def red_weekly_test_failed(page):
     page.runs["vm-weekly"] = [a_run("2026-12-20", "failure")]
 
@@ -573,7 +579,7 @@ COLOUR_RULES = [
     ("red", "stopped", red_the_lab_failed), ("red", "stopped", red_the_promotion_refuses),
     ("red", "stopped", red_build_does_not_end), ("red", "pull-failed", red_pull_failed),
     ("red", "late", red_late), ("red", "off", red_off), ("red", "run-failed", red_run_failed),
-    ("red", "weekly-failed", red_weekly_test_failed),
+    ("red", "weekly-failed", red_weekly_test_failed), ("red", "main-failed", red_main_failed),
     ("red", "end-of-life-over", red_end_of_life_is_over),
     ("red", "lab-release", red_the_users_release_failed_in_the_lab),
     ("red", "not-known-long", red_facts_missing_for_long),
@@ -599,7 +605,7 @@ def test_every_kind_has_a_colour_a_rule_and_its_sentences():
         "decisions", "asked", "together"}
     # these have other sentences in a special case
     assert set(status.KINDS) == tested == set(EN["kinds"]) - {
-        "weekly-before", "lab-release-image", "no-result-lab"}
+        "weekly-before", "lab-release-image", "no-result-lab", "late-build"}
     assert set(status.KINDS.values()) == set(status.COLOURS)
 
 
@@ -655,7 +661,7 @@ def test_the_condition_is_the_one_of_the_upcoming_release_when_nothing_is_open(p
 
 
 FACTS = ["releases", "tags", "issues", "pulls", "upstream", "workflows", "runs-watch",
-         "runs-cluster", "runs-vm-weekly", "runs-lab"]
+         "runs-cluster", "runs-vm-weekly", "runs-lab", "runs-build"]
 
 
 @pytest.mark.parametrize("fact", FACTS)
@@ -697,14 +703,15 @@ def test_each_fact_that_the_script_can_leave_out_has_a_name():
     kept = set(re.findall(r'\bkeep "?([a-z-]+)\.json"? ', script))
     machines = script.partition("<< 'MACHINES'\n")[2].partition("\nMACHINES\n")[0]
     kept |= {"runs-" + line.split()[0] for line in machines.splitlines()} | {"upstream"}
-    assert len(kept) == 19 and "previous" in kept and "runs-update-answers" in kept
+    assert len(kept) == 21 and "previous" in kept and "runs-update-answers" in kept
     # and what the page itself calls missing
     with open(os.path.join(UPGRADE, "release_planner", "status.py"), encoding="utf-8") as fh:
         code = fh.read()
     kept |= set(re.findall(r'(?:self\._read\(|self\.missing\.append\()"([a-z-]+)"[,)]', code))
     kept |= {"runs-" + key for key, _ in status.MACHINES}
-    # without the choices an update has no button, and the page is complete
-    assert kept - set(EN["facts"]) == {"choices"}
+    # without the choices an update has no button, and without the titles what is in preparation
+    # says so itself: the page is complete
+    assert kept - set(EN["facts"]) == {"choices", "titles"}
     assert "other" not in kept
 
 
@@ -1428,6 +1435,127 @@ def test_a_job_that_broke_left_no_question_only_when_that_is_known(page):
     page.missing.append("issues")
     page.make()
     assert page.kinds("red") == ["run-failed"] and EN["noTicket"] not in text_of(page)
+
+
+# --- the build of main ---
+def test_a_red_build_of_main_is_told_with_its_job_and_its_run(page):
+    red_main_failed(page)
+    page.make()
+    item, machine = page.item("main-failed"), page.machine("build")
+    assert item["link"] == WEB + "/actions/runs/1555"
+    assert item["tests"] == [{"name": "tests 1", "from": None, "result": "failed"}]
+    assert (machine["result"], machine["colour"], machine["last"]) == ("failed", "red", "2026-12-25")
+    text = overview(page)
+    assert "Problem: Build of the main branch failed" in text
+    assert "Build date 25 December" in text and "Failed : Unit tests, part 1" in text
+    # what tests the parts together says nothing more, and no name of GitHub's is shown
+    assert "test / " not in text and "lint-and-test" not in text
+    # the page speaks to nobody, and says no more than what is so
+    said = " ".join([*EN["machines"]["build"], text_of(page)])
+    assert not re.search(r"\b(you|your|we|our|maintainer)\b", said, re.I)
+
+
+def test_a_newer_green_build_of_main_takes_it_away(page):
+    page.runs["build"] = [a_run("2026-12-25T12:00:00Z", event="push"), a_red_build()]
+    page.make()
+    assert page.kinds("red") == [] and page.machine("build")["result"] == "fine"
+    # and an older one does not, in any order of the list
+    page.runs["build"] = [a_run("2026-12-25T08:00:00Z", event="push"), a_red_build()]
+    for _ in range(2):
+        page.make()
+        assert page.kinds("red") == ["main-failed"]
+        page.runs["build"].reverse()
+
+
+@pytest.mark.parametrize("before, kinds", [("success", []), ("failure", ["main-failed"])])
+@pytest.mark.parametrize("newer", [None, "cancelled", "skipped"])
+def test_a_build_of_main_that_runs_or_was_cancelled_changes_nothing(page, before, kinds, newer):
+    # each push cancels the build of the one before, so that is no notice either
+    build = a_run("2026-12-25T08:00:00Z", event="push") if before == "success" else a_red_build()
+    page.runs["build"] = [a_run("2026-12-25T12:00:00Z", newer, "push"), build]
+    page.make()
+    assert page.kinds("red") == kinds and page.kinds("yellow") == []
+    assert page.machine("build")["running"] is (newer is None)
+    assert page.machine("build")["unfinished"] is None
+
+
+@pytest.mark.parametrize("event, kinds", [
+    ("push", ["main-failed"]), ("schedule", ["main-failed"]), ("workflow_dispatch", ["main-failed"]),
+    # a fork's branch can be named main, and its copy of the workflow can have another trigger
+    ("pull_request", []), ("pull_request_target", [])])
+def test_only_a_build_of_our_main_counts(page, event, kinds):
+    page.runs["build"].insert(0, a_red_build("2026-12-25T12:00:00Z", event=event))
+    page.make()
+    assert page.kinds("red") == kinds
+
+
+def test_a_push_starts_no_other_job_of_the_page(page):
+    page.runs["watch"].insert(0, a_run("2026-12-25", "failure", "push"))
+    page.make()
+    assert page.kinds("red") == []
+
+
+def test_a_build_of_main_that_ran_out_of_time_has_no_result(page):
+    page.runs["build"].insert(0, a_run("2026-12-25T12:00:00Z", "timed_out", "push"))
+    page.make()
+    assert page.kinds("yellow") == ["no-result"] and page.kinds("red") == []
+
+
+@pytest.mark.parametrize("day, late", [("2026-12-23", False), ("2026-12-22", True)])
+@pytest.mark.parametrize("build", [a_run, a_red_build])
+def test_the_build_of_main_is_late_after_three_days(page, build, day, late):
+    page.runs["build"] = [build(day)]
+    page.make()
+    assert (page.machine("build")["result"] == "late") is late
+    assert page.kinds("red") == (["late"] if late else ["main-failed"] if build is a_red_build else [])
+    if late:
+        text = overview(page)
+        assert "Problem: Build of the main branch overdue" in text and "Last result 22 December" in text
+        assert "No build has passed or failed for several days." in text
+
+
+@pytest.mark.parametrize("jobs, said", [
+    (["build-image (arm64)", "test / lint-and-test"], "Failed : System image for arm64, Unit tests"),
+    (["test / lint-and-test"], "Failed : Unit tests"), (["new (<b>)"], "Failed : new (<b>)"),
+    (["a" * 99], "Failed : %s…" % ("a" * 79)),
+    (["test / lint", "test / tests 3", "test / lint-and-test"],
+     "Failed : Linters, and the unit tests of the installer, Unit tests, part 3")])
+def test_each_job_that_failed_is_named(page, jobs, said):
+    page.runs["build"] = [a_red_build("2026-12-25", *jobs)]
+    page.make()
+    assert "Validation %s " % said in overview(page)
+    assert "<b>)" not in page.html
+
+
+@pytest.mark.parametrize("jobs", [None, [], 5, [None], {}])
+def test_a_red_build_of_main_is_told_also_when_nobody_knows_the_job(page, jobs):
+    page.runs["build"] = [dict(a_red_build(), jobs=jobs)]
+    page.make()
+    assert page.kinds("red") == ["main-failed"] and (
+        "Build date 25 December Validation Not available" in overview(page))
+
+
+def test_every_job_of_a_build_of_main_has_a_name():
+    with open(os.path.join(REPO, ".github/workflows/build.yaml"), encoding="utf-8") as fh:
+        build = yaml.safe_load(fh)["jobs"]
+    names = ["version", "release-pins", "push-manifest"] + [
+        "build-image (%s)" % arch for arch in build["build-image"]["strategy"]["matrix"]["arch"]]
+    assert set(names) <= set(EN["tests"])
+    of_main = {name.split(" ")[0] for name in names}
+    assert not any("name" in build[job] for job in of_main)
+    # the parts of "test" are in test_each_check_that_github_has_gets_a_name. The others are for a
+    # tag, or for a build with the installation images, which a person starts
+    assert set(build) - of_main - {"test"} == {
+        "build-iso", "vm-test", "vm-summary", "release", "cluster-patch", "vm-sync", "release-cluster-patch", "published",
+        "published-kind-e2e", "published-vm-sync", "published-vm-test", "check-results"}
+
+
+def test_the_page_is_made_after_each_build(page):
+    with open(os.path.join(REPO, ".github/workflows/status-page.yaml"), encoding="utf-8") as fh:
+        names = yaml.safe_load(fh)[True]["workflow_run"]["workflows"]
+    with open(os.path.join(REPO, ".github/workflows/build.yaml"), encoding="utf-8") as fh:
+        build = yaml.safe_load(fh)
+    assert build["name"] in names and "main" in build[True]["push"]["branches"]
 
 
 def test_a_run_of_now_is_told(page):
@@ -3710,6 +3838,328 @@ def test_what_the_notes_say_is_a_text_and_nothing_else(page):
                for link in parsed.links)
 
 
+# --- what is in preparation (k4all#536) ----------------------------------------------------------
+def preparation(page):
+    """The words of the section."""
+    [found] = re.findall(r'<section [^>]*id="preparation".*?</section>', page.files["releases.html"], re.S)
+    return Parsed(found).text
+
+
+def numbers(page, track):
+    changes = page.state["inPreparation"][track]["changes"]
+    return changes if changes is None else [each["number"] for each in changes]
+
+
+def without_the_section(page):
+    """All that the page says elsewhere."""
+    state = {key: value for key, value in page.state.items() if key != "inPreparation"}
+    return state, {name: re.sub(r'<section [^>]*id="preparation".*?</section>', "", text, flags=re.S)
+                   for name, text in page.files.items()}
+
+
+def test_a_cluster_change_waits_until_the_newest_release_has_it(page):
+    page.a_published_patch()
+    page.change(334, "cluster", "chore(pins): the first ones", tags=("v2.8.0", "v2.8.1"))
+    page.change(435, "cluster", "fix(headlamp): the page of the candidate", tags=("v2.8.1",))
+    page.change(510, "cluster", "fix(headlamp): the page that waits")
+    page.make()
+    assert numbers(page, "cluster") == [510] and numbers(page, "node") == []
+    text = preparation(page)
+    assert "The page that waits #510" in text and "the page of the candidate" not in text.lower()
+    assert "Next cluster update" in text and "Component update, no restart" in text
+    assert "Next minor release" not in text
+
+
+def test_the_highest_version_is_the_newest_release_whatever_its_day(page):
+    page.change(435, "cluster", tags=("v2.8.0",))
+    page.releases.append(page.a_release("v2.7.9", "2026-12-25"))
+    page.tags.append("v2.7.9")
+    page.make()
+    assert numbers(page, "cluster") == []
+
+
+def test_a_tag_that_is_not_published_has_nothing_yet(page):
+    page.a_patch()
+    page.change(435, "cluster", tags=("v2.8.1",))
+    page.make()
+    assert numbers(page, "cluster") == [435]
+
+
+def test_node_changes_wait_until_the_commit_of_their_release_deletes_them(page):
+    page.change(466, title="fix(installer): vg_data takes only an empty partition")
+    page.change(495, title="fix(restore): a backup brings back the network")
+    page.make()
+    assert numbers(page, "node") == [495, 466] and numbers(page, "cluster") == []
+    assert "Next node update Type System image, restart required" in preparation(page)
+    # v2.8.1 is a node release: its commit is on main, and it is not published yet
+    page.changes.clear()
+    page.tags.append("v2.8.1")
+    page.graph["releases"].append({"version": "v2.8.1", "kind": "patch"})
+    page.change(520, title="fix(join): a later one")
+    page.make()
+    assert numbers(page, "node") == [520]
+    page.changes.clear()        # git keeps no empty folder
+    page.make()
+    assert not (page.repo / "bootc/upgrade/changes").exists()
+    assert numbers(page, "node") == [] and preparation(page).count(EN["preparation"]["none"]) == 2
+
+
+def test_the_changes_of_a_release_that_was_stopped_wait_again(page):
+    page.a_published_patch()
+    page.change(435, "cluster", tags=("v2.8.1",))
+    page.tag_pins["v2.8.0"]["traefik"] = "42.4.2"
+    page.make()
+    assert numbers(page, "cluster") == [] and page.state["inPreparation"]["cluster"]["merged"] == []
+    page.graph["clusterPatches"][0]["blocked"] = True
+    page.make()
+    assert numbers(page, "cluster") == [435]
+    assert [each["name"] for each in page.state["inPreparation"]["cluster"]["merged"]] == ["traefik"]
+
+
+def test_a_minor_change_has_a_block_of_its_own(page):
+    page.change(480, "minor", "feat(network)!: another contract")
+    page.make()
+    assert numbers(page, "minor") == [480] and numbers(page, "node") == []
+    assert "Next minor release Type Minor release, restart required, mandatory step " \
+        "Changes Another contract #480" in preparation(page)
+
+
+@pytest.mark.parametrize("gone, unknown, known", [
+    ("titles", ("cluster", "node", "minor"), ()), ("tags/v2.8.0", ("cluster",), ("node", "minor")),
+    ("releases", ("cluster",), ("node", "minor"))])
+def test_changes_that_could_not_be_read_are_not_none(page, gone, unknown, known):
+    page.change(510, "cluster")
+    page.change(466, "node")
+    page.change(480, "minor")
+    page.missing.append(gone)
+    page.make()
+    for track in unknown:
+        assert numbers(page, track) is None
+    for track in known:
+        assert len(numbers(page, track)) == 1
+    text = preparation(page)
+    assert text.count("Changes Not available") == len(unknown)
+    assert EN["preparation"]["none"] not in text
+
+
+def test_without_the_release_that_is_the_newest_nobody_knows_what_waits(page):
+    # the script finds the tag of a candidate in the list of the tags
+    page.a_published_patch()
+    page.change(510, "cluster")
+    page.missing += ["tags", "tags/v2.8.1"]
+    page.make()
+    assert numbers(page, "cluster") is None
+    assert "Changes Not available Components Not available" in preparation(page)
+
+
+def test_without_the_list_of_releases_that_were_stopped_nobody_knows_the_newest(page):
+    page.change(510, "cluster")
+    page.write()
+    write(page.repo / RELEASES, "[")
+    page.write = lambda: None
+    page.make()
+    assert numbers(page, "cluster") is None
+
+
+def test_without_that_release_the_new_versions_are_still_known(page):
+    page.upstream("cert-manager", "v1.21.4", "2026-12-15")
+    page.missing.append("tags/v2.8.0")
+    page.make()
+    text = preparation(page)
+    assert "cert-manager" in text and EN["preparation"]["mergedNotKnown"] in text
+
+
+def test_when_every_release_was_stopped_there_is_still_a_page(page):
+    page.change(510, "cluster")
+    for release in page.graph["releases"]:
+        release["blocked"] = True
+    page.make()
+    assert numbers(page, "cluster") is None
+
+
+def test_a_title_that_could_not_be_read_is_not_available(page):
+    page.change(466, title=None)
+    page.change(495, title="fix(restore): the network")
+    page.make()
+    assert "Changes The network #495 Not available #466" in " ".join(
+        preparation(page).replace(": The network", "").split())
+
+
+def test_a_fragment_that_cannot_be_read_may_be_in_any_release(page):
+    page.change(466)
+    page.write()
+    write(page.repo / "bootc/upgrade/changes/470.yaml", "class: big\n")
+    page.write = lambda: None
+    page.make()
+    assert numbers(page, "node") is numbers(page, "cluster") is None
+    assert preparation(page).count("Changes Not available") == 3     # a minor too
+
+
+@pytest.mark.parametrize("fact", ["titles", "tags/v2.8.0/fragments"])
+@pytest.mark.parametrize("text", ["", "<html>", "{}", "null", "5", '"x"', '[{"x": 1}]', "[null]", '["x"]'])
+def test_facts_of_what_is_in_preparation_that_cannot_be_read(page, fact, text):
+    page.change(510, "cluster")
+    page.make()
+    before = without_the_section(page)
+    (page.facts / (fact + ".json")).write_text(text)
+    page.write = lambda: None
+    page.make()
+    assert numbers(page, "cluster") is None
+    assert without_the_section(page) == before
+
+
+def test_the_section_colours_nothing_and_changes_no_other_part(page):
+    four_colours(page)
+    page.make()
+    before = without_the_section(page)
+    page.change(510, "cluster")
+    page.change(466, "node")
+    page.make()
+    assert without_the_section(page) == before
+    page.missing.append("titles")
+    page.make()
+    assert without_the_section(page) == before
+
+
+@pytest.mark.parametrize("count, listed, more", [(4, 4, None), (5, 5, None), (40, 40, None),
+                                                 (41, 40, "1 more change is not listed."),
+                                                 (55, 40, "15 more changes are not listed.")])
+def test_many_changes(page, count, listed, more):
+    for number in range(400, 400 + count):
+        page.change(number, title="fix(x): thing %d" % number)
+    page.make()
+    node = page.state["inPreparation"]["node"]
+    assert len(node["changes"]) == listed and node["more"] == count - listed
+    assert numbers(page, "node")[0] == 399 + count      # the newest first
+    text = preparation(page)
+    assert (more or "listed") in text if more else "listed" not in text
+    assert ("further change" in text) is (count > 4)
+    if count > 4:
+        assert ("1 further change" if count == 5 else "%d further changes" % (count - 4)) in text
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("fix(installer): the chosen backup is copied", "The chosen backup is copied"),
+    ("feat!: a thing", "A thing"), ("Fix(a, b)!:  two  spaces", "Two spaces"),
+    ("no beginning: at all", "No beginning: at all"), ("feat(release): v2.8.2, a patch", "v2.8.2, a patch"),
+    ("fix: k4all-upgrade says it", "k4all-upgrade says it"), ("fix: `x` is gone", "`x` is gone"),
+    ('Revert "fix(x): y"', 'Revert "fix(x): y"'), ("fix(x): ", None), ("  ", None),
+    ("docs: feat: twice", "Feat: twice"),
+    ("fix: the node 192.168.1.4 and pve1.lan", "The node [removed] and [removed]"),
+    ("fix: see https://evil.example/x", "See https://evil.example/x"),
+    ("fix: a" + "b" * 900, "A" + "b" * 118 + "…"),
+    ("fix: a " + "word " * 100, "A " + "word " * 22 + "word…")])
+def test_the_title_of_a_change_is_a_short_text(page, title, shown):
+    page.change(466, title=title)
+    page.make()
+    assert page.state["inPreparation"]["node"]["changes"] == [{"number": 466, "title": shown}]
+    assert Parsed("<p>%s" % html.escape(shown or EN["notKnown"])).text in preparation(page)
+
+
+def test_the_title_of_a_change_is_no_html(page):
+    page.make()
+    tags = set(Parsed(page.html).tags)
+    page.change(466, title="fix: " + HOSTILE)
+    page.make()
+    parsed = Parsed(page.files["releases.html"])
+    assert "alert(1)" in parsed.text and not {"img", "iframe"} & set(parsed.tags)
+    assert parsed.tags.count("script") == 1 and set(parsed.tags) <= tags | {"ul", "li", "a", "span"}
+    assert not [link for link in parsed.links if "javascript" in link]
+    assert WEB + "/pull/466" in parsed.links
+
+
+def test_the_versions_that_the_next_cluster_update_takes(page):
+    page.upstream("cert-manager", "v1.21.4", "2026-12-15")          # the next run takes it
+    page.upstream("traefik", "42.4.4", "2026-12-23", "v3.7.2")      # waits for its day
+    page.upstream("cilium", "1.20.6", "2026-12-15")                 # and for a lab
+    page.upstream("topolvm", "17.4.0", "2026-12-02", "0.43.0")
+    page.hold("topolvm", "17.4.0", "2027-02-15")                    # on hold
+    page.upstream("ceph", "v21.2.0", "2026-10-28")                  # a decision
+    page.upstream("metrics-server", "v0.10.0", "2026-12-22")        # a decision, later
+    page.upstream("kube-vip", "v1.3.2", "2026-12-10")               # always one
+    page.upstream("kubernetes", "1.36.9", "2026-12-23")             # not of the cluster update
+    page.upstream("k4all-operator", "v0.8.1", "2026-12-23")         # its day comes, and then a person
+    page.make()
+    found = page.state["inPreparation"]["cluster"]
+    assert sorted((each["name"], each["kind"], each["counts"]) for each in found["updates"]) == [
+        ("cert-manager", "next-update", None), ("cilium", "needs-lab", None),
+        ("traefik", "too-new", "2026-12-31")]
+    text = preparation(page)
+    assert "Traefik" in text and "available from 31 December" in text and "cert-manager" in text
+    for name in ("TopoLVM", "Ceph", "metrics-server", "kube-vip", "Kubernetes", "k4all operator"):
+        assert name not in text
+
+
+def test_the_versions_that_are_on_main_and_in_no_release(page):
+    page.merge("2026-12-16", metrics_server="v0.9.2", kubernetes="1.36.9")
+    page.make()
+    assert page.state["inPreparation"]["cluster"]["merged"] == [
+        {"name": "metrics-server", "from": "v0.9.1", "to": "v0.9.2", "package": False}]
+    assert re.search(r"metrics-server Current 0\.9\.1 New 0\.9\.2 State Merged", preparation(page))
+    # the release that is on its way has it
+    page.a_published_patch()
+    page.make()
+    assert page.state["inPreparation"]["cluster"]["merged"] == []
+    assert EN["noUpdates"] in preparation(page)
+
+
+def test_a_version_that_main_never_had_does_not_go_back(page):
+    page.tag_pins["v2.8.0"] = dict(PINS, traefik="42.5.0")      # a release that was made elsewhere
+    page.make()
+    assert page.state["inPreparation"]["cluster"]["merged"] == []
+    # main had it, and took it back
+    page.merged = [("2026-12-20", dict(PINS)), ("2026-12-18", dict(PINS, traefik="42.5.0"))]
+    page.make()
+    assert [each["to"] for each in page.state["inPreparation"]["cluster"]["merged"]] == [PINS["traefik"]]
+
+
+def test_versions_that_could_not_be_read_are_not_none(page):
+    page.missing.append("upstream")
+    page.make()
+    assert page.state["inPreparation"]["cluster"]["updates"] is None
+    assert EN["updatesNotKnown"] in preparation(page) and EN["noUpdates"] not in preparation(page)
+    # what is merged is known all the same
+    page.merge("2026-12-16", metrics_server="v0.9.2")
+    page.make()
+    assert "metrics-server" in preparation(page) and EN["updatesNotKnown"] in preparation(page)
+
+
+def test_a_source_that_could_not_be_read_is_named_there_too(page):
+    yellow_update_not_checked(page)
+    page.make()
+    assert page.state["inPreparation"]["cluster"]["unread"] == ["cert-manager"]
+    assert "Versions of cert-manager not available" in preparation(page)
+    assert EN["noUpdates"] not in preparation(page)
+
+
+def test_the_day_is_the_one_of_the_job_that_prepares_it(page):
+    page.make()
+    following = page.machine("cluster")["next"]
+    assert page.state["inPreparation"]["cluster"]["nextRun"] == following == "2027-01-11"
+    text = preparation(page)
+    assert "Next run Monday 11 January 2027" in text and text.count("Next run") == 1
+    page.off.append("cluster-track")
+    page.make()
+    assert "Next run –" in preparation(page)
+
+
+def test_the_section_is_above_the_upcoming_release_and_as_deep_as_it(page):
+    page.a_published_patch()
+    page.make()
+    text = page.files["releases.html"]
+    assert text.index('id="preparation"') < text.index('id="v2.8.1"') < text.index('id="v2.8.0"')
+    assert re.search(r'id="preparation"[^>]*><h3>In preparation</h3>', text)
+    assert page.state["format"] == 1
+
+
+def test_the_state_of_what_is_in_preparation_has_no_sentence(page):
+    page.change(510, "cluster", "fix: a title")
+    page.upstream("cert-manager", "v1.21.4", "2026-12-23")
+    page.make()
+    text = json.dumps(page.state["inPreparation"]).replace("A title", "")
+    assert not re.search(r"[a-zA-Z]+ [a-zA-Z]+", text)
+
+
 # --- what is not known is not said ----------------------------------------------------------------
 @pytest.mark.parametrize("scenario, kind", [
     (yellow_update_not_checked, "updates-not-known"),
@@ -4008,7 +4458,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", *AROUND, "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links
@@ -4268,7 +4718,7 @@ def test_another_page_gets_the_same_shell():
     assert "&lt;b&gt;" in text and policy_of(text)["default-src"] == "'none'"
     assert 'id="old"' in text and "Updated 25 December 2026" in parsed.text
     # with one page there is nothing to choose
-    assert "<nav" not in site.page(EN, made, "History", [], pages[:1], "index.html")
+    assert 'aria-label="Pages"' in text and 'aria-label="Pages"' not in site.page(EN, made, "History", [], pages[:1], "index.html")
 
 
 # --- the facts ----------------------------------------------------------------------------------------------------------
@@ -4460,6 +4910,68 @@ def test_a_dry_run_of_the_cluster_track_is_no_run_of_it(tmp_path):
     assert [run["id"] for run in files["runs-cluster.json"]["runs"]] == [22]
 
 
+def builds_of_main(tmp_path, *rows, jobs=None):
+    """(what the fact has of these builds, the runs whose jobs were asked for)."""
+    answers = {"build.yaml/runs?branch=main": {"workflow_runs": [
+        dict(row, display_title="docs: how a build fails, dry run") for row in rows]}}
+    answers.update({"/actions/runs/%d/jobs" % number: found and {"jobs": found}
+                    for number, found in (jobs or {}).items()})
+    _, files, calls = fetch(tmp_path, dict(answers, **ANSWERS))
+    return files["runs-build.json"]["runs"], [
+        number for number in range(60, 70) if any("/runs/%d/jobs" % number in call[-1] for call in calls)]
+
+
+FAILED_JOBS = [{"name": "version", "conclusion": "success", "runner_name": "x"},
+               {"name": "test / tests 1", "conclusion": "failure", "runner_name": "x", "steps": [{"name": "s"}]},
+               {"name": "build-image (arm64)", "conclusion": "timed_out"},
+               {"name": "build-image (amd64)", "conclusion": "cancelled"},
+               {"name": "release", "conclusion": "skipped"}]
+
+
+def test_the_jobs_of_the_last_red_build_of_main_are_a_fact(tmp_path):
+    rows = [a_row(66, "2026-12-25T12:00:00Z", None, "push"), a_row(65, "2026-12-25T11:00:00Z", "cancelled", "push"),
+            a_row(64, "2026-12-25T10:30:00Z", "failure", "pull_request"),
+            a_row(62, "2026-12-25T09:00:00Z", "failure", "push"),   # GitHub's list is not quite in order
+            a_row(63, "2026-12-25T10:00:00Z", "failure", "push"), a_row(61, "2026-12-25T08:00:00Z", event="push")]
+    found, asked = builds_of_main(tmp_path, *rows, jobs={63: FAILED_JOBS})
+    # the title of a commit is no word about the run
+    assert [run["id"] for run in found] == [66, 65, 64, 62, 63, 61] and asked == [63]
+    assert [run["jobs"] for run in found if "jobs" in run] == [
+        ["test / tests 1", "build-image (arm64)"]]
+    # not known, and the run is red all the same
+    found, _ = builds_of_main(tmp_path, *rows, jobs={63: None})
+    assert [run["jobs"] for run in found if "jobs" in run] == [None]
+
+
+def test_nobody_asks_for_the_jobs_of_a_green_main(tmp_path):
+    found, asked = builds_of_main(tmp_path, a_row(62, "2026-12-25T09:00:00Z", event="push"),
+                                  a_row(61, "2026-12-25T08:00:00Z", "failure", "push"))
+    assert asked == [] and not any("jobs" in run for run in found)
+
+
+@pytest.mark.parametrize("rows, colour, result, kinds, said", [
+    # main has builds, so an answer without one is no answer
+    ([], "yellow", "not-known", ["not-known"], "builds of the main branch"),
+    ([a_row(number, "2026-12-25", "cancelled", "push") for number in range(1, 101)],
+     "red", "late", ["late", "no-result"], "Build of the main branch of 25 December without a result"),
+    ([a_row(1, "2026-12-05", event="push")], "red", "late", ["late"], "Last result 5 December")])
+def test_a_main_without_a_new_build_is_never_green_without_a_word(tmp_path, page, rows, colour, result, kinds, said):
+    proc, files, _ = fetch(tmp_path, dict({"build.yaml/runs?branch=main": {"workflow_runs": rows}}, **ANSWERS))
+    fact = files.get("runs-build.json")
+    assert (fact is None) is ("no runs-build.json" in proc.stderr) is (not rows)
+    if fact:
+        page.runs["build"], page.since["build"] = fact["runs"], fact["since"]
+    else:
+        page.missing.append("runs-build")
+    page.make()
+    machine = page.machine("build")
+    assert (machine["result"], machine["colour"]) == (result, colour)
+    assert [item["kind"] for item in page.state["items"] if item["colour"] in ("red", "yellow")] == kinds
+    # and nowhere that there never was one
+    text = overview(page) + text_of(page)
+    assert said in text and EN["never"] not in text
+
+
 def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):
     repo = tmp_path / "small"
     script = repo / "bootc/upgrade/status-facts.sh"
@@ -4499,6 +5011,57 @@ def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):
     git("tag", "-d", "v2.7.8")
     proc, files, _ = fetch(tmp_path, ANSWERS, script)
     assert "merged.json" not in files and "no merged.json" in proc.stderr
+
+
+def a_small_repository(tmp_path):
+    """(the script in a repository of its own, git in it)."""
+    repo = tmp_path / "small"
+    script = repo / "bootc/upgrade/status-facts.sh"
+    script.parent.mkdir(parents=True)
+    for name in ("status-facts.sh", "github_api.py", "bot-lib.sh"):
+        shutil.copy(os.path.join(UPGRADE, name), script.parent / name)
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", *args], cwd=repo,
+                       check=True, capture_output=True, env=env)
+    git("init", "-q", "-b", "main")
+    write_pins(repo, PINS)
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    git("tag", "v2.7.8")
+    return script, git
+
+
+@pytest.mark.parametrize("count", [0, 40, 43])
+def test_the_changes_on_main_and_in_a_release_are_facts(tmp_path, count):
+    script, git = a_small_repository(tmp_path)
+    changes = script.parent / "changes"
+    write(changes / "7.yaml", "class: cluster\npreReboot: false\n")
+    write(changes / "README.md", "x")
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    git("tag", "v2.8.0")
+    shutil.rmtree(changes)
+    for number in range(90, 90 + count):
+        write(changes / ("%d.yaml" % number), "class: node\npreReboot: false\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    asked = list(range(90 + count - 1, 89, -1))[:40]
+    answers = {"/pulls/%d" % number: {"number": number, "title": "fix: <%d>" % number, "body": "b",
+                                      "user": {"login": "somebody"}} for number in asked if number != 95}
+    proc, files, calls = fetch(tmp_path, dict(answers, **ANSWERS), script)
+    # one request for each, and one that failed costs only its own title
+    assert files["titles.json"] == [{"number": number, "title": None if number == 95 else "fix: <%d>" % number}
+                                    for number in asked]
+    assert [int(call[-1].rpartition("/")[2]) for call in calls
+            if re.search(r"/pulls/\d+$", call[-1]) and "/pulls/401" not in call[-1]] == asked
+    assert ("no title of #95" in proc.stderr) is (95 in asked)
+    # the first has no such folder, and that is an answer
+    assert files["tags/v2.7.8/fragments.json"] == [] and files["tags/v2.8.0/fragments.json"] == [7]
+    git("tag", "-d", "v2.8.0")
+    proc, files, _ = fetch(tmp_path, dict(answers, **ANSWERS), script)
+    assert "tags/v2.8.0/fragments.json" not in files and "no tags/v2.8.0/fragments.json" in proc.stderr
 
 
 @pytest.mark.parametrize("row", [
@@ -4676,7 +5239,7 @@ def test_what_cannot_be_fetched_is_missing_and_stops_nothing(tmp_path, word, gon
     assert gone.removesuffix(".json") in proc.stderr
     whole = fetch(tmp_path, ANSWERS)[1]
     # an answer that several files are made of, and the builds of releases that are not known
-    left = {"releases.json": ("releases", "builds/", "merged"), "runs-watch.json": ("runs-",),
+    left = {"releases.json": ("releases", "builds/", "merged", "tags/"), "runs-watch.json": ("runs-",),
             "builds/v2.8.0.json": ("builds/",)}.get(gone, (gone,))
     assert all(name.startswith(left) for name in set(whole) - set(files))
 

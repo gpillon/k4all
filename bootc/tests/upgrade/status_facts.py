@@ -17,9 +17,12 @@ import sys
 import yaml
 
 import planner      # finds release_planner
-from release_planner import ai_texts
+from release_planner import ai_texts, site
 from release_planner.commands import status_page
 from release_planner.status_texts import EN
+
+# The links of a status page to the rest of the site.
+AROUND = {"../", "../docs/latest/", "../releases/", "../docs/", "../status.json"}
 
 assert planner.UPGRADE in sys.path
 NOW = "2026-12-25T17:00:00Z"        # a Friday
@@ -56,7 +59,7 @@ PINS = {"cilium": "1.20.5", "topolvm": "17.3.1", "traefik": "42.4.3", "cert-mana
         "k4all-operator": "v0.8.0", "kubernetes": "1.36.8"}
 APPS = {"topolvm": "0.42.1", "traefik": "v3.7.1"}
 CRONS = {"release-watch": "43 5 * * 0", "cluster-track": "17 6 * * 1",
-         "vm-test-weekly": "17 3 * * 0", "lab": None}
+         "vm-test-weekly": "17 3 * * 0", "lab": None, "build": "0 3 * * *"}
 CHECKS = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 VM_JOBS = ("test / lint-and-test", "vm-test / fresh", "vm-test / hop from v2.7.8", "release")
 
@@ -77,6 +80,12 @@ def a_lab_run(day, conclusion="success", version="v2.8.1", scenario="sync", faul
     run = dict(a_run(day, conclusion, "workflow_dispatch", number), test={
         "scenario": scenario, "version": version, "fault": fault, "graph": graph, "cni": cni})
     return run if reached is None else dict(run, reached=reached)
+
+
+def a_red_build(day="2026-12-25T10:00:00Z", *jobs, number=1555, event="push"):
+    """A build of main that failed, with the jobs that did."""
+    return dict(a_run(day, "failure", event, number),
+                jobs=list(jobs or ("test / tests 1", "test / lint-and-test")))
 
 
 def an_issue(track, *reasons, number=289, bot=True):
@@ -114,7 +123,7 @@ class Status:
         for name, version in PINS.items():
             self.upstream(name, version, OLD, APPS.get(name))
         self.runs = {"watch": [a_run("2026-12-20")], "cluster": [a_run("2026-12-21")],
-                     "vm-weekly": [a_run("2026-12-20")],
+                     "vm-weekly": [a_run("2026-12-20")], "build": [a_run("2026-12-25", event="push")],
                      "lab": [a_run("2026-12-22", event="workflow_dispatch")]}
         self.since = {}
         self.off = []
@@ -142,6 +151,9 @@ class Status:
         self.dockerfile = []    # more lines of it
         self.merged = []        # [(day, pins)]: how main changed since Latest, newest first
         self.missing = []       # facts that could not be fetched
+        # {number: (class, title)} of the change fragments on main, and {tag: the numbers that
+        # its tree has}. title: None when GitHub did not give it
+        self.changes, self.tag_changes = {}, {}
         # what history-read.sh fetched: whether the branch is there, its files, the tags
         self.branch, self.events, self.commits = None, {}, {}
 
@@ -161,6 +173,12 @@ class Status:
             if version.removeprefix("v") not in json.dumps(self.sources[POLICY[name]["source"]]):
                 self.upstream(name, version, OLD, APPS.get(name))
         self.merged.insert(0, (day, dict(self.pins)))
+
+    def change(self, number, release_class="node", title="fix(installer): a change", tags=()):
+        """The change of a pull request is on main, and in the trees of these tags."""
+        self.changes[number] = (release_class, title)
+        for tag in tags:
+            self.tag_changes.setdefault(tag, []).append(number)
 
     @staticmethod
     def a_release(tag, day, latest=False, prerelease=False, draft=False):
@@ -259,6 +277,9 @@ class Status:
         write(self.repo / HOLDS, yaml.safe_dump({"holds": self.holds}))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
         write_pins(self.repo, self.pins, self.dockerfile)
+        for number, (release_class, _) in self.changes.items():
+            write(self.repo / ("bootc/upgrade/changes/%d.yaml" % number),
+                  "class: %s\npreReboot: false\n" % release_class)
         for name, cron in self.crons.items():       # one, or a list of them
             crons = [cron] if isinstance(cron, str) else cron
             on = {"schedule": [{"cron": each} for each in crons]} if cron else {"workflow_dispatch": None}
@@ -273,7 +294,9 @@ class Status:
                               for name in self.only_on_a_branch],
             "candidate": self.candidate, "promotion": self.promotion,
             "previous": {"unread": self.unread}, "advisories": self.advisories,
-            "merged": [when(day) for day, _ in self.merged], "choices": self.choices}
+            "merged": [when(day) for day, _ in self.merged], "choices": self.choices,
+            "titles": [{"number": number, "title": self.changes[number][1]}
+                       for number in sorted(self.changes, reverse=True)[:40]]}
         facts.update({"runs-" + key: {"since": self.since.get(key, "2026-06-01T10:00:00+02:00"),
                                       "runs": runs} for key, runs in self.runs.items()})
         facts.update({"builds/" + tag: build for tag, build in self.builds.items()})
@@ -287,6 +310,8 @@ class Status:
         for tag, pins in self.tag_pins.items():
             if "tags/" + tag not in self.missing:
                 write_pins(self.facts / "tags" / tag, pins, self.dockerfile)
+                write(self.facts / "tags" / tag / "fragments.json",
+                      json.dumps(self.tag_changes.get(tag, [])))
         for at, (_, pins) in enumerate(self.merged):
             write_pins(self.facts / "merged" / str(at), pins, self.dockerfile)
         if self.branch is not None:
@@ -313,18 +338,17 @@ class Status:
             self.state = json.load(fh)
         if self.ai:         # what ai-texts.py does afterwards
             for name, content in ai_texts.pages(self.state, self.ai).items():
-                write(pathlib.Path(output, name), content)
+                write(pathlib.Path(output, site.place(name)), content)
             self.state = ai_texts.attach(self.state, self.ai)
         self.files = {}
         for name in EN["pages"]:
-            with open(os.path.join(output, name), encoding="utf-8") as fh:
+            with open(os.path.join(output, site.place(name)), encoding="utf-8") as fh:
                 self.files[name] = fh.read()
         self.html = "".join(self.files.values())
         self.more = {}
-        for name in sorted(set(os.listdir(output)) - set(self.files)):
-            with open(os.path.join(output, name), encoding="utf-8") as fh:
-                if name.endswith(".html"):
-                    self.more[name] = fh.read()
+        for name in sorted(set(os.listdir(os.path.join(output, site.FOLDER))) - set(self.files)):
+            with open(os.path.join(output, site.place(name)), encoding="utf-8") as fh:
+                self.more[name] = fh.read()
         return self
 
     # --- what the page says ----------------------------------------------------------
@@ -351,6 +375,9 @@ def all_green(status):
     status.a_published_patch()
     status.runs["lab"] = [a_lab_run("2026-12-25T10:00:00Z")]
     status.thursday_will("promote")
+    for number in range(460, 466):
+        status.change(number, title="fix(installer): the repair %d of the installer" % number)
+    status.change(470, "cluster", "feat(headlamp): the page shows more")
 
 
 def four_colours(status):

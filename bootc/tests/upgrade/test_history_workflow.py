@@ -93,7 +93,7 @@ def test_no_pull_request_can_start_it_or_give_it_anything():
 def test_it_runs_after_the_same_workflows_as_the_page_and_the_page_after_it():
     page = yaml.safe_load(WORKFLOWS["status-page.yaml"])[True]
     listed = WORKFLOW[True]["workflow_run"]["workflows"]
-    assert page["workflow_run"]["workflows"] == listed + [WORKFLOW["name"]]
+    assert page["workflow_run"]["workflows"] == listed + [WORKFLOW["name"], "Documentation site"]
     assert not {WORKFLOW["name"], "Status page"} & set(listed)
     hours = [sorted(cron["cron"].split()[1] for cron in on["schedule"]) for on in (WORKFLOW[True], page)]
     assert [int(hour) + 1 for hour in hours[0]] == [int(hour) for hour in hours[1]]

@@ -324,6 +324,48 @@ def test_a_log_that_is_held_and_does_not_come_is_red(sync):
     assert "says nothing on its console: it does not run, or its log does not come" in text
 
 
+def seen_now(said, sync, phase="Running", since=None):
+    """The guest of a hop or a sync that wrote SAID, as the lab sees it at NOW."""
+    lines = WORKLOADS.spoken(lines_of(*said))
+    return WORKLOADS.judge_guest(vmi(), lines[0], {"items": [vmi(phase=phase)]}, {"items": [vmim(None if sync else "b")]},
+                                 lines, NOW, 3, sync=sync, since=since)
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["hop", "sync"])
+@pytest.mark.parametrize("held", [55, 95, 125])
+def test_a_log_that_is_catching_up_is_asked_again(held, sync):
+    """The guest never stopped. Its log was held, and who reads it when it comes back has only the
+    first of the late lines. The sampler reads it again up to 46 s later, and then all are there."""
+    for ago in (0, 46):
+        in_time, late = runs(held + ago + 100, held + ago, 10), [(ago, up) for up in range(120, 111 + held, 10)]
+        got = [seen_now(in_time + late[:there], sync) for there in range(1, len(late) + 1)]
+        codes = [code for code, _, _ in got]
+        assert codes[0] == LATER and codes == sorted(codes, reverse=True) and codes[-1] == 0, got
+        for code, level, text in got:
+            assert level == (("WARN" if sync else "FAIL") if code else "PASS"), text
+    # the next round of the sampler
+    code, level, text = seen_now(in_time + late + runs(ago - 5, 0, 120 + held), sync)
+    assert (code, level) == (0, "PASS") and "lines came late" in text, text
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["hop", "sync"])
+@pytest.mark.parametrize("since", [False, True], ids=["all", "since"])
+@pytest.mark.parametrize("ago, again", [(0, True), (61, True), (62, False), (300, False)])
+def test_a_guest_that_stood_still_counts_a_minute_after_its_next_line(ago, again, since, sync):
+    """Until then it can be a log that is catching up. The time of the silence is the same.
+    A line has a part of a second, and NOW has none: one of 61 is 60 s old."""
+    said = runs(ago + 356, ago + 56, 10) + runs(ago, 0, 320)
+    code, level, text = seen_now(said, sync, since=at(ago + 100) if since else None)
+    assert (code, level) == (LATER if again else 0 if sync else NEVER, "WARN" if sync else "FAIL"), text
+    assert re.search("stood still.* silent for 56 s", text), text
+    assert sync or " from %s" % WORKLOADS.clock(WORKLOADS.when(at(ago + 56))) in text, text
+
+
+def test_a_guest_that_does_not_run_is_red_also_when_its_log_catches_up():
+    code, level, text = seen_now(runs(200, 56, 10) + [(0, 160)], True, phase="Scheduling")
+    assert (code, level, text) == (LATER, "FAIL", "the guest is Scheduling")
+
+
 @pytest.mark.parametrize("sync", [False, True], ids=["hop", "sync"])
 def test_lines_that_came_late_are_told_with_the_seconds(sync):
     def told(said):
@@ -1285,6 +1327,29 @@ def test_without_a_phase_there_is_no_line(tmp_path, capsys, rows):
 # ---------------------------------------------------------------------------
 # In front of test_lab_cluster.py's: what the workloads and golden disks ask.
 SSH = r"""#!/bin/bash
+# The scripts' own sleep takes no time here, and the looks of lab-sampler.sh do: on a slow
+# machine a whole hop would fit between two of them. So a question about the guest has its answer
+# when a round of the sampler has begun and ended since the last of these events. After two
+# minutes without one, or with $C/nobody-looks, nobody waits: the scripts must say what is missing.
+a_round_begins() {
+    [ ! -e "$C/round" ] || mv -f "$C/round" "$C/round-before"      # that one has ended
+    touch "$C/round"
+}
+looked_at() {
+    local event
+    for event in "$CLUSTER_DIR/"{sample-workloads,watched-since} "$C/"{hopped,synced}; do
+        [ ! -e "$event" ] || [ "$C/round-before" -nt "$event" ] || return 1
+    done
+}
+wait_for_the_sampler() {
+    local try=0
+    [ -e "$CLUSTER_DIR/sample-workloads" ] || return 0
+    until looked_at || [ -e "$C/nobody-looks" ]; do
+        try=$((try + 1))
+        [ "$try" -lt 2400 ] || touch "$C/nobody-looks"
+        command sleep 0.05
+    done
+}
 case "$*" in
 true) [ ! -e "$C/golden-broken" ] ;;
 *boot_id*btime* | *btime*) case "$SSH_HOST" in *.11) n=b ;; *.21) n=w ;; *) n=x ;; esac; echo "$n boot-now 1000" ;;
@@ -1303,11 +1368,12 @@ true) [ ! -e "$C/golden-broken" ] ;;
     command=${*//\/var\/log\/k4all-lab-ceph\/rook-ceph-operator-\*.log/$C/rook-log-$SSH_HOST}
     exec bash -c "${command#sudo }" ;;
 *"sudo sh -s"*)     # lab-look.sh
-    cat >/dev/null
+    script=$(cat)
     case "$SSH_HOST" in
     *.11) echo "rook $(cat "$C/$([ -e "$C/hopped" ] && echo rook-after || echo rook)")"
         echo "ceph " ;;       # no mon of a quorum
-    *.21) cat "$C/console"; echo "ceph $(cat "$C/$([ -e "$C/hopped" ] && echo look-after || echo look)")" ;;
+    *.21) [[ $script != *lab-look.sh* ]] || a_round_begins
+        cat "$C/console"; echo "ceph $(cat "$C/$([ -e "$C/hopped" ] && echo look-after || echo look)")" ;;
     esac ;;
 *"get cephcluster"*) [ -e "$C/osd-down" ] && cat "$C/ceph-warn" || cat "$C/ceph" ;;
 *"get deployments -l rook_cluster"*) echo "look at the daemons" >>"$C/calls"; cat "$C/daemons" ;;
@@ -1318,6 +1384,7 @@ true) [ ! -e "$C/golden-broken" ] ;;
 *"get vmim"*) cat "$C/vmims" ;;
 *"-n k4all-lab-guest get pods "*) cat "$C/guest-pods" ;;
 *"get vmi "*)
+    wait_for_the_sampler
     # KubeVirt's own update saves a guest that can migrate, before its node's drain
     stays() { grep -q '^  accessModes: \["ReadWriteOnce"\]' "$C/applied"; }
     if stays && [ -e "$C/hopped" ]; then cat "$C/vmis-lost"
@@ -1431,7 +1498,6 @@ def world(lab, monkeypatch):  # noqa: F811
 
 
 def ceph_hop(world, **env):
-    # GUEST_TIMEOUT: time for the sampler, which has a pace of its own, to look at Ceph
     env = dict({"LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "20",
                 "READINESS_TIMEOUT": "20",
                 "CEPH_TIMEOUT": "2", "ROLLOUT_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env)
@@ -1677,7 +1743,8 @@ def test_the_time_of_rook_counts_from_the_end_of_the_hop(world):
     text, stamp = script.read_text(), 'date +%s >"$CLUSTER_DIR/ended"'
     assert text.count(stamp) == 1
     script.write_text(text.replace(stamp, 'echo $(($(date +%s) - 500)) >"$CLUSTER_DIR/ended"'))
-    assert ceph_hop(world).returncode == 0
+    proc = ceph_hop(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     for name in ("ceph-rollout", "ceph-settled"):
         [said] = [c["text"] for c in result(world)["checks"] if c["name"] == name]
         assert 500 <= int(re.search(r"at most (\d+) s after", said).group(1)) < 560, said
@@ -1776,8 +1843,9 @@ def test_a_kubevirt_that_does_not_finish_its_update_is_red_by_name(world):
 
 
 def held_console():
-    """A guest that spoke all the time, and the log had 60 s of it at once, during the hop."""
-    times = [-670 if -600 > t > -670 else t for t in range(1500, -10800, -10)]
+    """A guest that spoke all the time, and from NOW on the log has 60 s of each five minutes at
+    once. The scripts look from the begin of the hop, and nobody knows how long after NOW that is."""
+    times = [t - t % 300 if t < 0 and t % 300 < 70 else t for t in range(1500, -10800, -10)]
     return "".join("%s stdout F k4all-lab-guest boot=%s up=%d n=%d bad=0 disk=ok\n" % (at(t), BOOT, 10 * n, n)
                    for n, t in enumerate(times, 1))
 
@@ -1796,12 +1864,40 @@ def test_a_hop_says_what_held_the_log_and_is_red_for_nothing_of_it(world, broken
     assert broken or "nobody read" in rows[0]["text"]
 
 
-def test_a_ceph_that_cannot_be_watched_ends_before_the_hop(world):
-    (world / "look").write_text("")
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_ceph_that_cannot_be_watched_ends_before_the_hop(world, runs):
+    if runs:
+        (world / "look").write_text("")
+    else:
+        (world / "tests" / "lab" / "lab-sampler.sh").write_text("#!/bin/bash\nexit 1\n")
+        (world / "nobody-looks").touch()
     assert ceph_hop(world).returncode == 1
     got = result(world)
-    [failure] = got["failures"]
-    assert "no mon answers the sampler" in failure and got["hop_seconds"] is None
+    assert "no mon answers the sampler" in got["failures"][0] and got["hop_seconds"] is None
+
+
+def nobody_looks(world):
+    """The sampler has ended when the watch over the hop or the sync begins: no look is in it."""
+    for name, old, new in (
+            ("lab-sampler.sh", "while :; do", 'while [ ! -e "$CLUSTER_DIR/last-look" ] || ! touch "$CLUSTER_DIR/no-more"; do'),
+            ("lab-workloads.sh", '    date -u +%FT%TZ >"$CLUSTER_DIR/watched-since"', """
+    touch "$CLUSTER_DIR/last-look"
+    until [ -e "$CLUSTER_DIR/no-more" ]; do command sleep 0.05; done
+    touch "$C/nobody-looks"
+    command sleep 1     # the times of the looks are whole seconds
+    date -u +%FT%TZ >"$CLUSTER_DIR/watched-since\"""")):
+        script = world / "tests" / "lab" / name
+        text = script.read_text()
+        assert text.count(old) == 1
+        script.write_text(text.replace(old, new))
+    return world
+
+
+def test_a_hop_that_nobody_watched_is_red(world):
+    assert ceph_hop(nobody_looks(world)).returncode == 1
+    got = result(world)
+    assert cluster_checks(got)["guest-before"] == "PASS" and got["hop_seconds"] is not None
+    assert "cluster: FAIL ceph-hop nobody saw Ceph during the hop" in [re.sub(" +", " ", said) for said in got["failures"]]
 
 
 def test_a_sampler_that_does_not_run_is_red(lab):  # noqa: F811
@@ -2112,7 +2208,8 @@ def test_the_second_disk_does_not_move_the_network_card(world):
     # QEMU gives PCI slots in this order, and the installer, which knows the
     # card by its slot (enp0s3), saw no second disk
     golden_set(world)
-    assert ceph_hop(world).returncode == 0
+    proc = ceph_hop(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     for vm in calls(world, "qemu"):
         assert vm.index("virtio-net-pci") < vm.index("virtio-rng-pci") < vm.index("drive=data0")
     with open(os.path.join(REPO, "bootc", "tests", "test-iso-install.sh"), encoding="utf-8") as fh:

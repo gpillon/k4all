@@ -123,6 +123,11 @@ export const CAPABILITY_SINCE = {
    * fields themselves; the gate is for what it says before there is one.
    */
   clusterPatches: 'v0.8.0',
+  /**
+   * An Accept of a finding keeps its fixes in mode auto from being applied
+   * (gpillon/k4all-operator#231). Before, k4all applied them all the same.
+   */
+  acceptStopsAuto: 'v0.8.3',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;

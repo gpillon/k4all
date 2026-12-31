@@ -16,9 +16,11 @@ name: Status page
 #             makes the pages again with what it lets through. Whatever goes
 #             wrong in them, the page of the first job is published
 #   publish   the only job that may write, and only to GitHub Pages. It runs on
-#             main alone, and not while GitHub Pages is off
-# The page is always in the artifact status-page of the run too: index.html, and
-# status.json for programs. The next run reads there what this one could not
+#             main alone, and not while GitHub Pages is off. It adds the documentation
+#             of the releases as docs/, from the branch `docs-site` (docs-site.yaml).
+#             The page is published with or without it
+# The site is always in the artifact status-page of the run too: the home page of k4all,
+# the status pages in releases/, and status.json for programs. The next run reads there what this one could not
 # read, and since when. With texts of an AI it is in status-page-with-texts.
 #
 # Each job of a run can delete an artifact and make another one of that name,
@@ -39,7 +41,7 @@ on:
     # a workflow started with its own token, as "Lab test of the candidate" does. That one waits
     # for the end of the test, so its own end counts.
     workflows: [Watch, Cluster track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
-                Lab test of the candidate, Build K4All, History]
+                Lab test of the candidate, Build K4All, History, Documentation site]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -288,13 +290,14 @@ jobs:
     # not `success()`: the pages of the first job are complete
     if: ${{ !cancelled() && needs.page.result == 'success' && needs.page.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 21     # two tries to publish, and six minutes for the documentation
     permissions:
+      contents: read
       pages: write
       id-token: write   # how GitHub Pages knows who deploys
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.again.outputs.page_url }}
     steps:
       - name: Fetch the page
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -303,7 +306,21 @@ jobs:
           path: ${{ runner.temp }}/site
 
       - name: Check that it is the page
-        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/status.json"
+        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/releases/index.html" && test -s "$RUNNER_TEMP/site/status.json"
+
+      # The page does not wait for the documentation, and does not fail with it: whatever happens
+      # in these two steps, the ones after them run
+      - name: Check out the scripts of the documentation
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Add the documentation
+        continue-on-error: true
+        timeout-minutes: 4
+        run: bash bootc/upgrade/docs-site-add.sh "$RUNNER_TEMP/site"
 
       - name: Upload it for GitHub Pages
         # Here and not before: the next step finds it by its name alone, and refuses
@@ -315,6 +332,22 @@ jobs:
 
       - name: Publish on GitHub Pages
         id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
+          timeout: 300000     # milliseconds. Two tries have to fit into the time of the job
+
+      # GitHub's list of artifacts can be some seconds behind. Then the one of the step before
+      # is not in it, and the publication fails
+      - name: Wait for the second try
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+
+      - name: Publish on GitHub Pages, second try
+        id: again
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+          timeout: 300000

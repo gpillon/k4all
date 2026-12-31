@@ -1,0 +1,227 @@
+# An upgrade of several nodes
+
+The nodes go one after the other: the bootstrap node first, then the other control planes, then the workers. The normal
+way, in Headlamp, is in [Upgrade a cluster](upgrades.md#in-headlamp).
+
+## The three ways
+
+| Way | What you do | What k4all does |
+|---|---|---|
+| **A ClusterUpgrade** | `mode: managed` on every node, then start it on the Upgrades page or with `kubectl` | the order, the drain, the hop and the uncordon of each node. It checks each drain first, and can [apply fixes](upgrade-checks.md) |
+| **From the command line** | `sudo k4all-upgrade run` on each node, in the order above, and the drain of each worker | the hop and, on a control plane, its drain |
+| **The timer** (`mode: auto`) | the drain of each worker | the same, in the window. The nodes do not know of each other's window: a node whose turn has not come waits, and tries again every 15 minutes while the window is open |
+
+Use a ClusterUpgrade. To set the mode, on every node:
+
+```bash
+printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml     # this replaces the file
+```
+
+## With a ClusterUpgrade
+
+Set the release on the `ClusterUpgrade` with the name `k4all`, there is only this one, or on the Upgrades page of the
+[k4all addon](headlamp-plugin.md):
+
+```bash
+kubectl patch clusterupgrade k4all --type merge -p '{"spec":{"targetRelease":"v2.8.2"}}'
+kubectl get clusterupgrade k4all -w                                        # follow it
+kubectl patch clusterupgrade k4all --type merge -p '{"spec":{"paused":true}}'    # no further node starts; false goes on
+```
+
+The k4all-operator goes hop by hop, and in each hop node by node. It cordons and drains the node, asks it for the hop with an
+annotation, and uncordons it when it is back. The first node starts when the check of its drain finds nothing that blocks:
+see [Before you upgrade](upgrade-checks.md).
+
+- **It works in every mode of the nodes**, also outside the window and for a minor. `managed` only keeps the timer from
+  starting a hop next to it.
+- **A node takes only the hop that `k4all-upgrade plan` shows next.** For another target it is on HOLD with
+  `upgrade-reason: TargetRejected`, and nothing starts. Set a right one, and the node goes on within a minute.
+- **A HOLD in a hop** is repaired on the node: see [When an upgrade stops](upgrade-stopped.md). Then the ClusterUpgrade goes on
+  by itself. After `clear-hold --abandon` it does not: retry it, on the page or with
+
+  ```bash
+  kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite
+  ```
+
+- **New [node settings](node-settings.md) and an upgrade never change a node at the same time.** The one that starts later
+  waits.
+
+What each node says about its hop is in [its annotations](upgrade-internals.md#what-a-node-says).
+
+### The node that runs the operator
+
+The node with the operator's pod goes last among the nodes of its type. When every other pod has left it, the operator evicts its own
+pod, once. The new one starts on another node, and goes on with the upgrade. That needs another node that is Ready and
+schedulable.
+
+## From the command line
+
+Run `sudo k4all-upgrade run` on the bootstrap node. When it is Ready on the new release, go to the next control plane, and then
+to the workers, one at a time. A hop goes on when your session is lost: its lines are in the journal
+(`journalctl -t k4all-upgrade`), and `sudo k4all-upgrade status` shows where it is.
+
+**A worker needs a drain from you.** It has no rights to evict pods. The same is true for a control plane without
+`/etc/kubernetes/admin.conf`. From a control plane, before the hop:
+
+```bash
+kubectl label node <node> k4all.magesgate.com/draining=true      # keeps the k4all-operator away from it
+kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+# the hop of the node; when it is back:
+kubectl uncordon <node>
+kubectl label node <node> k4all.magesgate.com/draining-
+```
+
+The tool leaves a cordon that is yours, also after the reboot. When the drain does not end, see
+[Drains that never end](upgrade-drains.md#drains-that-never-end).
+
+| `k4all-upgrade` checks | It does not check |
+|---|---|
+| a control plane does not go before the bootstrap node | that a worker goes after the control planes. It sees only that no worker gets a newer Kubernetes than the API server has |
+| a control plane does not get a newer Kubernetes than the cluster has | that only one node goes at a time |
+| all nodes are Ready, on a control plane | that the pods of the node before are back |
+
+**A hop whose turn has not come waits.** That is no HOLD, and nothing is downloaded. `status` has the reason as `Waiting:`,
+and so has the annotation `upgrade-message`:
+
+- `run` ends with exit code 3 and leaves no plan. Run it again later.
+- The hop of the timer is tried again while the window is open, and that of a ClusterUpgrade every minute.
+  `sudo k4all-upgrade resume` tries at once, for the timer also only inside the window.
+
+A reboot for another reason never starts a hop that waits.
+
+When the bootstrap node is gone for good, no other control plane takes its place by itself: see
+[When the bootstrap node is lost](#when-the-bootstrap-node-is-lost).
+
+## Two control planes
+
+Use one control plane, or three. etcd needs more than half of its members, so with two control planes it needs both. Each
+time one of them reboots, the API is away until it is back, 35 to 80 seconds, also with a virtual IP. The workloads go on, but
+nothing can change them.
+
+## When the bootstrap node is lost
+
+The bootstrap node created the cluster. In an upgrade it goes first, runs `kubeadm upgrade apply`, and brings the
+components of the release at its end. These steps are for a cluster with three or more control planes whose bootstrap node
+is gone for good. A node that is only off comes back: wait for it.
+
+It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
+endpoint that reaches the other control planes. When the lost node held the
+VIP, the API is away for about 15 to 20 seconds, until another control plane takes
+it. When the endpoint is the bootstrap node's own name
+(`apiEndPointUseHostName`, [networking.md](networking.md)), every kubeconfig
+names the lost node, and this section does not cover it.
+
+**What goes on:** etcd has two of its three members, so the API and the workloads go on. Nodes can still join: each control
+plane makes a join command, with `sudo /var/opt/k4all/bin/generate_join.sh control`. Do not use the one that it prints
+without `sudo`.
+
+For about 6 minutes after the loss, the pods of the lost node still show
+`Running`. Then they start on other nodes. The k4all-operator can be one of
+them, and so can TopoLVM's controller, CoreDNS and cert-manager.
+
+**What stops, and when:**
+
+| When | What happens |
+|---|---|
+| While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. When the k4all-operator ran on the lost node, it first shows `Idle` with no message for about 6 minutes, until the operator runs on another node. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
+| After the Node is deleted, a hop that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. Nothing warns: the tool writes `no bootstrap Node found` in its log, and a ClusterUpgrade ends Succeeded |
+| After the Node is deleted, a hop that changes Kubernetes | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
+| After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so do the names of k4all's own routes. Your own Ingresses keep the old `<ip>.nip.io` name, where nothing answers: change them by hand |
+
+The way out is to make another control plane the bootstrap node, by hand.
+
+**1. Delete the Node and its etcd member.** From a control plane:
+
+```bash
+kubectl get nodes -o custom-columns='NODE:.metadata.name,TYPE:.metadata.annotations.k4all\.magesgate\.com/node-type'
+kubectl delete node <lost-node>
+kubectl -n kube-system get pods -l component=etcd
+kubectl -n kube-system exec <etcd-pod> -- etcdctl \
+  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
+  --key /etc/kubernetes/pki/etcd/peer.key member list
+kubectl -n kube-system exec <etcd-pod> -- etcdctl \
+  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
+  --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>
+```
+
+The first command shows which Node has the type `bootstrap`. In the first
+minutes after the loss, `kubectl delete node` prints `deleted` and then waits
+for about 5 minutes: the Node has the finalizer `topolvm.io/node`, and
+TopoLVM's controller has to start on another node first. Do not interrupt it.
+
+`<etcd-pod>` is the etcd pod of a control plane that runs; `<member-id>` is
+the first column of the lost node's line in `member list`. After it,
+`kubectl get nodes` no longer lists the lost node, and `member list` shows one
+line for each control plane that is left, all `started`. Remove the member
+also when no upgrade is near: with one member dead, etcd cannot lose another.
+
+Two control planes have no member to spare. When one of them reboots, etcd has
+no quorum and the API is away: 50 to 56 seconds for each control plane in a
+hop. Join a third control plane soon.
+
+A machine that comes back after this step must not start as it is: its etcd
+member is gone. Install it again and join it as a new control plane.
+
+**2. Choose the control plane that takes over.** Without a dedicated ingress
+IP, the ingress IP follows the bootstrap node. Within half a minute after
+step 1 it is on the first control plane by name: take that node, and it does
+not move again.
+
+```bash
+kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.status.ingress.ip}{"\n"}'
+kubectl get nodes -o wide
+```
+
+**3. Write the node type.** On the chosen node:
+
+```bash
+cat /etc/node-type                     # control
+ls /opt/k4all/k8s-setup-init.done      # must exist
+echo bootstrap | sudo tee /etc/node-type
+```
+
+The file `k8s-setup-init.done` is what keeps the bootstrap node's first-boot
+step, `kubeadm init`, from ever running on this node. Every control plane
+that joined has it; if it is missing, stop here.
+
+`k4all-upgrade` reads the file each time it runs, so the node goes first and
+runs `kubeadm upgrade apply` and the manifest sync from now on. Within about a
+minute the node says so in the cluster, and the operator's upgrade order and
+the ingress IP follow that annotation:
+
+```bash
+kubectl get node <node> -o jsonpath='{.metadata.annotations.k4all\.magesgate\.com/node-type}{"\n"}'   # bootstrap
+```
+
+Change nothing else. The node keeps its name `kube-control-…`, which is
+harmless. Do not enable the bootstrap node's units by hand:
+`fck8s-operator-deploy.service` would apply this node's own
+`/etc/k4all-config.yaml` as the ClusterConfig. A k4all backup carries the
+node type, so a backup of this node taken before the change still restores it
+as a control plane.
+
+**4. If a hop went through without its sync.** Compare the cluster's release
+with the nodes':
+
+```bash
+kubectl get releasemanifest k4all -o jsonpath='{.spec.osImage.imageTag}{"\n"}'
+kubectl get nodes -o custom-columns='NODE:.metadata.name,RELEASE:.metadata.annotations.k4all\.magesgate\.com/release'
+```
+
+When every node reports one release and the first command prints an older
+one, the manifest sync of that release did not run (every 2.7 release syncs
+its manifest). Run it on a control plane that runs that release, the new
+bootstrap node or another one:
+
+```bash
+sudo k4all-upgrade sync-manifest
+```
+
+It applies the ReleaseManifest of the release the node runs: the operator
+first, then every component, and it waits for them. So do not run it on a
+node that is behind the others. When it ends, the first command prints the
+nodes' release.
+
+**5. The next hop** starts on the new bootstrap node, as on any cluster: see
+[Hops from the command line](#from-the-command-line), or start a
+ClusterUpgrade.

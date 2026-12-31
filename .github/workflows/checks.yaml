@@ -13,6 +13,10 @@ name: Checks
 # when every other job is and the parts together ran every test and skipped
 # none. Renaming it needs the same change in the protection rule of main.
 # It is also red when anything but a rehearsal has bootc/upgrade/test-pins.yaml.
+#
+# A pull request that changes only texts (parts.py says which files are texts) runs
+# only the tests that read them, and all linters (--short). A run that build.yaml
+# calls is never short: a release takes its result as proof.
 
 on:
   pull_request:
@@ -79,7 +83,7 @@ jobs:
 
       - name: Upgrade tool, graph and image contract tests
         id: part
-        run: python3 bootc/tests/upgrade/parts.py ${{ matrix.part }}/${{ strategy.job-total }}
+        run: python3 bootc/tests/upgrade/parts.py ${{ matrix.part }}/${{ strategy.job-total }} --short
 
   lint:
     name: lint
@@ -114,6 +118,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 2   # the merge and its base: which files change
 
       - name: Only a rehearsal pins a test build
         # bootc/upgrade/test-pins.yaml makes the tests take a pin that is not final
@@ -128,4 +134,4 @@ jobs:
       - name: Every job is green, and the parts ran every test
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 bootc/tests/upgrade/parts.py --verdict
+        run: python3 bootc/tests/upgrade/parts.py --verdict --short

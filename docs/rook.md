@@ -1,39 +1,44 @@
 # Rook and Ceph
 
-From k4all v2.7.0 Rook/Ceph is optional: `features.rook.enabled: true`
-installs Rook (`rook-ceph`), the Ceph CSI drivers (`ceph-csi-drivers`) and
-the [Cairn](https://github.com/kalik1/cairn) console. The k4all addon turns
-it on and sets its options on the Storage page (`/k4all/settings/storage`,
-see [headlamp-plugin.md](headlamp-plugin.md#storage-v270)).
+Rook and Ceph are optional: `features.rook.enabled: true` installs Rook
+(`rook-ceph`), the Ceph CSI drivers (`ceph-csi-drivers`) and the
+[Cairn](https://github.com/kalik1/cairn) console. The k4all addon turns it on
+and sets its options on the Storage page (`/k4all/settings/storage`, see
+[headlamp-plugin.md](headlamp-plugin.md#storage)).
 
 k4all then creates, once, the Ceph cluster and what uses it. From then on
 the Ceph cluster is its admins', in Cairn or with kubectl: k4all keeps only
 a few fields of it, named below. This page is about what k4all creates, and
-the options of v2.7.2 (k4all-operator v0.7.0).
+its options.
 
 ## What k4all creates
 
 Once, when Rook is on and the nodes allow it (3 nodes by default, see
 [Small clusters](#small-clusters)):
 
-| Object (namespace `rook-ceph`) | What it is | From |
-|---|---|---|
-| CephCluster `rook-ceph` | the Ceph cluster, on the disks of [Which disks](#which-disks) | v2.7.0 |
-| CephBlockPool `vm-pool`, StorageClass `ceph-rbd`, VolumeSnapshotClass `ceph-rbd-snapshot` | shared block volumes (RWX Block): disks of VMs that can move live | v2.7.0 |
-| CephFilesystem `cephfs`, StorageClass `ceph-cephfs`, VolumeSnapshotClass `ceph-cephfs-snapshot` | shared files (RWX Filesystem), see [CephFS](#cephfs) | v2.7.2 |
-| CephBlockPool `builtin-mgr` | Ceph's `.mgr` pool, below 3 replicas only | v2.7.2 |
-| the crash collector, on | see [The crash collector](#the-crash-collector) | v2.7.2 |
+| Object (namespace `rook-ceph`) | What it is |
+|---|---|
+| CephCluster `rook-ceph` | the Ceph cluster, on the disks of [Which disks](#which-disks), with [the crash collector](#the-crash-collector) on |
+| CephBlockPool `vm-pool`, StorageClass `ceph-rbd`, VolumeSnapshotClass `ceph-rbd-snapshot` | shared block volumes (RWX Block): disks of VMs that can move live |
+| CephFilesystem `cephfs`, StorageClass `ceph-cephfs`, VolumeSnapshotClass `ceph-cephfs-snapshot` | shared files (RWX Filesystem), see [CephFS](#cephfs) |
+| CephBlockPool `builtin-mgr` | Ceph's `.mgr` pool, below 3 replicas only |
+
+The numbers follow the nodes that the cluster has at that moment: 3 mons from
+3 nodes on, 5 from 5 nodes on, and 3 copies of the data in each pool. For
+fewer nodes see [Small clusters](#small-clusters). When nodes come later,
+k4all changes none of these numbers: do that in Cairn.
 
 The ConfigMap `rook-ceph/k4all-rook-seeds` lists each object with
 `created`, `found` (it was there already, and k4all left it as it was) or
 `skipped`. An object an admin deleted is not created again. Deleting its
-entry from the ConfigMap lets k4all create it again.
+entry from the ConfigMap lets k4all create it again. When Rook is turned off
+and its components are gone, the ConfigMap goes too.
 
 What k4all keeps of a CephCluster it created:
 
 - its Ceph image (`spec.cephVersion.image`), so Ceph follows the release;
 - with monitoring on, `spec.monitoring.enabled` and `spec.labels.monitoring`;
-- from v2.7.4 (k4all-operator v0.7.2), when every pool has one copy,
+- when every pool has one copy,
   `spec.continueUpgradeAfterChecksEvenIfNotHealthy: true`: see
   [Pools of one copy](#pools-of-one-copy).
 
@@ -48,7 +53,7 @@ volume group are safe. Two settings narrow it, and they exclude each other:
 
 - `features.rook.storage.deviceFilter`, a regular expression of disk names
   such as `^sdb$`;
-- from v2.7.2, `features.rook.storage.nodes`: the nodes that get OSDs, and
+- `features.rook.storage.nodes`: the nodes that get OSDs, and
   their devices.
 
 Both are read once, when k4all creates the CephCluster. Afterwards they do
@@ -111,8 +116,7 @@ kubectl -n rook-ceph logs -l app=rook-ceph-osd-prepare --tail=50
 
 ### On a CephCluster that exists
 
-`storage.nodes` does nothing on a CephCluster k4all already created, as on
-clusters that v2.7.0 or v2.7.1 set up. Name the device in the CephCluster
+`storage.nodes` does nothing on a CephCluster that exists. Name the device in the CephCluster
 itself. Its `storage` then lists the nodes and devices that get OSDs; name
 the devices that are OSDs today too, so the list says what the cluster has:
 
@@ -123,26 +127,27 @@ kubectl -n rook-ceph patch cephcluster rook-ceph --type merge -p '{"spec":{"stor
   "nodes": [{"name": "node-a.example.lan", "devices": [{"name": "/dev/vg_data/ceph0"}, {"name": "/dev/sdb"}]}]}}}'
 ```
 
-The same edit was the way on v2.7.0 and v2.7.1 to start with a logical
-volume: turn Rook on with a `deviceFilter` that matches no disk, then edit
-the CephCluster as above.
-
 ## Small clusters
 
 Below 3 schedulable nodes (3 named nodes with `storage.nodes`) k4all creates
 nothing, and `RookReady` says `NotEnoughNodes`.
 `features.rook.smallCluster: Allow` creates the cluster anyway, with one mon
-and a pool size equal to the node count. That means no redundancy: a failed
-disk loses data.
+and one copy of the data per node:
 
-- **`.mgr`** (v2.7.2). Ceph makes its `.mgr` pool with size 3, and below 3
+| Nodes with OSDs | Copies | What a failure does |
+|---|---|---|
+| 1 | 1 | a disk or a node that is lost takes its data with it |
+| 2 | 2 | one lost disk or node loses no data. What is written while one is down has a single copy |
+
+With one mon, Ceph stops while the node of the mon is down. That is so on two
+nodes too.
+
+- **`.mgr`**. Ceph makes its `.mgr` pool with size 3, and below 3
   hosts that pool never becomes active: the mgr modules cannot write, and
   `PG_AVAILABILITY` and `PG_DEGRADED` stay. When the pool size is below 3,
   k4all creates the CephBlockPool `builtin-mgr` (`.mgr` with the pool's
-  size). It also comes on small clusters that existed before v2.7.2, at their
-  first reconcile by k4all-operator v0.7.0. A `builtin-mgr` that exists is
-  kept as it is. From 3 replicas up it is recorded `skipped`, and never
-  made later.
+  size). A `builtin-mgr` that exists is kept as it is. From 3 replicas up it
+  is recorded `skipped`, and never made later.
 - **`TOO_FEW_OSDS`** stays for good with fewer than 3 OSDs, for example on 2 nodes with one disk each. Ceph warns while
   it has fewer OSDs than its `osd_pool_default_size`, which is 3, although `vm-pool` has size 2 and is clean. The pool
   works, and `RookReady` stays True. To clear the warning on 2 nodes, give the default the size of the pool. Pools
@@ -167,14 +172,14 @@ every reconcile of the CephCluster. On pools of one copy, a single node with
 `smallCluster: Allow`, no OSD ever is: each holds the only copy of its PGs.
 The CephCluster then stays Progressing ("Configuring Ceph OSDs"),
 `RookReady` stays False, and later changes to the CephCluster are not
-applied (k4all-operator#125).
+applied.
 
-From v2.7.4 (k4all-operator v0.7.2), when every pool in `rook-ceph` has one
-copy, k4all sets `spec.continueUpgradeAfterChecksEvenIfNotHealthy: true` on
-a CephCluster it created:
+So when every pool in `rook-ceph` has one copy, k4all sets
+`spec.continueUpgradeAfterChecksEvenIfNotHealthy: true` on a CephCluster it
+created:
 
 - It is applied as `k4all-operator`, as the Ceph image is, at every
-  reconcile: a CephCluster created before v2.7.4 gets it at its next sync.
+  reconcile.
 - Every pool counts: the CephBlockPools, the CephFilesystems' metadata and
   data pools, and the pools of CephObjectStores and CephObjectZones, as they
   are now. Pools made with the `ceph` CLI are not seen.
@@ -186,7 +191,7 @@ a CephCluster it created:
 
 With it, Rook updates an OSD that is not ok-to-stop anyway, one at a time,
 and only when its Deployment changes: while it restarts, the volumes with
-data on it wait, as at a reboot of the node. Rook also no longer stops at a
+data on it wait, as at a reboot of the node. Rook also does not stop at a
 failed ok-to-stop of a mgr, an MDS or an RGW, or at an unhealthy
 filesystem.
 
@@ -209,7 +214,7 @@ support x86-64-v3`): the RBD plugins crash-loop, and `ceph-rbd` can neither
 make nor attach a volume. Upstream builds the same version on Rocky Linux 9
 too, with the suffix `-rocky9`.
 
-From v2.7.2 k4all picks the build for the whole cluster
+k4all picks the build for the whole cluster
 (`features.rook.csi.imageVariant`):
 
 | Value | Build |
@@ -218,11 +223,11 @@ From v2.7.2 k4all picks the build for the whole cluster
 | `Standard` | the standard build, `quay.io/cephcsi/cephcsi:v3.18.2` |
 | `OlderCPUs` | the build for older CPUs, `quay.io/cephcsi/cephcsi:v3.18.2-rocky9` |
 
-**How Auto knows.** From v2.7.2 each x86_64 node publishes its CPU's level
+**How Auto knows.** Each x86_64 node publishes its CPU's level
 in its annotation `k4all.magesgate.com/x86-64-level` (`v1` to `v4`, see
-[the Node annotations](upgrades.md#operator-driven-upgrades-from-v240)). A
-node without one, such as a node still on v2.7.1, counts as v3 when a
-standard cephcsi container has been Ready on it for 2 minutes in its current
+[the Node annotations](upgrade-internals.md#what-a-node-says)). A
+node without one, such as a node that k4all did not install, counts as v3
+when a standard cephcsi container has been Ready on it for 2 minutes in its current
 boot, and as unknown otherwise; a node that turned Ready less than 5 minutes
 ago is waited for. arm64 nodes take no part.
 
@@ -243,40 +248,34 @@ kubectl get nodes -o custom-columns='NAME:.metadata.name,ARCH:.status.nodeInfo.a
 kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.status.conditions[?(@.type=="RookCSIImage")].message}'
 ```
 
-**A workaround of v2.7.0 or v2.7.1** set the image through a component
-override of `rook-ceph` (`csi.cephcsi`) or of `ceph-csi-drivers`. While it is
-there k4all sets no image (`ComponentOverride`), and the condition says when
-Auto would pick the same image: then the override can go.
+**An image of your own** comes from a component override of `rook-ceph`
+(`csi.cephcsi`) or of `ceph-csi-drivers`. While it is there k4all sets no
+image (`ComponentOverride`), and the condition says when Auto would pick the
+same image: then the override can go.
 
 ```bash
 kubectl patch clusterconfig k4all-cluster-config --type merge \
   -p '{"spec":{"componentOverrides":{"rook-ceph":{"values":{"csi":{"cephcsi":null}}}}}}'
 ```
 
-From v2.7.2 the Ceph CSI plugins also log to their container's output
-(`kubectl logs`), not to files under `/var/lib/cephcsi`: on SELinux nodes the
-unprivileged controller plugins could not create those files, and exited at
-their first error line (#122). The release manifest turns the chart's log
-rotation off: `log.rotation.enabled: false` in
-`operatorConfig.driverSpecDefaults` and in each driver of `ceph-csi-drivers`.
-A component override that turns it back on brings the exits back on SELinux
-nodes, unless it also makes the controller plugins privileged.
+The Ceph CSI plugins log to their container's output (`kubectl logs`), not to
+files under `/var/lib/cephcsi`: on SELinux nodes the unprivileged controller
+plugins cannot create those files, and exit at their first error line. So the
+release manifest turns the chart's log rotation off:
+`log.rotation.enabled: false` in `operatorConfig.driverSpecDefaults` and in
+each driver of `ceph-csi-drivers`. Do not turn it on in a component override,
+unless it also makes the controller plugins privileged.
 
 ## The crash collector
 
 The crash collector posts the crash dumps of Ceph's daemons to Ceph, so
 `ceph crash ls` and Cairn's crash view list them, Ceph raises `RECENT_CRASH`,
-and old dumps are pruned after `daysToRetain`. Before v2.7.2 k4all created
-the CephCluster with it off.
+and old dumps are pruned after `daysToRetain`. k4all creates the CephCluster
+with it on, for 30 days, and does not touch it after that.
 
-- A CephCluster created from v2.7.2 has it on, for 30 days.
-- On a CephCluster k4all created before, k4all-operator v0.7.0 turns it on
-  once, only if `spec.crashCollector.disable` is still the `true` k4all wrote
-  and nobody changed it. A value an admin set stays. k4all never touches it
-  again.
-- Turned on, it posts the dumps already on the nodes, so `RECENT_CRASH` may
-  show at once. Archive them in Cairn (or `ceph crash archive-all`). It does
-  not hold upgrades.
+When you turn it on, it posts the dumps already on the nodes, so
+`RECENT_CRASH` may show at once. Archive them in Cairn (or
+`ceph crash archive-all`). It does not hold upgrades.
 
 Turn it off or on in the CephCluster (`spec.crashCollector.disable`), in
 Cairn, or with **Turn off** on the Storage page, which patches the
@@ -285,7 +284,7 @@ CephCluster and needs `patch` on it.
 ## Monitoring
 
 Ceph's metrics are always there: the mgr's prometheus module on
-`rook-ceph-mgr:9283` and `ceph-exporter` on 9926. From v2.7.2 k4all can hand
+`rook-ceph-mgr:9283` and `ceph-exporter` on 9926. k4all can hand
 them to a Prometheus Operator that runs in the cluster. k4all ships no
 Prometheus.
 
@@ -324,7 +323,7 @@ drops the two CephCluster fields.
 
 ## CephFS
 
-From v2.7.2 k4all can create a shared filesystem next to `ceph-rbd`: the
+k4all can create a shared filesystem next to `ceph-rbd`: the
 StorageClass `ceph-cephfs`, ReadWriteMany **Filesystem** volumes for apps
 that share files. `ceph-rbd` gives block volumes (RWX Block), the kind VM
 disks use.
@@ -333,11 +332,11 @@ disks use.
 
 | Value | CephFS |
 |---|---|
-| absent | created with a CephCluster k4all creates from v2.7.2. **Not created on a cluster made before v2.7.2** |
+| absent | created together with a CephCluster that k4all creates. **Not created on a CephCluster that was there before k4all's, or that comes from a release before v2.7.2** |
 | `true` | created now if it is missing |
 | `false` | never created; nothing is deleted |
 
-To turn it on, on a cluster from before v2.7.2 for example:
+To turn it on for a CephCluster that has none:
 
 ```bash
 kubectl patch clusterconfig k4all-cluster-config --type merge \
@@ -384,10 +383,8 @@ An error occurred (SignatureDoesNotMatch) when calling the DeleteObject operatio
 `aws s3 rb` then fails too, because the bucket is not empty. The AWS CLI signs
 the header `Content-Length: 0` of its delete. A delete signed with that header
 works on the store's own Service in the cluster and fails through the Ingress;
-one without it works through the Ingress too. Probably Traefik drops the
-header; that is not proven. Seen with aws-cli 2.43.7 and Traefik v3.7.20, on
-k4all v2.7.4. It was not tried again with Traefik v3.8.2, the one of k4all
-v2.8.0.
+one without it works through the Ingress too. This is known of aws-cli 2.43
+with Traefik v3.7. Newer versions are not tested.
 
 Two ways work through the Ingress:
 
@@ -409,10 +406,9 @@ Two ways work through the Ingress:
 Ceph warns when the filesystem of a mon has less than 30 % available. The mon's
 data is in `/var/lib/rook`, on the node's root filesystem, next to the container
 images. The warning holds the next upgrade (`CephNotHealthy`). Old images are
-the usual cause: from v2.8.0 k4all removes them once, a few days after a hop, and
-[Disk space and old images](upgrades.md#disk-space-and-old-images) says how to
-free the space at once, on older releases too. The warning goes by itself when
-there is room.
+the usual cause: k4all removes them once, a few days after a hop, and
+[Disk space and old images](upgrade-internals.md#disk-space-and-old-images) says how to
+free the space at once. The warning goes by itself when there is room.
 
 ## Turning Rook off
 
