@@ -41,7 +41,7 @@ on:
     # a workflow started with its own token, as "Lab test of the candidate" does. That one waits
     # for the end of the test, so its own end counts.
     workflows: [Watch, Cluster track, Node track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
-                Lab test of the candidate, Build K4All, History, Documentation site]
+                Lab test of the candidate, Restore test of the candidate, Build K4All, History, Documentation site]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"

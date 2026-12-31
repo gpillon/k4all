@@ -23,7 +23,7 @@ on:
     # the same as in status-page.yaml, which runs again after this one. GitHub goes on like this
     # three times at most: after a build comes its lab test, then this, then the page
     workflows: [Watch, Cluster track, Node track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
-                Lab test of the candidate, Build K4All]
+                Lab test of the candidate, Restore test of the candidate, Build K4All]
     types: [completed]
   schedule:   # half an hour before the status page. GitHub starts both hours after their time
     - cron: "53 3 * * *"
