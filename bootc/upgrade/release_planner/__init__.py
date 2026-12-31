@@ -17,6 +17,7 @@ TRACKS = {
     "cluster": "cluster track",
     "node": "node track",
     "promotion": "promotion",
+    "minor-release": "workflow \"Minor release\"",
     "ready-updates": "workflow \"Ready updates\"",
     "update-answers": "workflow \"Update answers\"",
 }

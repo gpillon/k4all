@@ -5,7 +5,7 @@ nodes, and what to do when it does not go on.
 
 The settings are in the ClusterConfig, in `spec.nodes`, and are the same for every node. There is no setting for
 one node only. The k4all addon has them on its page
-[Node settings](headlamp-plugin.md#node-settings-v270) (`/k4all/settings/nodes`), and the installer takes them in the
+[Node settings](headlamp-plugin.md#node-settings) (`/k4all/settings/nodes`), and the installer takes them in the
 body of its `%addon` section. A node on a release older than v2.7.0 does not get them.
 
 ```yaml
@@ -122,10 +122,21 @@ see [`NodeRefused`](#when-it-does-not-go-on).
 
 ### Settings that leave too little room
 
-**The operator does not check whether the pods that run now fit the new settings**
-([k4all-operator#245](https://github.com/gpillon/k4all-operator/issues/245)). When kubelet starts again, it stops the pods
-that do not fit any more, with the reason `OutOfpods` or `OutOfcpu`. A pod of a Deployment gets a new one, which waits
-for room. A pod without a controller is gone. Look before you save:
+**From v2.8.4 the operator refuses settings that the running pods do not fit.** No node changes then. The condition
+`NodeSettingsRollout` has the reason `Invalid`, and its message says which setting it is, on which node, and which value
+fits:
+
+- `maxPods` has to be at least 10 more than the pods of each node, because an update starts new pods beside the old ones.
+  The same holds when you clear the field, and the value before was lower.
+- The CPUs that `reservedSystemCPUs` leaves, and the memory that hugepages leave, have to be enough for what the pods
+  request. On a cluster of one node all its pods count. On a larger one the node is drained first, so only its static and
+  DaemonSet pods count.
+
+A node that has the settings already is not checked.
+
+**Up to v2.8.3 nothing checks this.** When kubelet starts again, it stops the pods that do not fit any more, with the
+reason `OutOfpods` or `OutOfcpu`. A pod of a Deployment gets a new one, which waits for room. A pod without a controller
+is gone. Look before you save:
 
 - **`maxPods`, on a cluster of any size:** keep it well above the number of pods on the fullest node. An update starts new
   pods beside the old ones. The same holds when you clear the field, and the value before was lower.
@@ -190,6 +201,11 @@ an upgrade or has settings that do not fit, when `spec.nodes` changes, and when 
 An upgrade and the rollout also wait for each other's changes to be put back. The message of the one that waits names the
 change, and says what to do.
 
+**No node starts while a change of the node network is in work** (from v2.8.4), on that node or on another one: the reason
+is `NetworkChangeInWork`, and the message names the NetworkBridge or the ClusterNetwork. The rollout goes on when the
+change is over, or confirmed. A change that failed holds nothing, unless it still waits to be confirmed or is being
+undone. A Cilium agent that k4all restarts after such a change holds the rollout too, for 5 minutes at most.
+
 ## When it does not go on
 
 ```bash
@@ -213,6 +229,7 @@ why not:
 | `Paused` | `spec.nodes.rollout.paused` is true |
 | `Invalid` | the settings do not fit a node: change them |
 | `UpgradeInProgress` | an upgrade runs, or has a change to put back. The rollout goes on after it |
+| `NetworkChangeInWork` (from v2.8.4) | a change of the node network is in work, or waits to be confirmed. The rollout goes on after it. The message names the object |
 | `NodeRefused` | a node refuses the settings, or could not apply them. If it was drained, it stays cordoned. The message says why. Remove the cause: the node tries again within a minute, or after its next boot when it booted without the kernel arguments. Or change the settings: the operator then lets the node go |
 | `DrainBlocked` | a finding that blocks has no fix that you can approve, or a fix failed. `perNode[].blockers` names it: [a budget](upgrade-drains.md#drains-that-never-end), [a pod that declares no controller](upgrade-drains.md#pods-that-declare-no-controller), a VM that must move live and cannot, or Ceph that is not healthy, which holds every node. Repair the cause, or let the node go on with an Accept, where the finding offers one |
 | `WaitingForApproval` | a fix waits for your answer in `spec.nodes.rollout.approvals` |

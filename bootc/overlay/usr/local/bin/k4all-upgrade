@@ -949,6 +949,8 @@ def _plain(version):
 # Removed), because its uninstall would break what runs on it: KubeVirt while
 # VMs exist. The component stays Installed at the version it runs.
 UNINSTALL_REFUSED = "uninstall refused: "
+# ... and that of one that goes after another one, which it names.
+UNINSTALL_QUEUED = re.compile(r"uninstall queued: waiting for (\S+) to be ")
 # The reasons k4all-operator gives the ReleaseManifest's Ready condition at the
 # end of a reconcile, once it looked at every component (setReadySummary). The
 # others, like UpgradeInProgress or MigrationFailed, come before that.
@@ -986,6 +988,25 @@ def uninstall_refusals(cr):
     return refused
 
 
+def behind_refusals(cr):
+    """{component}: those whose uninstall waits for one that the operator
+    refuses to uninstall, directly or behind others that wait for it."""
+    observed = (((cr or {}).get("status") or {}).get("components")) or {}
+    behind = {}
+    for name, st in observed.items():
+        queued = UNINSTALL_QUEUED.match((st or {}).get("message") or "")
+        if queued:
+            behind[name] = queued.group(1)
+    kept = {name for name, _ in uninstall_refusals(cr)}
+    found = set()
+    while True:
+        more = {name for name, first in behind.items()
+                if first in kept | found} - found
+        if not more:
+            return found
+        found |= more
+
+
 def failed_component_messages(cr, names):
     """{component: the operator's message, one bounded line} for ``names``."""
     observed = (((cr or {}).get("status") or {}).get("components")) or {}
@@ -999,12 +1020,14 @@ def components_settled(cr):
     A component is settled when the operator reports it in a final state
     and, for a pinned version, has installed exactly that version. One
     whose uninstall the operator refuses is settled too: it waits on the
-    user (delete what runs on it, or set it Unmanaged), not on the hop.
+    user (delete what runs on it, or set it Unmanaged), not on the hop. So
+    is one that is queued behind it: k4all-metadata, which has another
+    version in every release with a new operator, behind KubeVirt.
     """
     spec = ((cr or {}).get("spec") or {}).get("components") or {}
     status = (cr or {}).get("status") or {}
     observed = status.get("components") or {}
-    refused = {name for name, _ in uninstall_refusals(cr)}
+    refused = {name for name, _ in uninstall_refusals(cr)} | behind_refusals(cr)
     failed, waiting = [], []
     for name, comp in sorted(spec.items()):
         management = comp.get("management") or "Managed"
@@ -1039,6 +1062,36 @@ def components_settled(cr):
 def generation_of(cr):
     """The generation of an object's spec, None when it has none."""
     return ((cr or {}).get("metadata") or {}).get("generation")
+
+
+def manifest_unseen(cr):
+    """Why the states in ``cr`` may be those of an earlier ReleaseManifest:
+    the k4all-operator has not ended a reconcile of the one that is there
+    now. None when it has, or when it does not tell.
+
+    It writes the generation on Ready at the end of a reconcile. Until then a
+    component whose version stays and whose values change is still Installed,
+    as before (#643). A reason that does not end a reconcile, such as
+    MigrationFailed, is given with the operator's message. Nobody waits for
+    an Unmanaged k4all-operator: whoever runs it may have stopped it."""
+    operator = (((cr or {}).get("spec") or {}).get("components") or {}).get(
+        OPERATOR_COMPONENT) or {}
+    if not operator.get("version") or operator.get("management") == "Unmanaged":
+        return None
+    generation = generation_of(cr)
+    for cond in ((cr or {}).get("status") or {}).get("conditions") or []:
+        if cond.get("type") != "Ready":
+            continue
+        seen = cond.get("observedGeneration")
+        if generation is None or seen is None:
+            return None
+        if seen < generation:
+            return "it has not looked at this ReleaseManifest yet"
+        if cond.get("status") != "True" \
+                and cond.get("reason") not in RECONCILE_ENDED_REASONS:
+            return "%s: %s" % (cond.get("reason") or "no reason",
+                               short_message(cond.get("message")) or "no message")
+    return None
 
 
 def component_checked(cr, name, replaced_generation):
@@ -6793,7 +6846,10 @@ class Upgrader:
         A component the operator reports Failed is retried by it, so the
         wait goes on until the deadline; each one is logged the first time
         it turns Failed, with the operator's message, and kept in the
-        hop's "failedComponents" while it stays Failed (#131)."""
+        hop's "failedComponents" while it stays Failed (#131).
+
+        The states count only after the operator has looked at the manifest
+        as it is now (``manifest_unseen``)."""
         host, deadline = self.host, self._deadline()
         logged = set()
         paused = None
@@ -6801,6 +6857,11 @@ class Upgrader:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
             settled, failed, waiting = components_settled(cr)
+            unseen = manifest_unseen(cr) if settled else None
+            turn = 5 if unseen else 30
+            if unseen:
+                settled = False
+                waiting = ["(k4all-operator: %s)" % unseen]
             messages = failed_component_messages(cr, failed)
             for name in failed:
                 if name not in logged:
@@ -6820,7 +6881,7 @@ class Upgrader:
             if pause_waits:
                 paused = self._operator_paused(paused, state)
             if paused:
-                deadline += datetime.timedelta(seconds=30)
+                deadline += datetime.timedelta(seconds=turn)
             # Failed components are retried by the operator; give up only at
             # the deadline.
             elif host.now() >= deadline and failed:
@@ -6831,7 +6892,7 @@ class Upgrader:
                                    "minutes: %s"
                                    % (self.cfg["componentsTimeoutMinutes"],
                                       ", ".join(waiting)))
-            host.sleep(30)
+            host.sleep(turn)
 
     def _keep_failed_components(self, state, messages):
         """Keep in the hop, or in the cluster patch sync, what is Failed

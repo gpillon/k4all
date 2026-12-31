@@ -17,7 +17,7 @@ def ran(*days, event="schedule", conclusion="success"):
 def red(tmp_path, checker, today, runs, since="2026-06-01T10:00:00+02:00", other=None):
     """The red reasons of ``checker`` about the last run of ``other``."""
     other = other or {"watch": "cluster", "cluster": "watch"}[checker]
-    for track in ("cluster", "promotion"):      # the ones that this test is not about
+    for track in ("cluster", "node", "promotion"):      # the ones that this test is not about
         if checker == "watch" and track != other:
             (tmp_path / ("last-runs-%s.json" % track)).write_text(
                 json.dumps({"since": today + DAY, "runs": []}))

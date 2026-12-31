@@ -84,9 +84,10 @@ podman build -f Containerfile --build-arg PLUGIN_VERSION=0.1.2 \
 
 **A candidate** (`0.7.0-rc.1` was the first) goes the same way: bump
 `package.json` to `X.Y.Z-rc.N`, tag `headlamp-plugin-vX.Y.Z-rc.N`, and pin it
-only in a k4all release candidate: a final k4all release refuses a prerelease
-pin. Then bump to `X.Y.Z` and tag again, also when nothing else changed: the
-tag must match `package.json`.
+only on the branch of a rehearsal
+([a rehearsal with a test build](../docs/releasing.md#a-rehearsal-with-a-test-build)):
+a k4all release refuses a prerelease pin. Then bump to `X.Y.Z` and tag again, also
+when nothing else changed: the tag must match `package.json`.
 
 Release ladder: a plugin bump is a component change of headlamp with no
 migration, so it fits a patch release (`v2.Y.z`). A plugin that needs new
@@ -115,8 +116,19 @@ against the release file with the new chart version.
 | v2.8.0 | v0.8.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.7.1 |
 | v2.8.1 | v0.8.1 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.1 |
 | v2.8.2 | v0.8.2 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
+| v2.8.3 | v0.8.3 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
+| v2.8.4 | v0.8.4 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.3 |
 
 ## Changelog
+
+### 0.7.3
+
+- Upgrades: a text for a target with an older Kubernetes (`OlderKubernetes`),
+  and for the findings about etcd and Rook of k4all-operator v0.8.4
+  (`EtcdMemberAway`, `RookUpdateStalls`).
+- No Accept for a finding whose fix is applied already. In its place the page
+  says how to go on without the fix, for upgrades and for the node settings
+  (gpillon/k4all#521).
 
 ### 0.7.2
 

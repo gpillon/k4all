@@ -38,7 +38,16 @@ yet. Open **Galleria → Setup** and add what you want:
 | OLM | operators from its catalogs |
 | Argo CD | applications that follow Git. It is a feature of k4all: turn it on in **Settings → Features** |
 
-k4all does not update the hub or OLM: that is done in **Setup** too.
+k4all does not update the hub or OLM: that is done in **Setup** too. An update of k4all can bring a new version of the
+console. Then open **Setup** as an admin and update the hub as well: until then, what the hub does is still the old way.
+If the pages look as before, reload them with an empty cache.
+
+## A Git repository you have already
+
+Galleria can work with a repository that Argo CD deploys today, also one that it did not write. Choose the folder of the
+applications when you connect it: `apps`, another one, or the whole folder of the target. Every application that Argo CD
+takes from there is listed and compared with the cluster, and the version and the values of a chart can be changed in its
+own file, comments and order kept. What cannot be changed safely is shown read-only, with the reason.
 
 ## Roles
 

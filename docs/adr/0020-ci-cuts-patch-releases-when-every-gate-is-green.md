@@ -17,9 +17,9 @@ track will cut the node patches the same way. A minor stays a person's decision.
 - **A person's release goes first.** A tag, a rehearsal, a draft, an open release pull
   request, a release branch or an entry that is not the bot's holds the track. It never
   changes or closes any of them. But nothing holds it in silence for ever: after 8 days, or
-  after four weeks for a branch, the run is red. So it is after two weeks when a person
-  stopped the bot's own pull request. Only a draft release has no date. Only who can write
-  to the repository can hold it: a pull request from a fork never does.
+  after four weeks for a branch or a draft, the run is red. So it is after two weeks when a
+  person stopped the bot's own pull request. Only who can write to the repository can hold
+  it: a pull request from a fork never does.
 - **The files of the release go to `main` through a pull request.** The bot opens a second
   one, after the one with the pins. It has three files: the graph entry, the notes and the
   row in the table of releases. See below for the reason.
@@ -55,6 +55,21 @@ track will cut the node patches the same way. A minor stays a person's decision.
   request with the pins included.
 - **A cut is not a promotion.** The tag makes a prerelease. No cluster takes it by itself
   before it passes the lab and the other checks, and is promoted.
+
+## What is different for a node patch
+
+The node track ([#263](https://github.com/gpillon/k4all/issues/263)) uses the same steps and the same code. Three things
+differ, each because of what a node patch is:
+
+- **The tag is judged against `main` right before the merge, not against `main` of today.** The pull request takes out
+  the change fragments of what it ships, so after the merge nobody can make its files again. The merge is what the tag
+  ships, so what came to `main` later is no reason against it.
+- **Its own build has to be green too.** The required checks install no image. The build of the branch does, and the
+  bot reads its result and its VM tests by the commit of the pull request.
+- **The list of Fedora's packages is not made again.** It is of the newest image of `main`, which another build can
+  replace at any time, and the image of the release is built later still. The bot looks only at its form.
+
+With `nodeTrack: pull-request` a person merges and tags, as for a minor.
 
 ## Why a second pull request
 
@@ -102,6 +117,12 @@ And a release often ships only what people merged, when there is no pin to move.
 - A release that failed and is blocked holds the track until its entry says which release
   follows it. A person writes that, because only a person knows whether the failure is
   repaired.
+- A patch that was Latest and was taken back holds the track until a newer release is Latest.
+  A person makes that one, and so says that `main` has the repair. `fixedBy` cannot say it:
+  it also says that no cluster has the release, and then a component may go back. And the
+  notes of the bot compare with the Latest release, so they say nothing to a cluster that runs
+  the one that was taken back. A Latest release that `main` blocks holds the track too: nobody
+  took it back, and the next number would have the same content.
 
 This builds on [ADR-0012](0012-patches-are-cluster-or-node-patches.md), which says what a
 patch is and what tests it, and on

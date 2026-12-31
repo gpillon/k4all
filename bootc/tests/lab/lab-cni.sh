@@ -7,7 +7,7 @@
 # lab-cni.sh after OUT [--hop]   after it: the cluster runs Cilium, whole, and nothing of
 #                                Calico; and how long what a user has stood still
 # lab-cni.sh break OUT           LAB_FAULT=cilium-agent, between the two: the agent of the
-#                                last worker cannot start again. Else nothing
+#                                last node cannot start again. Else nothing
 #
 # For a cluster that lab-cluster.sh made with LAB_CNI=cilium, and only for that one
 # (with_cilium in scenario.sh).
