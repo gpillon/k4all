@@ -548,6 +548,46 @@ describe('live blockers', { timeout: 20000 }, () => {
     });
   });
 
+  it('asks again for an approval without Accept, and for one older than its pod', () => {
+    const cu = clusterUpgradeBlocked();
+    const pod = barePodFinding();
+    const bare = cu.status!.nodes![1].blockers!.find(b => b.kind === 'BarePod')!;
+    const panel = () => (
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flowStub()}
+        canPatch
+        now={NOW}
+        readiness
+      />
+    );
+    const card = () => within(screen.getByRole('group', { name: 'BarePod Pod default/debug' }));
+    const accept = () => card().queryByRole('button', { name: /^Accept/ });
+    const approval = {
+      remediation: 'acknowledge',
+      target: pod.object,
+      release: cu.spec!.targetRelease!,
+    };
+    cu.spec!.approvals = [approval];
+    const { rerender } = render(panel());
+    expect(card().getByText(/without the decision Accept/)).toBeTruthy();
+    expect(card().queryByText('accepted')).toBeNull();
+    expect(accept()).toBeTruthy();
+
+    cu.spec!.approvals = [{ ...approval, decision: 'Accept' }];
+    rerender(panel());
+    expect(card().getByText('accepted')).toBeTruthy();
+    expect(accept()).toBeNull();
+
+    bare.message += '; the Accept of acknowledge is older than this pod: approve it again';
+    rerender(panel());
+    expect(card().getByText(/is older than this pod/)).toBeTruthy();
+    expect(card().queryByText('accepted')).toBeNull();
+    expect(accept()).toBeTruthy();
+  });
+
   it('a viewer sees the blockers and no button', () => {
     renderBlocked(flowStub(), false);
     expect(screen.getByRole('region', { name: 'What holds cp-2' })).toBeTruthy();

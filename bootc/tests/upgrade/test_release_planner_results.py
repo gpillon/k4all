@@ -12,9 +12,9 @@ import sys
 
 import pytest
 
-from conftest import REPO
+from conftest import REPO, release as entry
 from planner import SCRIPT, run
-from release_planner import lab_gate, promotion, release_notes, results
+from release_planner import lab_gate, promotion, release_notes, restore_test, results
 
 VERSION = "v2.8.1"
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
@@ -319,8 +319,71 @@ def test_by_hand_only_the_mark_goes_away(tmp_path):
     assert "<!-- k4all:tested -->\n<!-- /k4all:tested -->\n" in proc.stdout
 
 
+# --- the restore test (k4all#572) ------------------------------------------------------
+def restore_result(tmp_path, doc):
+    proc = run("restore-result", "--needs", "-", "--run", RUN_URL, "--dir", tmp_path / "out", stdin=doc)
+    file = tmp_path / "out" / "restore.json"
+    return proc, json.loads(file.read_text()) if file.exists() else None
+
+
+@pytest.mark.parametrize("job, result", [
+    ({"result": "success", "outputs": {}}, {"result": "passed"}),
+    ({"result": "failure", "outputs": {}}, {"result": "failure"}),
+    ({"result": "cancelled"}, {"result": "cancelled"}),
+    ({"result": "failure", "outputs": {"reason": "refused download: github.com (HTTP 429)"}},
+     {"result": "failure", "reason": "refused download: github.com (HTTP 429)"})])
+def test_the_restore_test_leaves_a_result_in_the_form_of_the_others(tmp_path, job, result):
+    proc, found = restore_result(tmp_path, json.dumps({
+        "look": {"result": "success", "outputs": {"version": "v2.8.5", "assets": json.dumps(ASSETS)}},
+        "restore": job}))
+    assert proc.returncode == 0, proc.stderr
+    assert found == dict({"check": "restore", "version": "v2.8.5", "assets": ASSETS, "run": RUN_URL}, **result)
+    green = promotion.why_not_green("restore", "v2.8.5", found, ASSETS)
+    assert (green is None) is (result["result"] == "passed")
+    assert "| restore | [%s](%s)" % (result["result"], RUN_URL) in proc.stdout
+
+
+@pytest.mark.parametrize("doc", ["", "[]", '{"look": {"outputs": {}}, "restore": {"result": "success"}}',
+                                 '{"look": {"outputs": {"version": "v2.8.5", "assets": "{}"}}}'])
+def test_jobs_that_are_not_the_ones_of_the_restore_test_write_nothing(tmp_path, doc):
+    proc, found = restore_result(tmp_path, doc)
+    assert (proc.returncode, found) == (1, None) and "error: cannot read" in proc.stderr
+
+
+def test_without_the_published_digests_a_restore_test_is_not_green(tmp_path):
+    _, found = restore_result(tmp_path, json.dumps({
+        "look": {"outputs": {"version": "v2.8.5", "assets": "{}"}}, "restore": {"result": "success"}}))
+    assert found["result"] == "the assets of the release could not be read"
+
+
+@pytest.mark.parametrize("version, kind, needed", [
+    ("v2.8.2", "node", False), ("v2.8.3", "node", False), ("v2.8.4", "node", False), ("v2.8.5", "node", True),
+    ("v2.8.5", "cluster", False), ("v2.8.12", "node", True), ("v2.9.0", "node", True), ("v2.8.5-rc.1", "node", False)])
+def test_which_release_needs_the_restore_test(version, kind, needed):
+    assert restore_test.needed(version, kind) is needed
+
+
+def test_the_workflow_asks_for_the_files_of_a_release_that_needs_the_test(tmp_path):
+    releases = tmp_path / "bootc" / "upgrade" / "releases.yaml"
+    releases.parent.mkdir(parents=True)
+    releases.write_text(json.dumps({"releases": [
+        entry(tag, "patch", "v2.7.0", "1.36.8", "1.36", 45, syncManifest=True) for tag in ("v2.8.4", "v2.8.5")],
+        "clusterPatches": []}))
+
+    def due(version, *more):
+        proc = run("restore-due", version, "--repo", tmp_path, *more, stdin=json.dumps(release(tag_name=version)))
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout
+    assert json.loads(due("v2.8.5")) == ASSETS and due("v2.8.5", "--needed") == "yes\n"
+    for version in ("v2.8.4", "v2.8.5-rc.1", "v2.8.9"):
+        assert due(version) == due(version, "--needed") == ""
+    # another release, or a draft, is no answer
+    assert run("restore-due", "v2.8.5", "--repo", tmp_path, stdin=json.dumps(
+        release(tag_name="v2.8.4"))).returncode == 1
+
+
 def test_every_check_has_its_place_in_what_was_tested():
-    checks = {results.LINT, *lab_gate.CHECK.values()}.union(*promotion.CHECKS.values())
+    checks = {results.LINT, restore_test.CHECK, *lab_gate.CHECK.values()}.union(*promotion.CHECKS.values())
     assert set(results.LEVELS) == checks
     assert {level for level, _ in results.LEVELS.values()} == set(release_notes.LEVELS)
     text = results.tested([{"check": check, "result": "passed", "run": RUN_URL}

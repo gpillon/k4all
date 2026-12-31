@@ -3210,6 +3210,33 @@ def test_the_reason_of_another_release_does_not_count(page, change):
     assert page.item("stopped")["data"]["why"] == "published-tests"
 
 
+NO_RESTORE = ("v2.8.1 has no result of the check restore (a backup, restored on a new installation from the "
+              "published ISO). restore-test.yaml starts it when the build of the tag has ended. By hand: x")
+RED_RESTORE = "the check restore is not green: failure (%s/actions/runs/9)" % WEB
+
+
+@pytest.mark.parametrize("red, why, said", [
+    ([NO_RESTORE], "restore-missing", "No result of the test that restores a backup on a new installation."),
+    ([RED_RESTORE], "restore-failed", "The test that restores a backup on a new installation failed."),
+    (["the check restore did not test the assets that are published now: x"], "restore-failed", "backup test failed"),
+    # what else is wrong may be worse
+    ([RED_RESTORE, "the check vm-test is not green: failure (x)"], "held", "a required check is missing or failed"),
+    # the lab has its own sentence
+    ([NO_RESTORE, "the check lab is not green: failed (x)"], "restore-missing", "backup test missing")])
+def test_the_page_names_the_restore_test_that_holds_a_release_back(page, red, why, said):
+    # k4all#572
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.thursday_will("stay", *red, lab="green")
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.issues = [an_issue("promotion", *red)]
+    page.make()
+    item = page.item("stopped")
+    assert (item["colour"], item["data"]["why"]) == ("red", why) and said in text_of(page)
+    # the ticket is about the same thing
+    assert page.kinds("red") == ["stopped"] and "/issues/" in item["link"]
+
+
 def test_the_published_files_are_in_the_list_of_tests_once(page):
     page.builds["v2.8.0"]["jobs"] += [
         {"name": name, "status": "completed", "conclusion": "success"} for name in (
@@ -4344,7 +4371,8 @@ def test_a_lab_result_that_nobody_can_assign_is_not_denied(page):
 @pytest.mark.parametrize("why, word", [
     ("build", "Failed"), ("tests", "Failed"), ("lab", "Failed"), ("slow", "Overdue"),
     ("no-lab", "Blocked"), ("held", "Blocked"), ("publish", "Blocked"),
-    ("published-tests", "Blocked"), ("refused-download", "Blocked"), ("unknown", "Blocked")])
+    ("published-tests", "Blocked"), ("refused-download", "Blocked"), ("unknown", "Blocked"),
+    ("restore-missing", "Blocked"), ("restore-failed", "Blocked")])
 def test_a_step_failed_only_when_it_was_done(page, why, word):
     page.a_patch()
     page.candidate = {"version": "v2.8.1", "step": "building", "lab": True, "stopped": "build"}

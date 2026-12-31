@@ -238,10 +238,12 @@ export interface NetworkConfirmation {
   /**
    * Waiting (confirm before the deadline), Confirmed, Reverting (the spec
    * was put back as last confirmed, and the nodes are being taken back:
-   * the message says which are not there yet) or Reverted (the nodes have
-   * the last confirmed configuration again).
+   * the message says which are not there yet), Reverted (the nodes have
+   * the last confirmed configuration again) or RevertFailed (a node could
+   * not be taken back, and none is at work: the message says which, why, and
+   * what to do; operator v0.8.5).
    */
-  state: 'Waiting' | 'Confirmed' | 'Reverting' | 'Reverted' | string;
+  state: 'Waiting' | 'Confirmed' | 'Reverting' | 'Reverted' | 'RevertFailed' | string;
   /** When the operator undoes the change; absent while it goes to the nodes. */
   deadline?: string;
   /**

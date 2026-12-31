@@ -9,6 +9,8 @@
     vm-graph.py hops GRAPH.json CANDIDATE [--from VERSION | both]
     vm-graph.py sync GRAPH.json PATCH IMAGE_RELEASE MANIFEST.yaml
                 [--manifest-url URL] [-o OUT.json]
+    vm-graph.py next-patch GRAPH.json IMAGE_RELEASE MANIFEST.yaml
+                --manifest-url URL --output-dir DIR
 
 graph: the test graph = the published graph, the one every node reads
 (the upgrade-graph.json of the Latest release), plus the candidate's entry
@@ -17,6 +19,11 @@ indexDigest, never as digest: ADR-0009). A published entry of the same
 version is replaced, so the candidate's entry is always the branch's. The
 result must pass the rules of k4all-upgrade (as build-graph.py checks
 them), and each --from release must reach the candidate.
+
+next-patch: a cluster patch that no release has, vX.Y.999, for a cluster on
+IMAGE_RELEASE (restore-test.sh). DIR/k4all-release.yaml is MANIFEST, the one
+of the image, with that tag, and DIR/upgrade-graph.json lists it, with the
+manifest at URL. Prints its version. The rules of `sync` hold for the two.
 
 starts: the start releases of the hop jobs, as a JSON list: the newest
 published release before the candidate, and the candidate's minFrom
@@ -338,6 +345,12 @@ def main(argv=None):
     p.add_argument("manifest")
     p.add_argument("--manifest-url", default="")
     p.add_argument("-o", "--output", default="")
+    p = sub.add_parser("next-patch")
+    p.add_argument("graph")
+    p.add_argument("image_release")
+    p.add_argument("manifest")
+    p.add_argument("--manifest-url", required=True)
+    p.add_argument("--output-dir", required=True)
     args = parser.parse_args(argv)
 
     tool = load_tool()
@@ -350,6 +363,8 @@ def main(argv=None):
         return 0
     if args.command == "sync":
         return cmd_sync(tool, args)
+    if args.command == "next-patch":
+        return cmd_next_patch(tool, args)
     if args.command == "upto":
         try:
             graph, start, path, digest = graph_upto(tool, load_json(args.graph),
@@ -381,6 +396,39 @@ def main(argv=None):
     else:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(doc)
+    return 0
+
+
+def next_patch(tool, graph, image_release, manifest_text, manifest_url):
+    """(version, graph, manifest as bytes) of `next-patch`. ValueError."""
+    image_release = tool.normalize_version(image_release)
+    version = "%s.999" % image_release.rpartition(".")[0]
+    manifest = yaml.safe_load(manifest_text)
+    manifest["spec"]["osImage"]["imageTag"] = version
+    data = yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True).encode("utf-8")
+    graph = dict(graph, clusterPatches=(graph.get("clusterPatches") or []) + [{
+        "version": version, "imageRelease": image_release, "blocked": False,
+        # an address as a release has it: sync_graph() looks, then puts the real one there
+        "manifest": "https://github.com/gpillon/k4all/releases/download/%s/k4all-release.yaml" % version,
+        "manifestSha256": hashlib.sha256(data).hexdigest(),
+        "notes": "Made up by the restore test. No release has it."}])
+    return version, sync_graph(tool, graph, version, image_release, data, manifest_url), data
+
+
+def cmd_next_patch(tool, args):
+    try:
+        with open(args.manifest, encoding="utf-8") as fh:
+            version, graph, manifest = next_patch(tool, load_json(args.graph), args.image_release,
+                                                  fh.read(), args.manifest_url)
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+        print("vm-graph: %s" % exc, file=sys.stderr)
+        return 1
+    os.makedirs(args.output_dir, exist_ok=True)
+    with open(os.path.join(args.output_dir, "k4all-release.yaml"), "wb") as fh:
+        fh.write(manifest)
+    with open(os.path.join(args.output_dir, "upgrade-graph.json"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(graph, indent=2) + "\n")
+    print(version)
     return 0
 
 

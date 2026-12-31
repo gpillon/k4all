@@ -3472,19 +3472,53 @@ def upgrade_in_work(nodes, me=None, own_target=None):
 # The reasons of a node that a network rollout passed by (the operator's
 # NetworkReasonNotReady and NetworkReasonUnreported).
 NETWORK_PASSED_BY = ("NotReady", "Unreported")
+# On a NetworkBridge or a ClusterNetwork: the generation that an admin accepts,
+# as the operator reads it (acceptsNodes).
+ANNOTATION_NETWORK_CONFIRMED = "network.k4all.magesgate.com/confirmed-generation"
+
+
+def undo_failed(kind, obj):
+    """Why a NetworkBridge or a ClusterNetwork holds a hop and a cluster patch
+    sync after an undo that failed: which nodes were not taken back, and the
+    two ways out. None once an admin accepted the nodes as they are, for the
+    object's generation."""
+    meta = obj.get("metadata") or {}
+    generation = meta.get("generation")
+    accepted = _annotations_of(obj).get(ANNOTATION_NETWORK_CONFIRMED)
+    if generation is not None and accepted == str(generation):
+        return None
+    nodes = sorted(str(n.get("name")) for n in obj["status"].get("nodes") or []
+                   if isinstance(n, dict)
+                   and n.get("phase") in ("Failed", "RolledBack"))
+    one = len(nodes) == 1
+    where = " on node%s %s" % ("" if one else "s", ", ".join(nodes)) \
+        if nodes else ""
+    repair = "remove it from the node, and it goes" \
+        if meta.get("deletionTimestamp") else "repair the node and change its spec"
+    return ("%s %s has a change that nobody confirmed and that could not be "
+            "undone%s: after a reboot the node may not be reached any more. "
+            "Either %s, or accept it as it is: kubectl annotate %s %s %s=%s "
+            "--overwrite"
+            % (kind, _name_of(obj), where, repair, kind.lower(), _name_of(obj),
+               ANNOTATION_NETWORK_CONFIRMED, generation))
 
 
 def network_holds(kind, obj, hop_node=None):
     """Why a NetworkBridge or a ClusterNetwork holds a hop and a cluster
     patch sync, None when it does not. Read from its status: ``phase``,
     ``confirmation.state``, and of each entry of ``nodes`` its ``name``,
-    ``phase`` and ``reason``.
+    ``phase`` and ``reason``; for an undo that failed, also its generation
+    and the annotation that accepts it.
 
     It holds while it is Applying, while its confirmation is Waiting or
     Reverting, and while it is Pending with a node that already has the
     change (an entry that is Ready). It does not hold while it is Pending
     and every node that waits has the reason NodesBusy: that object waits
     for the upgrade itself, and the two would wait for each other.
+
+    It holds while its confirmation is RevertFailed too, in every mode and
+    also for the node's own hop, until an admin accepts it (undo_failed): a
+    node may have a network that nobody confirmed.
 
     A rollout passes by a node that is not Ready or does not report its
     network (NETWORK_PASSED_BY) and waits for it. No timer ends that: the
@@ -3501,6 +3535,10 @@ def network_holds(kind, obj, hop_node=None):
         return "%s waits to be confirmed" % what
     if confirmation == "Reverting":
         return "%s is being reverted" % what
+    if confirmation == "RevertFailed":
+        why = undo_failed(kind, obj)
+        if why:
+            return why
     if phase != "Pending":
         return None
     entries = [n for n in status.get("nodes") or [] if isinstance(n, dict)]

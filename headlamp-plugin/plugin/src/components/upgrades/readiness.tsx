@@ -788,6 +788,12 @@ export function FindingView(props: FindingViewProps) {
           {f.message}
         </Typography>
       )}
+      {answers?.refused === 'decision' && (
+        <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>
+          An approval names it, but without the decision Accept. From k4all-operator v0.8.5 that
+          does not let the drain go on: accept it again.
+        </Typography>
+      )}
       {advice.advice && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
           {advice.advice}
