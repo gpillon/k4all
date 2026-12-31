@@ -62,6 +62,7 @@ Exit 1 when red. A release that is on its way is not red in the days that it
 normally takes. Everything that cannot be read is red, and nothing is cut.
 """
 
+import collections
 import hashlib
 import json
 import os
@@ -79,6 +80,12 @@ PULL, MERGE, TAG = ("Release pull request", "Merge of the release pull request",
                     "Tag of the release")
 OFF = ("`autoCut` in `%s` is not `cluster-patch` on main now" % POLICY)
 CLOSE = "close"
+# What `pull-request` has to know of a track. branch: the first name of its branches. is_on:
+# whether its switch is on (PolicyError), and off: the words for that. texts(plan, facts,
+# run_url): {title, body}, and fragment, the text of the change fragment, when it has one.
+# closing(run_url): the last comment. stops: whether one that a person stopped stays as it is.
+# by_hand: what a person does with one that has his work.
+Kind = collections.namedtuple("Kind", "branch is_on off texts closing stops by_hand")
 
 
 def add_arguments(parser):
@@ -101,7 +108,7 @@ def add_arguments(parser):
         if name in ("plan", "judge", "confirm", "gone", "tag"):
             mode.add_argument("--now", required=True, type=merge.time_of,
                               metavar="YYYY-MM-DDTHH:MM:SSZ")
-        if name in ("plan", "pull-request", "judge", "confirm", "gone", "tag"):
+        if name in ("plan", "pull-request", "paths", "judge", "confirm", "gone", "tag"):
             mode.add_argument("--repo", default=REPO, metavar="DIR",
                               help="the checkout of main (default: this one)")
         if name == "plan":
@@ -238,17 +245,28 @@ def write(path, text):
 
 
 # --- the release pull request ----------------------------------------------------------------
-def pull_request(plan, github, facts, attempt, run_url):
+def _texts(plan, facts, run_url):
+    doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
+    return {"title": cut.title(plan["version"]), "body": cut.body(
+        plan["version"], entry.image_release(doc, plan["version"]), run_url)}
+
+
+CLUSTER = Kind(in_flight.BRANCH, _is_on, OFF, _texts, cut.closing, False,
+               "and nothing is cut: merge it and tag %s on main")
+
+
+def pull_request(plan, github, facts, attempt, run_url, kind=CLUSTER):
     """(the decision, red reasons, lines). plan: of the job without the key, which ran
     upstream's charts: only what to do and the version count, and the version is one.
     github: the Facts about the bot's branches. FactError, PolicyError, ValueError."""
     decision = {"action": "none", "number": None, "head": None, "branch": None,
-                "stopAutoMerge": False, "title": None, "body": None, "comment": None}
+                "stopAutoMerge": False, "title": None, "body": None, "comment": None,
+                "fragment": None}
     if attempt != 1:
         return decision, ["the release bot did not write its release pull request: "
                           + merge.NEW_ATTEMPT], []
-    if not _is_on(facts):
-        return decision, [], ["The release bot writes nothing: %s." % OFF]
+    if not kind.is_on(facts):
+        return decision, [], ["The release bot writes nothing: %s." % kind.off]
     pulls, branches = bot_branches.read(github)
     if plan["go"] not in (cut.WRITE, CLOSE):
         raise ValueError("the plan asks for no pull request")
@@ -256,29 +274,29 @@ def pull_request(plan, github, facts, attempt, run_url):
     if not closes:
         if not bot_owned.SHA.fullmatch(str(plan["commit"])):
             raise ValueError("the plan names no commit")
-        doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
-        decision.update(title=cut.title(plan["version"]), body=cut.body(
-            plan["version"], entry.image_release(doc, plan["version"]), run_url))
+        decision.update(kind.texts(plan, facts, run_url))
     if pull is None:
         if closes:
             return decision, red, ["The bot has no open release pull request."]
-        branch, head, left = bot_branches.free(in_flight.BRANCH, pulls, branches)
+        branch, head, left = bot_branches.free(kind.branch, pulls, branches)
         return dict(decision, action="create", branch=branch, head=head), red, left
     decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
     others = bot_branches.theirs(pull)
     why = "has work that is not the bot's (%s)" % ", ".join(others) if others else None
+    stopped = bot_owned.stops(pull["draft"], pull["labels"], pull["reviews"])
     if closes:
         # with it a person's stop would go, and the next one would have none
-        stopped = bot_owned.stops(pull["draft"], pull["labels"], pull["reviews"])
         if why or stopped:
             return decision, red, ["#%d stays open: it %s." % (pull["number"], why or
                                                                "was stopped by somebody")]
-        return dict(decision, action="close", comment=cut.closing(run_url)), red, []
+        return dict(decision, action="close", comment=kind.closing(run_url)), red, []
     if why:
         return decision, red + [
-            "#%d %s, so it is not the release bot's any more, and nothing is cut: merge it and tag "
-            "%s on main, or close it, and the next run opens a new one"
-            % (pull["number"], why, plan["version"])], []
+            "#%d %s, so it is not the release bot's any more, %s, or close it, and the next run "
+            "opens a new one" % (pull["number"], why, kind.by_hand % plan["version"])], []
+    if kind.stops and stopped:
+        return decision, red, ["#%d stays as it is: somebody stopped it (%s)"
+                               % (pull["number"], ", ".join(stopped))]
     return dict(decision, action="update", stopAutoMerge=pull["autoMerge"]), red, []
 
 

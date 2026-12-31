@@ -32,8 +32,8 @@ from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
 from release_planner.holds import HOLDS, decision, load_holds
-from release_planner.policy import (POLICY, PinError, PolicyError, load_auto_merge, load_pinned,
-                                    load_policy, read_pin)
+from release_planner.policy import (POLICY, PinError, PolicyError, load_auto_merge,
+                                    load_node_track, load_pinned, load_policy, read_pin)
 
 FORMAT = 1
 COLOURS = ("green", "yellow", "orange", "red")      # the worst is last
@@ -324,16 +324,18 @@ def read_time(text):
 
 def next_run(cron, now, due=lambda day: True):
     """The time of the next run of ``cron``, or None when it is not a time on
-    every day or on one day of the week. due: whether it works on a day."""
-    match = re.fullmatch(r"(\d+) (\d+) \* \* (\*|[0-7])", " ".join(str(cron).split()))
+    every day or on one day of the week, of each month or of some. due: whether it works on a day."""
+    match = re.fullmatch(r"(\d+) (\d+) \* (\*|\d+(?:,\d+)*) (\*|[0-7])", " ".join(str(cron).split()))
     if not match or int(match.group(1)) > 59 or int(match.group(2)) > 23:
         return None
     start = now.replace(hour=int(match.group(2)), minute=int(match.group(1)), second=0,
                         microsecond=0)
-    for days in range(1 if start <= now else 0, 60):
+    months = match.group(3).split(",")
+    for days in range(1 if start <= now else 0, 100):       # to the next quarter
         time = start + datetime.timedelta(days=days)
         day = time.date()
-        if match.group(3) in ("*", str(day.isoweekday()), str(day.isoweekday() % 7)) and due(day):
+        if match.group(4) in ("*", str(day.isoweekday()), str(day.isoweekday() % 7)) \
+                and (months == ["*"] or str(day.month) in map(str, map(int, months))) and due(day):
             return time
     return None
 
@@ -601,9 +603,7 @@ class State:
         for run in doc["runs"]:
             time, done = read_time(run["created_at"]), run["conclusion"]
             events = EVENTS[:1 if key in SCHEDULED else None] + (("push",) if key in PUSHED else ())
-            if run["event"] not in events or (
-                    key == "cluster"
-                    and not last_runs.cluster_track_is_due(run["event"], time.date())):
+            if run["event"] not in events or not last_runs.is_due(key, run["event"], time.date()):
                 continue
             good = done == "success" if done in RESULT else None
             if key == "lab" and good is False and run.get("reached") is False:
@@ -647,8 +647,8 @@ class State:
 
     def _worked_in(self, key):
         """The ISO weeks in which a machine did its work, so that its later runs of the
-        same week do nothing. Only the cluster track has such weeks (last_runs.py)."""
-        if key != "cluster":
+        same week do nothing. Only the two tracks have such weeks (last_runs.py)."""
+        if key not in last_runs.DUE:
             return set()
         runs, _, _ = self._runs(key)
         return {run.time.isocalendar()[:2] for run in runs if run.good}
@@ -662,8 +662,8 @@ class State:
         if key == "promotion":      # what starts after its day promotes nothing
             after = max(after, self.now.replace(hour=0, minute=0, second=0, microsecond=0))
         worked = self._optional(self._worked_in, key) or set()
-        return _first_time(crons, after, lambda day: key != "cluster" or (
-            last_runs.cluster_track_is_due("schedule", day) and day.isocalendar()[:2] not in worked))
+        return _first_time(crons, after, lambda day: last_runs.is_due(key, "schedule", day)
+                           and day.isocalendar()[:2] not in worked)
 
     def _is_late(self, key, last):
         if key in last_runs.LIMITS:
@@ -1006,7 +1006,9 @@ class State:
         if not updates and not high and not ready:
             return
         node = self._machine_of("node")
-        by_itself = node["result"] not in ("not-built", "off")
+        # the track prepares the release only while its switch is on
+        by_itself = node["result"] not in ("not-built", "off") and self._optional(
+            load_node_track, self.facts.repo_path(POLICY)) is True
         since = min((update["since"][:10] for update in found), default=None)
         since_ready = min((day for _, day in waiting), default=None)
         days, kind = [None, None], "system"

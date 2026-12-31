@@ -1,8 +1,8 @@
 #!/bin/bash
-# cut-facts.sh DIR [notes] [pull] [commit SHA]
+# cut-facts.sh DIR [notes] [node] [packages] [pull] [commit SHA]
 #
-# The facts of "release-planner.py cut", "entry" and "in-flight" in the directory DIR
-# (release_planner/cut.py says what each file has): GitHub's releases and tags, the
+# The facts of "release-planner.py cut", "entry", "in-flight" and "node-track" in the directory
+# DIR (release_planner/cut.py and node_track.py say what each file has): GitHub's releases and tags, the
 # open pull requests, the release branches, what came to main since the last release,
 # and the commit that this checkout has. A file is there only when its fetch
 # succeeded: the planner turns a gap into a red reason. What an earlier run left in DIR
@@ -11,6 +11,11 @@
 #   notes       also what the notes need: the charts and manifests that changed
 #               (chart-facts.sh, it needs helm), the architectures of the new images
 #               (image-facts.sh, it needs skopeo) and upstream's versions of what moved
+#   node        also what the node track needs: upstream's versions of the pins of the node
+#               image, the last builds of main, what each patch of the newest stream changed
+#               before the reboot, and the release manifests of that stream
+#   packages    also the packages of the image of the last release and of main's newest one.
+#               It pulls both with podman, some GB, and starts no service of them
 #   pull        also the release bot's open release pull request, in DIR/pull
 #               (bot-owned-facts.sh), with what its merge into this checkout would give:
 #                 merged-diff  git diff --raw -z to that tree
@@ -202,6 +207,52 @@ notes() {
 
 fetch_upstream() { python3 "$UPGRADE/fetch-upstream.py" < "$facts/sources.json"; }
 
+# {last releases}: the newest one with an image is .node
+last_image() { "${PLANNER[@]}" classify-since --latest "$latest" | jq -er .node; }
+
+fetch_node_upstream() {
+  "${PLANNER[@]}" node-track sources > "$facts/node-sources.json" &&
+    python3 "$UPGRADE/fetch-upstream.py" < "$facts/node-sources.json"
+}
+
+# A fork's branch can be named main too, so only the runs of this repository.
+main_runs() {
+  gh api "repos/{owner}/{repo}/actions/workflows/build.yaml/runs?branch=main&status=completed&per_page=50" |
+    jq -e '[.workflow_runs[] | select(.head_repository.full_name == .repository.full_name)
+            | {id, event, conclusion, created_at}]'
+}
+
+node() {
+  local tag stream="${latest%.*}"
+  save node-upstream.json fetch_node_upstream
+  save main-runs.json main_runs
+  save pre-reboot-releases.json "${PLANNER[@]}" pre-reboot --releases
+  while IFS= read -r tag; do
+    save "manifests/${tag}.yaml" git show "refs/cut/tags/${tag}:${MANIFEST}"
+  done < <(git for-each-ref refs/cut/tags --format='%(refname:lstrip=3)' |
+    grep -E "^${stream//./\\.}\\.[0-9]+\$")
+}
+
+# side NAME IMAGE: {image, created, packages} of the image, of which only rpm runs
+side() {
+  local packages created had=true
+  podman image exists "$2" || had=false
+  packages="$(podman run --rm --quiet --network none --entrypoint rpm "$2" -qa \
+    --queryformat '%{NAME}\t%{EVR}\n' < /dev/null)" &&
+    created="$(podman image inspect "$2" | jq -er '.[0].Created')" &&
+    jq -n --arg side "$1" --arg image "$2" --arg created "$created" --arg packages "$packages" \
+      '{($side): {$image, $created, packages: ($packages | split("\n"))}}' || return 1
+  # a runner has no room for two of them
+  [ "$had" = true ] || podman rmi "$2" > /dev/null || true
+}
+
+packages_json() {
+  local release image="ghcr.io/${GITHUB_REPOSITORY_OWNER:-gpillon}/k4all-bootc"
+  release="$(last_image)" || return 1
+  { side old "${image}:${release}" && side new "${image}:main"; } > "$facts/sides.part" &&
+    jq -es 'add' "$facts/sides.part"
+}
+
 pull() {
   local head tree path
   mkdir -p "$facts/pull"
@@ -241,6 +292,8 @@ commit() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     notes) notes ;;
+    node) node ;;
+    packages) save packages.json packages_json; rm -f "$facts/sides.part" ;;
     pull) pull ;;
     commit) commit "$2"; shift ;;
     *) echo "cut-facts: unknown part '$1'" >&2; exit 1 ;;

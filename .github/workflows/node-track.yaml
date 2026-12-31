@@ -1,0 +1,252 @@
+name: Node track
+# The facts about the last runs leave a dry run out, by this name (watch-facts/last-runs.sh
+# and status-facts.sh): it does none of the work.
+run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'Node track' || 'Node track, dry run' }}
+
+# The node track of the release automation (k4all#230, k4all#262): once in a quarter it
+# prepares a node patch, a release with a new OS image. The release bot opens the pull request
+# with the newest patches of the node image's pins, the entry in releases.yaml and the notes,
+# and starts the build of that branch, which tests the image in VMs. A person merges it and
+# tags the merge; this workflow never does. The switch is nodeTrack in
+# bootc/upgrade/bump-policy.yaml: while that is off, and in a dry run, it only says what it
+# would do, with the entry and the notes. A red run means that a human is needed: read the
+# run's summary, or the one open ready-for-human issue of the track
+# (docs/releasing.md, "The node track prepares a node patch").
+#
+# A dispatch is a dry run unless dry_run is turned off, and on another branch than main it
+# always is. The rules are in the release planner, not here: which Mondays (cluster-due), what
+# is in the way and what the pull request has (node-track).
+#
+# Four jobs, so that the App's key and what other people write never meet, as in
+# cluster-track.yaml:
+#   plan          reads upstream, renders its charts, runs rpm in the images of the last
+#                 release and of main, and leaves the files of the pull request as an
+#                 artifact. It has no secret
+#   pull-request  has the App's token. The environment release-bot gives the key to main
+#                 alone. It makes the files again from main and takes no other ones. The notes,
+#                 minFrom and syncManifest are as plan says: the person who merges reads them
+#   candidate     starts the build of the branch that the job before it wrote. It has the right
+#                 to start a run, and nothing else
+#   report        the issue of the track
+
+on:
+  schedule:
+    # The Mondays of January, April, July and October, UTC. The first one prepares the node
+    # patch, and the later ones go on when something was in the way. GitHub starts a run at its
+    # time at the earliest, as a rule hours later, and it leaves some out, so each Monday has
+    # more than one time: a later run does nothing when one of the same week ended well.
+    - cron: "47 4 * 1,4,7,10 1"
+    - cron: "47 10 * 1,4,7,10 1"
+    - cron: "47 16 * 1,4,7,10 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what it would do, and write nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+cache-mode: none
+
+concurrency:
+  # A dry run has a group of its own: it would cancel a real run that waits.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'node-track' || 'node-track-dry-run' }}
+  cancel-in-progress: false
+
+env:
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read   # the last builds of main, and when this workflow last ran
+      pull-requests: read
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+      go: ${{ steps.plan.outputs.go }}   # write, close, or nothing
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0   # the tags, and the changes since the last image
+          persist-credentials: false
+
+      - name: Is this one of its Mondays, and is its work not done yet
+        id: due
+        run: |
+          set -euo pipefail
+          mkdir -p runs
+          bash bootc/upgrade/watch-facts/last-runs.sh runs || echo "::warning::last-runs.sh failed"
+          DUE="$(python3 bootc/upgrade/release-planner.py cluster-due --track node \
+            --event "$GITHUB_EVENT_NAME" --today "$(date -u +%F)" --facts runs)"
+          echo "due=${DUE}" | tee -a "$GITHUB_OUTPUT"
+          [ "$DUE" = true ] || echo "There is nothing to do: this is no week of the node track," \
+            "or a run of this week ended well already." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Which Helm the image ships
+        id: helm
+        run: echo "version=$(sed -n 's/^ARG HELM_VERSION=//p' bootc/Containerfile)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Helm
+        if: steps.due.outputs.due == 'true'
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4  # v4.3.1
+        with:
+          version: ${{ steps.helm.outputs.version }}
+
+      - name: Fetch the facts
+        # What fails is a red reason of the planner.
+        if: steps.due.outputs.due == 'true'
+        run: |
+          bash bootc/upgrade/cut-facts.sh facts notes node packages ||
+            echo "::warning::cut-facts.sh failed"
+
+      - name: What the track prepares now
+        id: plan
+        if: steps.due.outputs.due == 'true'
+        env:
+          DRY_RUN: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'false' || 'true' }}
+        # Exit 1 when red, with the plan complete all the same.
+        run: |
+          set -o pipefail
+          status=0
+          python3 bootc/upgrade/release-planner.py node-track plan --now "$(date -u +%FT%TZ)" \
+            --facts facts --event "$GITHUB_EVENT_NAME" --dry-run "$DRY_RUN" --run-url "$RUN_URL" \
+            --output release --verdict release/verdict-plan.json |
+            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "go=$(jq -r .go release/decision.json)" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Upload the files of the pull request
+        if: ${{ !cancelled() && steps.due.outputs.due == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: plan
+          path: release/
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+  pull-request:
+    name: pull request
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.outputs.go == 'write' || needs.plan.outputs.go == 'close') && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    runs-on: ubuntu-24.04
+    environment: release-bot
+    timeout-minutes: 10
+    outputs:
+      branch: ${{ steps.write.outputs.branch }}   # the branch that it wrote, or nothing
+      version: ${{ steps.write.outputs.version }}
+    steps:
+      - name: Token of the release bot
+        # What the default token pushes or opens starts no workflow, so the
+        # required checks of the pull request would never run.
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.K4ALL_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.K4ALL_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out main as it is now
+        # Never a commit that another job names: the scripts run next to the token.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0   # the files go on the commit that they were made from
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Download the files of the pull request
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Open, update or close the pull request
+        id: write
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          bash bootc/upgrade/release-pull-request.sh "$RUNNER_TEMP/plan" \
+            "$RUNNER_TEMP/verdict-pull-request.json" node
+
+      - name: Upload the verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: pull-request
+          path: ${{ runner.temp }}/verdict-pull-request.json
+          if-no-files-found: ignore
+          overwrite: true
+
+  candidate:
+    name: candidate
+    needs: pull-request
+    # The build of a rehearsal: it publishes no release. Its jobs are checks of the last commit
+    # of the pull request, because they run on its branch.
+    if: ${{ !cancelled() && needs.pull-request.outputs.branch != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the build of the image, and its tests in VMs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.pull-request.outputs.branch }}
+          VERSION: ${{ needs.pull-request.outputs.version }}
+        run: |
+          gh workflow run build.yaml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" \
+            -f version="$VERSION" -f build_iso=true
+          echo "Started the build of ${VERSION} on the branch ${BRANCH}." >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    name: report
+    needs: [plan, pull-request, candidate]
+    # Not when it had nothing to do: a run that checked nothing must not close the issue. The
+    # issue is about the runs that write, so a dry run does not touch it.
+    if: ${{ !cancelled() && needs.plan.outputs.due != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Download the verdicts
+        # A verdict that is not there is a red reason of its own.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: ${{ runner.temp }}/verdicts
+          merge-multiple: true
+
+      - name: Open, update or close the issue of the track
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ needs.pull-request.result }}
+          CANDIDATE: ${{ needs.candidate.result }}
+        run: |
+          set -euo pipefail
+          VERDICTS=("$RUNNER_TEMP/verdicts/verdict-plan.json")
+          if [ "$PULL_REQUEST" != skipped ]; then
+            VERDICTS+=("$RUNNER_TEMP/verdicts/verdict-pull-request.json")
+          fi
+          if [ "$CANDIDATE" = failure ]; then
+            WHY="the build of the pull request of the node track did not start: start it by hand, \
+          as docs/releasing.md says in \"Rehearsing a release\""
+            jq -n --arg why "$WHY" '{track: "node", red: [$why], person: [],
+              sections: [{title: "Build of the candidate", red: [$why], lines: []}]}' \
+              > "$RUNNER_TEMP/verdict-candidate.json"
+            VERDICTS+=("$RUNNER_TEMP/verdict-candidate.json")
+          fi
+          bash bootc/upgrade/track-issue.sh node "${VERDICTS[@]}"

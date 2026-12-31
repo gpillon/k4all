@@ -133,8 +133,9 @@ def green_security_is_looked_up_on_sunday(page):
 
 
 def green_the_system_release_runs_by_itself(page):
-    page.crons["node-track"] = "17 6 * * 1"
-    page.runs["node"] = [a_run("2026-12-21")]
+    page.crons["node-track"] = "47 4 * 1,4,7,10 1"
+    page.node_track = "pull-request"
+    page.runs["node"] = [a_run("2026-10-26")]
     page.upstream("kubernetes", "1.36.9", "2026-08-10")
 
 
@@ -3029,6 +3030,13 @@ def test_what_waits_for_a_release_is_not_known_without_its_facts(page, gone):
     assert EN["facts"]["merged"] in text_of(page)
     # nobody knows since when: it is said, and not green
     assert page.state["answer"] != "nothing"
+
+
+def test_with_the_switch_of_the_node_track_off_a_person_starts_the_system_release(page):
+    green_the_system_release_runs_by_itself(page)
+    page.node_track = "report-only"
+    page.make()
+    assert page.item("system-due")["data"]["byItself"] is False
 
 
 def test_a_system_release_that_starts_by_itself_takes_the_merged_ones(page):

@@ -126,7 +126,7 @@ class Status:
                      "vm-weekly": [a_run("2026-12-20")], "build": [a_run("2026-12-25", event="push")],
                      "lab": [a_run("2026-12-22", event="workflow_dispatch")]}
         self.since = {}
-        self.off = []
+        self.off, self.node_track = [], "report-only"
         self.only_on_a_branch = []      # GitHub lists these workflows too
         self.issues, self.pulls = [], []
         self.graph = {"releases": [{"version": "v2.7.7", "kind": "patch"},
@@ -274,7 +274,7 @@ class Status:
         write(self.repo / "bootc/upgrade/bump-policy.yaml",
               yaml.safe_dump(dict(
                   {"autoMerge": "bot-owned"} if self.bot_merges else {},
-                  components=self.policy), sort_keys=False))
+                  nodeTrack=self.node_track, components=self.policy), sort_keys=False))
         write(self.repo / HOLDS, yaml.safe_dump({"holds": self.holds}))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
         write_pins(self.repo, self.pins, self.dockerfile)

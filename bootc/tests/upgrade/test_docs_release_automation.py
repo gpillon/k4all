@@ -2,6 +2,7 @@
 """docs/release-automation.md says which workflow does what, when, and what it needs on
 GitHub. Where a program can read the same thing, the page has to agree."""
 
+import calendar
 import os
 import re
 
@@ -32,10 +33,11 @@ def row(name):
 def in_words(cron):
     """How the page says a schedule."""
     minute, hour, day, month, weekday = cron.split()
-    assert (day, month) == ("*", "*")
+    assert day == "*"
     if hour.startswith("*/"):
         return ["every %s hours at :%02d" % (hour[2:], int(minute))]
-    return ["every day" if weekday == "*" else DAYS[weekday], "%02d:%02d" % (int(hour), int(minute))]
+    months = [] if month == "*" else [calendar.month_name[int(each)] for each in month.split(",")]
+    return ["every day" if weekday == "*" else DAYS[weekday], "%02d:%02d" % (int(hour), int(minute))] + months
 
 
 def test_the_page_has_each_workflow():

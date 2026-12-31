@@ -407,7 +407,7 @@ class Events:
         # one that failed and passed when it was started again is a red of the history alone
         began, passed = self._red_runs(job), []
         for created, number, run in runs:
-            if job == "cluster" and not last_runs.cluster_track_is_due(run["event"], created.date()):
+            if not last_runs.is_due(job, run["event"], created.date()):
                 continue
             ended = status.read_time(run["ended"])
             if run["conclusion"] == "success":

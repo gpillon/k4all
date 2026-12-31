@@ -380,15 +380,15 @@ The GitHub App that writes for the release automation: it opens the bump pull re
 _Avoid_: automation user, `github-actions` (what the token of any workflow writes as)
 
 **Track**:
-One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches; planned, it does not run yet) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
+One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, prepares the pull request of a node patch, which a person merges and tags) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
 _Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, stream (a stream is the releases that share `vX.Y`)
 
 **Automatic patch**:
-A cluster patch or a node patch that the release automation cuts from in-line updates, with no person involved. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
+A cluster patch or a node patch that the release automation prepares from in-line updates. It cuts a cluster patch with no person involved; a node patch waits for a person's merge and tag. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
 _Avoid_: bot release, unattended release, nightly
 
 **Release pull request**:
-The pull request that prepares a release: it adds the release's entry to `releases.yaml`, and its notes. The release bot has one of its own for an automatic patch, from the branch `bot/release`, with three files and no other change. After its merge the tag is made on that merge.
+The pull request that prepares a release: it adds the release's entry to `releases.yaml`, and its notes. The release bot has one of its own for an automatic patch: from the branch `bot/release` for a cluster patch, with three files and no other change, and from `bot/node-track` for a node patch, which also moves the image's versions and takes out the change fragments that it ships. After its merge the tag is made on that merge.
 _Avoid_: release commit (of the release bot's), bump pull request (that one moves the pins)
 
 **Change fragment**:
