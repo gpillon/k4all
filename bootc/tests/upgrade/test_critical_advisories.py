@@ -437,7 +437,7 @@ def was_latest(node):
 @pytest.mark.parametrize("before, why", [
     (lambda node: node.tag("v2.8.2", when="2026-12-20T00:00:00Z", published=True).cluster("v2.8.2"), "more than 8 days"),
     (lambda node: node.tag("v2.8.2", published=True), "v2.8.2 is on its way"),     # nobody lists it
-    (was_latest, "v2.8.2 is on its way"),
+    (was_latest, "the release v2.8.2 was promoted before"),
     (lambda node: node.pull(releases=node.files[RELEASES].replace("v2.8.1", "v2.8.9")), "#500 is an open"),
     (lambda node: node.builds.append(("failure", "2027-01-04T05:00:00Z")), "main is red")])
 def test_what_it_does_not_take_over_is_red_at_once(node, before, why):

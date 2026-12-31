@@ -950,7 +950,8 @@ elif method == "GET" and parts[0] == "contents":
     print(git("show", "%s:%s" % (asked["ref"][0], "/".join(parts[1:]))), end="")
     sys.exit()
 elif method == "GET" and parts == ["releases"]:
-    out = [{"tag_name": each["tagName"], "draft": each["isDraft"], "created_at": "2020-01-01T00:00:00Z",
+    out = [{"tag_name": each["tagName"], "draft": each["isDraft"], "prerelease": each["isPrerelease"],
+            "assets": [], "created_at": "2020-01-01T00:00:00Z",
             "updated_at": each.get("changed", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))}
            for each in state["releases"] if not each["isDraft"] or TOKEN == "app-token"]
 elif method == "GET" and parts[:2] == ["releases", "tags"]:
@@ -967,9 +968,6 @@ elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["reviews"]:
 elif method == "GET" and parts[0] == "commits" and parts[2:] == ["check-runs"]:
     git("rev-parse", "--verify", parts[1] + "^{commit}")
     out = {"check_runs": runs(parts[1])}
-elif method == "GET" and parts == ["releases"]:
-    out = [{"tag_name": each["tagName"], "draft": each["isDraft"], "prerelease": each["isPrerelease"],
-            "assets": []} for each in state["releases"] if not each["isDraft"] or TOKEN == "app-token"]
 elif method == "GET" and parts == ["releases", "latest"]:
     out = {"tag_name": state["latest"]}
 elif method == "GET" and parts[0] == "compare":
