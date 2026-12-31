@@ -965,8 +965,8 @@ spec:
         # every cluster. Release it only with that operator (the manifest
         # sync applies the operator first, ADR-0005).
         # cloister-plugin likewise: only k4all-operator v0.7.4 and later gate
-        # it (features.cloister), v0.7.3 and older give it to Headlamp on
-        # every cluster. Release it only with that operator.
+        # it (features.cloister), k4all-operator v0.7.3 and older give it to
+        # Headlamp on every cluster. Release it only with that operator.
         # galleria-plugin likewise, with features.galleria. Galleria has no
         # component: its hub and OLM are installed from its Setup page only
         # when someone asks, so turning it off drops the plugin at once.
@@ -1004,9 +1004,12 @@ spec:
         # no delete of a bridge in use).
         # k4all v2.8.2: the k4all addon 0.7.2 (the Storage page says that a DVD
         # drive is skipped, k4all#390).
+        # k4all v2.8.4: the k4all addon 0.7.3 (texts for an older Kubernetes,
+        # and for the etcd and Rook findings of k4all-operator v0.8.4; how to go
+        # on without a fix that is applied already, k4all#521).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.2
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.3
             imagePullPolicy: IfNotPresent
             command:
               - sh
