@@ -368,7 +368,8 @@ def test_only_what_is_red_or_open_gets_a_text(page):
     ({"kind": "lab-release"}, False), ({"kind": "late"}, False),
     ({"kind": "run-failed", "link": WEB + "/actions/workflows/build.yaml"}, False),
     ({"kind": "run-failed", "link": "https://github.com/evil/k4all/actions/runs/5"}, False),
-    ({"kind": "run-failed", "link": None}, False), ({"kind": "run-failed"}, True)])
+    ({"kind": "run-failed", "link": None}, False), ({"kind": "run-failed"}, True),
+    ({"kind": "main-failed"}, True)])
 def test_which_red_things_have_a_log_to_read(item, wants):
     item = {"id": "x", "data": {}, "link": WEB + "/actions/runs/5", **item}
     assert ai_texts.wanted({"items": [item]}) == (
@@ -1066,7 +1067,7 @@ def test_two_runs_of_the_page(steps, page):
     assert "mallory" not in str(asked)
     steps.answered((NOTES_KEY, "answer", HOSTILE["html"])).keep()
     assert steps.texts() == {"failed:vm-weekly": GOOD}
-    with open(os.path.join(steps.site, "index.html"), encoding="utf-8") as fh:
+    with open(os.path.join(steps.site, "releases", "index.html"), encoding="utf-8") as fh:
         html = fh.read()
     assert EN["ai"]["log"][0] in html and "k4all&#x27;s own values" in html and "alert(1)" not in html
     assert "`%s`: not used: another sign" % NOTES_KEY in steps.summary
@@ -1490,19 +1491,45 @@ def test_the_page_is_published_whatever_the_ai_does():
         assert word in publish["if"]
     assert "needs.texts" not in publish["if"] and "needs.ai" not in publish["if"]
     assert JOBS["texts"]["continue-on-error"] is True and "!cancelled()" in JOBS["texts"]["if"]
-    fetch, check, upload, deploy = publish["steps"]
+    # the two steps of the documentation are in test_docs_site_branch.py
+    fetch, check, _, _, upload, deploy, _, _ = publish["steps"]
     # GitHub Pages takes a name alone. So this job makes that artifact itself, right before,
     # and a second attempt makes another one: two of a name are an error there
     name = "github-pages-${{ github.run_attempt }}"
     assert "upload-pages-artifact" in upload["uses"] and "deploy-pages" in deploy["uses"]
     assert upload["with"] == {"name": name, "path": fetch["with"]["path"]}
-    assert deploy["with"] == {"artifact_name": name}
+    assert deploy["with"]["artifact_name"] == name
     assert TEXT.count("upload-pages-artifact@") == 1
     # and no other folder of the run is published as the page
     assert fetch["with"]["path"] == "${{ runner.temp }}/site"
-    for file in ("index.html", "status.json"):
+    for file in ("index.html", "releases/index.html", "status.json"):
         assert 'test -s "$RUNNER_TEMP/site/%s"' % file in check["run"]
     assert " && " in check["run"] and "continue-on-error" not in check
+
+
+def test_the_publication_has_a_second_try():
+    # GitHub's list of artifacts can be behind, and has not the one of a second ago
+    publish = JOBS["publish"]
+    *before, deploy, pause, again = publish["steps"]
+    # only the documentation may fail, and it has its own time
+    documentation = [each for each in before if "documentation" in each["name"]]
+    assert not any(each.get("continue-on-error") or "if" in each for each in before if each not in documentation)
+    assert deploy["continue-on-error"] is True and "if" not in deploy
+    # the second one is the same, and red when it fails
+    assert {key: again[key] for key in ("uses", "with")} == {key: deploy[key] for key in ("uses", "with")}
+    assert "continue-on-error" not in again and "continue-on-error" not in pause
+    # `outcome`: with continue-on-error the conclusion of a step that failed is success
+    for step in (pause, again):
+        assert step["if"] == "steps.%s.outcome == 'failure'" % deploy["id"]
+    seconds = int(re.fullmatch(r"sleep (\d+)", pause["run"]).group(1))
+    assert 20 <= seconds <= 30
+    # both and the pause fit into the time of the job. The action looks at its limit once a
+    # minute or more often; two minutes are for the steps before
+    limit = deploy["with"]["timeout"] / 1000
+    assert limit >= 60 and 2 * (limit + 60) + seconds + 120 + sum(
+        each["timeout-minutes"] for each in documentation) * 60 <= publish["timeout-minutes"] * 60
+    assert publish["environment"]["url"] == "${{ %s }}" % " || ".join(
+        "steps.%s.outputs.page_url" % step["id"] for step in (deploy, again))
     # the second site is the last thing that its job makes
     assert JOBS["texts"]["steps"][-1]["id"] == "site"
 

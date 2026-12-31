@@ -527,6 +527,25 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
       'A cluster patch reboots no node, but it can restart Ceph daemons: with one copy, I/O stops while the OSD ' +
       'that has it restarts.',
   },
+  EtcdMemberAway: {
+    label: 'etcd member away',
+    advice:
+      'etcd is away on another control plane. With this node down too it would lose its quorum, and the Kubernetes ' +
+      'API would stop. Bring the member back; an Accept counts for this node only.',
+    commands: () => [
+      {
+        command: 'kubectl -n kube-system get pods -l component=etcd -o wide',
+        where: 'with kubectl',
+      },
+    ],
+  },
+  RookUpdateStalls: {
+    label: "Rook's update can stall",
+    advice:
+      'A pool keeps one copy, so Ceph never says that an OSD may stop: a newer Rook or Ceph waits there. The ' +
+      'message names the field of the CephCluster that lets it go on.',
+    commands: f => [kubectlGet(f.object)],
+  },
   NodeNotReady: {
     label: 'Node not Ready',
     advice: 'A node is not Ready: the upgrade waits for it.',
@@ -813,6 +832,9 @@ export interface FindingAnswers {
   acceptedOther: string[];
 }
 
+/** Findings whose answer has to name the node: what was right for one reboot is not for the next. */
+const NODE_ONLY_KINDS = ['CephNotHealthy', 'EtcdMemberAway'];
+
 /** What a finding of node has been answered with already, for the binding and for others. */
 export function findingAnswers(
   approvals: AnyApproval[] | undefined,
@@ -821,7 +843,7 @@ export function findingAnswers(
   node: string
 ): FindingAnswers {
   const options = f.remediations ?? [];
-  const nodeOnly = f.kind === 'CephNotHealthy';
+  const nodeOnly = NODE_ONLY_KINDS.includes(f.kind);
   // An Apply of an answer or a gate applies nothing.
   const changes = options.filter(o => remediationAction(o.remediation) === 'change');
   // Any answer of acknowledge goes on, as an Accept of any option does.
@@ -940,12 +962,14 @@ export const APPLY_FAILED_PREFIX = 'apply failed: ';
 /** The prefix when putting it back failed (remediation.RestoreFailedPrefix): no RemediationFailed then. */
 export const RESTORE_FAILED_PREFIX = 'restore failed: ';
 
-/** Where a RemediationFailed finding of a node is looked up. */
-export interface FailedFixContext {
+/** Where the fix of a node's finding is looked up: one that failed, or one that is applied. */
+export interface FixContext {
   /** The operation's records (status.remediations of the ClusterUpgrade, status.nodes.remediations of the ClusterConfig). */
   records?: RemediationRecordStatus[];
   /** The node's findings in the readiness report: the finding the fix answered, with its other fixes. */
   findings?: Finding[];
+  /** An Accept keeps a fix in mode auto from being applied (operator v0.8.3, acceptStopsAuto). */
+  acceptStopsAuto?: boolean;
 }
 
 export interface FailedFix {
@@ -976,11 +1000,7 @@ function sameFix(a: FixRef, b: FixRef): boolean {
  * refused). The record says why; the readiness report holds the finding
  * the fix answered, with the fixes it offered besides.
  */
-export function failedFix(
-  f: Finding,
-  node: string,
-  ctx: FailedFixContext = {}
-): FailedFix | undefined {
+export function failedFix(f: Finding, node: string, ctx: FixContext = {}): FailedFix | undefined {
   if (f.kind !== REMEDIATION_FAILED) {
     return undefined;
   }
@@ -1011,6 +1031,76 @@ export function failedFix(
     answered,
     others: answered ? findingChoices(answered).fixes.filter(o => !sameFix(o, fix)) : [],
   };
+}
+
+/**
+ * The record of a fix of finding f that k4all is applying, or has applied, on
+ * node. An Accept does not take such a change back: k4all does, when the node
+ * is done, or at a pause before the node is cordoned (k4all-operator#231).
+ */
+export function appliedFix(
+  f: Finding,
+  node: string,
+  records: RemediationRecordStatus[] | undefined
+): RemediationRecordStatus | undefined {
+  const fixes = (f.remediations ?? []).filter(o => remediationAction(o.remediation) === 'change');
+  return (records ?? []).find(
+    r =>
+      (r.phase === 'Applying' || r.phase === 'Applied') &&
+      r.node === node &&
+      fixes.some(o => sameFix(o, r))
+  );
+}
+
+/**
+ * What the card of finding f says of its applied fix, in place of the Accept:
+ * how to go on without it. A pause puts the change back while the node is not
+ * cordoned; what has to change before the resume, so that k4all does not
+ * apply it again:
+ * - an Apply approval goes: it wins over an Accept;
+ * - a fix in mode auto is accepted, or set to ask where an Accept does not
+ *   stop it (an operator before v0.8.3) or cannot be given: a paused rollout
+ *   lists no finding, a paused upgrade has them in its report.
+ */
+export function appliedFixText(
+  applied: RemediationRecordStatus,
+  f: Finding,
+  approvals: AnyApproval[] | undefined,
+  binding: Binding | undefined,
+  acceptStopsAuto: boolean
+): string {
+  const made =
+    `k4all has applied "${remediationTitle(applied.remediation)}" for this node` +
+    (applied.remediation === 'vm-migrate-first'
+      ? '. A VM that has moved stays where it went.'
+      : ', and puts the change back when the node is done.') +
+    ' An Accept does not undo it.';
+  if (f.kind === 'EvictionRefused') {
+    return `${made} The node is cordoned already: it is too late to go on without it.`;
+  }
+  const rollout = !!binding && 'settingsHash' in binding;
+  const answers = binding ? findingAnswers(approvals, f, binding, applied.node) : undefined;
+  const accepted = !!answers?.accepted;
+  const auto = (f.remediations ?? []).some(o => sameFix(o, applied) && o.mode === 'auto');
+  const steps = [`pause the ${rollout ? 'rollout' : 'upgrade'} before the node is cordoned`];
+  if (answers?.applied.length) {
+    const list = rollout
+      ? 'spec.nodes.rollout.approvals of the ClusterConfig'
+      : 'spec.approvals of the ClusterUpgrade';
+    steps.push(`remove your approval from ${list}`);
+  }
+  if (auto && !(acceptStopsAuto && (accepted || !rollout))) {
+    steps.push('set the fix to ask in Settings → Upgrades');
+  }
+  if (!rollout && !accepted) {
+    steps.push('accept this finding under "Before you upgrade"');
+  }
+  const resume = accepted
+    ? 'then resume: your Accept counts from then on'
+    : rollout && f.severity === 'Blocks'
+    ? 'then resume, and accept this finding when it holds the node again'
+    : 'then resume';
+  return `${made} To go on without it: ${[...steps, resume].join(', ')}.`;
 }
 
 // ------------------------------------------------- Retry of one failed fix
@@ -1161,11 +1251,13 @@ function fixOfFailed(f: Finding): FixRef {
  * for every node or this one, else with mode auto where the catalog allows
  * it; an option whose apply failed for the node in this hop is skipped), when
  * that fix has no record for the node in the hop, or one put back. Each fix
- * once.
+ * once. With acceptStopsAuto (operator v0.8.3) an Accept of the finding keeps
+ * its fixes in mode auto from being applied.
  */
 export function waitingFixes(
   cu: Pick<ClusterUpgradeObject, 'spec' | 'status'>,
-  node: string
+  node: string,
+  acceptStopsAuto = false
 ): WaitingFix[] {
   const st = cu.status?.nodes?.find(n => n.name === node);
   const blockers = st?.blockers ?? [];
@@ -1205,9 +1297,12 @@ export function waitingFixes(
     const approved = candidates.find(
       o => !!existingApproval(cu.spec?.approvals, o, binding, node, 'Apply')
     );
-    const auto = approved
-      ? undefined
-      : candidates.find(o => o.mode === 'auto' && !!catalogEntry(o.remediation)?.autoAllowed);
+    const accepted =
+      acceptStopsAuto && findingAnswers(cu.spec?.approvals, f, binding, node).accepted;
+    const auto =
+      approved || accepted
+        ? undefined
+        : candidates.find(o => o.mode === 'auto' && !!catalogEntry(o.remediation)?.autoAllowed);
     const chosen = approved ?? auto;
     if (!chosen || live(chosen) || failed.some(b => sameFix(fixOfFailed(b), chosen))) {
       continue;

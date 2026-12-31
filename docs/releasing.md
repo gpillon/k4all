@@ -4,7 +4,7 @@ For who makes releases of k4all. Who runs a cluster reads [upgrades.md](upgrades
 [GLOSSARY.md](../GLOSSARY.md).
 
 Releases make themselves, as far as the switches allow it. You look at one page, the
-[status page](https://gpillon.github.io/k4all/). When it is green, there is nothing to do.
+[status page](https://gpillon.github.io/k4all/releases/). When it is green, there is nothing to do.
 
 | I want to | Read |
 |---|---|
@@ -16,7 +16,7 @@ Releases make themselves, as far as the switches allow it. You look at one page,
 | ship an urgent fix while v2.9.0 waits for its click | Approve v2.9.0 and ship the fix as v2.9.1, or [give v2.9.0 up](#giving-up-a-minor) and ship it as v2.8.4 |
 | ship an urgent fix for v2.8 when v2.9.0 is bad | [Giving up a minor](#giving-up-a-minor) |
 | go on after the build of a tag failed | [When the build of a tag failed](#when-the-build-of-a-tag-failed) |
-| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor) |
+| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor), [the pull request of a node patch from the bot](#the-node-track-prepares-a-node-patch), [the one of a minor](#the-bot-prepares-a-minor) |
 | make a release Latest | [Promoting a candidate](#promoting-a-candidate), [Approving a minor](#approving-a-minor) |
 | say yes or no to a bigger update of a component | [Updates that need the maintainer](#updates-that-need-the-maintainer) |
 | go on holiday | [When the maintainer is away](#when-the-maintainer-is-away) |
@@ -29,6 +29,7 @@ unless the text says something else.
 | When | What happens by itself | Where you see it |
 |---|---|---|
 | Monday, from 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
+| Monday, from 04:47, in January, April, July and October | The node track prepares the node patch of the quarter: one pull request, and the tests of its image in VMs. With `node-patch` the bot merges it some hours later and tags the merge; else a person does | the pull request from `bot/node-track`, the run of "Node track" |
 | after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
 | several times a day | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
 | Thursday, from 00:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
@@ -37,7 +38,7 @@ unless the text says something else.
 | every day, from 04:41 | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
 | Sunday, from 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
 | Sunday, from 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
-| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All" |
+| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All", and the status page when it is red |
 | after most of the runs above, and twice a day | The history and the status page are written | the status page |
 
 **"From" is the earliest time.** GitHub starts a job of the clock hours later as a rule, now and then only on the
@@ -45,7 +46,7 @@ next day, and from time to time not at all. That is no fault. So the promotion, 
 have more than one time on their day. The first run that finds its work does it. A later one of the promotion or
 the cluster track then has nothing to do, and the watch looks again. What you start by hand begins at once.
 
-**Most jobs that did not run are found**: the watch looks at the cluster track and the promotion, the cluster track
+**Most jobs that did not run are found**: the watch looks at the cluster track, the node track and the promotion, the cluster track
 looks at the watch, and the status page says after 26 hours that it is out of date. Nothing says it of the approval,
 the lab test of a candidate and the history. [GitHub's clock](release-automation.md#githubs-clock) says for each job
 what a run that is left out costs.
@@ -58,10 +59,15 @@ what it would do, and does nothing.
 |---|---|---|
 | `autoMerge` | `bot-owned` | the merge of the pull request with the small updates: [CONTRIBUTING.md](../CONTRIBUTING.md#when-the-release-bot-merges-by-itself) |
 | `autoCut` | `cluster-patch` | the cut of a cluster patch: [below](#the-cluster-track-cuts-a-cluster-patch) |
+| `nodeTrack` | `pull-request`, `node-patch` | the pull request of a node patch, and with `node-patch` also its merge and the tag: [below](#the-node-track-prepares-a-node-patch) |
+| `minorRelease` | `pull-request` | the pull request of a minor, its build and its lab tests, and never its merge, its tag or its promotion: [below](#the-bot-prepares-a-minor) |
+| `criticalAdvisories` | `node-track` | the start of the node track for a critical security advisory: [below](#a-critical-advisory-starts-the-node-track) |
 | `readyUpdates` | `pull-requests` | a pull request for each bigger update: [below](#updates-that-need-the-maintainer) |
 | `updateAnswers` | `merge` | your answers "Later" and "No" are written by the bot |
 
-A person cuts a node patch and a minor: writes the entry and the notes, and pushes the tag.
+A person cuts a minor: merges the pull request with the entry and the notes, and pushes the tag. For a node patch the
+node track writes that pull request, and with `nodeTrack: node-patch` it does the rest too. With `minorRelease: pull-request`
+the bot writes the one of a minor, and no more than that.
 
 More about the parts:
 
@@ -79,10 +85,13 @@ More about the parts:
 | It waits | You answer | Until then |
 |---|---|---|
 | A red run of the automation | in its open issue with the label `ready-for-human`. There is one issue at most for each part, and its next good run closes it | see the issue |
+| A red build of `main`, on the status page | start the failed jobs again once. What is red again needs a fix | the build of a release runs the same tests, and can be red too |
 | A candidate with a red test | with the next release: ["One candidate at a time"](#one-candidate-at-a-time) | nothing else is promoted |
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
 | A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |
+| The first patch after a release that was taken back | look whether it has the repair, then start it with the command in the issue of the promotion: ["Taking a release back"](#taking-a-release-back) | nothing else is promoted |
 | The pull request with the small updates, when the bot does not merge it | with a merge, or with one of the stops below | its next run updates it |
+| The pull request of a node patch, unless `nodeTrack` is `node-patch` | read the notes, wait for the build of its branch, merge it, and tag the merge: ["The node track prepares a node patch"](#the-node-track-prepares-a-node-patch) | the node patch does not ship. The cluster track waits too |
 | A new minor or major version of a component | with a merge, "Later" or "No": ["Updates that need the maintainer"](#updates-that-need-the-maintainer) | it does not ship |
 
 ## How to stop it
@@ -109,6 +118,7 @@ gh run list --workflow promotion.yaml --limit 5    # does one run, or wait? See 
 | **A bigger update of one component** | the answer "Later" or "No" | it never ships by itself, with or without the answer |
 | **What a switch turns on** | `report-only` for that switch in `bump-policy.yaml` | after the merge. The bot reads the switch again before it writes |
 | **The whole cluster track** | `gh workflow disable cluster-track.yaml`, and cancel its runs, the one that waits first | at once: ["Stop the track at once"](#stop-the-track-at-once) says what to do with what it left |
+| **The whole node track** | `gh workflow disable node-track.yaml`, and cancel its runs, the one that waits first. What it left is one pull request at most, or a merge without a tag: the cluster track then waits, and says so | at once |
 | **The lab tests** | `gh workflow disable lab-candidate.yaml`. Then cancel its run: it waits for the end of the test, and starts the next one. Then cancel the run of `lab.yaml`. In another order one more test can start. To keep the lab itself free, [pause it](lab-runner.md#keep-it-going) | at once for new tests |
 
 `gh workflow enable <the same file>` turns a workflow on again. `gh workflow list --all` shows those that
@@ -148,7 +158,8 @@ In the last case leave the record where it is, and choose:
 
 - **promote it**, with all checks again: `gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false`;
 - **or keep it away**: `blocked: true` on its entry on `main`. A minor is not blocked but
-  [given up](#giving-up-a-minor).
+  [given up](#giving-up-a-minor). A blocked patch that has a record counts as one that was
+  [taken back](#taking-a-release-back): a person makes the next release and promotes it.
 
 Not tried on a real release. The three cases are from the order of the steps in `promote-release.sh` and from
 the rules of the release planner.
@@ -196,23 +207,33 @@ again, because of its record: see step 2.
    gh release list --limit 5      # it worked: "Pre-release" for the bad one, "Latest" for the one before
    ```
 
-4. Stop the cluster track until the repair, or a revert, is on `main`. The track makes new releases from
-   `main`, and until then `main` has the content of the bad one. The block of step 5 is for the old number.
-   When a run of it goes on, or its release pull request is open: ["Stop the track at once"](#stop-the-track-at-once).
-
-   ```bash
-   gh workflow disable cluster-track.yaml      # and "enable" when the repair is merged
-   ```
-
-5. Set `blocked: true` on its entry in `releases.yaml`, on `main`, without `takenOverBy` and `fixedBy`: those
+4. Set `blocked: true` on its entry in `releases.yaml`, on `main`, without `takenOverBy` and `fixedBy`: those
    are only for a release that was never Latest. For a node patch or a minor the same pull request puts back
    the [change fragments](../CONTRIBUTING.md#change-fragments) that its release commit deleted. This does not
    wait for the fix. Until the block is on `main`, the promotion is red every Thursday and promotes nothing
    else.
-6. Say it in the first lines of the release: that it was taken back, why, and what somebody who runs it
+5. Say it in the first lines of the release: that it was taken back, why, and what somebody who runs it
    should do.
-7. Repair it on `main`, and cut the next release. No component of it may be older than in the bad one,
-   because clusters run that. Its upgrade graph brings the block to the nodes.
+6. Repair it on `main`, and cut the next release yourself:
+   ["Cutting a cluster patch"](#cutting-a-cluster-patch) or
+   ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor). No component of it may be older
+   than in the bad one, because clusters run that. Its upgrade graph brings the block to the nodes. The
+   cluster track cuts nothing from step 1 until this release is Latest, because `main` can still have what
+   was wrong. What a run of it left behind has that too: see
+   ["Stop the track at once"](#stop-the-track-at-once).
+7. Promote it yourself. The promotion of a Thursday does not take it, because no check can tell whether it
+   has the repair: a release that was prepared before the block and tagged after it has only the block, and
+   its tests are as green as the ones of the bad release were. So look at what it has. When its results are
+   there, this is your yes:
+
+   ```bash
+   V=vX.Y.Z      # the release with the repair
+   gh workflow run promotion.yaml -f version="$V" -f dry_run=false
+   ```
+
+   The issue of the promotion and the status page show the same command, and no red check passes with it. A
+   minor has its click in the place of this. After this one release all goes by itself again, also when two
+   were taken back one after the other.
 
 **What cannot be undone:**
 
@@ -238,7 +259,7 @@ stays closed: until v2.10.0 no patch goes out, neither a v2.9.1 nor a v2.8.4.
 | has not started | It does not take the release. It takes the next good one |
 | runs the bad release | It stays on it. No tool goes back to an older release. It goes on to the release with the fix, like every other node |
 | has some nodes on the bad release, and some on the one before | They stay like that until the next release. When the two differ in the patch version of Kubernetes, that is a mix which Kubernetes supports, also between control planes |
-| has a node with a [saved plan](upgrades.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
+| has a node with a [saved plan](upgrade-settings.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
 | is in the middle of an upgrade with Headlamp or a ClusterUpgrade | No further node starts. The upgrade stops with the reason `NoPath`, and the nodes that are done stay on the bad release |
 
 These nodes still go to the bad release, with every version of the tool:
@@ -283,7 +304,7 @@ before it can do depends on one thing:
 This needs no new node image and no new operator: the published tools and operators, from v2.2.4 on,
 understand the upgrade graph with a given-up minor.
 [ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
-What it means for a cluster is in [upgrades.md](upgrades.md#giving-up-a-minor).
+What it means for a cluster is in [upgrade-settings.md](upgrade-settings.md#a-minor-that-was-given-up).
 
 **Before you start:**
 
@@ -432,10 +453,12 @@ person, and nothing is lost:
 |---|---|
 | A candidate fails a test | every later release. A person writes which release follows it |
 | No lab is on | the candidate, and with it every later one. It goes on when a lab is back |
+| The pull request of a minor is open, the bot's too | every new patch: none is cut |
 | A minor waits for its approval | every patch, also an urgent one. A request ends after 30 days, and the next daily run asks again |
+| A release was taken back | every later one, until a person has made and promoted [the next one](#taking-a-release-back) |
 | The pull request with the small updates has a red check | these updates |
 | There is a new minor or major version of a component | only this update |
-| A security advisory makes the watch red | nothing. A red watch never holds a release that is on its way, and it starts none |
+| A security advisory makes the watch red | nothing. A red watch never holds a release that is on its way. With `criticalAdvisories: node-track` it [starts the node track](#a-critical-advisory-starts-the-node-track), whose node patch can take a waiting cluster patch over |
 
 **Nobody takes a bad release back.** The automation says that something is wrong. It never takes a release
 back by itself.
@@ -444,6 +467,8 @@ Before you go:
 
 - **Tag no minor.** Approve the one that waits, or give it up. A minor is the only thing that can hold a
   repair that is ready.
+- Leave no pull request of a minor open, and set `minorRelease` to `report-only`: else the bot can open one, and no
+  patch is cut while it is there.
 - Look at the status page, and answer what is open.
 - Look that a lab is on.
 - When nobody is there who could take a release back, decide whether patches go on. If not:
@@ -484,7 +509,9 @@ With v2.8.2 as the example. The build of the tag never makes a release Latest: i
 publishes a [candidate](#promoting-a-candidate), and tests its files.
 
 1. On main, in one pull request: the entry in `releases` of `releases.yaml`, and
-   `docs/release-notes/v2.8.2.md`. When another candidate waits, the same pull
+   `docs/release-notes/v2.8.2.md`. For a node patch
+   [the node track](#the-node-track-prepares-a-node-patch) writes it, and for a minor
+   [the bot](#the-bot-prepares-a-minor) does. When another candidate waits, the same pull
    request takes it over: see
    ["One candidate at a time"](#one-candidate-at-a-time). The pages in `docs/` say "from vX.Y.Z"
    for what comes with a release. Look whether that number is the one of this release:
@@ -513,7 +540,9 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
    failed jobs": the new result replaces the old one. A result with
    `refused download: ADDRESS (ANSWER)` says nothing about the release: the test
-   stopped there. Re-run the failed jobs. Any other red result needs a look. GitHub
+   stopped there. Re-run the failed jobs. The same is true when the job of the VM
+   test says `the installer stood still`: what is known of that installer is in
+   `evidence/install-stall` of the job's artifact. Any other red result needs a look. GitHub
    runs a job again for 30 days only, so a minor that waits longer keeps the
    results that it has.
 6. The lab tests the published files, at the same time as step 5
@@ -533,7 +562,7 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    Latest on Thursday. A minor waits for a click: see
    ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
    [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
-   `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
+   `-f cni=cilium`, and needs both. A minor needs [three](lab-tests.md#what-a-minor-needs). The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
 make v2.8.2 Latest. Say on its release that it failed, and ship the fix as v2.8.3,
@@ -542,9 +571,216 @@ never blocked: [give it up](#giving-up-a-minor).
 
 "Re-run all jobs" for a published release does not build its image again, because
 nodes follow the tag and the graph has the digest. It only tests the published
-files again. No re-run uploads a file to a published release.
+files again. No re-run uploads a file to a published release. "Re-run" of the single
+job `build-image` or `push-manifest` stops before it pushes: the image of a release
+that is out never changes.
 
 A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
+
+## The node track prepares a node patch
+
+A node patch brings a new OS image: Fedora's updates, the newest patch of Kubernetes and of CRI-O, and what people
+changed on the nodes since the last image. Once in a quarter the node track (`.github/workflows/node-track.yaml`)
+prepares one in a pull request.
+
+**The switch** is `nodeTrack` in `bootc/upgrade/bump-policy.yaml`. A run reads it on `main` again right before it merges
+and before it tags.
+
+| Value | What the bot does |
+|---|---|
+| `report-only` | each run only shows the version, the entry and the notes in its summary |
+| `pull-request` | it opens the pull request, and starts the build of its image. **A person merges it and tags the merge** |
+| `node-patch` | it also merges the pull request, when the required checks and that build are green, and tags the merge: [below](#the-bot-merges-and-tags-a-node-patch) |
+
+A dry run does as with `report-only`, and a start by hand is one:
+
+```bash
+gh workflow run node-track.yaml --repo gpillon/k4all                      # a dry run
+gh workflow run node-track.yaml --repo gpillon/k4all -f dry_run=false     # on any day, for real
+```
+
+It runs on the Mondays of January, April, July and October. The first one does the work. The later ones go on when
+something was in the way, and write the open pull request new, from `main` as it is then.
+
+What the pull request, from `bot/node-track`, changes:
+
+| It changes | How |
+|---|---|
+| `bootc/Containerfile` | Kubernetes and Helm to the newest patch of the same line that is seven days old |
+| the entry in `releases` | `minFrom` is the one of the node patch before, or that release itself when it changed the work before the reboot (the detector or a fragment says it). After a minor it is the minor. `syncManifest` is `true`, unless every release that a node can come from has the same release manifest |
+| `docs/release-notes/<version>.md` | what the nodes and the cluster get, with every pull request since the last image by the class of its fragment, and Fedora's packages, old and new |
+| the shared row of the automatic patches in [upgrades.md](upgrades.md#versions-minor-and-patch) | the version |
+| the [change fragments](../CONTRIBUTING.md#change-fragments) | those that this release ships go. One of an open pull request stays, and so does one that no merged pull request explains: the text of the pull request names it |
+
+Fedora's packages, the kernel, the patch of CRI-O and the base image have no line in the repository: each build takes
+the newest ones. The list in the notes compares the image of the last release with the newest one of `main`, so the
+build of the tag can have a newer package still.
+
+**What it never changes**: the minor of Kubernetes or of CRI-O, and the major of Fedora: these make a minor release.
+Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release manifest, which the cluster track moves.
+
+**What you do with it**, with `pull-request`:
+
+1. Read the notes. You may change the text on the branch: with a commit of a person on it, the bot does not write it
+   again, and its next run is red with that reason.
+2. Wait for the build of the branch. The track starts it, as [a rehearsal](#rehearsing-a-release): it builds the image
+   and the ISOs, and tests a fresh install and the hops in VMs. Its jobs are among the checks of the pull request.
+3. Look at what came to `main` after the bot wrote it. The tag ships that too, and with a change of the nodes or of
+   the release manifest the notes are not complete, and `syncManifest` can be wrong. Then start the track again, with
+   `dry_run=false`, and go back to step 1.
+4. Merge it, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
+
+**When it opens none.** The summary of the run has the reason, and the status page shows the run:
+
+| Reason | What then |
+|---|---|
+| The quarter has a new OS image already, a minor too | nothing to do until the next quarter. An open pull request of the bot that is older than that image is closed. This does not count for [a critical advisory](#a-critical-advisory-starts-the-node-track) |
+| A release is on its way: a candidate, a rehearsal, a draft, an entry without a tag, a release pull request, or a branch `release/…` | it waits: [one candidate at a time](#one-candidate-at-a-time) |
+| The newest build of `main` that passed or failed is one that failed | it waits for a green one |
+| A version that would move is held in `holds.yaml` | it waits for the end of the hold, or for a newer patch. The pull request and the summary have only the `public` sentence of a hold, never its reason |
+| `main` has a change of class `minor` | it waits: [the bot prepares the minor](#the-bot-prepares-a-minor) or a person does, and a person releases it |
+| A fact cannot be read, a change of a person has no fragment, `main` has another minor of Kubernetes, or another major of Fedora | **red**. What it cannot read never counts as "nothing new" |
+| It still waits on the last Monday of the month | **red**, because no later run of the quarter comes by itself. Start it by hand when the way is free |
+
+A pull request with the label `hold`, a draft, and one with "changes requested" stay as they are. A red run opens the
+one issue of the track. The watch is red when the track did not run in its quarter.
+
+### The bot merges and tags a node patch
+
+With `nodeTrack: node-patch` one run does all of it, in this order:
+
+1. `plan` and `pull request`: the pull request, as above.
+2. `candidate`: the build of its branch.
+3. `node-owned` waits for the required checks, and for that build. It makes the files again from `main` as it is then:
+   the version, `minFrom`, `syncManifest`, the notes, and the fragments that go. The bot may merge only when the merge
+   gives `main` exactly these. The build has to be green with a fresh install and a hop in a VM, and the merge commit has
+   its link.
+4. `cut` asks all of it again and merges. Then it looks at `main` right before that merge, makes the files once more,
+   and tags the merge. It is the only job of the four that can merge and tag, and it does not believe the others. The
+   cluster track's `cut` never runs at the same time.
+
+The tag starts what every node patch gets: the build publishes it as a prerelease and tests the published files,
+the lab always tests it, from the release before it and from `minFrom`, and
+[the promotion](#promoting-a-candidate) makes it Latest. Without a green lab test of that release it never does.
+
+The notes have two parts that `cut` does not make again: the ones about the versions and the images of the cluster's
+components, which have to be the ones that `node-owned` made; and Fedora's packages, which only have to be a list of
+names and versions without a link, because `main` can have a newer image by then.
+
+**What it does when something comes in between:**
+
+| What | Then |
+|---|---|
+| A change that ships comes to `main` before the merge | red, and nothing is merged. The next run writes the pull request new |
+| The same in the seconds before the merge | red, and no tag: the issue says how to go on by hand |
+| A change comes to `main` after the merge | the tag is on the merge, so the change is for the next release |
+| A release of a person or of the cluster track is on its way, also one with the same number | it waits. After the merge that is red |
+| The label `hold`, a draft, "changes requested", or another value of the switch | nothing is merged |
+| The run ends between the merge and the tag, or a person merges the pull request | red. The next run finds the entry, and only tags that merge. Start it with `-f dry_run=false` |
+| Somebody starts an old run again | it merges and tags nothing |
+
+An entry or notes that a person changed on `main` are not the bot's any more: tag that release by hand.
+
+### A critical advisory starts the node track
+
+The watch looks every Sunday for [security advisories](security-advisories.md) about the Latest release. With
+`criticalAdvisories: node-track` in `bootc/upgrade/bump-policy.yaml` it starts the node track at once for the ones that
+
+- make the watch red, by its own rule, and have no [acknowledgement](security-advisories.md#acknowledgements);
+- are about the system image: the kernel, crun, runc, CRI-O or Kubernetes. A component of the cluster is not in it;
+- a node patch repairs: the newest image of `main` is not affected any more. For Kubernetes the patch that the track may
+  take counts too, and that one has to be seven days old, as always. Until then the advisory waits, and the next watch
+  looks again.
+
+With `report-only` the job `node patch` of the watch says which run it would start, and the command for it. That run does
+what `nodeTrack` says, with the same checks, the same lab test and the same promotion on a Thursday. With
+`nodeTrack: report-only` nothing is started.
+
+**Once for each advisory.** The name of the run, `Node track for CVE-…`, is what the watch looks for before it starts
+one. So a start that failed is tried again by the next watch, and a run that ended red is not: its issue asks for a person.
+
+| You want | Then |
+|---|---|
+| to see for what the track was started | `gh run list --repo gpillon/k4all --workflow node-track.yaml`, or the summary of the watch |
+| to take a start back, so that the next watch may start it again | cancel that run, or delete it when it has ended |
+| no start for an advisory at all | [acknowledge it](security-advisories.md#acknowledgements) |
+| to start it by hand | the command below |
+
+```bash
+gh workflow run node-track.yaml --repo gpillon/k4all -f dry_run=false -f advisories="CVE-2026-1234, CVE-2026-5678"
+```
+
+**When the track cannot take it**, nothing is started and the advisory stays for the next watch: a run of the node track
+that works or waits, its open pull request, or a release with a new system image on its way.
+
+**What such a run does differently:**
+
+- it makes a node patch also when the quarter has a new OS image already. For the quarter this one counts too;
+- it [takes over](#one-candidate-at-a-time) a cluster patch that waits for its promotion. The pull request blocks that
+  one with `takenOverBy`, says so, and the new release syncs its manifest. Its tests are the ones of a node patch, and
+  the lab's second one with Cilium when the cluster patch moved that;
+- what else is in the way is red at once, because no later run comes by itself. The reason has the command to start it
+  again. That goes for a cluster patch that waits for more than 8 days: first say whether it failed.
+
+## The bot prepares a minor
+
+A minor is a mandatory stop, so a person decides about it. The bot does the work before that: `minor-release.yaml`
+opens the pull request of the next minor and starts all its tests. **It never merges, tags or publishes one**, and no
+switch gives that to it.
+
+**The switch** is `minorRelease` in `bootc/upgrade/bump-policy.yaml`.
+
+| Value | What the bot does |
+|---|---|
+| `report-only` | each run only shows the version, the entry and the notes in its summary |
+| `pull-request` | it opens the pull request, starts the build of its image, and after a green build the lab |
+
+A start by hand is a dry run, unless you turn that off:
+
+```bash
+gh workflow run minor-release.yaml --repo gpillon/k4all                      # a dry run
+gh workflow run minor-release.yaml --repo gpillon/k4all -f dry_run=false     # for real, on any day
+```
+
+By itself it runs on the second day of each month, and does something only when Kubernetes or Fedora, as `main` pins
+them, reach their end of life within four months. That is when the watch is red for the same reason. It then opens a pull
+request, and never writes an open one new, because each new one starts a build and three lab runs. Nor does it open another
+one after you closed it, as long as the branch `bot/minor-release` is there. A start by hand does both.
+
+What the pull request, from `bot/minor-release`, changes:
+
+| It changes | How |
+|---|---|
+| `bootc/Containerfile` and `kubernetes.repo` | the next minor of Kubernetes with CRI-O, **or** the next major of Fedora: the one whose pinned line ends first. Never both, and never two minors of Kubernetes ([ADR-0001](adr/0001-minor-releases-are-mandatory-stops.md)). The new version is seven days old |
+| the entry in `releases` | `kind: minor`, and `minFrom` and `syncManifest` as for a node patch. It has no `automatic` |
+| `docs/release-notes/<version>.md` | what the nodes and the cluster get, and that the stream before gets no more automatic patches. The short notes of the entry, which the page Upgrades of Headlamp shows, and the table in [upgrades.md](upgrades.md#versions-minor-and-patch) say that too |
+| `acceptances.yaml` | [the CRD changes accepted for this minor](../CONTRIBUTING.md#crd-changes-in-a-minor) go from there into the notes |
+| the [change fragments](../CONTRIBUTING.md#change-fragments) | those that this release ships go |
+
+**What it did not make** is a list in the pull request: the other one of the two moves, each update of a component outside
+its line that nobody decided about, what could not be read, and the pins in workflows, which the bot may not
+change. A decision about an update is its own merged pull request. What is on `main` is in the release.
+
+**What you do:**
+
+1. Read the notes and that list. Correct the text on the branch: with a commit of a person on it, the bot does not write it
+   again.
+2. Wait for the checks, the build and the lab. All are among the checks of the last commit. The lab makes a hop with Calico,
+   one with Cilium, and one on three control planes when [`lab.yaml` has that size](lab-tests.md#what-a-minor-needs): the job
+   `tested` says so when it has not. To start one again, use the branch:
+   `gh workflow run build.yaml --ref bot/minor-release -f version=v2.9.0 -f build_iso=true`, and for the lab `lab.yaml` with
+   `--ref bot/minor-release` and the inputs in the summary of the job `lab`.
+3. Merge it, tag the merge, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
+   The lab then tests the published files, and [the promotion waits for your yes](#approving-a-minor).
+
+The lab runs of the pull request do not count for the promotion. A minor becomes Latest only after
+[three green lab tests](lab-tests.md#what-a-minor-needs) of its published files, also when you start `promotion.yaml` by hand.
+
+While the pull request is open, no cluster patch and no node patch is cut, as with
+[any release pull request](#one-candidate-at-a-time), and after eight days the tracks are red for that. Close it when the
+minor has to wait, and leave its branch: then only a start by hand opens the next one. It is not opened when a release is on its way or `main` is red: the summary says "Waits", with the
+reason. It is **red** when a fact cannot be read, a change of a person has no fragment, `main` moves more than one of the
+two at once, or a minor was given up and [the next one](#the-next-minor) has to take its place: a person prepares that one.
 
 ## Cutting a cluster patch
 
@@ -807,7 +1043,7 @@ and what a person can do:
 
 | What waits | Red after |
 |---|---|
-| a release on its way: a tag newer than the Latest release | 8 days |
+| a release on its way: a tag newer than the Latest release. Also one that was taken back, until `main` blocks it | 8 days |
 | the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed; only the last one counts | 8 days |
 | an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
 | an entry on `main` that a person wrote and that has no tag | 8 days |
@@ -815,7 +1051,7 @@ and what a person can do:
 | a branch `release/v2.8.3` or `release-v2.8.3` with no pull request that counts, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
 | a [given-up minor](#giving-up-a-minor), until the next minor is Latest, since the `date` of its entry | 4 weeks |
-| a draft release on GitHub: it has no date | never |
+| a draft release on GitHub without a tag, since somebody changed it last. A cancelled build can leave one | 4 weeks |
 
 A branch without a version in its name, like `release-notes-typo`, does not count.
 
@@ -836,6 +1072,13 @@ and since when. The same is in `decision.json` of the run's artifact `release`, 
 - a fact that cannot be read. That is never the same as "nothing is in the way";
 - a blocked release, when its entry does not say which release follows it
   (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
+- a patch that was Latest, was [taken back](#taking-a-release-back) and is blocked: `main` can
+  still have what was wrong with it. The track cuts nothing until a newer release is Latest,
+  and a person makes that one, with the repair;
+- the Latest release, when `main` blocks it. Clusters still take it. The track cuts nothing
+  until a newer release is Latest, or a person takes it back or takes `blocked` off it. The
+  schedule promotes the next patch by itself, and no check knows whether it has the repair:
+  the check `next-release` and the build of its tag say that a person looks for it;
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the
@@ -1003,7 +1246,7 @@ tag with a release is ever deleted: v2.8.2 stays a prerelease.
 No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
 hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
 a component back when the repair does: the update stops on HOLD, and the message names
-the annotation that allows it ([No component goes back](upgrades.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
+the annotation that allows it ([No component goes back](upgrade-internals.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
 release that it failed. Its text still says that it is in test, and this command puts
 the warning in the place of that. It changes only a prerelease:
 
@@ -1132,6 +1375,10 @@ V=vX.Y.Z
 It worked when `git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"` prints nothing. Delete it in
 your own clone too, `git tag -d "$V"`: with the old one there, the next push sends the old commit.
 
+**Never start a job of this run again.** It pushes the image of the old commit under the name `vX.Y.Z`, and
+when the tag is there again, that image can get into the new release. No check sees it. So delete the run, once
+you know why it failed and before you tag again: `gh run delete <the number of the run> --repo gpillon/k4all`.
+
 ## Promoting a candidate
 
 A **candidate** is a release that is published with its final name, but that
@@ -1149,9 +1396,11 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
 **Nobody has to do anything for a release that is green.** Only a minor waits for a
-click: ["Approving a minor"](#approving-a-minor). And a patch of an older stream waits for a
-person who looks at it: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
-`ready-for-human` issue. The first run with nothing to say closes it.
+click: ["Approving a minor"](#approving-a-minor). And two kinds of patches wait for a person who
+looks at them: one of an older stream (["Giving up a minor"](#giving-up-a-minor)), and the first one after
+a release that was taken back (["Taking a release back"](#taking-a-release-back)). When the promotion is
+red, or waits for that person, it opens its `ready-for-human` issue. The first run with nothing to say
+closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
@@ -1193,6 +1442,9 @@ promotes the candidate when all of this holds, and otherwise it says why not:
   that. So tag the merge of a release pull request, and not a commit of its branch: that one stays
   off the line, also after the merge. Not for a patch of an older stream: main has the changes of
   the minor, so its tag stays on its branch, and a person promotes it;
+- no release between the Latest one and this one was taken back from Latest. Otherwise a person
+  looks whether this one has the repair, and starts the promotion
+  (["Taking a release back"](#taking-a-release-back)). The run is not red for that;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -1227,7 +1479,7 @@ The rules are in `release-planner.py promote`; the format of a result is in
 promotion stops running.
 
 A dispatch by a person promotes one release on any day: an urgent one, a minor, or one
-that was promoted before. The last four rules do not hold for it, and all the others
+that was promoted before. The last six rules do not hold for it, and all the others
 do, so it cannot promote a release without results either. It is also the way to
 finish a promotion that stopped after its record. Without `dry_run=false` it
 only says what it would do, and there the 24 hours count:
@@ -1444,6 +1696,26 @@ run after an answer shows only through the issue.
 A switch is a line in a pull request of yours. Each of these things can be seen only on GitHub,
 and no test in this repository shows it.
 
+For `nodeTrack: node-patch`:
+
+1. With `pull-request`, one node patch went the whole way: the bot opened its pull request with the
+   second commit, the build started by itself, its VM tests are among the checks, and a person
+   merged and tagged it.
+2. `autoCut` cut a cluster patch by itself: the merge, the tag and the build of the tag are the same
+   steps.
+3. A dry run of "Node track" on `main` is green, and shows the version, the entry and the notes.
+4. A lab is on, or will be before the Thursday after: a node patch is not promoted without it.
+5. The first run with the switch on, in the first week of a quarter, is watched to its end. Its job
+   `node-owned` names the build that it waited for, and the tag is on the merge.
+
+For `criticalAdvisories: node-track`:
+
+1. `nodeTrack` is `node-patch`, or `pull-request` when a person is there to merge and tag.
+2. With the switch still off, the job `node patch` of a watch named an advisory, and one started by hand with
+   `advisories` made the right node patch: a dry run is enough. Without a red advisory the watch has no such job.
+3. After the first start: the name of the run has all its advisories, and the second watch of that Sunday
+   says that the track was started for them.
+
 For `updateAnswers: merge`:
 
 1. A dry run of "Update answers" on `main` is green, and only its job `read` ran.
@@ -1525,14 +1797,76 @@ The convention:
 - The rehearsal build of a release with an image, `vX.Y.Z`, is a dispatch
   on the branch `test/vX.Y.Z`:
   `gh workflow run build.yaml --ref test/vX.Y.Z -f version=vX.Y.Z -f build_iso=true`.
-  It pushes the image `vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
-  days, and publishes no GitHub release.
+  It pushes the image `rehearsal-vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
+  days, and publishes no GitHub release. Its ISOs are as the release's: a node that is
+  installed with one says that it runs the image `vX.Y.Z`. That name in the registry is
+  only for the build of the tag, so the jobs of a rehearsal can be started again at any
+  time, also when the release is out. A branch that starts at an old tag, as v2.8.3 or before
+  it, can have a build without this: see
+  ["A branch with an older build"](#a-branch-with-an-older-build).
 - The rehearsal of a cluster patch is a prerelease tag, `vX.Y.Z-rc.N`, on a
   `test/` branch. Its entry of `clusterPatches` lives only on that branch,
   never on main. A prerelease is a version with the suffix `-alpha`, `-beta`
   or `-rc`: the build has one rule for it. A tag with any other suffix
   (`v2.9.1-hotfix`) is not a rehearsal, and its build stops when the tag is
   not on main.
+
+### A rehearsal with a test build
+
+A rehearsal can pin a test build of a component, for example k4all-operator `v0.8.3-alpha.1`. The lab
+then shows that it works with the new k4all before the component is released. The version of a test build
+ends with `-alpha.N`, `-beta.N` or `-rc.N`. N can have more parts, as in `v0.8.2-alpha.217.2`.
+
+What it consists of has to be published under that version first. For k4all-operator that is a GitHub
+prerelease with `install.yaml`, and its images: a tag there makes them. For the k4all plugin of the console it is
+one image, see "Release flow" in [DISTRIBUTION.md](../headlamp-plugin/DISTRIBUTION.md#release-flow).
+
+The tests refuse a pin that is not final. A file on the branch of the rehearsal names the one that is meant,
+`bootc/upgrade/test-pins.yaml`:
+
+```yaml
+test-pins:
+  - component: k4all-operator
+    version: v0.8.3-alpha.1
+    reason: the lab tries the wait for Rook before a drain
+```
+
+`component` is the name of the entry in `bootc/upgrade/bump-policy.yaml`. The k4all plugin of the console is
+`k4all-addon` there. `version` is the version that the release manifest pins. All three fields are required.
+
+1. On the branch `test/vX.Y.Z`, move each pin of the component in
+   `bootc/overlay/usr/local/share/k4all-release.yaml`. The field `pins` of its entry names them: k4all-operator
+   has two, its own and the one of `k4all-metadata`.
+2. For k4all-operator, copy the ClusterConfig CRD of the test build to
+   `k4all-anaconda-addon/tests/fixtures/k4all.magesgate.com_clusterconfigs.yaml`. The top of that file says
+   how. The installer is tested against it.
+3. Add `test-pins.yaml`, and ask whether it is right. The build asks the same:
+
+   ```bash
+   python3 bootc/upgrade/release-planner.py rehearsal-pins \
+     --event workflow_dispatch --ref "refs/heads/$(git branch --show-current)"
+   ```
+
+4. Push the branch and start the rehearsal build, as above.
+
+No test changes for this, and none is left out: `v0.8.3-alpha.1` counts as `v0.8.3` in them. A pin that is
+not final and that the file does not name is refused, and so is a file that names another version than the
+manifest. Two things can wait for the release, which pins the published version: the images that the
+operator starts by itself (`moreImages` in `bump-policy.yaml`), because they can still change, and the name of
+the new operator in the notes of `releases.yaml`.
+
+Only a rehearsal can have the file: a build of a branch `test/...`. With it these are red, and say why:
+
+- `lint-and-test` of a pull request, whatever branch it comes from and goes to;
+- the first job of the build of a tag, before anything is built. That includes the tag of a rehearsal
+  (`v2.9.1-rc.1`): a cluster patch with a test build is rehearsed without a release, up to step 3 of the
+  [next list](#the-rehearsal-of-a-cluster-patch);
+- the first job of the build of `main`.
+
+A pull request for the release can start from that branch when the file is deleted and the published version is
+pinned.
+
+### The rehearsal of a cluster patch
 
 To rehearse the cluster patch v2.9.1 on v2.9.0, before v2.9.0 is tagged:
 
@@ -1569,7 +1903,8 @@ To rehearse the cluster patch v2.9.1 on v2.9.0, before v2.9.0 is tagged:
    ```
 
 5. The build takes the path of a cluster patch, with four differences. The
-   image release needs no GitHub release. Its ISO is the newest one that a
+   image release needs no GitHub release: it has then the image of its
+   rehearsal build, `rehearsal-v2.9.0`. Its ISO is the newest one that a
    dispatch on `test/v2.9.0` kept and that ended green: when there is none,
    or it is older than 3 days, the build says which dispatch to run again.
    The VM test stops when that ISO is not the ISO of v2.9.0 (a dispatch with
@@ -1580,7 +1915,7 @@ To rehearse the cluster patch v2.9.1 on v2.9.0, before v2.9.0 is tagged:
    test names nothing, as a real cluster.
 6. The release is a prerelease, and never Latest. No cluster reads its
    graph by itself. A test cluster can, when its nodes run the image release
-   that the entry names (here the image `v2.9.0` of the rehearsal build):
+   that the entry names (here the image `rehearsal-v2.9.0` of the rehearsal build):
    set the tag's URL,
    `https://github.com/gpillon/k4all/releases/download/v2.9.1-rc.1/upgrade-graph.json`,
    in both places, `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes and
@@ -1637,9 +1972,41 @@ git ls-remote origin \
 ```
 
 The rehearsal build of the image release is another rehearsal, with its own
-leftovers: the branch `test/v2.9.0`, its runs, and the image tags `v2.9.0`,
-`v2.9.0-amd64` and `v2.9.0-arm64`, which the real build of v2.9.0 writes
+leftovers: the branch `test/v2.9.0`, its runs, and the image tags `rehearsal-v2.9.0`,
+`rehearsal-v2.9.0-amd64` and `rehearsal-v2.9.0-arm64`, which the next rehearsal of v2.9.0 writes
 over.
+
+### When the registry has both images
+
+The registry can have an image `vX.Y.Z` and another one `rehearsal-vX.Y.Z`. The VM test in a build takes the image
+that this build pushed. The lab, a VM test that a person starts, and the rehearsal of a cluster patch on
+`vX.Y.Z` ask GitHub:
+
+| On GitHub | The image that they take |
+|---|---|
+| the release is out | `vX.Y.Z` |
+| no tag `vX.Y.Z` | `rehearsal-vX.Y.Z`. The other one is left from a build whose tag was deleted |
+| the tag, and no release that is out | none: they stop. The build still runs, or it failed, and nobody can say which image is meant |
+
+In the last case wait for the release, or delete the tag
+(["When the build of a tag failed"](#when-the-build-of-a-tag-failed)). To test the image of that build all the same,
+give `vm-test.yaml` its digest as `candidate_digest`, or give `lab.yaml` a graph that has it as `graph`.
+
+### A branch with an older build
+
+A branch that starts at a tag, as the one of [an urgent patch](#an-urgent-patch-of-the-stream-before-it) or of
+[an exit patch](#an-exit-patch), has the build of that tag. When it has no `bootc/upgrade/not-released.sh`, a rehearsal
+on it pushes `vX.Y.Z`, the name of the release, and no job asks whether the release is out. So pick the merge
+that brought this file, before the rehearsal:
+
+```bash
+git fetch origin
+git log --merges --first-parent --format='%H %s' origin/main -- bootc/upgrade/not-released.sh | tail -1
+git cherry-pick -x -m 1 <that commit>
+```
+
+When it does not apply, as on an old stream, never start a job of any run of that branch or of its tag again
+by itself, and delete the runs of the rehearsal before you push the tag.
 
 ## When the upload of a release stalls
 
@@ -1661,3 +2028,44 @@ image and the ISOs again, which is allowed as long as nothing was published.
 GitHub makes the sha256 of a file after its upload. The job waits 12 minutes for it.
 When it stops with "GitHub has no sha256 yet", the files are there: do not delete the
 draft, and re-run the failed jobs later.
+
+## An older release has another image
+
+The image of a release never changes once nodes can get it. The upgrade graph has its digest, and the
+build of each release, with an image or without, checks this before it publishes anything:
+
+- An older release has the image that the graph of the Latest release gives it. If not, the build is red:
+  `v2.9.0: its image is sha256:..., and the graph of the release before gave nodes sha256:...`.
+  A release that never was Latest is not in that graph, so nothing compares its image.
+- The tag of the release that is built names the image that its own run pushed and tested. If not:
+  `v2.9.1: indexDigest is sha256:..., the registry has sha256:... for ghcr.io/gpillon/k4all-bootc:v2.9.1`.
+
+In both cases somebody pushed over the tag. Only the build of the tag `vX.Y.Z` pushes under that name, and
+only before the release is out. So look for a push by hand, and for a job that was started again in one of
+these two:
+
+- the run of a tag that was deleted (["When the build of a tag failed"](#when-the-build-of-a-tag-failed));
+- a run of ["a branch with an older build"](#a-branch-with-an-older-build).
+
+Then put the right image back, with a token that may write the package, and re-run the failed jobs:
+
+```bash
+V=vX.Y.Z             # the release that the error names
+OLD=sha256:...       # the right image: the digest after "gave nodes", or after "indexDigest is"
+IMAGE=ghcr.io/gpillon/k4all-bootc
+skopeo copy --all --preserve-digests "docker://$IMAGE@$OLD" "docker://$IMAGE:$V"
+```
+
+When the new image is meant, say so in the entry of that release in `bootc/upgrade/releases.yaml`:
+
+```yaml
+  - version: v2.9.0
+    indexDigest: sha256:...      # the new image
+```
+
+The build of a tag reads this file of its own commit, so to start its jobs again changes nothing. Merge the
+entry first. Then delete the tag of the red build, and tag the new commit: see
+["When the build of a tag failed"](#when-the-build-of-a-tag-failed).
+
+Nodes that go to v2.9.0 from then on get the new one. A node that runs v2.9.0 keeps the image that it has,
+and nothing tells it that there is another.

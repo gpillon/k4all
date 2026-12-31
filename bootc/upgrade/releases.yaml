@@ -39,12 +39,17 @@
 #   syncManifest  apply this image's ReleaseManifest to the cluster after
 #                 the hop (bootstrap node)
 #   blocked       true withdraws a release: k4all-upgrade never picks it
+#   indexDigest   only when a release that is out has another image than nodes were
+#                 given, and that is meant: the digest of the new one.
+#                 docs/releasing.md, "An older release has another image"
 #   takenOverBy   a newer release: this one was tagged and never became Latest,
 #                 and its content goes out in that one, so no pin of that one
 #                 may be older. Only with `blocked: true`. Not in the published
 #                 graph.
 #   fixedBy       the same for one that failed its tests, or whose build did:
 #                 that newer release has the fix. One of the two, never both
+#   automatic     true: the node track wrote this entry and its notes (docs/releasing.md,
+#                 "The node track prepares a node patch"). As in `clusterPatches`, below
 # A minor that never was Latest is not blocked: no node can go past a blocked
 # minor. It moves to `givenUp`, below. One that was Latest is blocked until
 # the pull request of the next minor moves it there.
@@ -770,3 +775,37 @@ releases:
       cluster's components, with no drain and no reboot (a cluster patch).
       Each node removes the container images that nothing uses, some days
       after a hop. Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45 are unchanged.
+
+  - version: v2.8.3
+    kind: patch
+    # A node patch (ADR-0012), the first one after the cluster patches v2.8.1
+    # and v2.8.2. No minFrom names a cluster patch, so it is v2.8.0, whose
+    # image the nodes of v2.8.1 and v2.8.2 run too. Kubernetes is 1.36.8 since
+    # v2.7.7, so no hop into v2.8.3 runs kubeadm. Its upgrade tool does new
+    # work before the reboot (#463, #468), and the tool of the release that a
+    # node leaves does that work: so the next release has minFrom v2.8.3.
+    minFrom: v2.8.0
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # A node patch after a cluster patch syncs (ADR-0010): a cluster on v2.8.0
+    # or v2.8.1 gets the pins of v2.8.2 here. From v2.8.2 it brings the operator.
+    syncManifest: true
+    notes: >-
+      A node patch: each node reboots once, into a new image with Fedora's
+      package updates. No node can skip it. It repairs faults of the
+      installer, of a restore from a backup, of a join and of the upgrade
+      tool. A backup that is cut or damaged no longer ends in
+      a new, empty cluster: the first boot stops and says why.
+      The code that joins a node can stay out of the node's journal. A network
+      card that is added to a node no longer takes the default route from the
+      main bridge, when the bridge gets its address from DHCP. If such a node
+      already has a second card with a default route of its own, its traffic to
+      other networks goes through the main bridge after the update: read the
+      release notes first. It brings k4all-operator v0.8.3: an upgrade
+      no longer drains a node while Rook replaces Ceph's daemons, and
+      Calico keeps a second IP pool. The other components are the ones
+      of v2.8.2. A cluster on v2.8.0 or v2.8.1 gets them with this
+      update: first do what the notes of v2.8.1 and v2.8.2 say under
+      "Before the update". Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45
+      are unchanged, and the hop runs no kubeadm.

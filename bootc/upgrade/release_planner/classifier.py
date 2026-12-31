@@ -20,6 +20,13 @@ patch or minor has shipped yet stops the cluster track. A change of the host
 alone does not: a cluster patch has no image to ship it with (k4all#230, story
 44). The line between the two is the area `manifest` of change-areas.yaml.
 
+The release commit of a node patch or a minor deletes the fragments of what it ships. Until
+that release is the Latest one, its changes are still among those since the Latest one. They
+ask for nothing, and are under `onItsWay`, by their release: releases.yaml lists it, and does
+not block it or give it up. A release that was Latest and was taken back is none of them: the
+next one ships its changes again, so their fragments have to come back. While such a release
+waits, no cluster patch is cut: main's manifest has what is in it.
+
 A minor that was given up leaves its content on main (k4all#413). Until the next minor
 is Latest, main ships in no patch, whatever the fragments say.
 
@@ -31,7 +38,7 @@ of fetch-changes.py) and classify-pre-reboot.json (the output of
 import collections
 import os
 
-from release_planner import cluster_patches, fragments, given_up
+from release_planner import candidates, cluster_patches, fragments, given_up, promotion
 from release_planner.commands.fragment import described
 from release_planner.facts import FactError
 from release_planner.versions import release_key
@@ -43,8 +50,9 @@ RELEASE_BOT = "k4all-release-bot[bot]"
 # What ships a change of a class that a cluster patch cannot ship.
 SHIPS_WITH = {"node": "the next node patch", "minor": "the next minor"}
 
-# One change of main. number, author, merged: of its pull request, or None.
-Change = collections.namedtuple("Change", "name number author merged paths")
+# One change of main. number, author, merged: of its pull request, or None. releases: those
+# that are tagged on it, as fetch-changes.py has them.
+Change = collections.namedtuple("Change", "name number author merged paths releases")
 
 
 def last_releases(latest, releases):
@@ -67,19 +75,21 @@ def last_releases(latest, releases):
 
 
 def _changes(doc):
-    """(since, [Change]) of a fetch-changes.py file."""
+    """(since, [Change], the versions that have a tag) of a fetch-changes.py file."""
     try:
         since, found = doc["since"], {}
         for row in doc["changes"]:
             number, commit = row["pullRequest"], row["commit"]
             name = "#%d" % number if number else "commit %s" % commit[:7]
             # a rebased pull request has several commits
-            found.setdefault(number or commit, Change(
-                name, number, row["author"], row.get("merged"), [])).paths.extend(row["paths"])
+            change = found.setdefault(number or commit, Change(
+                name, number, row["author"], row.get("merged"), [], []))
+            change.paths.extend(row["paths"])
+            change.releases.extend(row.get("releases", []))
     except (KeyError, TypeError):
         raise FactError("the changes since the last release are not in the format "
                         "of fetch-changes.py") from None
-    return since, list(found.values())
+    return since, list(found.values()), doc.get("tags")
 
 
 def _gave_up(facts, since):
@@ -93,6 +103,52 @@ def _gave_up(facts, since):
         raise FactError("releases.yaml: %s" % exc) from None
     return max((version for version in gone if given_up.is_minor(version)
                 and release_key(version) > release_key(since)), key=release_key, default=None)
+
+
+def _on_their_way(facts, every, since, tags):
+    """[(where in ``every``, version)] of the node patches and minors that wait to become the
+    Latest release: they ship what is there and before it. One without a tag gets it on the
+    last change at the earliest. FactError."""
+    try:
+        listed, _ = candidates.entries(cluster_patches.load(facts.repo_path(cluster_patches.RELEASES)))
+        nodes = {version for version, entry in listed.items() if entry.kind == "node" and not entry.why}
+        # taken back: it is out, or has the record of its promotion
+        found = [(at, release["tag"]) for at, change in enumerate(every) for release in change.releases
+                 if release["tag"] in nodes and release["prerelease"] is not False
+                 and not any(map(promotion.RECORD.fullmatch, release["assets"]))]
+        return found + [(len(every) - 1, version) for version in candidates.on_its_way(since, nodes, listed)
+                        if version not in tags]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise FactError("which release is on its way: %s" % exc) from None
+
+
+def _shipped_by(facts, every, since, tags):
+    """{the name of a change: the release of _on_their_way() that ships it}: those whose
+    fragment a release commit took away, before the release has its tag. FactError."""
+    gone = {}
+    for at, change in enumerate(every):
+        path = change.number and fragments.path_of(change.number)
+        if not path or os.path.lexists(facts.repo_path(path)):
+            continue
+        # the last one that touched it deleted it
+        deleted = max((n for n in range(at + 1, len(every)) if path in every[n].paths), default=None)
+        if deleted is not None and cluster_patches.RELEASES in every[deleted].paths:
+            gone[change.name] = deleted
+    waiting = _on_their_way(facts, every, since, tags) if gone else []
+    found = {name: next((version for n, version in waiting if n >= deleted), None)
+             for name, deleted in gone.items()}
+    return {name: version for name, version in found.items() if version}
+
+
+def waits_for_the_promotion(result):
+    """[why no cluster patch is cut from main], one for each release of `onItsWay`."""
+    return ["%s is not the Latest release yet, and it ships %s: a cluster patch would take them "
+            "along without its image" % (version, _numbers(numbers))
+            for version, numbers in result["onItsWay"].items()]
+
+
+def _numbers(numbers):
+    return ", ".join("#%d" % number for number in numbers)
 
 
 def waits_for_a_minor(result):
@@ -184,7 +240,7 @@ def _class_of(repo, change, areas, every):
         if any(path in other.paths for other in every):
             return None, None, (
                 "%s touches %s, and its change fragment `%s` was deleted: put it back in a new "
-                "pull request, unless the release that deleted it is about to be the Latest one"
+                "pull request"
                 % (name, described(areas), path))
         fragment, problems = fragments.Fragment("cluster", False), []
     elif areas:
@@ -212,32 +268,37 @@ def _held_by(change, release_class, source):
 def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
-              "preRebootWhy": [], "included": [], "later": [], "gaveUp": None, "red": []}
+              "preRebootWhy": [], "included": [], "later": [], "onItsWay": {}, "gaveUp": None,
+              "red": []}
     if track == "cluster":
         result.update(waitsFor=[], mayCut=False)
     # Older than the Latest release, newer than the last OS image: a cluster
     # patch shipped those of class cluster. One of a later class still waits.
     before = []
     try:
-        since, changes = _changes(facts.json("classify-%s.json" % track))
+        since, changes, tags = _changes(facts.json("classify-%s.json" % track))
         if track == "cluster":
             names = {change.name for change in changes}
             before = [change for change in _changes(facts.json("classify-node.json"))[1]
                       if change.name not in names]
         result["gaveUp"] = _gave_up(facts, since)
+        every = before + changes
+        shipped = _shipped_by(facts, every, since, tags)
     except FactError as exc:
         result["red"].append("could not check what the %s track would ship: %s" % (track, exc))
         return result
     result["since"] = since
 
     classes = set()
-    every = before + changes
     for change in every:
         name, number = change[:2]
         areas = fragments.touched(facts.repo, change.paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
                 result["later"].append(number)
+            continue
+        if name in shipped:
+            result["onItsWay"].setdefault(shipped[name], []).append(number)
             continue
         fragment, source, problem = _class_of(facts.repo, change, areas, every)
         later = track == "cluster" and fragment and fragment.release_class != "cluster"
@@ -251,14 +312,15 @@ def classify(track, facts):
             classes.add(fragment.release_class)
         if track == "node" and fragment and fragment.pre_reboot:
             result["preRebootWhy"].append("the fragment of %s" % name)
-    result["included"].sort()
-    result["later"].sort()
+    for numbers in [result["included"], result["later"], *result["onItsWay"].values()]:
+        numbers.sort()
 
     if track == "cluster":
         result["class"] = "cluster" if classes else None
         result["preReboot"] = False         # it ships no upgrade tool
         result["waitsFor"].sort(key=lambda held: held["pullRequest"])
-        result["mayCut"] = not (result["waitsFor"] or result["gaveUp"] or result["red"])
+        result["mayCut"] = not (result["waitsFor"] or result["onItsWay"] or result["gaveUp"]
+                                or result["red"])
         return result
     # with no change at all, a node patch still brings Fedora's updates
     result["class"] = "minor" if "minor" in classes or result["gaveUp"] else "node"
@@ -285,8 +347,9 @@ def lines(result):
     for title, numbers in (("included", result["included"]),
                            ("for a later class of release", result["later"])):
         if numbers:
-            out.append("%s, %s: %s" % (name, title,
-                                       ", ".join("#%d" % number for number in numbers)))
+            out.append("%s, %s: %s" % (name, title, _numbers(numbers)))
+    out += ["%s, in %s, which is not the Latest release yet: %s"
+            % (name, version, _numbers(numbers)) for version, numbers in result["onItsWay"].items()]
     out += ["%s waits, nothing is cut: %s" % (name, held["reason"])
             for held in result.get("waitsFor", [])]
     if waits_for_a_minor(result):

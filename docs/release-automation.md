@@ -22,6 +22,7 @@ repository, and for who changes a workflow. How to work with releases is in
   | `acceptances.yaml`, `acknowledgements.yaml` | the CRD changes accepted for a minor; the advisories that somebody looked at |
   | `change-areas.yaml` | which files belong to what: what a change needs to be tested on, and in which kind of release it ships |
   | `ai-texts.yaml` | the model, the limits and the switch of the AI texts |
+  | `test-pins.yaml` | the test build of a component that a rehearsal pins. Only [the branch of a rehearsal](releasing.md#a-rehearsal-with-a-test-build) has it |
 
 There is no database, and no server of our own. What was tested and promoted is on the release itself, as a file, and
 in [the history](release-history.md). The results of the checks are files of their runs, and GitHub deletes them after
@@ -36,12 +37,12 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 
 | Workflow | It checks | `main` requires it |
 |---|---|---|
-| `checks.yaml` | the unit tests and the linters. The job is `lint-and-test` | yes |
+| `checks.yaml` | the unit tests and the linters, and that no test build of a rehearsal comes in. The job is `lint-and-test` | yes |
 | `kind-e2e.yaml` | the operator's end-to-end test with the changed release manifest | yes |
 | `chart-pins.yaml` | what a new chart changes in CRDs, values and images | yes |
 | `coupled-pins.yaml` | that versions which belong together move together | yes |
 | `next-release.yaml` | whether the release that it prepares may be tagged | no |
-| `change-fragment.yaml` | the [change fragment](../CONTRIBUTING.md#change-fragments). It only warns | no |
+| `change-fragment.yaml` | the [change fragment](../CONTRIBUTING.md#change-fragments) | no |
 | `release-pins.yaml` | that each pinned image, chart and URL exists. It only warns | no |
 
 **For a release**
@@ -60,6 +61,8 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | Workflow | It does | When | Switch in `bump-policy.yaml` |
 |---|---|---|---|
 | `cluster-track.yaml` | moves the versions with a small update, in one pull request, and merges it. Then it cuts a cluster patch | Monday 06:17, 12:17 and 18:17, in even ISO weeks. By hand: a dry run | `autoMerge` for the merge, `autoCut` for the cut |
+| `node-track.yaml` | writes the pull request of the quarter's node patch, and starts the build of its branch. With `nodeTrack: node-patch` it waits for that build, merges the pull request and tags the merge: [releasing.md](releasing.md#the-node-track-prepares-a-node-patch) | Monday 04:47, 10:47 and 16:47, in January, April, July and October, and when the watch starts it. By hand: a dry run | `nodeTrack`, and `criticalAdvisories` for the start by the watch |
+| `minor-release.yaml` | writes the pull request of the next minor, and starts the build of its branch and then the lab. A person merges it, tags it and promotes it: [releasing.md](releasing.md#the-bot-prepares-a-minor) | the 2nd of each month 05:17, 11:17 and 17:17, when Kubernetes or Fedora is near its end of life. By hand: a dry run | `minorRelease` |
 | `ready-updates.yaml` | keeps a pull request for each bigger update, and never merges one | every day 04:41 and 07:41, and when `main` changes a hold, a pin or the policy. By hand: a dry run | `readyUpdates` |
 | `update-answers.yaml` | writes the answers "Later" and "No" into `holds.yaml` | when somebody answers, and every day 05:23. By hand: a dry run | `updateAnswers` |
 
@@ -67,26 +70,45 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 
 | Workflow | It does | When |
 |---|---|---|
-| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run | Sunday 05:43 and 17:43, or by hand |
+| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run. With `criticalAdvisories: node-track` it [starts the node track](releasing.md#a-critical-advisory-starts-the-node-track) for a critical advisory of the nodes | Sunday 05:43 and 17:43, or by hand |
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
-| `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/) | after the runs of the others, and every day 04:23 and 16:23 |
+| `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/releases/) and [the home page](https://gpillon.github.io/k4all/), and publishes the whole site | after the runs of the others, and every day 04:23 and 16:23 |
+| `docs-site.yaml` | builds [the documentation](https://gpillon.github.io/k4all/docs/) of each release, on the branch `docs-site`: [documentation-site.md](documentation-site.md) | after the build of a tag, a promotion and an approval, and when `main` changes an errata file or the site. By hand: one release again, or `all` |
+| `project.yaml` | keeps the public [GitHub Project](https://github.com/users/gpillon/projects/7) up to date | after each run of the promotion and of the approval, and every 6 hours at :41. By hand: a dry run |
 
 "The others" are the two weekly ones above and those for a release and for the versions, but not `vm-test.yaml` and
 `update-answers.yaml`. A run that failed counts too, and one that was skipped does not. GitHub starts nothing at the
 end of a lab test that `lab-candidate.yaml` started, so the end of `lab-candidate.yaml` itself counts: it waits for
-the first test of a release. Nothing waits for the second one, with Cilium. The page can say that it is running until
-the next of all these runs ends.
+the first test of a release. Nothing waits for the second one, with Cilium. The status page also runs after
+`docs-site.yaml`, and publishes the documentation. The page can say that it is running until the next of all these
+runs ends.
+
+The Project has the work on k4all, on its operator and on five add-ons, from the first idea to the release. `project.yaml`
+does the part of it that needs no decision: a new issue or pull request comes in as `Inbox`, a finished one is
+`Ready to ship` until the release in its field `Release` is Latest, and every other closed one is `Done`. People choose
+all the rest. One that is deleted from the Project comes back while it is open, and one that is archived stays out.
 
 `headlamp-plugin.yaml` tests and builds the Headlamp plugin, and has no part in this.
 
 A part that needs a person opens one issue with the label `ready-for-human`, and its next good run closes it.
-These are the promotion with the approval, the cluster track, the ready updates, the answers and the watch.
+These are the promotion with the approval, the cluster track, the node track, the ready updates, the answers and the watch.
 
-A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
-cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready
-updates and the answers. Nothing says it of `approval.yaml`, `lab-candidate.yaml` and `history.yaml`. The status page
-says of itself, after 26 hours, that it is out of date.
+The build of `main` opens no issue. The status page shows it: it is red while the newest build that passed or failed
+is one that failed, and names the jobs that failed. A build that still runs or was cancelled does not count: each push
+to `main` cancels the build before it. Neither does the build of a tag or of another branch. When no build passed or
+failed for three days, the page says that in red. The history has nothing of these builds.
+
+The page "Releases" also shows what is on `main` and in no release yet, as "In preparation": the pull requests with a
+change fragment, each by its `summary` or else its title, that the newest published release does not have, and for the
+next cluster patch the new versions that need no decision. It also says what the last run of the cluster track waited
+for, for example an open release pull request, and the day of that run. It is a preview: it makes nothing red or yellow,
+and what could not be read is "Not available" there.
+
+A job cannot tell that it did not run. So the watch says it of the cluster track, of the node track and of the promotion, and
+the cluster track says it of the watch. The status page shows it of these four too, and of the weekly test, the ready
+updates, the answers and the build of `main`. Nothing says it of `approval.yaml`, `lab-candidate.yaml`, `minor-release.yaml`,
+`history.yaml` and `project.yaml`. The status page says of itself, after 26 hours, that it is out of date.
 
 ## GitHub's clock
 
@@ -99,6 +121,8 @@ nothing ([ADR-0026](adr/0026-github-has-the-only-clock-and-a-weekly-job-has-more
 |---|---|---|
 | `promotion.yaml` | The next time of the same Thursday does it. Without any, a green release waits for a week. A run that starts on Friday promotes nothing, and is red when a green release waits | The later run has nothing to do: the release is Latest. It takes none that a person took back, because of the record on it. While the candidate is red, the one issue gets a comment only for new words. When nodes do not download the graph of the Latest release, the issue stays open |
 | `cluster-track.yaml` | The next time of the same Monday does it. Without any, the updates and the cluster patch wait for two weeks | The later run does nothing when one of the same week ended well. After a red one, or when nobody can tell, it works again. That makes no second pull request and no second tag. But it writes the open pull request with the small updates new: its checks start again, and an auto-merge that a person turned on is off |
+| `node-track.yaml` | The next time of the same Monday does it, and then the next Monday of the month. Without any in the whole month, the node patch waits for a quarter, or for a start by hand, and the watch is red | The later run does nothing when one of the same week ended well. Another one writes the open pull request new, and its image is built and tested again |
+| `minor-release.yaml` | The next time of the same day does it, and then the next month. The watch is red from four months before an end of life, so nobody forgets it | The later run leaves an open pull request as it is |
 | `release-watch.yaml` | The second time of the same Sunday does it. Without any, a security advisory is told a week later | It looks again |
 | `vm-test-weekly.yaml` | A week without this test. It has one time only, because it takes several runners for half an hour | It tests again |
 | `lab-candidate.yaml` | The next time of the same day does it. The tests of a candidate do not wait for the clock: the end of the build starts the first, and its green end the second, with Cilium. A retry does | It finds the test that is there |
@@ -106,6 +130,8 @@ nothing ([ADR-0026](adr/0026-github-has-the-only-clock-and-a-weekly-job-has-more
 | `ready-updates.yaml`, `update-answers.yaml` | The next run does it. A change on `main`, or an answer, starts one too | It finds its pull request |
 | `build.yaml` | A day without the build of `main`. Each push has one | It builds again |
 | `history.yaml`, `status-page.yaml` | The run after any other job does it | It adds only what is not there yet; it makes the page again |
+| `docs-site.yaml` | It has no time. The run after any other build of a tag, promotion or approval finds what is missing | It finds nothing to do |
+| `project.yaml` | The next run does it | It changes only what is not right yet |
 
 ## Who may write
 
@@ -119,17 +145,19 @@ each job that may write. In short:
 | make a release Latest | `promotion.yaml`: `promote`; `approval.yaml`: `promote` | the run's own token |
 | push an image | `build.yaml`: `build-image`, `push-manifest`; `headlamp-plugin.yaml`: `image` | the run's own token |
 | push to `history` | `history.yaml`: `write` | the run's own token |
-| open an issue, comment on it and close it | `promotion.yaml`, `approval.yaml`, `cluster-track.yaml`, `ready-updates.yaml`: `report`; `update-answers.yaml`: `report`, `reply`; `release-watch.yaml`: `watch` | the run's own token |
-| start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `approval.yaml`: `close` | the run's own token |
+| replace the branch `docs-site` | `docs-site.yaml`: `write`. Its job `build`, which runs npm, may write nothing | the run's own token |
+| open an issue, comment on it and close it | `promotion.yaml`, `approval.yaml`, `cluster-track.yaml`, `node-track.yaml`, `minor-release.yaml`, `ready-updates.yaml`: `report`; `update-answers.yaml`: `report`, `reply`; `release-watch.yaml`: `watch` | the run's own token |
+| start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `node-track.yaml`: `candidate`; `minor-release.yaml`: `candidate`, `lab`; `release-watch.yaml`: `node-patch`; `approval.yaml`: `close` | the run's own token |
 | publish the status page | `status-page.yaml`: `publish`. Its job `ai` may only say who it is | the run's own token |
-| push a branch, open and merge a pull request, push a tag | the jobs of the cluster track, the ready updates and the answers that are in the environment `release-bot` | the key of the release bot |
+| push a branch, open and merge a pull request, push a tag | the jobs of the cluster track, the node track, the minor release, the ready updates and the answers that are in the environment `release-bot`. The one of the minor release only pushes its branch and opens the pull request | the key of the release bot |
+| write the GitHub Project | `project.yaml`: `sync` | a token of the owner |
 
 The release bot is a GitHub App, because a push, a tag or a pull request that a run makes with its own token
 starts no checks and no build.
 
 Three lines hold everywhere:
 
-- a job that renders upstream's charts has no key, and a job with a key runs only code of `main`, and asks again for
+- a job that renders upstream's charts, or runs an image, has no key, and a job with a key runs only code of `main`, and asks again for
   everything that decides a merge or a tag. What it takes over is text for people;
 - nothing that a pull request starts can write to the repository;
 - a job in the lab has no credential that can write, and its word counts for the lab test only
@@ -153,11 +181,13 @@ at after somebody changed the settings.
 | General > Pull Requests | "Allow merge commits" is on, and in the ruleset too | the bot cannot merge |
 | The packages on `ghcr.io` | public, and this repository may write to them | no node can take a release, or the build is red |
 | Branch `history`, and its ruleset | [release-history.md](release-history.md#making-the-branch) | each run of `history.yaml` says that the branch is missing, and is green |
+| Branch `docs-site` | nothing: `docs-site.yaml` makes it. No ruleset may forbid a forced push to it | the documentation stays as it is, and its runs are red |
 | Label `ready-for-human` | must exist | no issue can be opened |
 | Label `hold` | must exist, to stop a pull request of the bot with it | the other two ways to stop still work: a draft, or a review that asks for changes |
 | Actions > General, approval for workflows of a fork | "Require approval for all external contributors" | anybody can send a job to the lab: [lab-runner.md](lab-runner.md#pull-requests-stay-out) |
 | A lab | [lab-runner.md](lab-runner.md) | releases wait: none is promoted without its lab test |
 | Four secrets for the AI texts | [status-page-ai-texts.md](status-page-ai-texts.md#access) | the page has no such texts, and nothing is red |
+| Secret `K4ALL_PROJECT_TOKEN` | a classic token of the owner of the Project with the scope `project` and no other. GitHub has nothing smaller for the Project of a user, so it can write each Project of the owner | the Project stays as it is, and only a run by hand is red. When the token has expired, each run is red |
 
 To see what is there, in a checkout. It prints names, and never a value. A workflow that is not in the tables above comes
 from another branch:

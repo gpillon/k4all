@@ -319,6 +319,8 @@ export function UpgradeProgressPanel(props: {
    * retryRemediation); without it a card's Retry is the wide retry.
    */
   retryRemediation?: boolean;
+  /** An Accept keeps a fix in mode auto from being applied (v0.8.3, acceptStopsAuto). */
+  acceptStopsAuto?: boolean;
 }) {
   const { cu, view, flow, canPatch } = props;
   const [stopOpen, setStopOpen] = React.useState(false);
@@ -538,9 +540,10 @@ export function UpgradeProgressPanel(props: {
                 context={{
                   records: cu.status?.remediations,
                   findings: cu.status?.readiness?.nodes?.find(n => n.name === node.name)?.findings,
+                  acceptStopsAuto: props.acceptStopsAuto,
                 }}
                 busy={flow.busy !== null}
-                waiting={waitingFixes(cu, node.name)}
+                waiting={waitingFixes(cu, node.name, props.acceptStopsAuto)}
               />
             )}
           </Stack>

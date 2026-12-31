@@ -1,6 +1,8 @@
-# actionlint 1.7.12 does not know this key, which GitHub added on 2026-09-10. Take
-# the exception out when a newer version does.
+# actionlint 1.7.12 does not know these keys, which GitHub has: `cache-mode` since
+# 2026-09-10, and `queue` of a concurrency group. Take an exception out when a newer
+# version knows its key.
 paths:
   .github/workflows/*.yaml:
     ignore:
       - '^unexpected key "cache-mode" for "(workflow|job)" section'
+      - '^unexpected key "queue" for "concurrency" section'

@@ -141,6 +141,16 @@ def _has(hole, version):
                for first, end in _spans(hole))
 
 
+def of_kernel(answer, build):
+    """``answer``, what OSV says of a kernel, for the kernel ``build``: without what that one does
+    not have. FactError."""
+    version = _kernel(build)
+    if version is None:
+        raise FactError("the image has no version of a stable kernel")
+    return dict(answer, version=build.split("-")[0],
+                holes=[hole for hole in answer["holes"] if _has(hole, version)])
+
+
 def _fixed_in(hole, shipped):
     """The first version after the shipped kernel with the fix, as text, or None when
     no version has it. A line of kernels can end without a fix, where the next one

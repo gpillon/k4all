@@ -41,8 +41,6 @@ EN = {
     "lang": "en",
     "site": "k4all release status",
     "name": ("k4all", "Release status"),
-    # the first sentence of README.md
-    "about": "k4all installs a ready-to-use Kubernetes node on home servers and virtual machines.",
     "description": "Release status of k4all: the current and the upcoming release, component "
                    "updates, automation and release history. k4all installs a ready-to-use "
                    "Kubernetes node on home servers and virtual machines.",
@@ -95,7 +93,7 @@ EN = {
     # --- the headings ---
     "headings": {"previous": "Previous releases", "current": "Current release",
                  "upcoming": "Upcoming release", "red": "Problems", "orange": "Pending actions",
-                 "yellow": "Notices"},
+                 "yellow": "Notices", "preparation": "In preparation"},
     "next": "Next step",
     "command": "Command",
     "validation": "Validation",
@@ -169,11 +167,23 @@ EN = {
             "text": "{noTicket}",
             "facts": (("Last run", "{last}"),),
             "next": "A repeat of the run. After a second failure, a repair of the job."},
+        "main-failed": {
+            "title": "{machine} failed",
+            "text": "The build of a release runs the same tests and can fail too.",
+            "facts": (("Build date", "{last}"),),
+            "next": "One repeat of the failed jobs. After a second failure, a fix."},
         "late": {
             "title": "{machine} overdue",
             "text": "Changes since the last run may be missing on this page.",
             "facts": (("Last run", "{last}"), ("Last run", "{never}")),
             "next": ("A manual start of the workflow.", "{form}")},
+        # the same for the build of main, where only a run with a result counts
+        "late-build": {
+            "title": "{machine} overdue",
+            "text": "No build has passed or failed for several days. Errors in the main branch can stay "
+                    "unnoticed.",
+            "facts": (("Last result", "{last}"),),
+            "next": "A manual start of the workflow."},
         "off": {
             "title": "{machine} disabled",
             "text": "GitHub disables a scheduled workflow after a long time without activity. It "
@@ -272,13 +282,10 @@ EN = {
             "next": ("{untestedDo}", "{thenDo}")},
         "candidate-look": {
             "title": "{version} awaits a manual check",
-            "text": ("Published, not yet the current release.",
-                     "Only a release from the main line becomes current by itself. An urgent update of the "
-                     "release line before a withdrawn release always has a manual check, which confirms that "
-                     "it has nothing of the cause of the withdrawal.",
+            "text": ("Published, not yet the current release.", "{lookWhy}",
                      "Component updates are paused until the approval."),
             "facts": (("Published", "{since}"),),
-            "next": "The check of the changes that the issue of the promotion names, then approval."},
+            "next": ("{lookDo}", "{thenDo}")},
         "candidate-big": {
             "title": "{version} awaits approval",
             "text": ("Published, not yet the current release. A minor release always has a manual "
@@ -523,6 +530,14 @@ EN = {
                  "alsoManual": "It may also change something in {names}, which the automatic tests "
                                "do not cover. A manual test on a cluster with {names} is required "
                                "too, and can take place now."},
+    # why a release that passed its tests has a manual check first: (the reason, the next step)
+    "look": {"branch": ("Only a release from the main line becomes current by itself. An urgent update of the "
+                        "release line before a withdrawn release always has a manual check, which confirms "
+                        "that it has nothing of the cause of the withdrawal.",
+                        "The check of the changes that the issue of the promotion names, then approval."),
+             "withdrawn": ("The first release since the withdrawal of {withdrawn}. No automatic test confirms that "
+                           "the cause is gone.",
+                           "Manual check that {version} has the correction.")},
     # what these are tested with: the operator sets the values of Cilium, and the system
     # image opens the firewall for it
     "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
@@ -624,6 +639,7 @@ EN = {
         "promotion": ("Release promotion", "Validated release becomes current, Thursdays"),
         "vm-weekly": ("Weekly test", "Installation and upgrade of the current release"),
         "lab": ("Lab test", "Upgrades on a multi-node cluster"),
+        "build": ("Build of the main branch", "Tests and system image, daily and after each change"),
     },
     # (a word of STATES, what follows it), as above
     "results": {"fine": ("Passed", None), "asked": ("Ticket open", None),
@@ -639,6 +655,32 @@ EN = {
     "unfinished": ", run of {unfinished} without a result",
     "byHand": "Started by hand",
     "onRelease": "With the next release, or by hand",
+
+    # --- what is on the main branch and in no release yet ---
+    "preparation": {
+        "note": "The content and the day can still change.",
+        "cluster": "Next cluster update", "node": "Next node update", "minor": "Next minor release",
+        "changes": "Changes", "components": "Components",
+        "none": "No change merged yet.",
+        "further": ("1 further change", "{count} further changes"),
+        "more": ("1 more change is not listed.", "{count} more changes are not listed."),
+        "merged": "Merged",         # a word of STATES
+        "mergedNotKnown": "Merged versions: not available.",
+        # what the last run of the update preparation waited for
+        "waits": "Waits for", "asOf": "{what} As of {day}.",
+        "waitsFor": {
+            "nothing": "Nothing.",
+            "finding": "The finding of the last run comes first.",
+            "release": "A release that is not the latest one yet comes first.",
+            "taken-back": "The maintainer's decision on a release comes first.",
+            "rehearsal": "A release in rehearsal comes first.",
+            "draft": "A draft release comes first.",
+            "tag": "A release without its tag comes first.",
+            "pull-request": "An open release pull request comes first.",
+            "branch": "A release branch comes first.",
+            "node-change": "A merged change that needs a node release or a minor release comes first.",
+            "next-minor": "The next minor release comes first."},
+    },
 
     # --- the releases ---
     # (type, what it means for a cluster)
@@ -681,6 +723,10 @@ EN = {
         "tests 3": "Unit tests, part 3", "tests 4": "Unit tests, part 4",
         "lint": "Linters, and the unit tests of the installer",
         "test": "Unit tests of the web console", "helm-template": "Chart of the web console",
+        "version": "Version number", "release-pins": "Availability of the referenced files",
+        "build-image (amd64)": "System image for amd64",
+        "build-image (arm64)": "System image for arm64",
+        "push-manifest": "Publication of the system image",
     },
     # (its sign, a word of STATES), the worst first
     "testResults": {"failed": ("red", "Failed"), "not-known": ("unknown", "Not available"),
@@ -702,6 +748,7 @@ EN = {
         "advisories": "security advisories of the system image",
         "runs-ready-updates": "runs of the decision preparation",
         "runs-update-answers": "runs of the decision processing",
+        "runs-build": "builds of the main branch",
         "other": "other data",      # one that has no name here
     },
 

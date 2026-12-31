@@ -15,9 +15,6 @@ their disks. It is optional: `features.velero.enabled: true` installs
 Velero then waits for a place to keep backups, a **storage location**, that
 you add in Cellar. k4all creates none; see [Where backups go](#where-backups-go).
 
-It needs k4all v2.7.5 (k4all-operator v0.7.3) or later. An older operator
-does not know the feature, and installs nothing.
-
 ## Turn it on
 
 On the k4all addon's **Backups** page (`/k4all/settings/backup`, see
@@ -83,9 +80,9 @@ upgrade of an app, not from losing the storage. `SnapshotAndCopy` starts
 from the same snapshot and copies it out.
 
 By default Velero picks, for each driver, the VolumeSnapshotClass with the
-label `velero.io/csi-volumesnapshot-class`. The classes k4all makes from
-k4all-operator v0.7.3 on carry it; for a class made before, or
-one of your own, use **Mark for Velero** in Cellar.
+label `velero.io/csi-volumesnapshot-class`. k4all makes its classes with that
+label. For one without it, such as one of your own or one that a release
+before v2.7.5 made, use **Mark for Velero** in Cellar.
 
 ## Where backups go
 
@@ -129,9 +126,12 @@ To go on, start the stopped VM while the restore runs, and give a volume
 that nothing uses a pod that mounts it. The restore then ends by itself, and
 you can stop the VM again.
 
-Velero waits 30 minutes. Then the restore ends `PartiallyFailed`, without
-the data of the volumes that nothing used (`error to wait target PVC
-consumed`), and only then the volumes that waited behind them are written.
+Velero waits 30 minutes for each volume that nothing uses, and those that
+the same node agent takes wait one after the other: two of them on one node
+are an hour. Then the restore ends `PartiallyFailed`, without the data of
+these volumes (`error to wait target PVC consumed`), and only then the
+volumes that waited behind them are written. More copies at once
+(`loadConcurrency` in the node agent settings) do not shorten this.
 Starting the VM after that does not help: its disk is empty and its claim
 stays Pending. Delete what that restore made and restore again; the backup
 is not harmed. Backups are not affected, and a restore from a
@@ -144,13 +144,12 @@ nodes: the restore says Completed with no error, and the VM cannot start
 (`didn't match PersistentVolume's node affinity`). With one disk per VM it
 works.
 
-This is Velero's behaviour with a storage class that binds at first use. It
-is the same in k4all v2.7.5 to v2.8.0.
+This is Velero's behaviour with a storage class that binds at first use.
 
 KubeVirt's plugin image is published for amd64 only. Velero loads it only
-with Virtualization on; then k4all-operator v0.7.3 and later run Velero's
-server on amd64 nodes, and on a cluster with no amd64 node leave the plugin
-out (no VM backups there). The operator looks at the nodes when it applies
+with Virtualization on; then the k4all-operator runs Velero's server on
+amd64 nodes, and on a cluster with no amd64 node leaves the plugin out (no
+VM backups there). The operator looks at the nodes when it applies
 Velero: an amd64 node that joins a cluster of arm64 nodes brings the plugin
 back only at the next apply of the component (a change of the ClusterConfig
 or of the release manifest).
@@ -171,10 +170,19 @@ the plugins, and the server's defaults above. Cellar owns every Velero object
 (storage locations, schedules, backups, restores) and the ConfigMaps Velero
 reads; on a k4all cluster it shows k4all's settings read-only, with a link to
 the addon ([ADR-0014](adr/0014-k4all-installs-velero-cellar-owns-its-objects.md)).
-Two of those ConfigMaps exist from the start: k4all creates
-`velero/velero-node-agent` (file copy runs privileged) and
-`velero/velero-repo-maintenance` (the last 3 maintenance jobs are kept) once,
-and from then on they are Cellar's.
+
+Velero does not start without some of those ConfigMaps, so k4all creates four
+of them in the namespace `velero`:
+
+| ConfigMap | It starts with |
+|---|---|
+| `velero-node-agent` | file copy runs privileged, and `ceph-cephfs` snapshots are read as they are ([below](#selinux)) |
+| `velero-repo-maintenance` | the last 3 maintenance jobs are kept |
+| `velero-backup-repository` | Velero's defaults |
+| `velero-global-volume-policies` | no policy |
+
+k4all never changes one that exists: they are Cellar's. When one is deleted,
+k4all makes it again as it was at the start, and your settings in it are gone.
 
 Velero needs one minor at a time to upgrade; k4all's releases pin its
 version and follow that.
@@ -204,8 +212,8 @@ release as its roles:
 | Role | Can |
 |---|---|
 | `cellar-viewer` | see backups, schedules, restores and locations; never a Secret |
-| `cellar-operator` | also back up now, restore, delete a backup |
-| `cellar-admin` | also add and change storage locations and their credentials, schedules, policies, the node agent's settings, and mark snapshot classes for Velero |
+| `cellar-operator` | also back up now |
+| `cellar-admin` | also restore, delete a backup, add and change storage locations and their credentials, schedules, policies, the node agent's settings, and mark snapshot classes for Velero |
 
 Bind `cellar-viewer` and `cellar-operator` with a ClusterRoleBinding, and
 also bind `cellar-viewer-velero-ns` with a RoleBinding in the namespace
@@ -214,6 +222,11 @@ resource modifiers, node agent settings). Bind `cellar-admin` with a
 RoleBinding in `velero` only, never cluster-wide (it reads the location
 Secrets there), together with a ClusterRoleBinding of `cellar-operator` and
 `cellar-admin-cluster`. `cellar-cluster.yaml` ends with examples.
+
+**Give `cellar-admin` only to people who may administer the whole cluster.**
+Velero's server is a cluster administrator, and it does what this role asks:
+a restore can make any object in any namespace, and hooks run commands in the
+pods.
 
 The admin token can do everything. Cellar works without k4all too.
 
@@ -234,7 +247,7 @@ The ClusterConfig's condition `VeleroReady` says whether Velero can back up:
 | `NotManaged` | False | the release's `velero` component is `Unmanaged` or `Removed`: k4all neither installs nor checks it |
 | `NotInRelease` | False | the cluster's release does not list Velero: upgrade the cluster |
 | `UninstallRefused` | False | Velero is turned off but stays installed while a backup or a restore runs; the message says what runs |
-| `VeleroUninstalling` | False | Velero is turned off and its uninstall waits for another component, or failed and is tried again |
+| `VeleroUninstalling` | False | Velero is turned off and is being uninstalled, or its uninstall waits for another component, or failed and is tried again |
 | `CheckFailed` | Unknown | k4all could not read Velero's objects |
 
 ```bash
@@ -244,8 +257,10 @@ kubectl get clusterconfig k4all-cluster-config \
 
 ## Turning it off
 
-Turning Velero off is refused while a backup or a restore runs; the switch
-on the Backups page says so, and Velero goes once it has ended. Cellar goes
+Turning Velero off is refused while a backup, a restore or a copy of volume
+data runs, and while a backup is being deleted. The switch on the Backups page
+says so, and Velero goes once that has ended. When something is stuck, the
+message says how to go on. Cellar goes
 with it. The namespace `velero` stays, with Velero's CRDs, what Cellar made
 there (storage locations, schedules, backups), the storage locations'
 credentials Secrets and Velero's ConfigMaps; every backup in the storage

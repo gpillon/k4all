@@ -17,6 +17,7 @@ import {
   acceptFailedAnswer,
   addApprovalOps,
   AnyApproval,
+  appliedFixText,
   cardRetry,
   catalogEntry,
   countsFor,
@@ -51,7 +52,12 @@ import {
   withRemediationMode,
   withRetryRecordId,
 } from './readiness';
-import { ClusterUpgradeObject, Finding, RemediationApproval } from './types';
+import {
+  ClusterUpgradeObject,
+  Finding,
+  RemediationApproval,
+  RemediationRecordStatus,
+} from './types';
 
 describe('the catalog of k4all-operator v0.7.0', () => {
   it('has every entry, with auto allowed only where the catalog allows it', () => {
@@ -475,6 +481,120 @@ describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFo
         'cp-2'
       )
     ).toEqual({ applied: [], accepted: true, appliedOther: {}, acceptedOther: [] });
+  });
+
+  it('counts an Accept of an etcd member that is away for the node it names', () => {
+    const target = { kind: 'Pod', namespace: 'kube-system', name: 'etcd-cp-1' };
+    const f: Finding = {
+      kind: 'EtcdMemberAway',
+      severity: 'Blocks',
+      object: target,
+      message: 'etcd is not Ready on cp-1',
+      remediations: [{ remediation: 'acknowledge', target, mode: 'ask', risk: 'None' }],
+    };
+    const accept: RemediationApproval = {
+      remediation: 'acknowledge',
+      target,
+      release: 'v2.6.0',
+      decision: 'Accept',
+    };
+    const release = { release: 'v2.6.0' };
+    expect(findingAnswers([accept], f, release, 'cp-2').accepted).toBe(false);
+    expect(findingAnswers([{ ...accept, node: 'cp-2' }], f, release, 'cp-2').accepted).toBe(true);
+    expect(acceptAnswer(f, 'cp-2')?.node).toBe('cp-2');
+  });
+});
+
+describe('the way back from a fix that is applied (gpillon/k4all-operator#231)', () => {
+  const upgrade = { release: 'v2.6.0' };
+  const rollout = { settingsHash: '3f9c0a1b2c3d4e5f' };
+  const fix = 'cnpg-maintenance-window';
+
+  /** The database, with one of its fixes in mode auto. */
+  function autoFinding(): Finding {
+    const f = cnpgFinding();
+    f.remediations!.find(o => o.remediation === fix)!.mode = 'auto';
+    return f;
+  }
+
+  const record = (remediation = fix): RemediationRecordStatus => ({
+    id: 'rm-1',
+    remediation,
+    target: cnpgFinding().object,
+    node: 'cp-2',
+    hop: 'v2.6.0',
+    by: 'auto',
+    phase: 'Applied',
+  });
+  const answer = (decision: 'Apply' | 'Accept', binding: object) =>
+    ({ remediation: fix, target: cnpgFinding().object, decision, ...binding } as AnyApproval);
+  const made =
+    'k4all has applied "CloudNativePG: maintenance window" for this node, and puts the change ' +
+    'back when the node is done. An Accept does not undo it. ';
+
+  it('of an upgrade: pause, accept in the report, resume (operator v0.8.3)', () => {
+    expect(appliedFixText(record(), autoFinding(), [], upgrade, true)).toBe(
+      made +
+        'To go on without it: pause the upgrade before the node is cordoned, accept this finding ' +
+        'under "Before you upgrade", then resume.'
+    );
+    // Accepted already: the answer holds after the pause.
+    expect(
+      appliedFixText(record(), autoFinding(), [answer('Accept', upgrade)], upgrade, true)
+    ).toBe(
+      made +
+        'To go on without it: pause the upgrade before the node is cordoned, then resume: your ' +
+        'Accept counts from then on.'
+    );
+  });
+
+  it('with an operator before v0.8.3, whose Accept stops no fix in auto: by its mode', () => {
+    expect(appliedFixText(record(), autoFinding(), [], upgrade, false)).toBe(
+      made +
+        'To go on without it: pause the upgrade before the node is cordoned, set the fix to ask ' +
+        'in Settings → Upgrades, accept this finding under "Before you upgrade", then resume.'
+    );
+  });
+
+  it('withdraws an approval, which wins over an Accept', () => {
+    expect(appliedFixText(record(), cnpgFinding(), [answer('Apply', upgrade)], upgrade, true)).toBe(
+      made +
+        'To go on without it: pause the upgrade before the node is cordoned, remove your approval ' +
+        'from spec.approvals of the ClusterUpgrade, accept this finding under "Before you ' +
+        'upgrade", then resume.'
+    );
+    expect(appliedFixText(record(), cnpgFinding(), [answer('Apply', rollout)], rollout, true)).toBe(
+      made +
+        'To go on without it: pause the rollout before the node is cordoned, remove your approval ' +
+        'from spec.nodes.rollout.approvals of the ClusterConfig, then resume, and accept this ' +
+        'finding when it holds the node again.'
+    );
+  });
+
+  it('of the node settings: a paused rollout shows no finding to accept, so the fix has to ask', () => {
+    for (const acceptStopsAuto of [true, false]) {
+      expect(appliedFixText(record(), autoFinding(), [], rollout, acceptStopsAuto)).toBe(
+        made +
+          'To go on without it: pause the rollout before the node is cordoned, set the fix to ask ' +
+          'in Settings → Upgrades, then resume, and accept this finding when it holds the node again.'
+      );
+    }
+    // What only disrupts does not hold the rollout.
+    expect(
+      appliedFixText(record(), { ...autoFinding(), severity: 'Disrupts' }, [], rollout, true)
+    ).toMatch(/set the fix to ask in Settings → Upgrades, then resume\.$/);
+  });
+
+  it('says that a moved VM stays, and that a cordoned node keeps the change', () => {
+    const vm = vmShutdownFinding('web-01', true);
+    const moved = { ...record('vm-migrate-first'), target: vm.object };
+    expect(appliedFixText(moved, vm, [], upgrade, true)).toMatch(
+      /^k4all has applied "Move the VM live first" for this node\. A VM that has moved stays where it went\./
+    );
+    const refused = { ...autoFinding(), kind: 'EvictionRefused' };
+    expect(appliedFixText(record(), refused, [], upgrade, true)).toBe(
+      made + 'The node is cordoned already: it is too late to go on without it.'
+    );
   });
 });
 
@@ -1004,6 +1124,35 @@ describe('a fix that waits while something else holds its node', () => {
     // nor without a report of the node
     cu.status!.readiness = undefined;
     expect(waitingFixes(cu, 'cp-2')).toEqual([]);
+  });
+
+  it('lists a fix in auto until its finding is accepted, from operator v0.8.3 on', () => {
+    const cu = clusterUpgradeRetryWaits();
+    const db = cnpgFinding();
+    db.remediations![0].mode = 'auto';
+    cu.status!.readiness!.nodes![1].findings = [db];
+    cu.spec!.approvals = [];
+    expect(waitingFixes(cu, 'cp-2', true).map(w => w.by)).toEqual(['auto']);
+    // The Accept may name another fix of the finding.
+    cu.spec!.approvals = [
+      {
+        remediation: 'cnpg-add-replica',
+        target: db.object,
+        node: 'cp-2',
+        decision: 'Accept',
+        release: 'v2.6.0',
+      },
+    ];
+    expect(waitingFixes(cu, 'cp-2', true)).toEqual([]);
+    // Before, k4all-operator applied it all the same.
+    expect(waitingFixes(cu, 'cp-2').map(w => w.by)).toEqual(['auto']);
+    // An approval wins over the Accept.
+    cu.spec!.approvals.push({
+      remediation: 'cnpg-disable-pdb',
+      target: db.object,
+      release: 'v2.6.0',
+    });
+    expect(waitingFixes(cu, 'cp-2', true).map(w => w.by)).toEqual(['approval']);
   });
 
   it('lists nothing for an approval that does not count, or a fix turned off', () => {

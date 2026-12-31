@@ -15,13 +15,13 @@ name: Promotion
 # starts. While one of them is missing, this workflow promotes nothing, on Thursday
 # or by hand.
 #
-# By hand, for an urgent release, a minor, or a release that was taken back: the
-# same checks on any day, without the 24 hours that Thursday waits after a
-# publication. A dispatch is a dry run unless dry_run is turned off, and on
-# another branch than main it always is. So is one by a robot: a run's own token
-# may start this workflow too, and "by hand" skips what the schedule must not.
-# "Re-run" on another day than Thursday promotes nothing: a run keeps its event,
-# and the schedule has its day.
+# By hand, for an urgent release, a minor, a release that was taken back, or the
+# first one after it: the same checks on any day, without the 24 hours that
+# Thursday waits after a publication. A dispatch is a dry run unless dry_run is
+# turned off, and on another branch than main it always is. So is one by a robot:
+# a run's own token may start this workflow too, and "by hand" skips what the
+# schedule must not. "Re-run" on another day than Thursday promotes nothing: a run
+# keeps its event, and the schedule has its day.
 #
 # Three jobs:
 #   plan     fetches the facts and decides. It can only read.
@@ -64,10 +64,12 @@ permissions:
 cache-mode: none
 
 concurrency:
-  # Two real runs wait for each other. GitHub keeps one waiting run of a group and
-  # cancels the one before, so a dry run has a group of its own.
+  # Two real runs wait for each other, and so does the job `promote` of approval.yaml, which
+  # has somebody's yes. Without `queue: max` GitHub keeps one that waits, and cancels it for
+  # the next one. Each block of the group needs it. A dry run has a group of its own.
   group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && !endsWith(github.triggering_actor, '[bot]'))) && 'promotion' || 'promotion-dry-run' }}
   cancel-in-progress: false
+  queue: max
 
 env:
   # What started the run, for the planner. Only a dispatch on main, by a person,

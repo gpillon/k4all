@@ -205,8 +205,6 @@ def ceph_world(world, new=NEW):  # noqa: F811
 
 
 def ceph_sync(world, start="", **env):  # noqa: F811
-    # GUEST_TIMEOUT: the sampler has a pace of its own, and guest-ready wants its first
-    # look at Ceph. With 2 it had half a second, too little on a busy machine.
     if start == START:
         (world / "older").touch()
     return cluster.scenario(world, "sync", PATCH, "lab-3node", START=start, **dict({
@@ -240,16 +238,25 @@ def test_the_time_of_rook_counts_from_the_end_of_the_sync(world):  # noqa: F811
     text, stamp = script.read_text(), 'date +%s >"$CLUSTER_DIR/ended"'
     assert text.count(stamp) == 1
     script.write_text(text.replace(stamp, 'echo $(($(date +%s) - 500)) >"$CLUSTER_DIR/ended"'))
-    assert ceph_sync(world).returncode == 0
+    proc = ceph_sync(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     for name in ("ceph-rollout", "ceph-settled"):
         assert 500 <= int(re.search(r"at most (\d+) s after", said(world)[name]["text"]).group(1)) < 560
 
 
 def test_a_sync_says_what_held_the_log_and_is_red_for_nothing_of_it(world):  # noqa: F811
-    assert ceph_sync(write(ceph_world(world), {"console": hop.held_console()})).returncode == 0
+    proc = ceph_sync(write(ceph_world(world), {"console": hop.held_console()}))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     checks = said(world)
     assert (checks["guest"]["result"], checks["guest-log"]["result"]) == ("PASS", "WARN")
     assert "nobody read" in checks["guest-log"]["text"]
+
+
+def test_a_sync_that_nobody_watched_is_red(world):  # noqa: F811
+    assert ceph_sync(hop.nobody_looks(ceph_world(world))).returncode == 1
+    checks = said(world)
+    assert checks["guest-before"]["result"] == "PASS"
+    assert (checks["ceph-sync"]["result"], checks["ceph-sync"]["text"]) == ("FAIL", "nobody saw Ceph during the sync")
 
 
 def test_a_sync_tells_a_crash_that_ceph_does_not_know_yet(world):  # noqa: F811
