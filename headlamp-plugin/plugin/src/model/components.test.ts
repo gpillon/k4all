@@ -372,6 +372,16 @@ describe('buildRows and summarize', () => {
     expect(s.upgrading).toBe(1);
   });
 
+  it('does not count as installed what waits to be uninstalled', () => {
+    const rm = releaseManifest();
+    rm.status!.components!.kubevirt = { state: 'Installed', message: 'installed successfully' };
+    const before = summarize(rows);
+    expect(summarize(buildRows(rm, calico()))).toMatchObject({
+      active: before.active,
+      installed: before.installed,
+    });
+  });
+
   it('marks a pending force-resync', () => {
     const rm = releaseManifest();
     rm.metadata.annotations = { 'k4all.magesgate.com/force-resync': 'traefik' };
