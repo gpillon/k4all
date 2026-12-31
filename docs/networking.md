@@ -624,7 +624,22 @@ leave Cilium alone, with the version and the values that it has then.
    `helm get values cilium -n kube-system` that you keep under
    `spec.componentOverrides.cilium.values`. Leave out `k8sServiceHost` and
    `k8sServicePort`: k4all finds them itself, as in the table above.
-3. Hand it over:
+3. Only with `networking.cni.cilium.gatewayAPI: true` and a Cilium older than
+   1.19: the operator of Cilium 1.19, the first step, does not start next to the
+   Gateway API of k4all. It asks for TLSRoute `v1alpha2`, which the CRD names
+   but does not serve. Serve it until Cilium has the version of the release:
+
+   ```bash
+   kubectl patch crd tlsroutes.gateway.networking.k8s.io --type=json -p '[
+     {"op":"test","path":"/spec/versions/1/name","value":"v1alpha2"},
+     {"op":"replace","path":"/spec/versions/1/served","value":true}]'
+   ```
+
+   Afterwards run it again with `"value":false` in the last line. Without this,
+   the component stays at the step 1.19 and the pods `cilium-operator` start
+   again and again with `no matches for kind "TLSRoute"`. The same command helps
+   then too.
+4. Hand it over:
 
    ```bash
    kubectl patch releasemanifest k4all --type merge \
@@ -632,7 +647,7 @@ leave Cilium alone, with the version and the values that it has then.
    kubectl get releasemanifest k4all -o jsonpath='{.status.components.cilium}' | jq .
    ```
 
-4. When k4all's values would drop or change a value of the running release,
+5. When k4all's values would drop or change a value of the running release,
    nothing changes. The component is Failed with `not taking over: …` and the
    list of these values, and the ReleaseManifest has the condition
    `ValuesDropRefused`. The message names the field of the ClusterConfig for
@@ -651,7 +666,7 @@ leave Cilium alone, with the version and the values that it has then.
    `tunnelProtocol: vxlan`, and `k8sClientRateLimit` with 10 and 20. Never drop
    `l2announcements.enabled` while a Service uses an address that Cilium
    announces: the agents stop announcing it at their next restart.
-5. Look at the message of the component `cilium`. Only when it says that agents
+6. Look at the message of the component `cilium`. Only when it says that agents
    run the configuration from before, run the command
    [above](#after-a-change-the-agents-must-restart).
 
