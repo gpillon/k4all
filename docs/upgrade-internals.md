@@ -13,7 +13,9 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    - it is this node's turn: see [Hops from the command line](upgrade-several-nodes.md#from-the-command-line);
    - on a control plane, no bridge or network of the Network page is in work. From v2.8.5 the hop also waits for a change
      that nobody confirmed and that could not be undone on a node, until that is repaired or accepted.
-     `k4all-upgrade status` has the network, the node and the command that accepts it;
+     `k4all-upgrade status` has the network, the node and the command that accepts it. The tool of an older release does
+     not wait for that. So with several control planes, make no network change with a time to confirm until every control
+     plane runs v2.8.5;
    - the drain of this node can end: see [Drains that never end](upgrade-drains.md#drains-that-never-end);
    - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one.
 2. **Backup**, to `/var/lib/k4all/upgrade/backup/<from>-<to>/`. On a control plane that is etcd, the certificates and the
