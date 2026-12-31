@@ -1,5 +1,5 @@
 #!/bin/bash
-# release-pull-request.sh PLAN_DIR VERDICT [node]
+# release-pull-request.sh PLAN_DIR VERDICT [node | minor]
 #
 # Opens, updates or closes the release pull request of the release bot, from its branch
 # bot/release, or bot/release.2 and so on when a closed one left the commit of a person: the
@@ -13,6 +13,8 @@
 # files, takes the change fragments out that the release ships, and has a fragment of its own,
 # named after its number: so a new one gets a second commit. A person merges it. The branch is
 # the step's output "branch", when it was written.
+# With "minor" it is the one of a minor (k4all#265), from bot/minor-release, and PLAN_DIR is of
+# "release-planner.py minor-release plan": the same as for the node track.
 # VERDICT is written when everything worked, or when a human must act; a verdict that is
 # missing is red. The commit that it pushed is the step's output "head". Exit 1 when red, after
 # all the work that nobody has to act for first. No push goes over a commit that this run did
@@ -37,6 +39,8 @@ trap 'git -C "$MAIN" worktree remove --force "$WORK/tree" 2> /dev/null || true; 
 COMMAND=cut BRANCHES="$RELEASE_BRANCHES" MADE="cluster track of the release automation (k4all#257)"
 if [ "${3:-}" = node ]; then
   COMMAND=node-track BRANCHES="$NODE_BRANCHES" MADE="node track of the release automation (k4all#262)"
+elif [ "${3:-}" = minor ]; then
+  COMMAND=minor-release BRANCHES="$MINOR_BRANCHES" MADE="release bot, for a person to merge and tag (k4all#265)"
 fi
 planner() { python3 "$UPGRADE/release-planner.py" "$COMMAND" "$@"; }
 decide() {
@@ -78,7 +82,7 @@ commit_files() {
   planner paths --plan "$PLAN" --repo "$WORK/tree" > "$WORK/paths"
   mapfile -t PATHS < "$WORK/paths"
   for path in "${PATHS[@]}"; do
-    if [ "$COMMAND" = node-track ] && [ ! -e "$PLAN/files/$path" ]; then    # a fragment that goes
+    if [ "$COMMAND" != cut ] && [ ! -e "$PLAN/files/$path" ]; then    # a fragment that goes
       rm -f -- "$path"
       continue
     fi
@@ -139,7 +143,7 @@ esac
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 {
   echo "head=${PUSHED}"
-  if [ "$COMMAND" = node-track ] && [ -n "$PUSHED" ]; then
+  if [ "$COMMAND" != cut ] && [ -n "$PUSHED" ]; then
     printf 'branch=%s\nversion=%s\n' "$BRANCH" "$(jq -r .version "$PLAN/decision.json")"
   fi
 } >> "${GITHUB_OUTPUT:-/dev/null}"

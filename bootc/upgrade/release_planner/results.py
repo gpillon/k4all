@@ -28,6 +28,7 @@ LEVELS = {
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
     lab_gate.LAB: ("lab", None),
     lab_gate.CHECK[lab_gate.CILIUM]: ("lab", "with Cilium as the network"),
+    lab_gate.CHECK[lab_gate.CONTROLS]: ("lab", "with three control planes behind one address (kube-vip)"),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}

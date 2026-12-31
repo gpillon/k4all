@@ -186,7 +186,8 @@ REASONS = (
     ("other-graph", r"nodes do not download the upgrade graph of the Latest release |"
                     r"the Latest release \S+ has no upgrade-graph\.json: |"
                     r"the upgrade graph that nodes download |nodes still get the upgrade graph of "),
-    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
+    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium| on three control planes)? "
+                      r"is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come|follows) [^:]*, and a person "
              r"looks at it before )"),
@@ -218,7 +219,7 @@ LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green"
 COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\d+\.\d+\.\d+) "
                      r"-f dry_run=false$")
 # Its start, when a test passed and another one did not end yet.
-AGAIN = re.compile(r"v\S+ is waiting for a lab( with Cilium)? since \S+: it has a green test \(")
+AGAIN = re.compile(r"v\S+ is waiting for a lab( with Cilium| on three control planes)? since \S+: it has a green test \(")
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # A line of the weekly check about a security problem that it does not call red
 # (watch_checks/advisories.py), of the system image or, with its name in the bump
@@ -393,16 +394,23 @@ def _time(time):
 
 def _lab_test(given):
     """What a run of the lab tested, {scenario, version, fault, graph, cni}, or None:
-    its name does not say it. version: "latest" is the one of that day."""
+    its name does not say it. version: "latest" is the one of that day. controls is there,
+    and true, for a cluster with three control planes."""
     if not isinstance(given, dict) or given.get("scenario") not in SCENARIOS \
             or not isinstance(given.get("version"), str) \
             or not isinstance(given.get("graph"), bool) \
             or given.get("cni") not in ("calico", "cilium") \
+            or given.get("controls", True) is not True \
             or not isinstance(given.get("fault", 0), (str, type(None))):
         return None
     if given["version"] != "latest" and not versions.tool().is_version(given["version"]):
         return None
     return given
+
+
+def _which(run):
+    """Which test of a release a run of the lab is: a green one says nothing of another."""
+    return run.test["scenario"], run.test["cni"], "controls" in run.test
 
 
 def _on_purpose(run):
@@ -757,21 +765,21 @@ class State:
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag and run.time >= release["time"]:
-                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
+                newest.setdefault(_which(run), run)
         if not all(run.good for run in newest.values()):
             return "failed"
         needed = LAB_TEST.get(kind)
         if any(self._tested(run) == tag and run.test["scenario"] == needed
                for run in self.lab_now):
             return "running"
-        return "passed" if (needed, "calico") in newest else None    # each release needs that one
+        return "passed" if (needed, "calico", False) in newest else None    # each release needs that one
 
     def _failed_in_the_lab(self, tag):
         """The newest test of a release that failed, and was not good since."""
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag:
-                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
+                newest.setdefault(_which(run), run)
         return next((run for run in newest.values() if not run.good), None)
 
     def _lab(self):

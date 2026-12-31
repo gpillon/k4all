@@ -94,9 +94,10 @@ pulls() {
 # other word of the name is kept: somebody wrote the version by hand.
 lab_test='(capture("^Lab: (?<scenario>smoke|install|hop|sync) of "
   + "(?<version>v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?|the newest release)"
-  + "(?<cilium>, with Cilium)?(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
+  + "(?<controls>, on three control planes)?(?<cilium>, with Cilium)?(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
   | {scenario, version: (if .version == "the newest release" then "latest" else .version end),
-     graph: (.graph != null), fault, cni: (if .cilium then "cilium" else "calico" end)}) // null'
+     graph: (.graph != null), fault, cni: (if .cilium then "cilium" else "calico" end)}
+    + (if .controls then {controls: true} else {} end)) // null'
 
 # reached RUNS: whether a lab took the last runs of the lab that failed. One that
 # was refused, or for which no lab was on, tested nothing. Not more than 10 are

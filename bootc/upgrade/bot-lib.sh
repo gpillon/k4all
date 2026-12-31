@@ -95,7 +95,7 @@ push() {
 # shellcheck disable=SC2034 # for the scripts that source this
 UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$' \
   CLUSTER_BRANCHES='^bot/cluster-track([.][0-9]+)?$' RELEASE_BRANCHES='^bot/release([.][0-9]+)?$' \
-  NODE_BRANCHES='^bot/node-track([.][0-9]+)?$'
+  NODE_BRANCHES='^bot/node-track([.][0-9]+)?$' MINOR_BRANCHES='^bot/minor-release([.][0-9]+)?$'
 
 # pulls_from NAMES
 # Prints [{number, branch, author, title, body}]: the open pull requests into main from the

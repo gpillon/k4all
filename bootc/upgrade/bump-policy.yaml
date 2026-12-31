@@ -131,6 +131,17 @@ nodeTrack: report-only
 # started, and the run is red.
 criticalAdvisories: report-only
 
+# minorRelease: whether the release bot opens the pull request that prepares a minor
+# (docs/releasing.md, "The bot prepares a minor"):
+#   report-only   never: each run says which minor it would prepare, with its entry in
+#                 releases.yaml and its notes, and changes nothing
+#   pull-request  it opens the pull request, starts the build of its image, and then the
+#                 lab. A person merges it, tags the merge and promotes the release: no
+#                 switch gives one of these to the bot
+# What counts is the value on main. Change the line itself: with a second one nothing is
+# opened, and the run is red.
+minorRelease: report-only
+
 # readyUpdates: whether the release bot opens a pull request for each update that needs
 # the maintainer (docs/releasing.md, "Updates that need the maintainer"):
 #   report-only    never: each run says which ones it would open, with their text

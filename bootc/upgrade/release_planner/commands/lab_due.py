@@ -13,7 +13,8 @@ Markdown, and writes one JSON object to --output:
 
 One starts for the candidate that the promotion would take, once its files have
 no green lab test. A release that changes something about Cilium gets two, one after
-the other: when the one with Calico is green, the one with Cilium starts. None starts:
+the other: when the one with Calico is green, the one with Cilium starts. A class in
+CONTROLS_FOR of lab_gate.py gets one more, the last: on three control planes. None starts:
 
   - while a lab run did not end yet that is for this release, or that does not
     say what it is for: also one that somebody started by hand, on any branch
