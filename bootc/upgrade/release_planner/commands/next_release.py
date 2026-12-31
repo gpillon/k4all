@@ -97,7 +97,8 @@ def look(args):
     def answer(version):
         if version is None:
             return version, both, []
-        by_hand = candidates.compare_by_hand(version, listed, before)
+        by_hand = candidates.compare_by_hand(version, listed, before) + \
+            candidates.while_latest_is_blocked(version, latest.tag, listed)
         if version in published:
             return version, [], by_hand
         # What is wrong with the other ones that it asks about is in ``both``.

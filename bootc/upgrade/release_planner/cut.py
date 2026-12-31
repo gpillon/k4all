@@ -31,6 +31,8 @@ The facts, of bootc/upgrade/cut-facts.sh, in one directory:
                    have, or, when it has none, the one that it points to} and {version
                    without a tag: when its entry came to main}. What is there for too
                    long is red, so a date that is missing is red too
+  draft-dates.json {tag that a draft release names: when somebody changed it last}. Only a
+                   token with contents: write sees a draft
   classify-*.json  what came to main since the last release (watch-facts/classify.sh)
   written-by.json  {version without a tag: the addresses of who last changed its entry
                    in releases.yaml and its notes}
@@ -44,8 +46,8 @@ platforms.json. A fact that is missing is a red reason, never "nothing is in the
 import collections
 import os
 
-from release_planner import bot_branches, bot_owned, classifier, cluster_patches, entry, given_up
-from release_planner import in_flight, ladder, promotion, release_notes, versions
+from release_planner import bot_branches, bot_owned, candidates, classifier, cluster_patches, entry
+from release_planner import given_up, in_flight, ladder, promotion, release_notes, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, PolicyError, load_components
@@ -54,6 +56,7 @@ NOTHING, WAIT, STOP, WRITE, TAG = "nothing", "wait", "stop", "write", "tag"
 # What the job with the bot's key has in the place of the notes on the versions and the
 # images: it never renders upstream's charts. No text has this character.
 NOT_KNOWN = "\0"
+TAKING_BACK = "docs/releasing.md, \"Taking a release back\""
 OTHER = 3       # exit code: nothing is red, and nothing may be cut
 
 # GitHub and main, read once. holds: [in_flight.Hold]. mine: the version whose entry
@@ -64,7 +67,7 @@ World = collections.namedtuple(
     "World", "latest tags releases published was_latest doc holds mine pull left_out")
 
 # red: reasons for a person. waits: what a cut waits for, nobody has to act yet. since:
-# {one of these texts: since when; None for a draft}. mine, pull: as in the World.
+# {one of these texts: since when}. mine, pull: as in the World.
 Plan = collections.namedtuple(
     "Plan", "action version image files red waits lines since mine pull")
 
@@ -120,6 +123,17 @@ def _is_the_bots(facts, doc, version):
         facts.json("written-by.json").get(version) == [bot_owned.EMAIL]
 
 
+def held(release, latest, was_latest):
+    """Why nothing is cut while ``release`` (in_flight.Release) is on its way. One that was
+    promoted before waits for a person, and for no promotion."""
+    if release.tag not in was_latest:
+        return bot_owned.held(release, latest)
+    return ("the release %s was %spromoted before, and Latest is %s: somebody took it back, or its "
+            "promotion stopped halfway, and a person decides. If it was taken back: %s (%s)" % (
+                release.tag, "tagged more than %d days ago and was " % in_flight.NORMAL.days
+                if release.hangs else "", latest, candidates.after_taking_back(release.tag), TAKING_BACK))
+
+
 def read_world(facts, now):
     """The World. now: a datetime, in UTC. FactError."""
     releases = promotion.read_releases(facts)
@@ -133,11 +147,13 @@ def read_world(facts, now):
         dates = facts.json("tag-dates.json")
         if set(tags) - set(dates):
             raise FactError("tag-dates.json does not have the tag %s" % min(set(tags) - set(dates)))
-        holds = [in_flight.Hold(bot_owned.held(release, latest.tag), release.hangs, release.since)
+        was_latest = promotion.was_latest(facts, releases, latest)
+        holds = [in_flight.Hold(held(release, latest.tag, was_latest), release.hangs, release.since)
                  for release in in_flight.releases(latest.tag, dates, doc, now)]
         holds += in_flight.rehearsals(dates, now)
         holds += in_flight.drafts(latest.tag, [release.tag for release in releases
-                                               if release.draft and release.tag not in tags])
+                                               if release.draft and release.tag not in tags],
+                                  facts.json("draft-dates.json"), now)
         ready = in_flight.prepared(latest.tag, tags, listed)
         mine = [version for version in ready if _is_the_bots(facts, doc, version)]
         if len(ready) != 1:
@@ -154,7 +170,7 @@ def read_world(facts, now):
         raise FactError("the facts are not in the format of cut-facts.sh: %r" % exc) from None
     return World(latest.tag, tags, releases,
                  {release.tag for release in releases if not release.draft},
-                 promotion.was_latest(facts, releases, latest), doc, holds, (mine or [None])[0],
+                 was_latest, doc, holds, (mine or [None])[0],
                  next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull)), None),
                  left_out)
 
@@ -215,6 +231,37 @@ def stands_in_the_way(facts, world, now):
         red.append("releases.yaml on main lists %s, and main has nothing that it would bring: take "
                    "its entry out, with its notes" % world.mine)
     return red, holds, ships
+
+
+def bad_on_main(world):
+    """Why the bot makes no release of what main has now: a text for each patch that is newer
+    than the Latest release and was taken back from Latest, and one for the Latest release when
+    main blocks it. Until main blocks one that was taken back, it is a release on its way, and
+    nobody asks here.
+
+    main can still have what was wrong with it, and the same content under the next number is
+    as green as before. That main has the repair, a person says by making the next release:
+    when that is Latest, this is over. No line in a file says it. `fixedBy` would also say
+    that no cluster has the release, and then a pin may go back (candidates.failed()). And
+    the notes of the bot compare with the Latest release: a cluster that runs the one that
+    was taken back would read nothing about itself. A minor that was taken back has its own
+    reason, of entry.follows() or of _after_a_given_up_minor()."""
+    back = [version for version in sorted(world.was_latest, key=versions.release_key)
+            if not given_up.is_minor(version)]
+    red = ["%s was Latest and was taken back, and main can still have what was wrong with it. The "
+           "bot cuts nothing until a newer release is Latest: a person makes the next release, with "
+           "the repair (%s)" % (version, TAKING_BACK) for version in back]
+    if back and world.mine:
+        red.append("main has the entry and the notes of %s, which the bot does not tag now: take both out "
+                   "of main" % world.mine)
+    latest = candidates.entries(world.doc)[0].get(world.latest)
+    if latest and latest.why:
+        does, undo = ("gives it up", "takes it out of `%s`" % given_up.LIST) if latest.given_up else (
+            "blocks it", "takes `blocked` off it")
+        red.append("%s is the Latest release, and main %s: clusters still take it, and main can still have "
+                   "what is wrong with it. The bot cuts nothing until a newer release is Latest, or a person "
+                   "takes its promotion back or %s (%s)" % (world.latest, does, undo, TAKING_BACK))
+    return red
 
 
 def wrong_version(world, version, image, doc):
@@ -293,7 +340,9 @@ def decide(facts, now, sections=None):
         version = version_of(world)
         text, problems = sections(world) if sections else (NOT_KNOWN, [])
         image, files, wrong = make(facts, world, version, ships, text)
-        plan = plan._replace(version=version, image=image, files=files, red=problems + wrong)
+        # A person who makes the release asks for the files too (`entry`): not in make().
+        plan = plan._replace(version=version, image=image, files=files,
+                             red=problems + wrong + bad_on_main(world))
         if plan.red:
             return plan
         right = all(as_written(read_text(facts.repo_path(path)), text)

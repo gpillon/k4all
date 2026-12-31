@@ -83,6 +83,7 @@ More about the parts:
 | A candidate with a red test | with the next release: ["One candidate at a time"](#one-candidate-at-a-time) | nothing else is promoted |
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
 | A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |
+| The first patch after a release that was taken back | look whether it has the repair, then start it with the command in the issue of the promotion: ["Taking a release back"](#taking-a-release-back) | nothing else is promoted |
 | The pull request with the small updates, when the bot does not merge it | with a merge, or with one of the stops below | its next run updates it |
 | A new minor or major version of a component | with a merge, "Later" or "No": ["Updates that need the maintainer"](#updates-that-need-the-maintainer) | it does not ship |
 
@@ -149,7 +150,8 @@ In the last case leave the record where it is, and choose:
 
 - **promote it**, with all checks again: `gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false`;
 - **or keep it away**: `blocked: true` on its entry on `main`. A minor is not blocked but
-  [given up](#giving-up-a-minor).
+  [given up](#giving-up-a-minor). A blocked patch that has a record counts as one that was
+  [taken back](#taking-a-release-back): a person makes the next release and promotes it.
 
 Not tried on a real release. The three cases are from the order of the steps in `promote-release.sh` and from
 the rules of the release planner.
@@ -197,23 +199,33 @@ again, because of its record: see step 2.
    gh release list --limit 5      # it worked: "Pre-release" for the bad one, "Latest" for the one before
    ```
 
-4. Stop the cluster track until the repair, or a revert, is on `main`. The track makes new releases from
-   `main`, and until then `main` has the content of the bad one. The block of step 5 is for the old number.
-   When a run of it goes on, or its release pull request is open: ["Stop the track at once"](#stop-the-track-at-once).
-
-   ```bash
-   gh workflow disable cluster-track.yaml      # and "enable" when the repair is merged
-   ```
-
-5. Set `blocked: true` on its entry in `releases.yaml`, on `main`, without `takenOverBy` and `fixedBy`: those
+4. Set `blocked: true` on its entry in `releases.yaml`, on `main`, without `takenOverBy` and `fixedBy`: those
    are only for a release that was never Latest. For a node patch or a minor the same pull request puts back
    the [change fragments](../CONTRIBUTING.md#change-fragments) that its release commit deleted. This does not
    wait for the fix. Until the block is on `main`, the promotion is red every Thursday and promotes nothing
    else.
-6. Say it in the first lines of the release: that it was taken back, why, and what somebody who runs it
+5. Say it in the first lines of the release: that it was taken back, why, and what somebody who runs it
    should do.
-7. Repair it on `main`, and cut the next release. No component of it may be older than in the bad one,
-   because clusters run that. Its upgrade graph brings the block to the nodes.
+6. Repair it on `main`, and cut the next release yourself:
+   ["Cutting a cluster patch"](#cutting-a-cluster-patch) or
+   ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor). No component of it may be older
+   than in the bad one, because clusters run that. Its upgrade graph brings the block to the nodes. The
+   cluster track cuts nothing from step 1 until this release is Latest, because `main` can still have what
+   was wrong. What a run of it left behind has that too: see
+   ["Stop the track at once"](#stop-the-track-at-once).
+7. Promote it yourself. The promotion of a Thursday does not take it, because no check can tell whether it
+   has the repair: a release that was prepared before the block and tagged after it has only the block, and
+   its tests are as green as the ones of the bad release were. So look at what it has. When its results are
+   there, this is your yes:
+
+   ```bash
+   V=vX.Y.Z      # the release with the repair
+   gh workflow run promotion.yaml -f version="$V" -f dry_run=false
+   ```
+
+   The issue of the promotion and the status page show the same command, and no red check passes with it. A
+   minor has its click in the place of this. After this one release all goes by itself again, also when two
+   were taken back one after the other.
 
 **What cannot be undone:**
 
@@ -434,6 +446,7 @@ person, and nothing is lost:
 | A candidate fails a test | every later release. A person writes which release follows it |
 | No lab is on | the candidate, and with it every later one. It goes on when a lab is back |
 | A minor waits for its approval | every patch, also an urgent one. A request ends after 30 days, and the next daily run asks again |
+| A release was taken back | every later one, until a person has made and promoted [the next one](#taking-a-release-back) |
 | The pull request with the small updates has a red check | these updates |
 | There is a new minor or major version of a component | only this update |
 | A security advisory makes the watch red | nothing. A red watch never holds a release that is on its way, and it starts none |
@@ -812,7 +825,7 @@ and what a person can do:
 
 | What waits | Red after |
 |---|---|
-| a release on its way: a tag newer than the Latest release | 8 days |
+| a release on its way: a tag newer than the Latest release. Also one that was taken back, until `main` blocks it | 8 days |
 | the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed; only the last one counts | 8 days |
 | an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
 | an entry on `main` that a person wrote and that has no tag | 8 days |
@@ -820,7 +833,7 @@ and what a person can do:
 | a branch `release/v2.8.3` or `release-v2.8.3` with no pull request that counts, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
 | a [given-up minor](#giving-up-a-minor), until the next minor is Latest, since the `date` of its entry | 4 weeks |
-| a draft release on GitHub: it has no date | never |
+| a draft release on GitHub without a tag, since somebody changed it last. A cancelled build can leave one | 4 weeks |
 
 A branch without a version in its name, like `release-notes-typo`, does not count.
 
@@ -841,6 +854,13 @@ and since when. The same is in `decision.json` of the run's artifact `release`, 
 - a fact that cannot be read. That is never the same as "nothing is in the way";
 - a blocked release, when its entry does not say which release follows it
   (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
+- a patch that was Latest, was [taken back](#taking-a-release-back) and is blocked: `main` can
+  still have what was wrong with it. The track cuts nothing until a newer release is Latest,
+  and a person makes that one, with the repair;
+- the Latest release, when `main` blocks it. Clusters still take it. The track cuts nothing
+  until a newer release is Latest, or a person takes it back or takes `blocked` off it. The
+  schedule promotes the next patch by itself, and no check knows whether it has the repair:
+  the check `next-release` and the build of its tag say that a person looks for it;
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the
@@ -1158,9 +1178,11 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
 **Nobody has to do anything for a release that is green.** Only a minor waits for a
-click: ["Approving a minor"](#approving-a-minor). And a patch of an older stream waits for a
-person who looks at it: ["Giving up a minor"](#giving-up-a-minor). When the promotion is red it opens its
-`ready-for-human` issue. The first run with nothing to say closes it.
+click: ["Approving a minor"](#approving-a-minor). And two kinds of patches wait for a person who
+looks at them: one of an older stream (["Giving up a minor"](#giving-up-a-minor)), and the first one after
+a release that was taken back (["Taking a release back"](#taking-a-release-back)). When the promotion is
+red, or waits for that person, it opens its `ready-for-human` issue. The first run with nothing to say
+closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
@@ -1202,6 +1224,9 @@ promotes the candidate when all of this holds, and otherwise it says why not:
   that. So tag the merge of a release pull request, and not a commit of its branch: that one stays
   off the line, also after the merge. Not for a patch of an older stream: main has the changes of
   the minor, so its tag stays on its branch, and a person promotes it;
+- no release between the Latest one and this one was taken back from Latest. Otherwise a person
+  looks whether this one has the repair, and starts the promotion
+  (["Taking a release back"](#taking-a-release-back)). The run is not red for that;
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -1236,7 +1261,7 @@ The rules are in `release-planner.py promote`; the format of a result is in
 promotion stops running.
 
 A dispatch by a person promotes one release on any day: an urgent one, a minor, or one
-that was promoted before. The last four rules do not hold for it, and all the others
+that was promoted before. The last six rules do not hold for it, and all the others
 do, so it cannot promote a release without results either. It is also the way to
 finish a promotion that stopped after its record. Without `dry_run=false` it
 only says what it would do, and there the 24 hours count:

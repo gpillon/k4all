@@ -17,7 +17,7 @@ from test_release_planner_bot_owned import Merging, Run
 from test_release_planner_candidates import RELEASES
 from test_release_planner_cluster_track import (BOT_EMAIL, LOOK_ALIKES, MOMENTS, WEB_FLOW, look_alike,
                                                 race, refused)
-from release_planner import versions
+from release_planner import given_up, versions
 from release_planner.policy import MANIFEST, POLICY
 
 LADDER = "docs/upgrades.md"
@@ -97,9 +97,10 @@ class Cutting(Merging):
             for name, source in self.MOVES.items()}}))
 
     @staticmethod
-    def release(version, draft=False, prerelease=False):
-        return {"tagName": version, "isDraft": draft, "isPrerelease": prerelease,
-                "publishedAt": "2026-12-01T00:00:00Z"}
+    def release(version, draft=False, prerelease=False, **fields):
+        """changed: when somebody changed it last (default: now)."""
+        return dict({"tagName": version, "isDraft": draft, "isPrerelease": prerelease,
+                     "publishedAt": "2026-12-01T00:00:00Z"}, **fields)
 
     def seed(self, tree):
         super().seed(tree)
@@ -955,6 +956,73 @@ def test_a_release_that_a_person_makes_goes_first(cutting, name):
         assert results(track) == ["success"] + ["skipped"] * 3
         assert cutting.pulls() == before[1]
         assert "Waits: " in track.jobs["release"]["log"]
+
+
+def test_a_draft_that_a_cancelled_build_left_is_told_after_four_weeks(cutting):
+    cutting.ship()
+    cutting.save(releases=cutting.saved("releases") + [
+        cutting.release(cutting.next, draft=True, changed="2026-01-02T03:04:05Z")])
+    track = cutting.cut()
+    assert cutting.tags() == [] and results(track, "cut") == ["failure"], log(track)
+    assert "%s is a draft release on GitHub" % cutting.next in cutting.issue()
+    assert "(since 2026-01-02)" in cutting.issue()
+    # a person deletes it, and the next run ends what this one began
+    cutting.save(releases=cutting.saved("releases")[:-1])
+    cutting.cut()
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
+
+
+def test_nothing_is_cut_after_a_release_that_was_taken_back(cutting):
+    # the newest release was Latest, and the one before it is Latest again
+    bad, before = cutting.latest, sorted(
+        (each["tagName"] for each in cutting.saved("releases") if versions.release_key(each["tagName"])),
+        key=versions.release_key)[-2]
+    cutting.save(latest=before, releases=[dict(each, isPrerelease=each["tagName"] == bad)
+                                          for each in cutting.saved("releases")],
+                 records=[bad])
+    text = cutting.show(RELEASES)
+    cutting.commit_on_main(**{RELEASES: text.replace(
+        "  - version: %s\n" % bad, "  - version: %s\n    blocked: true\n" % bad, 1)})
+    cutting.ship()
+    track = cutting.cut()
+    assert cutting.tags() == [] and cutting.of("bot/release") == [], log(track)
+    assert results(track) == ["failure"] + ["skipped"] * 3
+    # a minor has its own words, and this repository's newest release can be one
+    assert ("%s is published already and is higher" if given_up.is_minor(bad) else
+            "%s was Latest and was taken back") % bad in cutting.issue()
+
+
+def test_the_facts_of_an_earlier_run_are_gone_when_github_does_not_answer(cutting):
+    cutting.cut(jobs=JOBS[:5])      # with an open pull request of the bot
+    cutting.save(releases=cutting.saved("releases") + [
+        cutting.release("v99.0.0", draft=True, changed="2026-0%d-02T03:04:05Z" % month) for month in (3, 1)])
+    tree, facts = cutting.path / "by-hand", cutting.path / "facts"
+    cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
+    commit = cutting.git(tree, "rev-parse", "HEAD").strip()
+
+    def fetch(*parts):
+        return subprocess.run(
+            ["bash", tree / "bootc/upgrade/cut-facts.sh", facts, *parts], cwd=tree,
+            env=dict(cutting.env, GH_TOKEN="app-token"), capture_output=True, text=True,
+            check=False)
+
+    def files():
+        return {str(path.relative_to(facts)) for path in facts.rglob("*") if path.is_file()}
+    fetch("notes", "pull", "commit", commit)
+    assert {"releases.json", "pulls.json", "draft-dates.json", "charts/plan.json", "upstream.json",
+            "platforms.json", "classify-cluster.json", "pull/pull.json", "pull/merged-diff",
+            "commit.json", "commit/" + RELEASES} <= files()
+    # of two drafts with one name the newer change counts
+    assert json.loads((facts / "draft-dates.json").read_text()) == {"v99.0.0": "2026-03-02T03:04:05Z"}
+    for name in files():
+        os.utime(facts / name, (0, 0))
+    (cutting.path / "bin" / "gh").write_text("#!/bin/bash\necho 'HTTP 502' >&2\nexit 1\n")
+    cutting.git(tree, "remote", "set-url", "origin", cutting.path / "nowhere")
+    # without the parts: what this run does not ask for is not there from the last one either
+    assert fetch().returncode == 1
+    assert [name for name in files() if (facts / name).stat().st_mtime == 0] == []
+    assert "head.json" in files() and not files() & {
+        "releases.json", "pulls.json", "draft-dates.json", "tag-dates.json", "upstream.json"}
 
 
 def test_an_old_release_pull_request_is_closed_when_a_person_goes_first(cutting):

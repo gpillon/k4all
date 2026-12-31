@@ -7,8 +7,7 @@
                   decision.json     {action, go, version, image, commit, notes, judged,
                                     waits}. commit: main as this saw it. notes: the
                                     sha256 of the notes. waits: [{why, since}], what a
-                                    cut waits for and since when (null for a draft
-                                    release, which has no date). When it is there for
+                                    cut waits for and since when. When it is there for
                                     too long it is red, and not in waits any more
                   files/PATH        the files of the release pull request
                 and prints the version, the entry and the notes. action:
