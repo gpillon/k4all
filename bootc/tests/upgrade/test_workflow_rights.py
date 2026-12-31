@@ -458,6 +458,14 @@ def test_only_the_checks_of_a_pull_request_are_cancelled():
     assert cancelled(WORKFLOWS) == [("build.yaml", "push"), ("kind-e2e.yaml", "workflow_dispatch")]
 
 
+def test_no_run_takes_the_place_of_one_that_waits_to_promote():
+    # The job after an approval waits in this group. A block without `queue: max` cancels what
+    # waits, also what came from another workflow.
+    found = {(name, block.get("queue"), block["cancel-in-progress"]) for name, doc in DOCS.items()
+             for block in blocks(doc) if re.search(r"(^|')promotion($|')", block["group"])}
+    assert found == {("promotion.yaml", "max", False), ("approval.yaml", "max", False)}
+
+
 CHECKS = {name: doc for name, doc in DOCS.items() if "pull_request" in triggers(doc)}
 
 

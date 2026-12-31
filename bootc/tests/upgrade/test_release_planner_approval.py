@@ -1278,7 +1278,7 @@ def test_a_run_that_waits_holds_no_other_run_up():
     assert set(groups) == {"ask", "promote"}
     # GitHub takes the same group of two workflows for one
     promotion = yaml.safe_load(WORKFLOWS["promotion.yaml"])["concurrency"]["group"]
-    assert groups["promote"] == {"group": "promotion", "cancel-in-progress": False}
+    assert groups["promote"] == {"group": "promotion", "cancel-in-progress": False, "queue": "max"}
     assert "'promotion'" in promotion
     assert groups["ask"]["group"] != "promotion" and groups["ask"]["cancel-in-progress"] is False
 
