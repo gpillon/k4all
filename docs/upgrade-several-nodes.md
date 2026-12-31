@@ -107,7 +107,7 @@ others find it done, and run `kubeadm upgrade node`. Why it is so: [ADR-0031](ad
 Another control plane waits with `one control plane at a time: <node> makes its hop to <release>`, and starts when the turn is
 free. A ClusterUpgrade drains no other node until then, and says `waiting for the hop of <node> to <release>`.
 
-**When the one that has the turn stops**, the others wait for you. Decide on that node:
+**When the one that has the turn stops** and something has changed, the others wait until you decide. On that node:
 
 | What happened there | The turn | What you do |
 |---|---|---|
@@ -122,8 +122,8 @@ When `kubeadm upgrade apply` did not end on the first one, the next control plan
 ### The hop into v2.9.0
 
 The `k4all-upgrade` of the release that a node leaves decides whether its hop starts. That of v2.8.x and older knows no turn,
-and lets only the bootstrap node take the cluster to a new Kubernetes. So for the hop into v2.9.0, which brings Kubernetes 1.37, and for
-every hop before it:
+and lets only the bootstrap node take the cluster to a new Kubernetes. So for the hop into v2.9.0, which brings Kubernetes
+1.37, and for every hop before it:
 
 - the bootstrap node goes first, with a ClusterUpgrade too;
 - another control plane does not start before it: `the bootstrap node <node> runs <release>`, or `run the upgrade on the
