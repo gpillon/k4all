@@ -760,7 +760,8 @@ change. A decision about an update is its own merged pull request. What is on `m
 1. Read the notes and that list. Correct the text on the branch: with a commit of a person on it, the bot does not write it
    again.
 2. Wait for the checks, the build and the lab. All are among the checks of the last commit. The lab makes a hop with Calico,
-   one with Cilium, and one on three control planes. To start one again, use the branch:
+   one with Cilium, and one on three control planes when [`lab.yaml` has that size](lab-tests.md#what-a-minor-needs): the job
+   `tested` says so when it has not. To start one again, use the branch:
    `gh workflow run build.yaml --ref bot/minor-release -f version=v2.9.0 -f build_iso=true`, and for the lab `lab.yaml` with
    `--ref bot/minor-release` and the inputs in the summary of the job `lab`.
 3. Merge it, tag the merge, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
