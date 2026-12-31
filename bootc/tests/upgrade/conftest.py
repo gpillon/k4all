@@ -243,6 +243,7 @@ class FakeHost(ku.Host):
         self.config_patches = []    # kubectl patch of it that was written
         self.config_patch_fails = ""    # what the API server says to one
         self.edit_config = None     # called once, before the next patch
+        self.traefik_services = []  # spec of each, None: the read fails
         # what the keepalived unit is here, of "enabled" and "active"; k4all
         # turns it on only where the installer was told ha.type keepalived
         self.keepalived_unit = ()
@@ -772,6 +773,13 @@ class FakeHost(ku.Host):
                             'magesgate.com" at the cluster scope' % self.node_name())
             items = [self.k4all_config] if self.k4all_config else []
             return Proc(json.dumps({"items": items}))
+        if args[:6] == ["-n", "traefik", "get", "services", "-l",
+                        "k4all-ingress=traefik"]:
+            if self.traefik_services is None:
+                return Proc(returncode=1, stderr="Error from server (Forbidden): no")
+            return Proc(json.dumps({"items": [
+                {"metadata": {"name": "traefik"}, "spec": spec}
+                for spec in self.traefik_services]}))
         if args[:2] == ["patch", "clusterconfigs"]:
             if self.edit_config:
                 edit, self.edit_config = self.edit_config, None

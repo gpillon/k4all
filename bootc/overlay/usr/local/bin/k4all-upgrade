@@ -6773,7 +6773,8 @@ class Upgrader:
         if text.startswith(("kubectl ", "cannot read the ReleaseManifest",
                             "cannot write the ReleaseManifest",
                             "cannot read the ClusterConfig",
-                            "cannot write the ClusterConfig")) \
+                            "cannot write the ClusterConfig",
+                            "cannot read the Service of Traefik")) \
                 and API_AWAY.search(text) and "x509" not in text:
             return True
         return self._cluster_not_ready(kc, False)[0] is not None
@@ -7611,12 +7612,14 @@ class Upgrader:
         The patch holds only while spec.ingress is what was read (the "test"
         operation); after an edit made meanwhile it is read again. The dry run
         shows that the API server keeps the copy: a CRD from before v2.4.0
-        would drop it without an error."""
+        would drop it without an error. Where the copy itself would take the
+        address away, nothing is written (``_refuse_a_new_class``)."""
         seen, error = None, ""
         for _ in range(WRITE_TRIES):
-            name, ingress = self._old_ingress_settings(kc)
+            name, spec = self._old_ingress_settings(kc)
             if name is None:
                 return
+            ingress = spec["ingress"]
             if ingress == seen:
                 break           # nobody changed it: the write itself fails
             seen = ingress
@@ -7628,6 +7631,7 @@ class Upgrader:
                 wanted = {"dedicatedIP": nginx.get("dedicatedIP") or "",
                           # Left out, the controller is the default class.
                           "isDefault": nginx.get("isDefault") is not False}
+                self._refuse_a_new_class(kc, name, spec, wanted)
                 ops.insert(1, {"op": "add", "path": "/spec/ingress/traefik",
                                "value": wanted})
             for dry_run in (["--dry-run=server"], []):
@@ -7661,7 +7665,7 @@ class Upgrader:
                            % error[:800])
 
     def _old_ingress_settings(self, kc):
-        """(name, spec.ingress) of the ClusterConfig that has ingress.nginx,
+        """(name, spec) of the ClusterConfig that has ingress.nginx,
         (None, None) when there is none. An error is not "there is none"."""
         got = kubectl(self.host, kc, ["get", "clusterconfigs", "-o", "json",
                                       KUBECTL_TIMEOUT], check=False)
@@ -7675,10 +7679,46 @@ class Upgrader:
         except (ValueError, AttributeError) as exc:
             raise UpgradeError("cannot read the ClusterConfig: %s" % exc)
         for item in items:
-            ingress = (item.get("spec") or {}).get("ingress") or {}
-            if "nginx" in ingress:
-                return item["metadata"]["name"], ingress
+            spec = item.get("spec") or {}
+            if "nginx" in (spec.get("ingress") or {}):
+                return item["metadata"]["name"], spec
         return None, None
+
+    def _refuse_a_new_class(self, kc, name, spec, wanted):
+        """Stop where the move of the settings would take the dedicated IP away.
+
+        With HA kube-vip the operator gives Traefik's Service kube-vip's
+        loadBalancerClass as soon as ingress.traefik has a dedicated IP; with
+        ingress.nginx alone the address is MetalLB's and there is no class.
+        The API server refuses a class on a LoadBalancer Service that has none:
+        Traefik would be Failed, and MetalLB gives the address up. Only a new
+        Service gets the class, and that is an outage which a person starts."""
+        ha = (spec.get("cluster") or {}).get("ha") or {}
+        if ha.get("type") != "kubevip" or not wanted["dedicatedIP"]:
+            return
+        got = kubectl(self.host, kc, ["-n", "traefik", "get", "services", "-l",
+                                      "k4all-ingress=traefik", "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        try:
+            if got.returncode != 0:
+                raise ValueError((got.stderr or got.stdout or "").strip()[-300:])
+            services = [item.get("spec") or {}
+                        for item in json.loads(got.stdout).get("items") or []]
+        except (ValueError, AttributeError) as exc:
+            raise UpgradeError("cannot read the Service of Traefik: %s" % exc)
+        if any(service.get("type") == "LoadBalancer"
+               and not service.get("loadBalancerClass") for service in services):
+            raise UpgradeError(
+                "the dedicated IP %s of Traefik is in spec.ingress.nginx, which "
+                "goes away, and with kube-vip its move to spec.ingress.traefik "
+                "needs a new Service of Traefik. Nothing was changed. Do both by "
+                "hand, one right after the other: 1. kubectl patch clusterconfig "
+                "%s --type merge -p '%s' 2. kubectl -n traefik delete service -l "
+                "k4all-ingress=traefik. No Ingress answers on that address until "
+                "the k4all-operator has made the Service again, at most five "
+                "minutes later" % (
+                    wanted["dedicatedIP"], name,
+                    json.dumps({"spec": {"ingress": {"traefik": wanted}}})))
 
     def _set_operator(self, kc, cluster, step):
         """Step 1: replace the k4all-operator component, and nothing else.

@@ -230,3 +230,66 @@ def test_a_config_that_cannot_be_read_stops_the_sync(cluster, monkeypatch):
     st = hop(host)
     assert "cannot read the ClusterConfig" in st["hold"]["reason"]
     assert operator_of(host) == "v0.8.0"
+
+
+# --- kube-vip: the copy gives Traefik's Service a class ------------------------
+OF_METALLB = {"type": "LoadBalancer", "loadBalancerIP": IP}
+OF_KUBE_VIP = dict(OF_METALLB, loadBalancerClass="kube-vip.io/kube-vip-class")
+
+
+def with_ha(host, ha, *services):
+    host.k4all_config["spec"]["cluster"] = {"ha": {"type": ha}}
+    host.traefik_services = list(services)
+    return host
+
+
+@pytest.mark.parametrize("sync", [hop, cluster_patch])
+def test_a_service_that_cannot_get_kube_vips_class_stops_the_sync(cluster, sync):
+    """The API server refuses a loadBalancerClass on a LoadBalancer Service
+    that has none, and MetalLB gives the address up."""
+    host = with_ha(cluster(), "kubevip", OF_METALLB)
+    st = sync(host)
+    held = (st.get("clusterSync") or st)["hold"]["reason"]
+    assert ("kubectl patch clusterconfig k4all-cluster-config --type merge -p "
+            '\'{"spec": {"ingress": {"traefik": {"dedicatedIP": "%s", '
+            '"isDefault": false}}}}\'' % IP) in held
+    assert "kubectl -n traefik delete service -l k4all-ingress=traefik" in held
+    assert "No Ingress answers" in held and len(held) < ku.MESSAGE_MAX
+    assert ingress_of(host) == OLD and written(host) == []
+    assert operator_of(host) == "v0.8.0"
+
+    # What it says, done: the key by hand, and the Service made again.
+    ingress_of(host)["traefik"] = dict(OLD["nginx"])
+    host.traefik_services = [OF_KUBE_VIP]
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    assert ingress_of(host) == MOVED and operator_of(host) != "v0.8.0"
+
+
+@pytest.mark.parametrize("ha, services", [
+    ("kubevip", []), ("kubevip", [OF_KUBE_VIP]),
+    ("kubevip", [{"type": "ClusterIP"}]),       # it may get type and class at once
+    ("keepalived", [OF_METALLB]), ("none", [OF_METALLB])])
+def test_the_settings_move_where_the_service_can_follow(cluster, ha, services):
+    # Not a hop: its preflight refuses keepalived before it gets here.
+    host = with_ha(cluster(), ha, *services)
+    ku.Upgrader(host, ku.load_config(host)).move_ingress_settings(
+        ku.ADMIN_KUBECONFIG)
+    assert ingress_of(host) == MOVED and len(host.config_patches) == 1
+
+
+@pytest.mark.parametrize("ingress", [
+    {"nginx": {"dedicatedIP": "", "isDefault": True}},
+    {"nginx": OLD["nginx"], "traefik": {"dedicatedIP": IP, "isDefault": True}}])
+def test_without_an_address_to_move_the_service_does_not_matter(cluster, ingress):
+    host = with_ha(cluster(ingress), "kubevip", OF_METALLB)
+    hop(host)
+    assert "nginx" not in ingress_of(host) and operator_of(host) == "v0.9.0"
+
+
+def test_a_service_that_cannot_be_read_stops_the_sync(cluster):
+    host = with_ha(cluster(), "kubevip")
+    host.traefik_services = None
+    st = hop(host)
+    assert "cannot read the Service of Traefik" in st["hold"]["reason"]
+    assert written(host) == [] and operator_of(host) == "v0.8.0"
