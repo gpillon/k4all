@@ -331,10 +331,8 @@ components:
   # --- k4all's own projects: the same rules; tagging them stays human ---
   k4all-operator:
     source: github:gpillon/k4all-operator
-    # DefaultNodeRunnerImage in internal/controller/node_runner.go, and
-    # defaultToolsImage in internal/controller/hooks/nfs_hook.go. For one
-    # version: a patch can move busybox. Delete moreImages here when the
-    # operator's install.yaml has both arguments.
+    # From v0.8.4 the operator's install.yaml names both images. The texts for
+    # the versions before stay: the notes of those releases need them.
     imageArgs: [--node-runner-image, --tools-image]
     moreImages:
       "0.8.0": &operator-0-8 >-
@@ -345,6 +343,7 @@ components:
       "0.8.1": *operator-0-8
       "0.8.2": *operator-0-8
       "0.8.3": *operator-0-8
+      "0.8.4": the images that it starts by itself are named in its `install.yaml`
     nodeImage: true
     byHand: >-
       the images that the operator starts by itself, in `moreImages` of

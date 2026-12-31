@@ -1461,7 +1461,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.3"   # same tag as k4all-operator
+      version: "v0.8.4"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1801,7 +1801,17 @@ spec:
       # fix in mode auto (k4all-operator#231). The operator asks the DNS
       # servers of its node, not the cluster's (k4all-operator#229). The CRDs
       # change in their texts only.
-      version: "v0.8.3"
+      # v0.8.4 (k4all v2.8.4): no control plane reboots while etcd would lose
+      # its quorum by it (k4all-operator#260). A step given up on one node
+      # stops the whole upgrade (k4all-operator#223), and an upgrade whose last
+      # sync was given up is Failed, not Succeeded (k4all-operator#256). A
+      # network whose first apply failed can be deleted (k4all-operator#215).
+      # An uninstall that cannot be done says so (k4all-operator#251). Node
+      # settings that the running pods do not fit are refused
+      # (k4all-operator#245). The helper pods' image is for amd64 and arm64,
+      # with a fixed digest (k4all-operator#208). The CRDs change in their
+      # texts, in two printed columns, and in optional fields of the status.
+      version: "v0.8.4"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
