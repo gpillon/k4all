@@ -22,7 +22,7 @@ import datetime
 import json
 import os
 
-from release_planner import REPO, component_faults, error, release_notes
+from release_planner import REPO, component_faults, error
 from release_planner.chart_pins_plan import PlanError, component_pins, plan, yaml_documents
 from release_planner.commands import bump
 from release_planner.commands.chart_pins import objects_of
@@ -56,13 +56,18 @@ def _write(directory, name, doc):
         fh.write(doc if isinstance(doc, str) else json.dumps(doc, indent=1) + "\n")
 
 
+def _ours(manifest):
+    """The components without those that k4all removes from the cluster."""
+    return [name for name, component in manifest["spec"]["components"].items()
+            if component.get("management") != "Removed"]
+
+
 def _plan(text, names=None):
     """The plan to read each component of the manifest ``text`` at its own version, or only
-    those in ``names``. One that k4all removes from the cluster has no images."""
-    components = yaml_documents(text)[0]["spec"]["components"]
+    those in ``names``."""
+    names = _ours(yaml_documents(text)[0]) if names is None else names
     return plan({}, {name: pins[:1] for name, pins in component_pins(text).items()
-                     if (names is None or name in names) and name in components
-                     and components[name].get("management") != "Removed"}, {}, values=True)
+                     if name in names}, {}, values=True)
 
 
 def prepare(args):
@@ -91,15 +96,17 @@ def prepare(args):
 
 
 def images(args):
-    arguments = {name: entry.image_args for entry in load_policy(os.path.join(args.repo, POLICY))
-                 if entry.image_args for name in release_notes.components_of(entry)}
+    entries = load_policy(os.path.join(args.repo, POLICY))
+    moved = read_file(os.path.join(args.dir, "updates.json"), dict)["moved"]
     found = {"images": {}, "unread": {}}
     for each in (CURRENT, *SETS):
         directory = os.path.join(args.dir, each)
         manifest = read_file(os.path.join(directory, "manifest.yaml"), dict, yaml=True)
-        found["images"][each], found["unread"][each] = component_faults.images_of(
-            manifest, read_file(os.path.join(directory, "plan.json"), dict),
-            lambda render, where=directory: objects_of(where, render), arguments)
+        found["images"][each], found["unread"][each], partly = component_faults.images_of(
+            manifest, _ours(manifest) if each == CURRENT else moved[each],
+            read_file(os.path.join(directory, "plan.json"), dict),
+            lambda render, where=directory: objects_of(where, render), entries)
+        found["partly"] = sorted({*found.get("partly", ()), *partly})
     _write(args.dir, "images.json", found)
     print("\n".join(sorted({image for some in found["images"].values()
                             for of_one in some.values() for image in of_one})))
@@ -124,7 +131,8 @@ def report(args):
     scans = _scans(os.path.join(args.dir, "scans.jsonl"))
     rows, left, unknown = component_faults.compare(found["images"], updates["moved"], scans)
     unread = ["%s: its images (%s)" % (name, why) for name, why in found["unread"][CURRENT].items()]
-    print(component_faults.report(rows, left, updates["unknown"] + unread + unknown, len(scans)), end="")
+    print(component_faults.report(rows, left, updates["unknown"] + unread + unknown, len(scans),
+                                  found["partly"]), end="")
 
 
 def run(args):

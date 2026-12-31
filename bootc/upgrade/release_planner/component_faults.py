@@ -22,6 +22,9 @@ CURRENT = "current"
 SETS = {"in-line": "a small update", "out-of-line": "a person decides", "not-yet": "waits"}
 CVE = re.compile(r"CVE-\d{4}-\d{4,}")
 LEVELS = ("Critical", "High")
+# What moreImages of the bump policy says of most images that an operator starts by itself:
+# "`node` and `typha` from `quay.io/calico/`, all with the tag `v1.2.3`".
+STARTED = re.compile(r"((?:`[\w-]+`(?:, | and )?)+) from `([\w.-]+/[\w./-]*/)`, all with the tag `([\w.-]+)`")
 NAMED = 3      # faults of a row that have their name in it
 
 
@@ -67,24 +70,52 @@ def move(text, updates):
     return text, moved, failed
 
 
-def images_of(manifest, plan, objects_of, image_args):
-    """({component: its images}, {component: why they are not known}) of the components in
-    ``plan`` (chart_pins_plan.plan(), with one version of each), as new_images() of the
-    release notes reads them."""
-    images, unread = {}, {}
-    for render in plan["renders"]:
-        name = render["component"]
+def started_images(entries, name, version):
+    """(the images that the component ``name`` starts by itself at ``version``, whether
+    there may be more), from moreImages of the bump policy: no manifest names them."""
+    images, more = set(), False
+    for entry in entries:
+        if not entry.more_images or name not in release_notes.components_of(entry):
+            continue
+        text = release_notes.more_images(release_notes.Move(entry, None, version)) or ""
+        found = STARTED.findall(text)
+        images.update("%s%s:%s" % (where, image, tag) for names, where, tag in found
+                      for image in re.findall(r"`([\w-]+)`", names))
+        # with imageArgs its own manifest names them
+        more = more or not entry.image_args and (not found or "`" in STARTED.sub("", text))
+    return images, more
+
+
+def images_of(manifest, names, plan, objects_of, entries):
+    """({component: its images}, {component: why they are not known}, [component that may
+    start more]) of the components ``names``, as new_images() of the release notes reads
+    them, and started_images(). entries: the bump policy. plan: chart_pins_plan.plan()
+    with one version of each that has a chart or a manifest. A component without any image,
+    such as a program for the nodes, is in neither."""
+    renders = {render["component"]: render for render in plan["renders"]}
+    arguments = {name: entry.image_args for entry in entries if entry.image_args
+                 for name in release_notes.components_of(entry)}
+    images, unread, partly = {}, {}, []
+    for name in names:
         component = manifest["spec"]["components"][name]
+        alone = dict(manifest, spec=dict(manifest["spec"], components={name: component}))
         try:
-            objects = release_notes.patched(
-                list(release_notes.flat(objects_of(render))), component)
-            alone = dict(manifest, spec=dict(manifest["spec"], components={name: component}))
-            images[name] = sorted(
-                release_notes.manifest_images(alone) | release_notes.object_images(objects)
-                | set(release_notes.argument_images(objects, image_args.get(name, ())).values()))
+            found = release_notes.manifest_images(alone)
+            if name in renders:
+                objects = release_notes.patched(
+                    list(release_notes.flat(objects_of(renders[name]))), component)
+                found |= release_notes.object_images(objects)
+                found |= set(release_notes.argument_images(
+                    objects, arguments.get(name, ())).values())
         except ValueError as exc:
             unread[name] = one_line(str(exc))
-    return images, unread
+            continue
+        started, more = started_images(entries, name, component.get("version"))
+        if more:
+            partly.append(name)
+        if found | started:
+            images[name] = sorted(found | started)
+    return images, unread, partly
 
 
 class Fault:
@@ -186,8 +217,9 @@ def _named(fault):
                              ", **exploited**" if fault.exploited else "")
 
 
-def report(rows, left, unknown, looked):
-    """The Markdown for the run. looked: how many images were scanned."""
+def report(rows, left, unknown, looked, partly=()):
+    """The Markdown for the run. looked: how many images were scanned. partly: the
+    components that may start images that nobody names."""
     parts = ["## Known faults inside the images of the components"]
     if rows:
         parts.append(
@@ -210,8 +242,8 @@ def report(rows, left, unknown, looked):
     if unknown:
         parts.append("**Not looked at**, so nothing is known of them:\n\n"
                      + "\n".join("- " + one_line(each) for each in unknown))
-    parts.append("%d images were looked at, in their amd64 build. Not among them: images that a "
-                 "component starts by itself and names in no chart or manifest, and packages that "
+    parts.append("%d images were looked at, in their amd64 build. Not among them: %spackages that "
                  "an image does not list, such as the QEMU of KubeVirt. That one has its own check "
-                 "in the watch." % looked)
+                 "in the watch." % (looked, "some images that no manifest names (of %s), and "
+                                         % ", ".join(partly) if partly else ""))
     return "\n\n".join(parts) + "\n"
