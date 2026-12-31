@@ -3,12 +3,13 @@ name: Change fragment
 # Does this pull request have the change fragment it needs, and does the
 # fragment match the diff? The format and the rules are in CONTRIBUTING.md,
 # the check in the release planner (bootc/upgrade/release-planner.py
-# fragment). The verdict is in the run's summary, and a problem is also a
-# warning on the pull request's checks.
+# fragment). The verdict is in the run's summary, with a fragment to copy, and
+# a problem is also an error on the pull request's checks.
 #
-# Report only (k4all#244): --report makes a problem a warning and the job
-# passes. No path filter: a filtered workflow reports nothing on the other
-# pull requests, and a required check that does not run blocks the merge.
+# A problem fails the job. No path filter: a filtered workflow reports nothing
+# on the other pull requests, and a required check that does not run blocks the
+# merge. A pull request from a fork gets the same check: it needs no secret and
+# writes nothing.
 
 on:
   pull_request:
@@ -42,5 +43,5 @@ jobs:
           set -o pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           git diff --name-only --no-renames -z HEAD^1 HEAD |
-            python3 bootc/upgrade/release-planner.py fragment --pull-request "$NUMBER" --report |
+            python3 bootc/upgrade/release-planner.py fragment --pull-request "$NUMBER" |
             tee -a "$GITHUB_STEP_SUMMARY"

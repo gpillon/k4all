@@ -4,6 +4,8 @@ its diff, and the path rules that say when one is needed."""
 import os
 import re
 import shutil
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -22,7 +24,7 @@ def check(tmp_path):
     the real path rules and ``fragments``, {file name: text}."""
     def check(paths, fragments=None, *options, actions=False):
         changes = tmp_path / "bootc" / "upgrade" / "changes"
-        changes.mkdir(parents=True)
+        changes.mkdir(parents=True, exist_ok=True)
         with open(os.path.join(REPO, AREAS), encoding="utf-8") as fh:
             (tmp_path / AREAS).write_text(fh.read())
         for name, text in (fragments or {}).items():
@@ -49,11 +51,18 @@ def assert_red(proc, *texts):
         assert text in proc.stdout
 
 
+def to_copy(proc):
+    """The text that the check offers for the fragment of the pull request, or None."""
+    found = re.search(r"The file `bootc/upgrade/changes/290.yaml`, to copy:\n\n"
+                      r"```yaml\n(.*?)```\n", proc.stdout, re.DOTALL)
+    return found.group(1) if found else None
+
+
 # --- when one is needed -------------------------------------------------------
 @pytest.mark.parametrize("path, area", [(MANIFEST, "release manifest"), (HOST, "host")])
 def test_a_missing_fragment_is_red_and_says_which_file_to_add(check, path, area):
     assert_red(check([path, "README.md"]), "the " + area, "`%s`" % path,
-               "`bootc/upgrade/changes/290.yaml`")
+               "add the file `bootc/upgrade/changes/290.yaml`")
 
 
 def test_a_diff_that_touches_neither_needs_none(check):
@@ -90,6 +99,31 @@ def test_a_fragment_that_matches_the_diff_is_green(check, paths, files):
 ])
 def test_a_fragment_that_contradicts_the_diff_is_red(check, paths, files, reason):
     assert_red(check(paths, files), reason)
+
+
+# --- a fragment to copy -------------------------------------------------------
+@pytest.mark.parametrize("paths, files, text", [
+    ([MANIFEST], None, "class: cluster\npreReboot: false\n"),
+    ([HOST], None, "class: node\npreReboot: false\n"),
+    ([MANIFEST, HOST], {"290.yaml": "class: patch"}, "class: node\npreReboot: false\n"),
+    # what the author said stays, except what the diff excludes
+    ([HOST], fragment("cluster", "true"), "class: node\npreReboot: true\n"),
+    ([MANIFEST], fragment("minor", "true"), "class: minor\npreReboot: false\n"),
+])
+def test_red_gives_a_fragment_to_copy_that_is_green(check, paths, files, text):
+    proc = check(paths, files)
+    assert_red(proc)
+    assert to_copy(proc) == text
+    assert_green(check(paths, {"290.yaml": text}), "class")
+
+
+@pytest.mark.parametrize("paths, files", [
+    ([], None),
+    ([HOST], fragment("node")),
+    (["bootc/upgrade/changes/277.yaml"], {"277.yaml": "class: patch"}),
+])
+def test_nothing_to_copy_when_its_own_fragment_is_not_what_is_wrong(check, paths, files):
+    assert to_copy(check(paths, files)) is None
 
 
 # --- the format ---------------------------------------------------------------
@@ -165,24 +199,58 @@ def test_under_actions_red_is_an_error_annotation(check):
     assert proc.stderr.startswith("::error::no change fragment")
 
 
-def test_report_warns_and_passes(check):
-    proc = check([HOST], None, "--report", actions=True)
-    assert proc.returncode == 0
-    assert "**RED**" in proc.stdout
-    assert proc.stderr.startswith("::warning title=Change fragment::")
-
-
 def test_a_path_cannot_write_a_workflow_command(check):
-    proc = check(["bootc/systemd/x\n::error::y"], None, "--report", actions=True)
-    assert "\n::error" not in proc.stdout + proc.stderr
+    proc = check(["bootc/systemd/x\n::error::y"], actions=True)
+    assert proc.stderr.count("::error::no change fragment") == 1
+    assert not re.search("^::error::y", proc.stdout + proc.stderr, re.MULTILINE)
 
 
-def test_the_workflow_reports_on_every_pull_request():
+def workflow():
     with open(os.path.join(REPO, ".github/workflows/change-fragment.yaml"),
               encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+        return fh.read()
+
+
+def test_the_workflow_runs_on_every_pull_request_also_from_a_fork():
+    doc = yaml.safe_load(workflow())
     assert doc[True] == {"pull_request": None}      # YAML 1.1 reads `on` as true
     assert doc["permissions"] == {"contents": "read"}
+    assert not re.search(r"secrets\.|github\.token|environment:|\bif:", workflow())
+
+
+@pytest.mark.parametrize("path, code", [("bootc/systemd/new.service", 1), ("docs/new.md", 0)])
+def test_the_job_of_the_workflow_fails_without_a_fragment(tmp_path, path, code):
+    # its own step, on a merge commit as GitHub makes it: the exit code comes through `tee`
+    [job] = yaml.safe_load(workflow())["jobs"].values()
+    step = job["steps"][-1]
+    assert not [each for each in [job, *job["steps"]] if "continue-on-error" in each]
+    repo, summary = tmp_path / "repo", tmp_path / "summary"
+    shutil.copytree(os.path.join(REPO, "bootc", "upgrade"), repo / "bootc" / "upgrade",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    env = dict({name: value for name, value in os.environ.items()
+                if not name.startswith(("GIT_", "GITHUB_"))},
+               GIT_CONFIG_GLOBAL=os.devnull, GITHUB_ACTIONS="true", NUMBER="290",
+               GITHUB_STEP_SUMMARY=str(summary), PYTHONDONTWRITEBYTECODE="1",
+               PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"])
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=n", "-c", "user.email=n@example.com", *args],
+                       cwd=repo, env=env, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("checkout", "-q", "-b", "pull")
+    (repo / path).parent.mkdir(parents=True)
+    (repo / path).write_text("x")
+    git("add", ".")
+    git("commit", "-q", "-m", "change")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "merge", "pull")
+    proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step["run"]], cwd=repo,
+                          env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    assert ("`bootc/upgrade/changes/290.yaml`, to copy" in summary.read_text()) == bool(code)
 
 
 # --- the path rules -----------------------------------------------------------

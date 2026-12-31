@@ -115,6 +115,16 @@ def touched(repo, paths):
     return found
 
 
+def fitting(areas, fragment=None):
+    """The text of a fragment that ``areas``, from touched(), do not contradict:
+    ``fragment`` with only what has to change, or the usual one."""
+    release_class, pre_reboot = (fragment or Fragment("cluster", False))[:2]
+    if release_class == "cluster" and "host" in areas:
+        release_class = "node"
+    return "class: %s\npreReboot: %s\n" % (
+        release_class, str(pre_reboot and "host" in areas).lower())
+
+
 def contradictions(fragment, areas):
     """What ``fragment`` says that ``areas``, from touched(), excludes."""
     problems = []
