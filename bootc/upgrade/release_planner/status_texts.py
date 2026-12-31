@@ -585,6 +585,13 @@ EN = {
         "held": ("{version}: promotion blocked",
                  "Published, but a required check is missing or failed.",
                  "A repair of the check, or a new release."),
+        "restore-missing": ("{version}: backup test missing",
+                            "No result of the test that restores a backup on a new installation.",
+                            "A start of the test by hand."),
+        "restore-failed": ("{version}: backup test failed",
+                           "The test that restores a backup on a new installation failed.",
+                           "One repeat of the failed test. After a second failure, a fix in the "
+                           "next release."),
         "slow": ("{version}: build overdue", "The build has been running for more than 6 hours.",
                  "A restart of the job that does not end."),
         "published-tests": ("{version}: published files failed a test",

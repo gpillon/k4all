@@ -250,12 +250,14 @@ def mount_read_only(dt_proxy, dev_name, mount_point, activated,
 def copy_whole(src, dst):
     """Copy src to dst whole, or raise and leave nothing behind.
 
-    dst never has a cut copy: it would look like the backup (k4all#427).
+    dst never has a cut copy: it would look like the backup (k4all#427). It is
+    readable by root only, whatever the mode of src.
     """
     fd, part = tempfile.mkstemp(suffix=".part", dir=os.path.dirname(dst))
     os.close(fd)
     try:
-        shutil.copy2(src, part)
+        shutil.copy2(src, part)         # with the time, for _same_file
+        os.chmod(part, 0o600)
         copied, size = os.path.getsize(part), os.path.getsize(src)
         if copied != size:
             raise OSError("only %d of %d bytes were copied" % (copied, size))

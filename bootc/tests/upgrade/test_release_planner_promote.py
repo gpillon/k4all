@@ -19,7 +19,7 @@ import yaml
 from conftest import REPO, release
 from older_stream_repo import Repository
 from planner import UPGRADE, run
-from release_planner import lab_gate, status
+from release_planner import lab_gate, restore_test, status
 from release_planner import promotion as rules
 from release_planner.commands import promoted as promoted_command
 from release_planner.facts import Facts
@@ -123,6 +123,8 @@ class World:
         self.publish(tag, **fields)
         for check in checks:
             self.passed(tag, check)
+        if "vm-test" in checks and restore_test.needed(tag, "node"):
+            self.passed(tag, restore_test.CHECK)
 
     def cluster(self, tag, blocked=False, checks=CLUSTER, image="v2.8.0", **fields):
         self.graph["clusterPatches"].append(patch(tag, blocked=blocked, imageRelease=image))
@@ -385,6 +387,104 @@ def test_a_node_patch_needs_the_vm_test_of_its_own_isos(world):
     stays(world, "no result of the check vm-test")
     world.passed("v2.8.1", "vm-test")
     assert world.ask()[0] == PROMOTE
+
+
+# --- the restore test (k4all#572) -------------------------------------------------
+# The release that is a candidate now, and what its line of releases has before it.
+def candidate(world, tag, make="node", **kwargs):
+    for before in ("v2.8.%d" % number for number in range(2, int(tag.rpartition(".")[2]))):
+        world.node(before)
+        world.latest(before)
+    getattr(world, make)(tag, **kwargs)
+
+
+BEFORE_IT = ["v2.8.2", "v2.8.3", "v2.8.4"]
+
+
+@pytest.mark.parametrize("tag", BEFORE_IT)
+@pytest.mark.parametrize("make, checks", [("node", NODE), ("cluster", CLUSTER)])
+def test_a_release_before_v2_8_5_knows_no_restore_test(world, tag, make, checks):
+    candidate(world, tag, make, checks=checks)
+    code, decision, report = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, tag), report
+    assert {one["check"] for one in decision["results"]} == set(checks) and "restore" not in report
+    # nor a result of one, whatever it says
+    world.passed(tag, "restore", result="failure")
+    assert world.ask()[1:] == (decision, report)
+
+
+@pytest.mark.parametrize("tag", BEFORE_IT)
+def test_nobody_asks_github_about_the_restore_test_of_such_a_release(world, tag):
+    candidate(world, tag, checks=NODE)
+    world.passed(tag, "restore", result="failure")
+    out = world.path / "fetched"
+    proc, calls = GitHub(world).script("promote-facts.sh", out)
+    assert proc.returncode == 0, proc.stderr
+    assert not any("restore" in word for call in calls for word in call)
+    assert not (out / tag / "results" / "restore.json").exists()
+
+
+def test_a_node_patch_needs_the_restore_test_from_v2_8_5_on(world):
+    candidate(world, "v2.8.5", checks=NODE)
+    code, decision, _ = world.ask()
+    assert code == PROMOTE
+    assert [one["check"] for one in decision["results"]] == ["kind-e2e", "restore", "vm-test", "lab"]
+    del world.results["v2.8.5"]["restore"]
+    (reason,) = stays(world)["red"]
+    assert reason == (
+        "v2.8.5 has no result of the check restore (a backup, restored on a new installation from the "
+        "published ISO). restore-test.yaml starts it when the build of the tag has ended. By hand: "
+        "gh workflow run restore-test.yaml --ref main -f version=v2.8.5")
+
+
+def test_a_minor_needs_it_and_a_cluster_patch_does_not(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    del world.results["v2.9.0"]["restore"]
+    stays(world, "v2.9.0 has no result of the check restore", candidate="v2.9.0", kind="dispatch")
+    world = World(world.path)
+    candidate(world, "v2.8.6", "cluster", checks=CLUSTER, image="v2.8.5")
+    assert world.ask()[0] == PROMOTE
+
+
+@pytest.mark.parametrize("fields, why", [
+    ({"result": "failure"}, "the check restore is not green: failure (%s)" % RUN_URL),
+    ({"result": "cancelled"}, "the check restore is not green: cancelled"),
+    ({"assets": dict(ASSETS, **{"k4all-bridge.sh": sha("e")})},
+     "the check restore did not test the assets that are published now: k4all-bridge.sh"),
+    ({"version": "v2.8.4"}, "the result of the check restore is the one of restore for v2.8.4")])
+def test_a_restore_test_that_is_not_green_keeps_it_a_prerelease(world, fields, why):
+    candidate(world, "v2.8.5", checks=NODE)
+    world.passed("v2.8.5", "restore", **dict({"assets": dict(world.assets["v2.8.5"])}, **fields))
+    assert len(stays(world, why)["red"]) == 1
+
+
+def test_the_result_is_the_one_of_the_newest_restore_test_and_not_of_a_build(world):
+    candidate(world, "v2.8.5", checks=NODE)
+    github, out = GitHub(world), world.path / "fetched"
+    address = RESTORE_RUNS % "2026-12-29T10:00:00Z"
+    (old,) = [dict(run) for run in github.api[address]["workflow_runs"]]
+    newer = lambda number, **fields: dict(old, id=number, **fields)     # noqa: E731
+    github.api[address]["workflow_runs"] = [
+        newer(990, display_title="Restore test of v2.8.50"), newer(980, event="pull_request"),
+        newer(970, event="workflow_dispatch"), old]
+    github.api[API + "actions/runs/970/artifacts?name=check-result-restore"] = {
+        "artifacts": [{"name": "check-result-restore", "expired": False}]}
+    github.api["restore.json 970"] = {"restore.json": json.dumps(
+        dict(world.results["v2.8.5"]["restore"], result="failure"))}
+    # a build that says so counts for nothing
+    github.api["artifacts"]["check-result-restore/restore.json"] = json.dumps({"result": "passed"})
+    proc, _ = github.script("promote-facts.sh", out)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((out / "v2.8.5/results/restore.json").read_text())["result"] == "failure"
+    # one that did not end yet left nothing
+    github.api[API + "actions/runs/970/artifacts?name=check-result-restore"] = {"artifacts": []}
+    out = world.path / "again"
+    assert github.script("promote-facts.sh", out)[0].returncode == 0
+    world.facts = out
+    stays(world, "v2.8.5 has no result of the check restore", write=False)
+    # and an answer that did not come is no missing result
+    github.api[address] = None
+    assert github.script("promote-facts.sh", out)[0].returncode == 1
 
 
 # --- stay: the results ----------------------------------------------------------
@@ -1935,7 +2035,8 @@ elif args[:2] == ["run", "cancel"]:
 elif args[:2] == ["run", "download"]:
     root = option("--dir")
     found = answer("artifacts") if "--name" not in args else answer(
-        {"check-result-lab": "lab.json ", "release-request": "request.json "}[option("--name")] + args[2])
+        {"check-result-lab": "lab.json ", "check-result-restore": "restore.json ",
+         "release-request": "request.json "}[option("--name")] + args[2])
     for path, text in found.items():
         path = os.path.join(root, path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1961,6 +2062,7 @@ ENVIRONMENTS = API + "environments/release-approval"
 OLDER_STREAM = API + "contents/bootc/upgrade/release_planner/older_stream.py?ref=%s"
 REQUESTS = API + "actions/artifacts?name=release-request&per_page=100"
 LAB_RUNS = API + "actions/workflows/lab.yaml/runs?created=%%3E%%3D%s&per_page=100"
+RESTORE_RUNS = API + "actions/workflows/restore-test.yaml/runs?branch=main&created=%%3E%%3D%s&per_page=100"
 
 
 class GitHub:
@@ -1973,7 +2075,7 @@ class GitHub:
                "issues": [], "bodies": [], "cancel": "", "nodes graph": world.nodes_graph(),
                "tags": "".join("%040d\trefs/tags/%s\n" % (1, tag) for tag in world.tags)}
         for number, tag in enumerate(world.tags, 100):
-            names = ["check-result-" + check for check in world.results.get(tag, {})]
+            names = ["check-result-" + check for check in world.results.get(tag, {}) if check != restore_test.CHECK]
             if tag in world.assets:
                 api[API + "releases/tags/" + tag] = self.release(world, tag)
                 api["body " + tag] = candidate_text("## K4All %s\n\nThe notes.\n" % tag)
@@ -2005,7 +2107,17 @@ class GitHub:
                     dict(file, status="modified", sha="0") for file in compared["files"]]}
         api["artifacts"] = {
             "check-result-%s/%s.json" % (check, check): json.dumps(result)
-            for results in world.results.values() for check, result in results.items()}
+            for results in world.results.values() for check, result in results.items()
+            if check != restore_test.CHECK}
+        for number, entry in enumerate(world.releases, 900):
+            # only what the promotion may ask about: an older release has no such address here
+            tag, result = entry["tagName"], world.results.get(entry["tagName"], {}).get(restore_test.CHECK)
+            if restore_test.needed(tag, "node"):
+                api[RESTORE_RUNS % entry["publishedAt"]] = {"workflow_runs": [
+                    {"id": number, "display_title": "Restore test of " + tag, "event": "workflow_run"}] if result else []}
+                api[API + "actions/runs/%d/artifacts?name=check-result-restore" % number] = {
+                    "artifacts": [{"name": "check-result-restore", "expired": False}]}
+                api["restore.json %d" % number] = {"restore.json": json.dumps(result)}
         for tag in world.assets:
             api[API + "commits/refs/tags/" + tag] = {
                 "sha": world.commits.get(tag, COMMIT), "commit": {"message": "m"}}

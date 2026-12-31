@@ -127,12 +127,18 @@ def test_the_content_tells_two_backups_of_the_same_size_apart(tmp_path):
     assert [open(k, "rb").read() for k in kept] == [b"one", b"two"]
 
 
-def test_a_copy_can_be_read_by_the_same_people(tmp_path):
+@pytest.mark.parametrize("mode", [0o644, 0o755, 0o400])
+def test_a_copy_can_be_read_by_root_only(tmp_path, mode):
     src = make_backup(tmp_path / "disk" / NAME)
-    src.chmod(0o640)
-    dst = backup_scan.keep(str(src), str(tmp_path / "safe"))
-    assert os.stat(dst).st_mode & 0o777 == 0o640
-    assert int(os.stat(dst).st_mtime) == int(src.stat().st_mtime)
+    src.chmod(mode)                 # 0755: a FAT stick
+    os.utime(src, (1, 1))
+    in_memory = backup_scan.keep(str(src), str(tmp_path / "safe"))
+    on_the_node = str(tmp_path / NAME)
+    backup_scan.copy_whole(in_memory, on_the_node)
+    for copy in (in_memory, on_the_node):
+        assert os.stat(copy).st_mode & 0o7777 == 0o600
+        assert os.stat(copy).st_mtime == 1
+    assert src.stat().st_mode & 0o7777 == mode      # the source is as it was
 
 
 def test_the_memory_of_the_installer_is_not_filled(tmp_path, monkeypatch):

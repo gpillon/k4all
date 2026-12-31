@@ -5,7 +5,7 @@
 # (release_planner/promotion.py and lab_gate.py say what each file has):
 # GitHub's releases, the tags and, for each published prerelease with a final
 # name, its assets, its upgrade graph, its manifest, the check results that the
-# build of its tag left, and the lab runs since its publication with their
+# build of its tag and its restore test left, and the lab runs since its publication with their
 # results; for the Latest release its assets, its manifest and the records of
 # its promotions; the upgrade graph that nodes download now; and for each release that
 # the prerelease is compared with ("release-planner.py lab-since": Latest, and an older
@@ -82,8 +82,43 @@ results() {
     --dir "$WORK/artifacts" || return 1
   for dir in "$WORK"/artifacts/check-result-*/; do
     check="$(basename "$dir")" && check="${check#check-result-}"
+    [ "$check" != restore ] || continue   # restored() has it
     cp "$dir/$check.json" "$2/$check.json" || return 1
   done
+}
+
+# restored TAG TIME DIR: the result that the newest restore test of the tag left since
+# TIME, as DIR/restore.json. None is no failure, as in results(). Nothing is asked about
+# a release that does not need the test.
+restored() {
+  local run needed
+  needed="$(python3 "$UPGRADE/release-planner.py" restore-due "$1" --needed \
+    ${K4ALL_REPO:+--repo "$K4ALL_REPO"} 2> /dev/null)" || return 1
+  [ "$needed" = yes ] || return 0
+  run="$(gh api --paginate \
+    "repos/$REPOSITORY/actions/workflows/restore-test.yaml/runs?branch=main&created=%3E%3D$2&per_page=100" \
+    --jq '.workflow_runs[] | select(.event | IN("workflow_run", "workflow_dispatch")) |
+          {id, display_title}' |
+    jq -rs --arg title "Restore test of $1" \
+      '[.[] | select(.display_title == $title) | .id] | max // empty')" || return 1
+  [ -n "$run" ] || return 0
+  gh api "repos/$REPOSITORY/actions/runs/$run/artifacts?name=check-result-restore" \
+    --jq '.artifacts[] | select(.expired | not) | .name' > "$WORK/left" || return 1
+  [ -s "$WORK/left" ] || return 0
+  rm -rf "$WORK/artifacts"
+  gh run download "$run" --repo "$REPOSITORY" --name check-result-restore \
+    --dir "$WORK/artifacts" && cp "$WORK/artifacts/restore.json" "$3/restore.json"
+}
+
+# all_results TAG TIME DIR: both
+all_results() {
+  results "$1" "$3" && restored "$1" "$2" "$3"
+}
+
+# published_at TAG: when its release was published
+published_at() {
+  jq -r --arg tag "$1" 'first(.[] | select(.tagName == $tag and (.isDraft | not))) | .publishedAt' \
+    "$OUT/releases.json"
 }
 
 # lab TAG TIME DIR: the runs of lab.yaml since TIME, as DIR/runs.json, and of each
@@ -322,9 +357,8 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     fi
     keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
       --pattern upgrade-graph.json --output - && since "$tag" "$latest"
-    all_or_nothing "$tag/results" "results of $tag" results "$tag"
-    all_or_nothing "$tag/lab" "lab runs of $tag" lab "$tag" "$(jq -r --arg tag "$tag" \
-      'first(.[] | select(.tagName == $tag and (.isDraft | not))) | .publishedAt' "$OUT/releases.json")"
+    all_or_nothing "$tag/results" "results of $tag" all_results "$tag" "$(published_at "$tag")"
+    all_or_nothing "$tag/lab" "lab runs of $tag" lab "$tag" "$(published_at "$tag")"
   done
 fi
 keep approval/environment.json environment
