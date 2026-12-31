@@ -104,10 +104,11 @@ build() {
 # What the name of a run of the lab says (run-name in lab.yaml), or null.
 lab_test='(capture("^Lab: (?<scenario>smoke|install|hop|sync) of "
   + "(?<version>v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?|the newest release)"
-  + "(, with (?<cni>Cilium|Calico))?"
+  + "(?<controls>, on three control planes)?(, with (?<cni>Cilium|Calico))?"
   + "(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
   | {scenario, version: (if .version == "the newest release" then "latest" else .version end),
-     network: (.cni | if . then ascii_downcase else null end), graph: (.graph != null), fault})
+     network: (.cni | if . then ascii_downcase else null end), graph: (.graph != null), fault}
+    + (if .controls then {controls: true} else {} end))
   // null'
 
 # lab: the runs of the lab. reached: whether a lab took one that failed; null: not known

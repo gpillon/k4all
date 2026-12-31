@@ -9,8 +9,8 @@ of any name. So this is who says what:
 
   GitHub      that the run was started by dispatch on main; its title, which
               lab.yaml makes of the inputs (run-name): the scenario, the version,
-              Cilium, the fault, and whether somebody gave a graph; its times, and
-              its conclusion
+              three control planes, Cilium, the fault, and whether somebody gave a
+              graph; its times, and its conclusion
   the job     `report` of the run, on a hosted runner, writes the artifact
               check-result-lab with one file, lab.json (check_result() below): the
               other inputs of the run, and what came out. It is green only when
@@ -23,7 +23,8 @@ green.
 
 A release that changes something about Cilium needs two tests, one on a cluster with
 Calico and then the same one on a cluster with Cilium (tests_of() below). Every other
-one needs the first. What it changes depends on where a cluster comes from: v2.8.2 can
+one needs the first. A class in CONTROLS_FOR needs one more, the last: on three control
+planes behind kube-vip. What a release changes about Cilium depends on where a cluster comes from: v2.8.2 can
 follow v2.8.0, and then a cluster gets what v2.8.1 changed too. So it is counted from the
 oldest release that takes the candidate in one step, and from Latest (steps_to() below).
 
@@ -72,7 +73,16 @@ NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
 # The networks that lab.yaml can give a cluster (its input `cni`). The first one is what
 # k4all has without a choice, and no title names it.
 CALICO, CILIUM = "calico", "cilium"
-WITH = {CALICO: "", CILIUM: " with Cilium"}
+# And a test of its own, with Calico, on a cluster of another layout.
+CONTROLS = "three-control"
+WITH = {CALICO: "", CILIUM: " with Cilium", CONTROLS: " on three control planes"}
+# The classes whose releases need that one too. () is the switch turned off: nothing starts
+# that test, and no release waits for it or is held by it. A green one that somebody started
+# by hand is told all the same. ("node",) turns it on for every release with an image: each
+# of them reboots one control plane after the other. A cluster patch reboots none, and
+# k4all-upgrade refuses one that moves kube-vip or Kubernetes.
+CONTROLS_FOR = ()
+THREE_CONTROL = "lab-3control"      # the size of lab.yaml
 # A release that moves one of these is tested on a cluster with Cilium too. What else the
 # lab does not have (Multus, Argo CD, ...) is only listed as NOT TESTED.
 OF_CILIUM = ("cilium", "cilium-cli")
@@ -99,10 +109,10 @@ TESTS = {
 DEFAULTS = {"workloads": "none", "start": "", "via": "command", "fault": "none", "graph": "",
             "cni": CALICO}
 # The run-name of lab.yaml.
-TITLE = "Lab: %(scenario)s of %(version)s%(cni)s%(graph)s%(fault)s"
+TITLE = "Lab: %(scenario)s of %(version)s%(controls)s%(cni)s%(graph)s%(fault)s"
 LATEST = "the newest release"
 TITLE_RE = re.compile(r"Lab: \w+ of (?P<version>v[^\s,]+|%s)"
-                      r"(, with Cilium)?(, with another graph)?(, broken on purpose: \S+)?" % LATEST)
+                      r"(?P<controls>, on three control planes)?(, with Cilium)?(, with another graph)?(, broken on purpose: \S+)?" % LATEST)
 # The inputs that the title does not say: lab.json does.
 UNNAMED = ("size", "workloads", "start", "via")
 
@@ -138,7 +148,8 @@ CHECKS = {
             "cluster": AT_THE_END + ("readiness-before", "hop", "cluster-upgrade", "ceph-hop",
                                      "old-image", "old-image-avc")},
 }
-NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control", "worker1")}
+NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control", "worker1"),
+         THREE_CONTROL: ("control", "control2", "control3")}
 # Here a WARN is not good enough, because no person reads it before the release goes
 # out: the operator never checked the cluster before the sync; Rook, KubeVirt or CDI did
 # not finish their own update in time; the guest stood still, or a migration of it failed;
@@ -155,6 +166,10 @@ MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-lab
 # when Cilium itself moves. Else no agent has to restart, and then no pod had to wait.
 WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod", "cni-agents")
 MUST_PASS |= set(WITH_CILIUM[:-2])
+# What three control planes have too (lab-control-checks.py). etcd-members is a WARN when a
+# member went away and no hop asked it to.
+WITH_CONTROLS = ("controls", "api-address", "etcd-members", "ingress-nodes")
+MUST_PASS |= set(WITH_CONTROLS)
 
 # word: PASSED, FAILED, or None without an answer. run: the run that says so, else
 # the last one that counts. ended: how that one ended. open: a run that did not
@@ -171,7 +186,7 @@ GREEN = "green"
 NOT_NEEDED = "not-needed"
 
 # The check of each test, in the results of a promotion.
-CHECK = {CALICO: LAB, CILIUM: LAB + "-cilium"}
+CHECK = {CALICO: LAB, CILIUM: LAB + "-cilium", CONTROLS: LAB + "-" + CONTROLS}
 
 # red: the reasons that nobody can wait away. missing: the reasons for what has no
 # result yet. green: [{check, result, run}]. lines: what else there is to say. state:
@@ -185,25 +200,48 @@ def title_of(inputs):
     values = dict(DEFAULTS, **inputs)
     fault = values["fault"]
     return TITLE % dict(values, version=values["version"] or LATEST,
+                        controls="," + WITH[CONTROLS] if values.get("size") == THREE_CONTROL
+                        and values["scenario"] != "smoke" else "",
                         cni="," + WITH[values["cni"]] if WITH[values["cni"]] else "",
                         graph=", with another graph" if values["graph"] else "",
                         fault="" if fault == "none" else ", broken on purpose: " + fault)
 
 
 def inputs_of(kind, version, cni=CALICO):
-    """The inputs of lab.yaml for the test of the candidate ``version``."""
-    return dict(TESTS[kind], version=version, **({} if cni == CALICO else {"cni": cni}))
+    """The inputs of lab.yaml for the test of the candidate ``version``. ``cni``: a key of
+    WITH. On three control planes a hop starts from one release only, the newest one with an
+    image before it: they have no golden disks, so each start is an install."""
+    inputs = dict(TESTS[kind], version=version)
+    if cni == CONTROLS:
+        inputs["size"] = THREE_CONTROL
+        inputs.pop("start", None)
+    elif cni != CALICO:
+        inputs["cni"] = cni
+    return inputs
 
 
-def unnamed(kind):
+def unnamed(kind, cni=CALICO):
     """What the lab test of a candidate has for the inputs that no title says."""
-    values = dict(DEFAULTS, **TESTS[kind])
+    values = dict(DEFAULTS, **inputs_of(kind, "", cni))
     return {key: values[key] for key in UNNAMED}
 
 
 def by_hand(kind, version, cni):
     return "gh workflow run lab.yaml --ref main" + "".join(
         " -f %s=%s" % item for item in inputs_of(kind, version, cni).items())
+
+
+def tests_for(kind):
+    """The tests that count for a candidate of this class: the keys of WITH, without the one
+    on three control planes while the switch is off."""
+    return [cni for cni in WITH if cni != CONTROLS or kind in CONTROLS_FOR]
+
+
+def _is_spare(run, kind):
+    """Whether the run is on three control planes and no release of this class waits for that.
+    It holds no other test back."""
+    match = TITLE_RE.fullmatch(run["display_title"])
+    return bool(match and match["controls"]) and CONTROLS not in tests_for(kind)
 
 
 def version_of(title):
@@ -247,8 +285,7 @@ def missing_checks(result, cni=CALICO):
     needed = CHECKS[result["scenario"]]
     wanted = [(node, name) for node in NODES[result["size"]] for name in needed["node"]]
     wanted += [(node, name) for node in ("control", "cluster") for name in needed[node]]
-    if cni == CILIUM:
-        wanted += [("cluster", name) for name in WITH_CILIUM]
+    wanted += [("cluster", name) for name in {CILIUM: WITH_CILIUM, CONTROLS: WITH_CONTROLS}.get(cni, ())]
     gone = ["%s: %s" % place for place in wanted if place not in found]
     gone += ["%s: %s: %s" % (check["node"], check["name"], check.get("text"))
              for check in result.get("checks") or []
@@ -259,8 +296,9 @@ def missing_checks(result, cni=CALICO):
     if result["scenario"] == "sync" and not any(
             check.get("result") == "PASS" for check in found.get(("cluster", "component"), [])):
         gone.append("cluster: component: no component that the cluster patch changes was compared")
-    if result.get("cni", CALICO) != cni:
-        gone.append("the lab made a cluster with %s, not %s" % (result.get("cni", CALICO), cni))
+    network = CILIUM if cni == CILIUM else CALICO
+    if result.get("cni", CALICO) != network:
+        gone.append("the lab made a cluster with %s, not %s" % (result.get("cni", CALICO), network))
     if cni == CILIUM:
         gone += ["cluster: component: %s" % text for text in not_compared(result)
                  if _component(text) in OF_CILIUM]
@@ -299,7 +337,7 @@ def check_result(run, inputs, outcome, results, files):
     kind, version, cni = test_of(run)
     asked = {key: inputs[key] for key in UNNAMED}
     missing = []
-    if outcome == PASSED and asked == unnamed(kind):
+    if outcome == PASSED and asked == unnamed(kind, cni):
         missing = [text for result in results for text in missing_checks(result, cni)]
         if missing:
             outcome = INCOMPLETE
@@ -402,13 +440,13 @@ def _how_it_ended(run, result, files):
 
 
 def look(facts, version, kind, cni=CALICO):
-    """What the lab says of the candidate, on a cluster with that network: a Look. Of
+    """What the lab says of the candidate, in that test (a key of WITH): a Look. Of
     several answers the newest one counts. A run that began before the files of the
     release were uploaded is about other files. FactError."""
     runs, this = _read_runs(facts, version), (kind, version, cni)
     files, uploaded = _files(facts, version, kind)
     # One whose title says nothing may be for this version too.
-    unfinished = next((run for run in runs if run["status"] != "completed"
+    unfinished = next((run for run in runs if run["status"] != "completed" and not _is_spare(run, kind)
                        and version_of(run["display_title"]) in (None, version)), None)
     tests = [run for run in runs if run["status"] != "completed" and test_of(run) == this]
     again = next(iter(tests), None)
@@ -419,7 +457,7 @@ def look(facts, version, kind, cni=CALICO):
                 (uploaded and run["began"] <= uploaded):
             continue
         result = _left(facts, version, run)
-        if result and any(result.get(key) != text for key, text in unnamed(kind).items()):
+        if result and any(result.get(key) != text for key, text in unnamed(kind, cni).items()):
             continue        # with fewer nodes, or without Ceph: a test for a person
         ended = _how_it_ended(run, result, files)
         if ended in (PASSED, FAILED):
@@ -442,7 +480,9 @@ def _why_waiting(found, kind, version, cni, turn=True):
         return "a lab run did not end yet (%s)" % found.open["html_url"]
     if found.run is None:
         return "no lab run of it began yet. " + (
-            "lab-candidate.yaml starts one" if turn else "It starts when the one with Calico is green")
+            "lab-candidate.yaml starts one" if turn else
+            "It starts when the others are green" if cni == CONTROLS else
+            "It starts when the one with Calico is green")
     last = "the last lab run gave no result: %s (%s)" % (HOW[found.ended], found.run["html_url"])
     if found.tries < TRIES:
         return last + ". Another one starts by itself"
@@ -544,8 +584,8 @@ def _moves_cilium(facts, version, since, image):
 
 
 def tests_of(facts, version, latest):
-    """({cni} that the lab tests the candidate with, why Cilium is one of them, or None).
-    FactError."""
+    """({cni} of the networks that the lab tests the candidate with, why Cilium is one of
+    them, or None). FactError."""
     for since, image in _steps(facts, version, latest):
         whys = _moves_cilium(facts, version, since, image)
         if whys:
@@ -583,8 +623,31 @@ def _say(found, kind, version, cni, since, turn):
                 "%s: %s" % (waits, _why_waiting(found, kind, version, cni, turn)))
 
 
+def _spare(facts, version, kind):
+    """(the green Look of the test on three control planes, or None; [what to say of it]),
+    while no release of this class waits for it: a red one holds nothing. Nor does a fact
+    about it that is missing."""
+    if CONTROLS in tests_for(kind):
+        return None, []
+    try:
+        found = look(facts, version, kind, CONTROLS)
+    except FactError:
+        return None, []         # the tests that count say it
+    if found.word == FAILED:
+        return None, ["the lab test%s failed (%s). No release waits for that test" % (
+            WITH[CONTROLS], found.run["html_url"])]
+    return found if found.word == PASSED else None, []
+
+
+def _passed(found, cni, kind):
+    """(the green check, the line for people) of a test."""
+    return {"check": CHECK[cni], "result": PASSED, "run": found.run["html_url"]}, "%s: passed (%s), %s from %s" % (
+        LAB + WITH[cni], found.run["html_url"], TESTS[kind]["scenario"],
+        " and from ".join(str(start) for start in found.result.get("starts") or ["?"]))
+
+
 def _not_tested(results):
-    """What no run compared: a cluster has only one of the two networks."""
+    """What no run compared: a cluster has only one of the networks."""
     texts = [[str(text) for text in result.get("notCompared") or []] for result in results]
     names = [{_component(text) for text in one} for one in texts]
     return [text for text in dict.fromkeys(text for one in texts for text in one)
@@ -598,15 +661,17 @@ def verdict(facts, version, latest, kind, since):
     try:
         needed, why = need(facts, version, latest, kind)
         tests, second = tests_of(facts, version, latest)
-        found = {cni: look(facts, version, kind, cni) for cni in WITH}
+        tests = tests + [CONTROLS] * (kind in CONTROLS_FOR)
+        found = {cni: look(facts, version, kind, cni) for cni in tests_for(kind)}
     except FactError as exc:
         return Verdict(["could not check: %s" % exc], [], [], [], None)
+    spare, spare_lines = _spare(facts, version, kind)
     said, turn = [], True
     for cni, one in found.items():
         if (needed and cni in tests) or one.word or (one.again and cni not in tests):
             said.append(_say(one, kind, version, cni, since, turn))
             turn = turn and one.word == PASSED
-    lines = [second] if second else []
+    lines = ([second] if second else []) + spare_lines
 
     def state(word, one, reason):
         return {"state": word, "since": str(since), "run": one and one.run and one.run["html_url"],
@@ -620,20 +685,17 @@ def verdict(facts, version, latest, kind, since):
             reds, waits = ([one.why for one in said if one.state in words]
                            for words in ((RED,), (RUNNING, WAITING)))
             return Verdict(reds, [] if reds else waits, [], lines, state(word, first, first.why))
+    passed = [(one.cni, found[one.cni]) for one in said] + [(CONTROLS, spare)] * bool(spare)
+    checks, texts = [list(each) for each in zip(*(_passed(one, cni, kind) for cni, one in passed))] or ([], [])
     if not said:
-        return Verdict([], [], [], [why] + lines, state(NOT_NEEDED, None, None))
-    results = [found[one.cni].result for one in said]
-    lines = ["%s: passed (%s), %s from %s" % (
-        LAB + WITH[one.cni], one.run["html_url"], TESTS[kind]["scenario"],
-        " and from ".join(str(start) for start in result.get("starts") or ["?"]))
-        for one, result in zip(said, results)] + [
-            "NOT TESTED in the lab: %s" % text for text in _not_tested(results)] + lines
-    return Verdict([], [], [{"check": CHECK[one.cni], "result": PASSED, "run": one.run["html_url"]}
-                            for one in said], lines, state(GREEN, said[0], None))
+        return Verdict([], [], checks, texts + [why] + lines, state(NOT_NEEDED, None, None))
+    lines = texts + ["NOT TESTED in the lab: %s" % text for text in _not_tested([
+        one.result for _, one in passed])] + lines
+    return Verdict([], [], checks, lines, state(GREEN, said[0], None))
 
 
 def due(facts, version, latest, kind):
-    """(the network of the lab run that has to start for the candidate, or None; why, or
+    """(the lab run that has to start for the candidate, a key of WITH, or None; why, or
     why not). One test after the other. FactError."""
     needed, why = need(facts, version, latest, kind)
     if not needed:
@@ -642,8 +704,8 @@ def due(facts, version, latest, kind):
     gone = [name for name in FILES[kind] if name not in files]
     if gone:
         return None, "%s has no asset %s" % (version, " and no ".join(gone))
-    tests = tests_of(facts, version, latest)[0]
-    found = {cni: look(facts, version, kind, cni) for cni in WITH}
+    tests = tests_of(facts, version, latest)[0] + [CONTROLS] * (kind in CONTROLS_FOR)
+    found = {cni: look(facts, version, kind, cni) for cni in tests_for(kind)}
     for cni, one in found.items():
         if one.word == FAILED:
             return None, ("the lab test%s of %s failed (%s), and a test that failed never starts again by "
