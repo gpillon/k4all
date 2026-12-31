@@ -19,6 +19,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `HOLD:      … Kubernetes does not go back to an older minor …` | the release is no way for this cluster | [A minor that was given up](upgrade-settings.md#a-minor-that-was-given-up) |
 | `HOLD:      … It goes up one minor at a time …` | the release is two Kubernetes minors ahead of the control plane of this node | [The control plane is older than the kubelet](#the-control-plane-is-older-than-the-kubelet) |
 | `Warning:   the control plane of this node runs Kubernetes …` | a restore brought an older Kubernetes than the ISO has | [the same part](#the-control-plane-is-older-than-the-kubelet) |
+| `HOLD:      /boot is too full for …` | the kernel of the new release does not fit on `/boot` | [Room on /boot](upgrade-internals.md#room-on-boot) |
 | `HOLD:` with the name of a thin pool | the pool under `/sysroot` or `/var` is almost full | [A thin pool that is almost full](#a-thin-pool-that-is-almost-full) |
 | `HOLD:      the drain of … would never end` | a PodDisruptionBudget holds a pod | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `HOLD:      the drain of … would refuse the pods that declare no controller` | a pod has no owner that makes it again | [Pods that declare no controller](upgrade-drains.md#pods-that-declare-no-controller) |

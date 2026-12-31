@@ -35,6 +35,9 @@ Another day or hour, or no release by itself: [the settings](upgrade-settings.md
    sudo k4all-upgrade status
    ```
 
+   Is `/boot` of a node smaller than the 1 GiB of k4all's installer (`df -h /boot`)? Then look first whether the next
+   system [fits there](upgrade-internals.md#room-on-boot). Before v2.8.5 the tool does not look at it.
+
 3. Make a backup on a control plane, and [copy the
    file](upgrade-reinstall.md#the-backup-during-the-installation-from-v283) from `/var/opt/k4all/backups/` to another machine. **There is no
    way back to an older release**: `k4all-upgrade` only goes forward.

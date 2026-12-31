@@ -54,6 +54,13 @@ RUN dnf install -y \
     && dnf clean all \
     && rm -rf /var/cache/dnf /run/dnf
 
+# No device trees (arm64 only: x86_64 has none), as in Fedora CoreOS from
+# Fedora 45. ostree copies them to /boot beside every kernel: 106 MB of 218,
+# where /boot holds two systems during an upgrade. The GRUB that k4all installs
+# does not load them: a machine with UEFI brings ACPI or a device tree of its
+# own. The empty folder stays, as in Fedora CoreOS; ostree accepts both.
+RUN rm -rf /usr/lib/modules/*/dtb/*
+
 # Fedora 45 keeps its repo files in /usr/share/dnf5/repos.d. bootc-image-builder
 # resolves the installer's packages only from /etc/yum.repos.d, so the ISO
 # build finds no Fedora repo without these links. dnf5 reads both directories.

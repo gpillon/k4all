@@ -10,7 +10,9 @@ is complete: it runs your workloads too. More nodes join it later: see
 ## What you need
 
 - A machine or a VM, x86_64 or aarch64, with at least 2 CPU cores and 4 GB of memory. k4all itself takes about 2 GB of
-  it. Virtual machines, Ceph and hosted clusters need more.
+  it. Virtual machines, Ceph and hosted clusters need more. An aarch64 machine needs UEFI firmware that describes its
+  hardware, with ACPI or with a device tree of its own, as servers and VMs have. From v2.8.5 k4all has no device trees
+  for single boards.
 - A disk of at least 12 GB. Take a larger one: the disk holds two releases during an upgrade, the container images, and
   the volumes of your workloads.
 - A network with DHCP, and access to the internet: the components of the cluster are downloaded at the first boot. When
@@ -82,7 +84,8 @@ k4all's layout gives 80% of the disk to the system and the rest to the LVM volum
 the volumes of your workloads. There is no swap. A `vg_data` of an earlier k4all stays as it is. **Everything else on
 the disk is erased**, with the attended installer too.
 
-If you make a layout of your own, make the volume group `vg_data` in it too. Without it the node has no TopoLVM volumes,
+If you make a layout of your own, give `/boot` 1 GiB, as k4all's layout does: during an upgrade it holds
+[two systems](upgrade-internals.md#room-on-boot). Make the volume group `vg_data` in it too. Without it the node has no TopoLVM volumes,
 unless k4all finds an empty Linux partition for it (number 5, 6, 7 or 4 of the first disk).
 
 ### With a kickstart
