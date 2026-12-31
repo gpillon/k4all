@@ -49,7 +49,7 @@ scan() {   # IMAGE
             exploited: ((.vulnerability.knownExploited // []) | length > 0)}] | unique}' \
        "$file.full" > "$file.part"; then
     mv "$file.part" "$file.json"
-    echo "$1: read after ${SECONDS} s" >&2
+    echo "$1: read in ${SECONDS} s" >&2
   else
     echo "$1: could not be read" >&2
   fi

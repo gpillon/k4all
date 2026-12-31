@@ -110,7 +110,9 @@ def images_of(manifest, names, plan, objects_of, entries):
         except ValueError as exc:
             unread[name] = one_line(str(exc))
             continue
-        started, more = started_images(entries, name, component.get("version"))
+        # A program for the nodes that has the version of an operator (virtctl) starts none.
+        started, more = (started_images(entries, name, component.get("version"))
+                         if name in renders else (set(), False))
         if more:
             partly.append(name)
         if found | started:

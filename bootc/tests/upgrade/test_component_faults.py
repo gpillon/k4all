@@ -240,6 +240,8 @@ def test_the_planner_reads_the_images_of_this_repository(tmp_path):
     assert result.returncode == 0, result.stderr
     result = planner.run("component-faults", "images", "--dir", tmp_path)
     assert result.returncode == 0, result.stderr
+    found = json.loads((tmp_path / "images.json").read_text())
+    assert "virtctl" not in found["partly"] and "virtctl" not in found["images"]["current"]
     # kube-vip is a static pod: the release manifest itself has its image
     [image] = [line for line in result.stdout.splitlines() if "/kube-vip:" in line]
     (tmp_path / "scans.jsonl").write_text(json.dumps({"image": image, "faults": [fault()]}) + "\nnot json\n")
