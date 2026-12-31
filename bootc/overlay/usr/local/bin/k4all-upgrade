@@ -4896,15 +4896,15 @@ class Upgrader:
                 or not self._kubeconfig():
             return
         nodes, forbidden = self._list_nodes()
+        others = turns_of_others(nodes, me)
         mine = next((n for n in nodes or [] if _name_of(n) == me), None)
-        if hop.get("turn") and (
+        if hop.get("turn") and not others and (
                 forbidden or _annotations_of(mine).get(ANNOTATION_TURN)):
             return
         hop.pop("turn", None)
         if nodes is None and not forbidden:
             raise NotYet("cannot list the Nodes, to see whether another control "
                          "plane is in a hop")
-        others = turns_of_others(nodes, me)
         if others:
             raise NotYet(turn_message(others[0]))
         if not self.patch_annotations({ANNOTATION_TURN: hop["to"]}):
@@ -6451,7 +6451,7 @@ class Upgrader:
         the k4all-operator (v0.5.3) that names it. Write the same keys the
         operator renders (devices ovs-bridge first, force-device-detection)
         and restart this node's agent. Control planes only (cilium-config is
-        cluster-wide: the bootstrap's hop, the first, writes it), Cilium
+        cluster-wide: the first control plane's hop writes it), Cilium
         Managed only. Best effort, retried while the node is not healthy."""
         if hop.get("ciliumDevices"):
             return
@@ -8770,8 +8770,8 @@ def cmd_status(host, cfg, args, upgrader):
             info["oldIngress"] = in_the_way
     # Outside a plan, any verdict for a release after the one booted. After a
     # cluster patch, any for a release after that one: this node has no hop to
-    # it. A newer release of the cluster can also be the one of a hop that the
-    # bootstrap node does first: it syncs the manifest before it reports the
+    # it. A newer release of the cluster can also be the one of a hop that
+    # another control plane does first: it syncs the manifest before it reports the
     # release. A patch is synced only when every node runs the same release and
     # none is at work, so until then the verdict stays as it is.
     done, ahead = version, ""

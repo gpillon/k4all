@@ -1,7 +1,8 @@
 # An upgrade of several nodes
 
-The nodes go one after the other: the bootstrap node first, then the other control planes, then the workers. The normal
-way, in Headlamp, is in [Upgrade a cluster](upgrades.md#in-headlamp).
+The nodes go one after the other: the control planes, then the workers. Any control plane can be the first. Only up to the hop
+into v2.9.0 the bootstrap node, the one that created the cluster, has to go before the others: see [The hop into
+v2.9.0](#the-hop-into-v290). The normal way, in Headlamp, is in [Upgrade a cluster](upgrades.md#in-headlamp).
 
 ## The three ways
 
@@ -51,14 +52,14 @@ What each node says about its hop is in [its annotations](upgrade-internals.md#w
 
 ### The node that runs the operator
 
-The node with the operator's pod goes last among the nodes of its type. When every other pod has left it, the operator evicts its own
+The node with the operator's pod goes last among the control planes, or among the workers. When every other pod has left it, the operator evicts its own
 pod, once. The new one starts on another node, and goes on with the upgrade. That needs another node that is Ready and
 schedulable.
 
 ## From the command line
 
-Run `sudo k4all-upgrade run` on the bootstrap node. When it is Ready on the new release, go to the next control plane, and then
-to the workers, one at a time. A hop goes on when your session is lost: its lines are in the journal
+Run `sudo k4all-upgrade run` on a control plane. When it is Ready on the new release, go to the next one, and then
+to the workers, one at a time. Up to the hop into v2.9.0 begin with the bootstrap node. A hop goes on when your session is lost: its lines are in the journal
 (`journalctl -t k4all-upgrade`), and `sudo k4all-upgrade status` shows where it is.
 
 **A worker needs a drain from you.** It has no rights to evict pods. The same is true for a control plane without
@@ -77,8 +78,8 @@ The tool leaves a cordon that is yours, also after the reboot. When the drain do
 
 | `k4all-upgrade` checks | It does not check |
 |---|---|
-| a control plane does not go before the bootstrap node | that a worker goes after the control planes. It sees only that no worker gets a newer Kubernetes than the API server has |
-| a control plane does not get a newer Kubernetes than the cluster has | that only one node goes at a time |
+| one control plane at a time is in a hop: it has [the turn](#one-control-plane-at-a-time) | that a worker goes after the control planes. It sees only that no worker gets a newer Kubernetes than the API server has |
+| no control plane starts while another one runs an older release than its own | that only one worker goes at a time |
 | all nodes are Ready, on a control plane | that the pods of the node before are back |
 
 **A hop whose turn has not come waits.** That is no HOLD, and nothing is downloaded. `status` has the reason as `Waiting:`,
@@ -90,9 +91,45 @@ and so has the annotation `upgrade-message`:
 
 A reboot for another reason never starts a hop that waits.
 
-When the bootstrap node is gone for good, any control plane finishes an upgrade that keeps the Kubernetes version. For one
-that changes it, another control plane has to take its place, by hand: see
-[When the bootstrap node is lost](#when-the-bootstrap-node-is-lost).
+## One control plane at a time
+
+A control plane takes the turn before its hop changes anything, and has it until the hop is over. It is the annotation
+`k4all.magesgate.com/upgrade-turn` on its Node, with the release of the hop. The nodes settle it among themselves through the
+API, so it holds for a ClusterUpgrade, for `run` by hand and for the timer, also while no operator runs.
+
+```bash
+kubectl get nodes -o custom-columns='NODE:.metadata.name,TURN:.metadata.annotations.k4all\.magesgate\.com/upgrade-turn,PHASE:.metadata.annotations.k4all\.magesgate\.com/upgrade-phase'
+```
+
+The first control plane that finds the cluster on an older Kubernetes than its hop brings runs `kubeadm upgrade apply`. The
+others find it done, and run `kubeadm upgrade node`. Why it is so: [ADR-0031](adr/0031-the-bootstrap-is-a-phase-not-a-role.md).
+
+Another control plane waits with `one control plane at a time: <node> makes its hop to <release>`, and starts when the turn is
+free. A ClusterUpgrade drains no other node until then, and says `waiting for the hop of <node> to <release>`.
+
+**When the one that has the turn stops**, the others wait for you. Decide on that node:
+
+| What happened there | The turn | What you do |
+|---|---|---|
+| HOLD before anything changed: a check, the backup, the download | is free again | nothing for the others. The hop asks for the turn again when it goes on |
+| HOLD while `kubeadm` ran, or in the drain | stays | repair the cause, then `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` |
+| the node [went back to the image before](upgrade-stopped.md) | stays | find out why, before another control plane gets the same release. Then repeat the hop, or give it up |
+| the hop is not worth it | ends | `sudo k4all-upgrade clear-hold --abandon` |
+| the machine does not come back | ends with the Node | `kubectl delete node <node>`, and its etcd member: [When a control plane is lost](#when-the-bootstrap-node-is-lost), step 1 |
+
+When `kubeadm upgrade apply` did not end on the first one, the next control plane runs it, whole. Nothing has to be undone.
+
+### The hop into v2.9.0
+
+Up to its reboot a hop runs with the `k4all-upgrade` of the release that the node leaves. That of v2.8.x and older knows no turn,
+and runs `kubeadm upgrade apply` on the bootstrap node only. So for the hop into v2.9.0, which brings Kubernetes 1.37, and for
+every hop before it:
+
+- the bootstrap node goes first, with a ClusterUpgrade too;
+- another control plane does not start before it: `the bootstrap node <node> runs <release>`, or `run the upgrade on the
+  bootstrap node first`;
+- without a bootstrap node, another control plane has to take its place first, by hand:
+  [steps 2 and 3](#when-the-bootstrap-node-is-lost).
 
 ## Two control planes
 
@@ -102,9 +139,11 @@ nothing can change them.
 
 ## When the bootstrap node is lost
 
-The bootstrap node created the cluster. In an upgrade it goes first and runs `kubeadm upgrade apply`. As the first node, it
-also brings the components of the release at its end. These steps are for a cluster with three or more control planes whose bootstrap node
-is gone for good. A node that is only off comes back: wait for it.
+The bootstrap node created the cluster. From v2.9.0 on it is a control plane like the others: when it, or any other one, is gone
+for good, do step 1, and the upgrades go on. On a cluster with nodes older than v2.9.0 it goes first in an upgrade and
+runs `kubeadm upgrade apply`: do steps 2 and 3 too, before a hop that changes Kubernetes. The hop into v2.9.0 is one.
+
+These steps are for a cluster with three or more control planes. A node that is only off comes back: wait for it.
 
 It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
 endpoint that reaches the other control planes. When the lost node held the
@@ -128,7 +167,8 @@ them, and so can TopoLVM's controller, CoreDNS and cert-manager.
 | While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. When the k4all-operator ran on the lost node, it first shows `Idle` with no message for about 6 minutes, until the operator runs on another node. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
 | After the Node is deleted, a hop to v2.8.6 or later that keeps the Kubernetes version | Nothing stops. The first control plane that ends its hop runs the manifest sync, and the others find it done |
 | After the Node is deleted, a hop to a release before v2.8.6 that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. The tool only writes `no bootstrap Node found` in its log. With the k4all-operator v0.9.0 or later the ClusterUpgrade is Failed, `NotSynced`, and names the command of step 4. Before v0.9.0 it ends Succeeded |
-| After the Node is deleted, a hop that changes Kubernetes | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
+| After the Node is deleted, a hop that changes Kubernetes and leaves v2.9.0 or later | Nothing stops. The first control plane runs `kubeadm upgrade apply` |
+| After the Node is deleted, a hop that changes Kubernetes and leaves a release before v2.9.0, also the one into v2.9.0 | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
 | After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so do the names of k4all's own routes. Your own Ingresses keep the old `<ip>.nip.io` name, where nothing answers: change them by hand |
 
 **Who runs the manifest sync.** At the end of its hop, a control plane on v2.8.6 or later compares the release of the cluster
@@ -142,8 +182,8 @@ a newer one, so an older manifest never comes back. That is true also with a boo
 - When the API server does not answer at that moment, the hop does not fail. The node runs the new release already, waits
   with no time limit, and goes on when the API server is back. `sudo k4all-upgrade status` on the node says so as `Waiting:`.
 
-Step 1 is always necessary. Steps 2 and 3 make another control plane the bootstrap node, by hand, which an upgrade needs
-before it changes the Kubernetes version.
+Step 1 is always necessary. Steps 2 and 3 make another control plane the bootstrap node, by hand. Nodes on v2.9.0 or later do
+not need them. Older ones do, before a hop that changes the Kubernetes version.
 
 **1. Delete the Node and its etcd member.** From a control plane:
 
@@ -178,7 +218,7 @@ A machine that comes back after this step must not start as it is: its etcd
 member is gone. Install it again and join it as a new control plane. In its
 hops it finds that the cluster has the manifest, and applies none.
 
-**2. Choose the control plane that takes over.** Without a dedicated ingress
+**2. Choose the control plane that takes over** (only for nodes older than v2.9.0). Without a dedicated ingress
 IP, the ingress IP follows the bootstrap node. Within half a minute after
 step 1 it is on the first control plane by name: take that node, and it does
 not move again.
@@ -188,7 +228,7 @@ kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.status.ingress.ip}
 kubectl get nodes -o wide
 ```
 
-**3. Write the node type.** On the chosen node:
+**3. Write the node type** (only for nodes older than v2.9.0). On the chosen node:
 
 ```bash
 cat /etc/node-type                     # control
@@ -201,7 +241,7 @@ step, `kubeadm init`, from ever running on this node. Every control plane
 that joined has it; if it is missing, stop here.
 
 `k4all-upgrade` reads the file each time it runs, so the node goes first and
-runs `kubeadm upgrade apply` from now on. Within about a
+runs `kubeadm upgrade apply` in the hops up to the one into v2.9.0. Within about a
 minute the node says so in the cluster, and the operator's upgrade order and
 the ingress IP follow that annotation:
 
@@ -238,6 +278,6 @@ first, then every component, and it waits for them. So do not run it on a
 node that is behind the others. When it ends, the first command prints the
 nodes' release.
 
-**5. The next hop** starts on the new bootstrap node, as on any cluster: see
+**5. The next hop** starts on any control plane, or on the new bootstrap node when you did steps 2 and 3: see
 [Hops from the command line](#from-the-command-line), or start a
 ClusterUpgrade.

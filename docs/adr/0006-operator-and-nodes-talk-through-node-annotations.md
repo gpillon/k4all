@@ -46,6 +46,15 @@ keeps its meaning: the node is drained, run the hop.
 - One node at a time, and none while another is in its hop: a download loads
   the disk that etcd is on.
 
+## The turn of the control planes
+
+From v2.9.0 on. The nodes also talk to each other: a control plane that is in a
+hop says so in `upgrade-turn`, and no other one starts
+([ADR-0031](0031-the-bootstrap-is-a-phase-not-a-role.md)). The operator writes
+nothing there. It reads it, and drains no node while another one has the turn
+for a hop that it did not ask for. The bootstrap node is the first in its order
+only while a control plane runs a release before v2.9.0.
+
 ## Considered options
 
 - `NodeConfig.spec.upgrade.desired` and `NodeConfig.status.upgrade`, with a

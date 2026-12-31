@@ -69,8 +69,8 @@ sync puts the nginx class back; the review says when it sees one.
 ## Upgrading the cluster
 
 Every k4all upgrade can be run from **k4all > Upgrades**. The
-k4all-operator moves the nodes one at a time: the bootstrap node, then the
-other control planes, then the workers. Each release on the way is one *hop*;
+k4all-operator moves the nodes one at a time: the control planes, then the
+workers. Up to the hop into v2.9.0 the bootstrap node is the first. Each release on the way is one *hop*;
 every node reboots once per hop. A hop never skips a minor release, and a
 node takes the latest patch of its release line before moving to the next
 one (see [upgrades.md](upgrades.md)).

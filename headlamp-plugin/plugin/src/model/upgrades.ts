@@ -232,6 +232,20 @@ export function changesKubernetesMinor(change: HopChange): boolean {
 
 const ROLE_ORDER: Record<string, number> = { bootstrap: 0, control: 1, worker: 2 };
 
+/**
+ * Whether the bootstrap node goes before the other control planes: only while a
+ * control plane runs a release before v2.9.0, or reports none (the operator's
+ * UpgradeRank).
+ */
+function bootstrapGoesFirst(nodes: OrderedNode[]): boolean {
+  return nodes
+    .filter(n => n.role === 'bootstrap' || n.role === 'control')
+    .some(n => {
+      const release = parseSemver(n.release);
+      return !release || release.major < 2 || (release.major === 2 && release.minor < 9);
+    });
+}
+
 export interface OrderedNode {
   name: string;
   role: string;
@@ -253,8 +267,8 @@ function roleOfNode(node: NodeLike, nodeConfigs: NodeConfigObject[]): string {
 }
 
 /**
- * The order the operator upgrades the nodes in, one at a time: bootstrap,
- * control planes, workers. From the ClusterUpgrade status when it lists the
+ * The order the operator upgrades the nodes in, one at a time: control planes,
+ * workers. The bootstrap node is the first one up to the hop into v2.9.0. From the ClusterUpgrade status when it lists the
  * nodes, else from the cluster's Nodes.
  */
 export function upgradeOrder(
@@ -272,9 +286,12 @@ export function upgradeOrder(
             role: roleOfNode(n, nodeConfigs),
             release: n.metadata.annotations?.[NODE_RELEASE_ANNOTATION],
           }));
+  const bootstrapFirst = bootstrapGoesFirst(list);
+  const rank = (n: OrderedNode) =>
+    n.role === 'bootstrap' && !bootstrapFirst ? ROLE_ORDER.control : ROLE_ORDER[n.role] ?? 3;
   return list
     .map((n, i) => ({ n, i }))
-    .sort((a, b) => (ROLE_ORDER[a.n.role] ?? 3) - (ROLE_ORDER[b.n.role] ?? 3) || a.i - b.i)
+    .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)
     .map(({ n }) => n);
 }
 

@@ -208,7 +208,7 @@ The intermediate versions a component must pass through, one per reconcile, on i
 _Avoid_: "path" alone (a path goes through releases), stepping
 
 **Manifest sync**:
-Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the first control plane that finds the cluster on an older release does it before its hop to that release commits, which is the bootstrap node where there is one; for a cluster patch, the sync node does it, with no hop.
+Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the first control plane that finds the cluster on an older release does it before its hop to that release commits; for a cluster patch, the sync node does it, with no hop.
 _Avoid_: "sync" alone, resync (the operator re-applying a component)
 
 **Operator migration**:
@@ -240,12 +240,16 @@ The mark a node carries during its hop, which keeps the operator from reconcilin
 _Avoid_: "pause" alone (pausing a ClusterUpgrade only keeps new nodes from starting), lock
 
 **Node type**:
-A node's k4all role, fixed at install: bootstrap (the control plane that created the cluster), control (any other control plane) or worker.
+How a node was installed: bootstrap (the control plane that created the cluster), control (any other control plane) or worker. It says where a node comes from, not what it does in an upgrade: there bootstrap and control are the same.
 _Avoid_: role (Kubernetes' control-plane role covers both bootstrap and control), node kind
 
 **Bootstrap node**:
-The control plane that created the cluster. It goes first in every hop, runs the manifest sync of a hop, and is the sync node while its Node exists.
+The control plane that created the cluster. Bootstrap is a phase of a cluster's life, and the name stays with the node that did it. An upgrade does not need it, except the hop into v2.9.0 and those before. It is the sync node while its Node exists.
 _Avoid_: master, first node, primary
+
+**Turn**:
+What a control plane has while it is in a hop, and only one at a time: the mark on its Node that keeps every other control plane from starting one. The nodes settle it among themselves. It ends with the hop, and a hop that stopped after it changed something keeps it.
+_Avoid_: lock, leader, "turn" for a node that waits (its turn has not come)
 
 **Sync node**:
 The one node that syncs a cluster patch: the bootstrap node or, when no Node is annotated as one, the first Ready control plane by name. A bootstrap node that is not Ready is not passed by: the sync waits.
