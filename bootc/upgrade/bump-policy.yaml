@@ -331,9 +331,23 @@ components:
   # --- k4all's own projects: the same rules; tagging them stays human ---
   k4all-operator:
     source: github:gpillon/k4all-operator
-    # The images that the operator starts by itself: install.yaml names them.
+    # From v0.8.4 the operator's install.yaml names both images. The texts for
+    # the versions before stay: the notes of those releases need them.
     imageArgs: [--node-runner-image, --tools-image]
+    moreImages:
+      "0.8.0": &operator-0-8 >-
+        the operator also starts
+        `docker.io/library/busybox:1.37-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d`,
+        for work on the nodes, and `ghcr.io/gpillon/k4all-tools:latest`, to test
+        an NFS server
+      "0.8.1": *operator-0-8
+      "0.8.2": *operator-0-8
+      "0.8.3": *operator-0-8
+      "0.8.4": the images that it starts by itself are named in its `install.yaml`
     nodeImage: true
+    byHand: >-
+      the images that the operator starts by itself, in `moreImages` of
+      bootc/upgrade/bump-policy.yaml, when its install.yaml does not name them
     pins: [k4all-operator.version, k4all-metadata.version]
 
   k4all-addon:
