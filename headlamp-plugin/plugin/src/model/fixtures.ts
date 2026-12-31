@@ -1151,6 +1151,8 @@ export const SEED_FINDING_KINDS = [
   'RookMonBudget',
   'CephBelowMinSize',
   'CephNoRedundancy',
+  'EtcdMemberAway',
+  'RookUpdateStalls',
   'NodeNotReady',
   'PDBShort',
   'EvictionRefused',

@@ -304,11 +304,21 @@ def test_no_push_of_the_bot_goes_over_a_commit_that_it_did_not_see():
         with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
             text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", fh.read()))
         pushes += [(name, push) for push in re.findall(r"\bgit push .*", text)]
-    # push of bot-lib.sh is the one for the branches of the bot; the other one, of the history,
-    # only adds commits
-    assert [name for name, _ in pushes] == ["bot-lib.sh", "history-write.sh"]
+    # push of bot-lib.sh is the one for the branches of the bot. docs-site-write.sh replaces the
+    # branch with the built documentation. The one of the history only adds commits
+    assert [name for name, _ in pushes] == ["bot-lib.sh", "docs-site-write.sh", "history-write.sh"]
     lease = '--force-with-lease="refs/heads/${branch}:${head}"'
     assert pushes[0][1].count(lease) == 1 and '"$3:refs/heads/${branch}"' in pushes[0][1]
+    # its one branch, by name, and only over the commit that this run has read
+    with open(os.path.join(UPGRADE, "docs-site-write.sh"), encoding="utf-8") as fh:
+        docs = fh.read()
+    assert re.findall(r"(?m)^\s*(?:export |local )?branch=(\S+)", docs) == ["docs-site"]
+    assert re.findall(r"(?m)^\s*tip=(.*)$", docs) == [
+        '"$(bash bootc/upgrade/docs-site-read.sh "${work}/before")"']
+    assert pushes[1][1].split() == [
+        "git", "push", "--quiet", '--force-with-lease="refs/heads/${branch}:${tip}"', "origin",
+        '"${commit}:refs/heads/${branch}"']
+    pushes[1] = (pushes[1][0], pushes[1][1].replace("${tip}", "${head}"))
     for name, push in pushes:
         assert not re.search(r"--force|--mirror|--delete| -\w*[fd]\b| \W?\+| \W?:",
                              push.replace(lease, "")), (name, push)

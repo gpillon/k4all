@@ -25,13 +25,13 @@ The operator then installs:
 | Hangar's node agent | the Hardware tab, and PCI passthrough. It is a privileged pod on each node | `features.virt.hangar.nodeAgent: false` |
 | Hangar's guest bridge | the Files tab, the remote desktop, and most of the Guest tab: see [guest-bridge.md](guest-bridge.md) | `features.virt.hangar.guestBridge: false` |
 | the snapshot controller | snapshots of disks | |
-| the metadata service, only with `features.virt.metadata.enabled: true` | cloud-init data, SSH keys and tokens for a VM on `169.254.169.254`: see [Virtualization settings](headlamp-plugin.md#virtualization-settings-v270) | `features.virt.metadata.enabled: false` |
+| the metadata service, only with `features.virt.metadata.enabled: true` | cloud-init data, SSH keys and tokens for a VM on `169.254.169.254`: see [Virtualization settings](headlamp-plugin.md#virtualization-settings) | `features.virt.metadata.enabled: false` |
 
 The installer sets the metadata service to `true`. A cluster from before v2.7.0 has it off until somebody turns it on.
 Not every VM gets it: with the scope `Labelled` only one with the label `k4all.magesgate.com/metadata: enabled`, and none
 in a namespace that enforces PodSecurity `baseline` or `restricted`.
 
-`virtctl` is on one control plane: see [Post-install](../README.md#post-install).
+`virtctl` is on one control plane: see [virtctl](install.md#virtctl).
 
 ## KVM or emulation
 
@@ -137,7 +137,7 @@ VM shuts down. For a VM that holds its node there is `vm-stop-start`. See
 [upgrade-checks.md](upgrade-checks.md#the-fixes).
 
 **On a single node** nothing drains. The VMs shut down at the reboot. Each has its own grace period, but at most
-`podStopMaxSeconds`, which is 300 seconds by default: see [VMs on a single node](upgrades.md#vms-on-a-single-node).
+`podStopMaxSeconds`, which is 300 seconds by default: see [VMs on a single node](upgrade-drains.md#vms-on-a-single-node).
 
 **After a release with a new KubeVirt**, each VM that can move live moves again, to run with the new one (from v2.7.0).
 This move does not ask the `evictionStrategy`. A VM that cannot move keeps the old one until it stops and starts. A VM

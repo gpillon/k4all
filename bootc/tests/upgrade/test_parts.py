@@ -217,6 +217,87 @@ def test_without_the_jobs_it_is_red():
         assert verdict(jobs).returncode == 1
 
 
+# --- a pull request that changes only texts --------------------------------------
+@pytest.fixture
+def pull(suite, monkeypatch):
+    """commit(files) makes the merge of a pull request that changes them, as GitHub checks it out."""
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.org", "-C", suite.parent,
+                        *args], check=True, capture_output=True)
+
+    def commit(*files):
+        git("checkout", "-q", "-b", "change")
+        for file in files:
+            path = suite.parent / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("new")
+        git("add", "--", ".")
+        git("commit", "-q", "--allow-empty", "-m", "change")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", "-m", "merge", "change")
+
+    (suite / "test_text.py").write_text(
+        "import os, pytest\nfrom test_a import ran\nREPO = '.'\nPAGE = os.path.join(REPO, 'docs', 'x.md')\n"
+        "@pytest.fixture\ndef page():\n    return PAGE\n"
+        "def test_text(page):\n    ran('text')\n"
+        "@pytest.mark.parametrize('x', [PAGE])\ndef test_each(x):\n    ran('each')\n"
+        "def test_other():\n    ran('other')\n")
+    (suite / "test_docs_x.py").write_text("from test_a import ran\ndef test_x():\n    ran('docs')\n")
+    git("init", "-q", "-b", "main")
+    (suite.parent / ".gitignore").write_text("output\nran\n__pycache__\n.pytest_cache\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "o/r/.github/workflows/checks.yaml@refs/pull/1/merge")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(suite.parent / "output-summary"))
+    return commit
+
+
+def short(suite):
+    """What ran, and the process of the verdict on it."""
+    proc, output = run(suite, "--short")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    judge = subprocess.run(
+        [sys.executable, suite / "parts.py", "--verdict", "--short"], capture_output=True, text=True, check=False,
+        env=dict(os.environ, NEEDS=json.dumps({"tests": {"result": "success", "outputs": output}})))
+    return sorted((suite / "ran").read_text().split("\n")[:-1]), judge
+
+
+def test_only_texts_run_only_the_tests_that_read_them(suite, pull, monkeypatch):
+    pull("docs/a/x.md", "README.md")
+    ran, judge = short(suite)
+    assert ran == ["docs", "each", "text"] and judge.returncode == 0, judge.stdout
+    assert "the 3 tests that read them ran" in (suite.parent / "output-summary").read_text()
+    # the same result in a run that needs all tests, and without --short
+    [said] = [json.loads(run(suite, "--short")[1]["part-1"])]
+    given = {"tests": {"result": "success", "outputs": {"part-1": json.dumps(said)}}}
+    assert "needs all tests" in verdict(given).stdout and verdict(given).returncode == 1
+
+
+@pytest.mark.parametrize("files", [
+    [], ["docs/x.md", "bootc/x.py"], ["docs/x.md", "docs/x.py"], ["docs/errata/x.md"],
+    ["bootc/README.md"], ["docs/x\ny.md"], ["AGENTS.md"]])
+def test_anything_else_runs_all_tests(suite, pull, files):
+    pull(*files)
+    ran, judge = short(suite)
+    assert len(ran) == 13 and judge.returncode == 0 and "only texts" not in judge.stdout, judge.stdout
+
+
+@pytest.mark.parametrize("name, value", [
+    ("GITHUB_EVENT_NAME", "push"), ("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_EVENT_NAME", ""),
+    # workflow_call: GitHub names the workflow that calls
+    ("GITHUB_WORKFLOW_REF", "o/r/.github/workflows/build.yaml@refs/heads/main")])
+def test_a_run_for_main_a_tag_or_the_night_is_never_short(suite, pull, monkeypatch, name, value):
+    pull("docs/x.md")
+    monkeypatch.setenv(name, value)
+    assert len(short(suite)[0]) == 13
+
+
+def test_when_git_cannot_say_what_changes_all_tests_run(suite, pull):
+    # no merge: the last commit alone is not the whole pull request
+    assert len(short(suite)[0]) == 13
+
+
 # --- the workflow --------------------------------------------------------------
 def test_the_required_check_waits_for_every_other_job_and_is_never_skipped():
     # The rules of main ask for a check with this name. GitHub takes one that is
@@ -227,7 +308,7 @@ def test_the_required_check_waits_for_every_other_job_and_is_never_skipped():
     assert sorted(last["needs"]) == sorted(set(CHECKS) - {"lint-and-test"})
     assert last["if"] == "${{ always() }}"
     [judge] = [step for step in last["steps"] if "run" in step]
-    assert judge["run"] == "python3 bootc/tests/upgrade/parts.py --verdict"
+    assert judge["run"] == "python3 bootc/tests/upgrade/parts.py --verdict --short"
     assert judge["env"] == {"NEEDS": "${{ toJSON(needs) }}"}
     for job in CHECKS.values():
         assert "continue-on-error" not in job
@@ -246,7 +327,7 @@ def test_the_workflow_starts_every_part_and_hears_from_each():
     assert numbers == list(range(1, len(numbers) + 1))
     [step] = [step for step in job["steps"] if step.get("id") == "part"]
     assert step["run"] == \
-        "python3 bootc/tests/upgrade/parts.py ${{ matrix.part }}/${{ strategy.job-total }}"
+        "python3 bootc/tests/upgrade/parts.py ${{ matrix.part }}/${{ strategy.job-total }} --short"
     assert job["outputs"] == {"part-%d" % n: "${{ steps.part.outputs.part-%d }}" % n
                               for n in numbers}
 

@@ -30,6 +30,10 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 - arm64. Its images are built, and never started;
 - the hop of a cluster on an older cluster patch than the newest one before the release;
 - the sync of a cluster patch on a cluster that is on an older one: every sync starts from the image release;
+- the sync of a cluster patch on a cluster of one node, by the timer or through the operator: the VM test starts it with
+  `k4all-upgrade run`;
+- what comes after a sync on HOLD: `resume`, `clear-hold --abandon`, or a newer release that takes its place. The fault
+  [`cilium-agent`](#a-cluster-with-cilium) ends in such a HOLD when the cluster patch moves Cilium, and goes no further;
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
 - the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;

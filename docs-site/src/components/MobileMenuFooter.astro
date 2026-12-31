@@ -1,0 +1,13 @@
+---
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import release from '../made/release.json';
+---
+
+<div class="k4-menu-foot">
+	<nav class="doors" aria-label="k4all">
+		<a href={release.home}>Home</a>
+		<a href={release.status}>Releases</a>
+		<a href={release.repository}>GitHub</a>
+	</nav>
+	<ThemeSelect />
+</div>

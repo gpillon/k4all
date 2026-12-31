@@ -162,6 +162,7 @@ function NodeSettingsEditor({ data }: { data: K4allData }) {
             busy={pausing}
             onPause={pause}
             readiness={caps.upgradeReadiness}
+            acceptStopsAuto={caps.acceptStopsAuto}
             approvals={latest.spec?.nodes?.rollout?.approvals}
             onAnswer={canAnswer ? a => answer(a) : undefined}
             onInstead={canAnswer ? (failed, node, a) => answer(a, { failed, node }) : undefined}

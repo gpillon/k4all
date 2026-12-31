@@ -1,0 +1,22 @@
+---
+import Default from '@astrojs/starlight/components/Head.astro';
+import Releases from './Releases.astro';
+---
+
+<Default />
+<Releases />
+<script>
+	// a page can have more headings than its table of contents has room for: the one that is
+	// read stays in sight there
+	const contents = document.querySelector('.right-sidebar');
+	if (contents) {
+		new MutationObserver(() => {
+			const now = contents.querySelector<HTMLElement>('a[aria-current="true"]');
+			if (!now) return;
+			const { top, bottom } = now.getBoundingClientRect();
+			if (top < 96 || bottom > window.innerHeight - 48) {
+				contents.scrollTop += top - window.innerHeight / 3;
+			}
+		}).observe(contents, { attributes: true, attributeFilter: ['aria-current'], subtree: true });
+	}
+</script>

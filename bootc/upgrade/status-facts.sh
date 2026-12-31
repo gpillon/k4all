@@ -241,6 +241,29 @@ merged() {
     done | jq -Rn '[inputs]'
 }
 
+# The numbers of the change fragments that a release has in its tree. One without the
+# folder has none, and one that git does not know is no answer.
+fragments() {
+  git ls-tree --name-only "$1" bootc/upgrade/changes/ |
+    jq -Rn '[inputs | capture("/(?<number>[1-9][0-9]*)[.]yaml$").number | tonumber]'
+}
+
+# The titles of the pull requests that have a change fragment on main, the newest first and
+# not more than 40: a request for each. null: not known.
+titles() {
+  local number title found='[]'
+  for number in $(git ls-tree --name-only HEAD bootc/upgrade/changes/ |
+    sed -nE 's|.*/([1-9][0-9]*)\.yaml$|\1|p' | sort -rn | sed 40q); do
+    if ! title="$(get "pulls/${number}" | jq -e '.title | strings')"; then
+      echo "status-facts: no title of #${number}" >&2
+      title=null status=1
+    fi
+    found="$(jq --argjson number "${number}" --argjson title "${title}" \
+      '. + [{$number, $title}]' <<< "${found}")" || return 1
+  done
+  jq . <<< "${found}"
+}
+
 pins=(bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml)
 keep releases.json releases
 keep tags.json tags
@@ -295,6 +318,7 @@ if [ -e "${facts}/releases.json" ]; then
     for path in "${pins[@]}"; do
       keep "tags/${tag}/${path}" git show "${tag}:${path}"
     done
+    keep "tags/${tag}/fragments.json" fragments "${tag}"
   done
 fi
 
@@ -315,4 +339,7 @@ choices() {
       --facts "${work}/ready" --web "https://github.com/${GITHUB_REPOSITORY}"
 }
 if [ -e "${facts}/upstream.json" ]; then keep choices.json choices; fi
+
+# The last one: the page needs all the others more.
+keep titles.json titles
 exit "${status}"

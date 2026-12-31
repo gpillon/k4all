@@ -400,8 +400,8 @@ def test_a_restore_that_stops_halfway_leaves_readable_profiles(node):
 
 
 def test_the_docs_name_what_the_scripts_write():
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        text = fh.read().split("### A restore that fails", 1)[1].split("\n### ", 1)[0]
+    with open(os.path.join(REPO, "docs", "upgrade-reinstall.md"), encoding="utf-8") as fh:
+        text = fh.read().split("## A restore that fails", 1)[1].split("\n## ", 1)[0]
     with open(RESTORE, encoding="utf-8") as fh:
         script = fh.read()
     assert ".v1beta3.bak" in text and ".v1beta3.bak" in script
