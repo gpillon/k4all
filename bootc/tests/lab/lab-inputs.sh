@@ -10,7 +10,7 @@ case "$WORKLOADS" in
     ceph-vm)
         [ "$SCENARIO" = hop ] || [ "$SCENARIO" = sync ] || no "workloads are for the scenarios hop and sync, not $SCENARIO"
         # With two, Ceph has one monitor: it stops while that node reboots.
-        [ "$SIZE" = lab-3node ] || no "workloads need lab-3node: Ceph wants three nodes" ;;
+        case "$SIZE" in lab-3node | lab-3control) ;; *) no "workloads need lab-3node or lab-3control: Ceph wants three nodes" ;; esac ;;
     *) no "no such workloads: $WORKLOADS" ;;
 esac
 case "$VIA" in
@@ -30,6 +30,8 @@ case "$FAULT" in
     wrong-sha256) [ "$SCENARIO" = sync ] || no "$FAULT is for the scenario sync" ;;
     hold) [ "$SCENARIO $WORKLOADS" = "sync ceph-vm" ] || no "$FAULT is for the scenario sync with the workloads ceph-vm" ;;
     cilium-agent) [ "$SCENARIO $CNI" = "sync cilium" ] || no "$FAULT is for the scenario sync with the CNI cilium" ;;
+    etcd-away | address-away) [ "$SCENARIO $SIZE" = "install lab-3control" ] || no "$FAULT is for the scenario install with the size lab-3control" ;;
+    etcd-stays-away) [ "$SCENARIO $SIZE $WORKLOADS" = "hop lab-3control none" ] || no "$FAULT is for the scenario hop with the size lab-3control and no workloads" ;;
     ceph-unhealthy | lost-vmi | old-image) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
 esac

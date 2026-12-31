@@ -80,13 +80,44 @@ def test_every_change_with_its_pull_request_and_paths(repo):
         # both sides of a move, and a name with a newline
         {"commit": commits["merge"], "pullRequest": 7, "author": "gpillon",
          "merged": "2026-12-19T01:59:20Z",
-         "paths": ["a\nb", "new", "old"]},
+         "paths": ["a\nb", "new", "old"], "releases": []},
         {"commit": commits["squash"], "pullRequest": 8, "author": "k4all-release-bot[bot]",
          "merged": "2026-12-19T01:59:20Z",
-         "paths": ["squashed"]},
+         "paths": ["squashed"], "releases": []},
         {"commit": commits["direct"], "pullRequest": None, "author": None, "merged": None,
-         "paths": ["direct"]},
+         "paths": ["direct"], "releases": []},
     ]
+
+
+def test_the_releases_that_are_tagged_on_a_change(repo):
+    # an annotated tag, as a release has, and one without; v1.0.0 is where the changes start
+    path, commits = repo
+    in_git(path, "tag", "-a", "-m", "K4All", "v1.1.0", commits["merge"])
+    in_git(path, "tag", "v1.1.1-rc.1", commits["squash"])
+    in_git(path, "tag", "v1.1.1", commits["squash"])
+    in_git(path, "tag", "v1.2.0", "topic")      # not on main's own line
+    asked = [{"tag_name": "v1.1.1", "draft": True, "prerelease": True, "assets": []},
+             {"tag_name": "v1.1.0", "draft": False, "prerelease": True, "assets": [
+                 {"name": "upgrade-graph.json", "state": "uploaded"}, {"name": "promotion.json"}]},
+             {"tag_name": "v1.0.0", "draft": False, "prerelease": False, "assets": []}]
+    doc = load().fetch(path, "v1.0.0", lambda commit: [], lambda: asked)
+    assert [change["releases"] for change in doc["changes"]] == [
+        [{"tag": "v1.1.0", "prerelease": True, "assets": ["upgrade-graph.json", "promotion.json"]}],
+        # a draft and a tag alone have published nothing
+        [{"tag": tag, "prerelease": None, "assets": []} for tag in ("v1.1.1", "v1.1.1-rc.1")], []]
+    assert doc["tags"] == ["v1.0.0", "v1.1.0", "v1.1.1", "v1.1.1-rc.1", "v1.2.0", "v9.0.0"]
+
+
+def test_a_release_that_github_does_not_tell_is_an_error_and_no_gap(repo):
+    path, commits = repo
+    in_git(path, "tag", "v1.1.0", commits["merge"])
+
+    def nothing():
+        raise ValueError("no answer")
+    with pytest.raises(ValueError):
+        load().fetch(path, "v1.0.0", lambda commit: [], nothing)
+    # and nobody asks when nothing is tagged
+    assert load().fetch(path, "v1.1.0", lambda commit: [], nothing)["changes"]
 
 
 def test_a_commit_of_a_rebased_pull_request_finds_it(repo):
@@ -134,7 +165,8 @@ def test_a_checkout_that_is_older_than_the_release_is_an_error(repo, main_is_the
 def test_nothing_since_the_release_is_an_empty_list(repo):
     path, _ = repo
     subprocess.run(["git", "-C", path, "tag", "v1.0.1"], check=True)
-    assert load().fetch(path, "v1.0.1", None) == {"since": "v1.0.1", "changes": []}
+    assert load().fetch(path, "v1.0.1", None) == {
+        "since": "v1.0.1", "tags": ["v1.0.0", "v1.0.1", "v9.0.0"], "changes": []}
 
 
 # --- a merge of a moment ago -------------------------------------------------------------

@@ -126,7 +126,7 @@ class Status:
                      "vm-weekly": [a_run("2026-12-20")], "build": [a_run("2026-12-25", event="push")],
                      "lab": [a_run("2026-12-22", event="workflow_dispatch")]}
         self.since = {}
-        self.off = []
+        self.off, self.node_track = [], "report-only"
         self.only_on_a_branch = []      # GitHub lists these workflows too
         self.issues, self.pulls = [], []
         self.graph = {"releases": [{"version": "v2.7.7", "kind": "patch"},
@@ -142,6 +142,7 @@ class Status:
             for job in VM_JOBS]) for tag in self.tags}
         self.tag_pins = {"v2.7.7": dict(PINS, kubernetes="1.36.7", topolvm="17.3.0"),
                          "v2.7.8": dict(PINS, topolvm="17.3.0"), "v2.8.0": dict(PINS)}
+        self.cluster_waits = {"day": "2026-12-14", "action": "nothing", "waits": []}
         self.advisories = {"run": 900, "day": "2026-12-20", "lines": [
             "the kernel 7.0.4 (v2.8.0): nothing in the known exploited vulnerabilities",
             "Kubernetes 1.36.8 (v2.8.0): nothing in the Kubernetes CVE feed"]}
@@ -152,8 +153,8 @@ class Status:
         self.merged = []        # [(day, pins)]: how main changed since Latest, newest first
         self.missing = []       # facts that could not be fetched
         # {number: (class, title)} of the change fragments on main, and {tag: the numbers that
-        # its tree has}. title: None when GitHub did not give it
-        self.changes, self.tag_changes = {}, {}
+        # its tree has}. title: None when GitHub did not give it. lines: {number: more lines of it}
+        self.changes, self.tag_changes, self.lines = {}, {}, {}
         # what history-read.sh fetched: whether the branch is there, its files, the tags
         self.branch, self.events, self.commits = None, {}, {}
 
@@ -174,9 +175,9 @@ class Status:
                 self.upstream(name, version, OLD, APPS.get(name))
         self.merged.insert(0, (day, dict(self.pins)))
 
-    def change(self, number, release_class="node", title="fix(installer): a change", tags=()):
+    def change(self, number, release_class="node", title="fix(installer): a change", tags=(), lines=""):
         """The change of a pull request is on main, and in the trees of these tags."""
-        self.changes[number] = (release_class, title)
+        self.changes[number], self.lines[number] = (release_class, title), lines
         for tag in tags:
             self.tag_changes.setdefault(tag, []).append(number)
 
@@ -273,13 +274,13 @@ class Status:
         write(self.repo / "bootc/upgrade/bump-policy.yaml",
               yaml.safe_dump(dict(
                   {"autoMerge": "bot-owned"} if self.bot_merges else {},
-                  components=self.policy), sort_keys=False))
+                  nodeTrack=self.node_track, components=self.policy), sort_keys=False))
         write(self.repo / HOLDS, yaml.safe_dump({"holds": self.holds}))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
         write_pins(self.repo, self.pins, self.dockerfile)
         for number, (release_class, _) in self.changes.items():
             write(self.repo / ("bootc/upgrade/changes/%d.yaml" % number),
-                  "class: %s\npreReboot: false\n" % release_class)
+                  "class: %s\npreReboot: false\n%s" % (release_class, self.lines[number]))
         for name, cron in self.crons.items():       # one, or a list of them
             crons = [cron] if isinstance(cron, str) else cron
             on = {"schedule": [{"cron": each} for each in crons]} if cron else {"workflow_dispatch": None}
@@ -294,6 +295,7 @@ class Status:
                               for name in self.only_on_a_branch],
             "candidate": self.candidate, "promotion": self.promotion,
             "previous": {"unread": self.unread}, "advisories": self.advisories,
+            "cluster-waits": self.cluster_waits,
             "merged": [when(day) for day, _ in self.merged], "choices": self.choices,
             "titles": [{"number": number, "title": self.changes[number][1]}
                        for number in sorted(self.changes, reverse=True)[:40]]}

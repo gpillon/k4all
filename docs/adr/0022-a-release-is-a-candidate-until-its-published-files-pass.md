@@ -27,6 +27,12 @@ before a given-up minor
 from main when the commit of its tag is on main's own line. A merge of a release branch into
 main does not count.
 
+**The first release after one that was taken back waits for a person.** It can be older than
+the repair: prepared before the bad release was blocked, and tagged after that. Then it has
+the block and not the repair, and its tests are as green as the ones of the bad release were.
+A person makes that release anyway, so one more command costs little. After it the
+promotion goes on by itself.
+
 **A minor waits for a person.** No path skips a minor
 ([ADR-0001](0001-minor-releases-are-mandatory-stops.md)), so a bad one cannot be blocked
 like a patch, and it can change what no rollback undoes. The yes is given in a GitHub

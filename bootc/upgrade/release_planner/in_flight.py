@@ -10,8 +10,8 @@ from release_planner import bot_branches, candidates, code, versions
 # The promotion runs every Thursday and wants a release that is 24 hours old
 # (k4all#254): when nothing is wrong, a release waits for 8 days at most.
 NORMAL = datetime.timedelta(days=8)
-# For what a person may need some weeks: a release branch, or the node patch or the minor
-# that a change on main waits for. The cluster track runs every two weeks.
+# For what a person may need some weeks: a release branch, a draft release, or the node patch
+# or the minor that a change on main waits for. The cluster track runs every two weeks.
 LONG = datetime.timedelta(days=28)
 
 # A final version that is tagged and not the Latest release yet. hangs: it
@@ -20,12 +20,14 @@ Release = collections.namedtuple("Release", "tag hangs since")
 
 # Why the cluster track cuts nothing now. why: what waits and what a person can do, the
 # same text in each run. hangs: a person has to look, for most because it is there for
-# longer than it should be. since: since when it is there, a time in UTC, or None for a
-# draft, which has no date.
+# longer than it should be. since: since when it is there, a time in UTC.
 Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
 BRANCH = "bot/release"          # or bot/release.2 and so on: bot_branches.py
+# {track: the branch of its own release pull request}
+# "minor" is no track: a person merges that one, and tags the merge (k4all#265)
+BRANCHES = {"cluster": BRANCH, "node": "bot/node-track", "minor": "bot/minor-release"}
 # A branch with one of these names and a version is somebody's release: release/v2.8.3,
 # release-v2.8.3. One without a version (release-notes-typo) is not.
 OF_A_RELEASE = ("release/", "release-")
@@ -76,11 +78,14 @@ def rehearsals(tags, now):
                  too_old(tags[last], now), tags[last])]
 
 
-def drafts(latest, names):
-    """[Hold] for the draft releases ``names`` that are newer than ``latest``. Only a token
-    that may write sees a draft. The date that GitHub gives can be the one of its commit."""
+def drafts(latest, names, changed, now):
+    """[Hold] for the draft releases ``names``, which have no tag, that are newer than
+    ``latest``. Only a token that may write sees a draft. changed: {name: when somebody
+    changed it last}. KeyError, ValueError."""
     tool = versions.tool()
-    return [Hold("%s is a draft release on GitHub: somebody prepares it" % name, False, None)
+    return [Hold("%s is a draft release on GitHub and has no tag: somebody prepares it, or a build "
+                 "that was cancelled left it. If nobody does, delete that draft" % name,
+                 too_old(changed[name], now, LONG), changed[name])
             for name in sorted(names) if tool.is_version(name)
             and tool.parse_version(name) > versions.release_key(latest)]
 
@@ -106,10 +111,21 @@ def entry(version, begun, when, now):
                 too_old(when, now), when)
 
 
-def is_the_bots(pull):
-    """Whether an open pull request is the release bot's own release pull request."""
+def of_a_track(version, track, when, now):
+    """The Hold of an entry on main without a tag that the release bot wrote, for the one of
+    another track, or of a node track that does not tag. ValueError, TypeError."""
+    who = ("the node track prepared that release, and a person tags the merge of its pull request, or its "
+           "next run does when `nodeTrack` is `node-patch`"
+           if track == "node" else "the cluster track began that release, and its next run tags it")
+    return Hold("releases.yaml on main lists %s, which has no tag: %s" % (version, who),
+                too_old(when, now), when)
+
+
+def is_the_bots(pull, branch=BRANCH):
+    """Whether an open pull request is the release bot's own release pull request, from
+    ``branch`` or a later name of it."""
     return (pull["sameRepo"] is True and bot_branches.is_the_bots(pull)
-            and bot_branches.is_one_of(BRANCH, pull["headRef"]))
+            and bot_branches.is_one_of(branch, pull["headRef"]))
 
 
 def _of_a_release(name, latest):
@@ -120,19 +136,22 @@ def _of_a_release(name, latest):
                for prefix in OF_A_RELEASE)
 
 
-def pulls(latest, on_main, found, now):
+def pulls(latest, on_main, found, now, branch=BRANCH):
     """([Hold], [line]) for the open release pull requests: a Hold for one of somebody who
     can write here, or of whom GitHub does not say it, and a line for one of a stranger,
     which is left out. One of a fork is none. Anybody can open both, and only we decide what
     stops the track. Once it is merged, its entry on main counts. on_main: the versions that
     releases.yaml of main lists. found: [({number, author, headRef, sameRepo, created,
     permission}, the versions of its releases.yaml, None when that cannot be read, or an
-    empty list when it does not change the file)]. KeyError, ValueError."""
+    empty list when it does not change the file)]. branch: of the track that asks: its own
+    pull request holds nothing, and the one of the other track does. KeyError, ValueError."""
     holds, left_out = [], []
     for pull, listed in found:
         permission = pull["permission"]
-        if is_the_bots(pull) or not pull["sameRepo"]:
+        if is_the_bots(pull, branch) or not pull["sameRepo"]:
             continue
+        if any(is_the_bots(pull, each) for each in BRANCHES.values()):
+            permission = "write"        # GitHub says it of no App
         new = sorted(set(listed or ()) - set(on_main), key=versions.tool().parse_version)
         if listed is None:
             why = "it changes releases.yaml, and its versions cannot be read"

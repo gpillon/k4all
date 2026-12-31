@@ -4,10 +4,14 @@
 # WORK_DIR/monitor.sock, to press a key on the keyboard of a VM that stands still. All the
 # rest is QEMU's own: LAB_QEMU. A longer path than a socket may have would keep
 # QEMU from starting: then there is no monitor.
+# INSTALLER_LOG, a file: the installer writes its whole log to a port with this name, when there is
+# one. It is the last device, so the network card keeps its place and its name.
 : "${WORK_DIR:?}"
-MONITOR=()
+MONITOR=() LOG=()
 case " $* " in
     *" -name k4all-install "*)
-        [ "${#WORK_DIR}" -gt 90 ] || MONITOR=(-monitor "unix:$WORK_DIR/monitor.sock,server=on,wait=off") ;;
+        [ "${#WORK_DIR}" -gt 90 ] || MONITOR=(-monitor "unix:$WORK_DIR/monitor.sock,server=on,wait=off")
+        [ -z "${INSTALLER_LOG:-}" ] || LOG=(-device virtio-serial-pci -chardev "file,id=installer,path=$INSTALLER_LOG"
+            -device "virtserialport,chardev=installer,name=org.fedoraproject.anaconda.log.0") ;;
 esac
-exec "${LAB_QEMU:?}" "$@" "${MONITOR[@]}"
+exec "${LAB_QEMU:?}" "$@" "${MONITOR[@]}" "${LOG[@]}"

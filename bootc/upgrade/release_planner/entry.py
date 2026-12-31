@@ -64,7 +64,7 @@ def broken_rules(doc, version):
 
 
 # --- the texts -------------------------------------------------------------------------
-def _said(moves):
+def said_of(moves):
     """MetalLB v0.16.2, Rook 1.21.6: the new versions, without the intermediate ones."""
     return ", ".join("%s %s" % (move.entry.name, one_line(move.new) if move.new else "(removed)")
                      for move in moves if not move.step)
@@ -73,7 +73,7 @@ def _said(moves):
 def graph_notes(image, moves, operator):
     """The short notes of the entry, which the Upgrades page shows. They name the
     operator that the release brings, moved or not."""
-    said = _said([move for move in moves if move.entry.name != OPERATOR])
+    said = said_of([move for move in moves if move.entry.name != OPERATOR])
     return ("%s The nodes stay on %s: no node is drained or rebooted. It comes with %s %s. The "
             "release notes have what changes, and the new images for a mirror."
             % ("Updates of the cluster's components: %s." % said if said else

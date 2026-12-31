@@ -446,11 +446,10 @@ def test_the_reason_leaves_the_vm_test(tmp_path):
 
 
 def test_a_download_that_does_not_end_its_step_leaves_nothing():
-    # the only one: with the graph of the Latest release the plan goes on without the
-    # digest of the tag (test_published_checks.py)
+    # the only one: the test of a build has the digest that the build pushed, and goes on
+    # without what the tags name (test_release_images.py)
     lines = [line for name in ("kind-e2e.yaml", "vm-test.yaml")
              for job in workflow(name)["jobs"].values() for s in job["steps"]
              for line in s.get("run", "").splitlines()
-             if re.search("download\\.sh|DOWNLOAD_FAILED|\\|\\| TAGGED=", line)]
-    assert [line.strip() for line in lines if re.search("DOWNLOAD_FAILED=|TAGGED=", line)] == \
-        ['TAGGED=$(DOWNLOAD_FAILED= tagged) || TAGGED=""']
+             if re.search("DOWNLOAD_FAILED|\\|\\| TAGGED=", line)]
+    assert [line.strip() for line in lines] == ['TAGGED=$(DOWNLOAD_FAILED= named "$NAME") || TAGGED=""']

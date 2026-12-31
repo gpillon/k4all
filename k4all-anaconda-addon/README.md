@@ -44,12 +44,29 @@ Add the following to your kickstart file:
 
 | Option | Values | Default | Description |
 |--------|--------|---------|-------------|
-| `--role` | bootstrap, control, worker | bootstrap | Node role in the cluster |
+| `--role` | bootstrap, control, worker | none: the page asks for it | Node role in the cluster |
 | `--cni` | calico, cilium | calico | The cluster's CNI: a bootstrap node only. A control plane or a worker joins the cluster's CNI and keeps none in its `/etc/k4all-config.yaml` |
 | `--ha` | none, kubevip | none | High availability type. `keepalived` is refused from k4all v2.8.0: see [Keepalived to kube-vip](https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip) |
+| `--api-control-endpoint` | an address | none | The virtual IP of the control plane: a free address of the nodes' network. `--ha=kubevip` needs it |
 | `--virt` | flag | off | Enable KubeVirt virtualization |
 | `--argocd` | flag | off | Enable ArgoCD GitOps |
 | `--firewalld` | flag | off | Enable firewalld (the CNI's ports open, and its interfaces go in the default zone, once the CNI runs on the node: `k4all-cni-firewalld`) |
+
+A cluster with more than one control plane needs a virtual IP. Its first node:
+
+```kickstart
+%addon com_k4all_installer --role=bootstrap --cni=calico --ha=kubevip --api-control-endpoint=192.0.2.10
+%end
+```
+
+`--api-control-endpoint-subnet` is still accepted, and nothing uses it: kube-vip
+announces the one address.
+
+With `text --non-interactive` an option that is missing stops the install. The
+installer names it on its screen, in its log and on a serial console that the
+kernel's `console=` names: the
+role, the address of `--ha=kubevip`, an ingress controller, or the addresses of
+two ingress controllers.
 
 A refused option or value is a kickstart error with the line of the `%addon`
 section, before any disk step. From k4all v2.8.0 the `--ingress-nginx*`

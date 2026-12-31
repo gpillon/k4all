@@ -606,6 +606,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 20
+    concurrency:
+      group: cut-a-release   # the node track has it too: the two never merge or tag at once
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read

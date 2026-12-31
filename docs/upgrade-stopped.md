@@ -81,8 +81,8 @@ sudo k4all-upgrade sync-manifest
 
 When the ReleaseManifest got there in another way, `sudo k4all-upgrade clear-hold --sync-done` takes the line away.
 
-When a ClusterUpgrade had asked for the hop, retry it to start again: see [Operator-driven
-upgrades](upgrade-several-nodes.md#with-a-clusterupgrade).
+When a ClusterUpgrade had asked for the hop, it stops too. What takes it on:
+[A step that you gave up](upgrade-several-nodes.md#a-step-that-you-gave-up).
 
 ## The node went back to the release before
 

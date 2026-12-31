@@ -61,6 +61,21 @@ def add_months(day, months):
                        day=min(day.day, calendar.monthrange(year, month)[1]))
 
 
+def date_of(facts, name):
+    """The end of life of the line of ``name`` that the Containerfile pins. FactError."""
+    [(source, arg, pattern)] = [each[1:] for each in PRODUCTS if each[0] == name]
+    return end_of_life(facts.json(source), pinned_line(facts.repo_path("bootc/Containerfile"), arg, pattern))
+
+
+def is_near(date, today):
+    return date <= add_months(today, MONTHS_BEFORE)
+
+
+def warned(facts):
+    """The products for which check() is red because of the date, by name. FactError."""
+    return [name for name, *_ in PRODUCTS if is_near(date_of(facts, name), facts.today)]
+
+
 def check(facts):
     red, lines = [], []
     for name, source, arg, pattern in PRODUCTS:
@@ -73,7 +88,7 @@ def check(facts):
             red.append("could not check the end of life of %s: %s" % (what, exc))
             continue
         line = "%s reaches end of life on %s" % (what, date)
-        if date <= add_months(facts.today, MONTHS_BEFORE):
+        if is_near(date, facts.today):
             red.append("%s, within %d months or past: plan the next minor release"
                        % (line, MONTHS_BEFORE))
         else:
