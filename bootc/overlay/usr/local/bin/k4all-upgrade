@@ -949,6 +949,8 @@ def _plain(version):
 # Removed), because its uninstall would break what runs on it: KubeVirt while
 # VMs exist. The component stays Installed at the version it runs.
 UNINSTALL_REFUSED = "uninstall refused: "
+# ... and that of one that goes after another one, which it names.
+UNINSTALL_QUEUED = re.compile(r"uninstall queued: waiting for (\S+) to be ")
 # The reasons k4all-operator gives the ReleaseManifest's Ready condition at the
 # end of a reconcile, once it looked at every component (setReadySummary). The
 # others, like UpgradeInProgress or MigrationFailed, come before that.
@@ -986,6 +988,25 @@ def uninstall_refusals(cr):
     return refused
 
 
+def behind_refusals(cr):
+    """{component}: those whose uninstall waits for one that the operator
+    refuses to uninstall, directly or behind others that wait for it."""
+    observed = (((cr or {}).get("status") or {}).get("components")) or {}
+    behind = {}
+    for name, st in observed.items():
+        queued = UNINSTALL_QUEUED.match((st or {}).get("message") or "")
+        if queued:
+            behind[name] = queued.group(1)
+    kept = {name for name, _ in uninstall_refusals(cr)}
+    found = set()
+    while True:
+        more = {name for name, first in behind.items()
+                if first in kept | found} - found
+        if not more:
+            return found
+        found |= more
+
+
 def failed_component_messages(cr, names):
     """{component: the operator's message, one bounded line} for ``names``."""
     observed = (((cr or {}).get("status") or {}).get("components")) or {}
@@ -999,12 +1020,14 @@ def components_settled(cr):
     A component is settled when the operator reports it in a final state
     and, for a pinned version, has installed exactly that version. One
     whose uninstall the operator refuses is settled too: it waits on the
-    user (delete what runs on it, or set it Unmanaged), not on the hop.
+    user (delete what runs on it, or set it Unmanaged), not on the hop. So
+    is one that is queued behind it: k4all-metadata, which has another
+    version in every release with a new operator, behind KubeVirt.
     """
     spec = ((cr or {}).get("spec") or {}).get("components") or {}
     status = (cr or {}).get("status") or {}
     observed = status.get("components") or {}
-    refused = {name for name, _ in uninstall_refusals(cr)}
+    refused = {name for name, _ in uninstall_refusals(cr)} | behind_refusals(cr)
     failed, waiting = [], []
     for name, comp in sorted(spec.items()):
         management = comp.get("management") or "Managed"

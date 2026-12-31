@@ -33,7 +33,8 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    goes back to the image before, once, and stops in HOLD.
 7. **Sync**, only on the bootstrap node, and only for a release that changes components. The tool writes the new ReleaseManifest
    and waits for the operator, then for the components. What fails here is a HOLD, and the node stays on the new release.
-   - A component with `uninstall refused:` holds nothing. It waits for you, and `status` shows it: see
+   - A component with `uninstall refused:` holds nothing, and from v2.8.5 neither does one that waits behind it
+     (`uninstall queued:`). It waits for you, and `status` shows it: see
      [Components that are turned off](#components-that-are-turned-off).
    - After a new operator, and with a Cilium that k4all manages, the node waits until that operator has checked Cilium, 5
      minutes at most. It restarts its own Cilium agent when the settings changed.
