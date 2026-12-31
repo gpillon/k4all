@@ -219,3 +219,25 @@ def test_the_unit_rewrites_the_block_at_every_boot_after_a_restore():
     assert "systemctl enable k4all-login-info.service" in read(BOOTC, "Containerfile")
     assert os.access(SCRIPT, os.X_OK)
 
+
+# --- a control plane that is older than its kubelet ---------------------------------------
+@pytest.mark.parametrize("control_plane, kubelet, warns", [
+    ("1.35.12", "1.36.8", True), ("1.36.6", "1.36.10", True), ("1.36.8", "1.36.8", False),
+    ("1.36.9", "1.36.8", False),        # kubeadm is through, the reboot comes
+    ("", "1.36.8", False), ("1.35.12", "", False)])
+def test_the_login_warns_of_a_control_plane_that_is_older_than_the_kubelet(
+        node, tmp_path, control_plane, kubelet, warns):
+    program = tmp_path / "bin" / "kubelet"
+    program.write_text("#!/bin/bash\necho 'Kubernetes v%s'\n" % kubelet)
+    program.chmod(0o755)
+    manifests = tmp_path / "root" / "etc" / "kubernetes" / "manifests"
+    manifests.mkdir(parents=True)
+    if control_plane:
+        for name in ("kube-apiserver", "kube-controller-manager", "kube-scheduler"):
+            (manifests / (name + ".yaml")).write_text(
+                "spec:\n  containers:\n  - name: %s\n    image: registry.k8s.io/%s:v%s\n"
+                % (name, name, control_plane))
+    out = node.run().stdout
+    assert ("WARNING: the control plane of this node runs Kubernetes %s, older than its kubelet (%s)."
+            % (control_plane, kubelet) in out) is warns
+    assert ("sudo k4all-upgrade status" in out) is warns and "Welcome!" in out

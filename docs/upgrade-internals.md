@@ -12,7 +12,9 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    - the API server answers and all nodes are Ready. After a boot that can take a minute, so a control plane waits up to 5;
    - it is this node's turn: see [Hops from the command line](upgrade-several-nodes.md#from-the-command-line);
    - the drain of this node can end: see [Drains that never end](upgrade-drains.md#drains-that-never-end);
-   - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one.
+   - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one;
+   - from v2.8.5, the release is at most one Kubernetes minor ahead of the control plane of this node. Only a control plane that
+     [a restore left behind](upgrade-stopped.md#the-control-plane-is-older-than-the-kubelet) can meet one.
 2. **Backup**, to `/var/lib/k4all/upgrade/backup/<from>-<to>/`. On a control plane that is etcd, the certificates and the
    settings, on a worker the settings of the kubelet.
 3. **Stage.** The node downloads the image. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
@@ -20,6 +22,13 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
 4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
    the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
    supports that. After a HOLD here, `kubeadm` runs again, unless it had ended well.
+   - `kubeadm` restarts etcd. From v2.8.5 it waits 10 minutes for it, not 2: with many PVCs on the node etcd comes back late.
+     The tool writes this into `/var/lib/k4all/upgrade/kubeadm-upgrade.yaml`, and tries a `kubeadm` that failed once more.
+   - From v2.8.5 the tool then asks the API server of this node for its version, not the API address of the cluster, where
+     another control plane can answer. It waits for it up to `apiserverReadyTimeoutMinutes`.
+   - From v2.8.5 "new" is judged by the older of the kubelet and the control plane of this node, which is read from its static
+     pods. A control plane that [a restore left behind](upgrade-stopped.md#the-control-plane-is-older-than-the-kubelet) comes up in
+     the next hop.
 5. **Drain and reboot.** A control plane drains itself. A worker waits until [somebody drains it](upgrade-several-nodes.md). A
    single node is not drained.
    - While it drains, the node has the label `k4all.magesgate.com/draining=true`, so that the k4all-operator goes to another

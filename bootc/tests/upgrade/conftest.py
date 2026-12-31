@@ -188,6 +188,10 @@ def json_patch(doc, ops):
     return doc
 
 
+# How kubectl is sent to the API server of the fake control plane itself.
+OWN_API = "--server=https://127.0.0.1:6443"
+
+
 class FakeHost(ku.Host):
     """A bootc node with an in-memory cluster."""
 
@@ -215,6 +219,12 @@ class FakeHost(ku.Host):
         self.patches = []           # annotation changes, in order
         self.kubelet_name = None    # Node name when it is not the hostname
         self.apiserver_up = True
+        # The address in admin.conf is at another control plane, whose API
+        # server runs this version; None: it is at this node
+        self.address_elsewhere = None
+        # What this node's own API server answers `kubectl version`, one after
+        # the other, before its real answer: a version, or None for no answer
+        self.own_api_first = []
         self.forbid_patch = False   # NodeRestriction refusing the patch
         self.readyz_failures = 0    # /readyz answers that fail before "ok"
         self.readyz_calls = 0
@@ -312,7 +322,27 @@ class FakeHost(ku.Host):
         self.kubelet_restart_rc = 0  # rc of `systemctl restart kubelet`
         if role != "worker":
             self.write("/etc/kubernetes/manifests/etcd.yaml", "fake\n")
+            self.static_pods(kubernetes)
         self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
+
+    def static_pods(self, version):
+        """What kubeadm writes, as far as the tool reads it."""
+        for path in ku.CONTROL_PLANE_MANIFESTS:
+            name = os.path.basename(path)[:-len(".yaml")]
+            self.write(path, json.dumps(
+                {"kind": "Pod", "metadata": {"annotations": {
+                    ku.APISERVER_ENDPOINT_ANNOTATION: "192.0.2.11:6443"}},
+                 "spec": {"containers": [{
+                     "command": [name, "--advertise-address=192.0.2.11"],
+                     "image": "registry.k8s.io/%s:v%s" % (name, version)}]}}))
+
+    def control_plane_of_a_backup(self, version):
+        """The etcd and the static pods come from a backup, the kubelet from
+        the image."""
+        self.apiserver = self.cluster_version = version
+        self.cluster_config["kubernetesVersion"] = "v" + version
+        self.kube_proxy = "registry.k8s.io/kube-proxy:v" + version
+        self.static_pods(version)
 
     # --- environment ---------------------------------------------------
     def now(self):
@@ -554,13 +584,19 @@ class FakeHost(ku.Host):
                 return Proc(fh.read().split()[-1] + "\n")
         if args[:2] == ["upgrade", "apply"]:
             target = args[2].lstrip("v")
+            if ku.minors_apart(self.apiserver, target) > 1:
+                return Proc(returncode=1, stderr='Specified version to upgrade to "v%s" is too '
+                            "high; kubeadm can upgrade only 1 minor version at a time" % target)
             self.apiserver = target
+            self.static_pods(target)
             self.cluster_version = target
             self.cluster_config["kubernetesVersion"] = "v" + target
             if self.kube_proxy:
                 self.kube_proxy = "registry.k8s.io/kube-proxy:v" + target
             return Proc()
         if args[:2] == ["upgrade", "node"]:
+            if self.exists(ku.APISERVER_MANIFEST):
+                self.static_pods(self.cluster_config["kubernetesVersion"].lstrip("v"))
             return Proc()
         if args[:2] == ["config", "migrate"]:
             new = args[args.index("--new-config") + 1]
@@ -657,7 +693,15 @@ class FakeHost(ku.Host):
                 return Proc(returncode=1, stderr=READYZ_NOT_READY)
             return Proc("ok" if self.node_is_ready else "")
         if args[:1] == ["version"]:
-            return Proc(json.dumps({"serverVersion": {"gitVersion": "v" + self.apiserver}}))
+            answer = self.apiserver
+            if OWN_API not in args:
+                answer = self.address_elsewhere or answer
+            elif self.own_api_first:
+                answer = self.own_api_first.pop(0)
+            if answer is None:
+                return Proc(returncode=1, stderr="The connection to the server "
+                            "127.0.0.1:6443 was refused")
+            return Proc(json.dumps({"serverVersion": {"gitVersion": "v" + answer}}))
         if args[:1] == ["annotate"]:
             key = args[3]
             if key.endswith("-"):
