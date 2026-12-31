@@ -1,7 +1,8 @@
 # Pods and VMs that a drain meets
 
 Before a node reboots, its pods go to other nodes. That is the drain. Two kinds of pods would hold it for ever, so k4all
-looks for them first and changes nothing when it finds one. A single node is not drained.
+looks for them first and changes nothing when it finds one. A single node is not drained, and
+[the only control plane](upgrade-several-nodes.md#the-only-control-plane) keeps the pods that no other node can take.
 
 ## Drains that never end
 
@@ -95,7 +96,9 @@ From vNEXT an approval without that decision does not count, and an Accept is fo
 later with the same name holds its node again.
 
 A ClusterUpgrade then goes on by itself, and so does a HOLD in PREFLIGHT at its next check. On a single node nothing is
-drained, and the pod starts again after the reboot.
+drained, and the pod starts again after the reboot. From vNEXT a ClusterUpgrade leaves such a pod on
+[the only control plane](upgrade-several-nodes.md#the-only-control-plane) too, unless its `restartPolicy` is `Never` or
+`OnFailure`.
 
 ### A VM without a VirtualMachine
 

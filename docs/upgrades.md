@@ -82,7 +82,8 @@ The order, the drains, and the way without a ClusterUpgrade: [An upgrade of seve
 
 ## While it runs
 
-A hop downloads the image, drains the node, reboots it, and then brings the components of the release. On the node:
+A hop downloads the image, drains the node, reboots it, and then brings the components of the release. The drain of
+[the only control plane](upgrade-several-nodes.md#the-only-control-plane) leaves what no other node can take. On the node:
 
 ```bash
 sudo k4all-upgrade status

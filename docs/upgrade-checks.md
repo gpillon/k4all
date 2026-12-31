@@ -61,13 +61,18 @@ Each finding has a `severity`, a `kind`, the `object` it is about, a `message`, 
 |---|---|---|
 | **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `RemediationFailed`; while a node drains, `EvictionRefused` |
 | **Disrupts** | something goes down for the reboot, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
-| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget` |
+| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `DNSElsewhere`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget` |
 
 Two of them can have either of the two lower severities:
 
 - `Capacity` disrupts when what moves does not fit on the other nodes, or may push other pods off a node there. It is
   Info when it fits, and takes more than 80 % of what is free;
 - `SingleNodeShortStop` disrupts when a pod asks for more time to stop than the reboot gives it (`podStopMaxSeconds`).
+  It is for a single node, and for the pods that stay on the only control plane.
+
+On [the only control plane](upgrade-several-nodes.md#the-only-control-plane) of several nodes `StopsAtReboot` counts the
+pods that the drain leaves there, too. A budget that allows fewer pods away than stay blocks as one that refuses an
+eviction does, with the same fixes, and an answer that you gave for it counts.
 
 With more nodes, a VM with `VMShutdown` is often one that could move live. It shuts down because it has no
 `evictionStrategy`: see [VMs in an upgrade](virtualization.md#vms-in-an-upgrade). On a single node every VM shuts down,
