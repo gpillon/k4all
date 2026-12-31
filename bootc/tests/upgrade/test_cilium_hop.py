@@ -304,7 +304,7 @@ def run_sync(host, hangar="v0.3.1", components_wait=True):
                yaml.safe_dump(manifest_with("v0.7.4", hangar)))
     up = upgrader(host)
     if not components_wait:
-        up._wait_components = lambda kc, state, **waits: \
+        up._wait_components = lambda kc, state: \
             host.log("components reconciled") or []
     start = host.now()
     up.sync({"hop": {"syncManifest": True}})
@@ -484,14 +484,21 @@ def test_a_manifest_that_changes_nothing_is_not_waited_for(sync_host):
     assert sync_new_values(sync_host) == 0
 
 
-@pytest.mark.parametrize("metadata,condition", [
-    ({}, {"observedGeneration": 25, "status": "True"}),
-    ({"generation": 26}, {"status": "True"}),           # an operator that tells none
-    ({"generation": 26}, None),
-    ({"generation": 26}, {"observedGeneration": 26, "status": "False",
-                          "reason": "UninstallRefused"}),
+BEHIND = {"observedGeneration": 25, "status": "True"}
+
+
+@pytest.mark.parametrize("generation,condition,operator,unseen", [
+    (26, BEHIND, {"version": "v0.8.4"}, True),
+    (None, BEHIND, {"version": "v0.8.4"}, False),
+    (26, {"status": "True"}, {"version": "v0.8.4"}, False),     # it tells none
+    (26, None, {"version": "v0.8.4"}, False),
+    (26, {"observedGeneration": 26, "status": "False", "reason": "UninstallRefused"},
+     {"version": "v0.8.4"}, False),
+    (26, BEHIND, {"version": "v0.8.4", "management": "Unmanaged"}, False),
+    (26, BEHIND, None, False),
 ])
-def test_what_does_not_say_that_the_operator_is_behind(metadata, condition):
-    conditions = [dict(condition, type="Ready")] if condition else []
-    assert ku.manifest_unseen({"metadata": metadata,
-                               "status": {"conditions": conditions}}) is None
+def test_when_the_operator_is_behind(generation, condition, operator, unseen):
+    cr = {"metadata": {"generation": generation} if generation else {},
+          "spec": {"components": {"k4all-operator": operator} if operator else {}},
+          "status": {"conditions": [dict(condition, type="Ready")] if condition else []}}
+    assert bool(ku.manifest_unseen(cr)) == unseen
