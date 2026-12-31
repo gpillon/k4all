@@ -13,7 +13,6 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
-from test_release_planner_holds import HOLDS
 
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/1"
 BOT_EMAIL = "369203270+k4all-release-bot[bot]@users.noreply.github.com"
