@@ -29,6 +29,16 @@ Amended on 2026-12-24, for [ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-
   the image release. A fix to that work reaches cluster patches only with a
   later node release.
 
+## Kubernetes before the reboot
+
+Amended on 2026-12-31, for [ADR-0030](0030-the-new-tool-does-the-kubernetes-work-before-the-reboot.md).
+
+- In a hop that leaves v2.8.7 or a later release, the tool of the release that the node **enters** does the work on
+  Kubernetes before the reboot: the hooks and `kubeadm upgrade`. The tool of the release that the node leaves starts it,
+  from the staged image, and does everything else up to the reboot.
+- It does this step itself when the staged tool cannot take over. So what a hop needs before its reboot still has to ship
+  before the release that needs it.
+
 ## Consequences
 
 - A published tool cannot be fixed for the work before the reboot. It does
