@@ -11,6 +11,11 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    - no other image is staged, and there is enough space;
    - the API server answers and all nodes are Ready. After a boot that can take a minute, so a control plane waits up to 5;
    - it is this node's turn: see [Hops from the command line](upgrade-several-nodes.md#from-the-command-line);
+   - on a control plane, no bridge or network of the Network page is in work. From v2.8.5 the hop also waits for a change
+     that nobody confirmed and that could not be undone on a node, until that is repaired or accepted.
+     `k4all-upgrade status` has the network, the node and the command that accepts it. The tool of an older release does
+     not wait for that. So with several control planes, make no network change with a time to confirm until every control
+     plane runs v2.8.5;
    - the drain of this node can end: see [Drains that never end](upgrade-drains.md#drains-that-never-end);
    - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one;
    - from v2.8.5, the release is at most one Kubernetes minor ahead of the control plane of this node. Only a control plane that
