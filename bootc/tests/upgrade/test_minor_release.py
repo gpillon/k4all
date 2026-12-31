@@ -125,6 +125,8 @@ def test_the_pull_request_lists_what_the_bot_did_not_make(minor):
         assert text in left, left
     assert "Not made: Fedora 46" in said
     assert "**The bot never merges, tags or publishes a minor: a person does.**" in decision["body"]
+    # a person looks for the third lab run among the checks, and it can be that nothing starts it (#437)
+    assert "when `lab.yaml` has that size, one on three control planes: the job `tested`" in decision["body"]
 
 
 def test_fedora_moves_when_its_end_comes_first(minor):
