@@ -60,7 +60,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | Workflow | It does | When | Switch in `bump-policy.yaml` |
 |---|---|---|---|
 | `cluster-track.yaml` | moves the versions with a small update, in one pull request, and merges it. Then it cuts a cluster patch | Monday 06:17, 12:17 and 18:17, in even ISO weeks. By hand: a dry run | `autoMerge` for the merge, `autoCut` for the cut |
-| `node-track.yaml` | writes the pull request of the quarter's node patch, and starts the build of its branch. With `nodeTrack: node-patch` it waits for that build, merges the pull request and tags the merge: [releasing.md](releasing.md#the-node-track-prepares-a-node-patch) | Monday 04:47, 10:47 and 16:47, in January, April, July and October, and when the watch starts it. By hand: a dry run | `nodeTrack` |
+| `node-track.yaml` | writes the pull request of the quarter's node patch, and starts the build of its branch. With `nodeTrack: node-patch` it waits for that build, merges the pull request and tags the merge: [releasing.md](releasing.md#the-node-track-prepares-a-node-patch) | Monday 04:47, 10:47 and 16:47, in January, April, July and October, and when the watch starts it. By hand: a dry run | `nodeTrack`, and `criticalAdvisories` for the start by the watch |
 | `ready-updates.yaml` | keeps a pull request for each bigger update, and never merges one | every day 04:41 and 07:41, and when `main` changes a hold, a pin or the policy. By hand: a dry run | `readyUpdates` |
 | `update-answers.yaml` | writes the answers "Later" and "No" into `holds.yaml` | when somebody answers, and every day 05:23. By hand: a dry run | `updateAnswers` |
 
