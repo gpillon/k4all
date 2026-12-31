@@ -20,6 +20,14 @@ when an entry has `digest`, then cannot match what bootc staged (bootc
 reports the platform manifest's digest) and stops in HOLD at STAGE. Those
 tools ignore keys they do not know, so they keep using the release tags.
 
+It is the digest of --digest, which the release job gives for the image that its
+own run pushed, else the `indexDigest` of the entry in releases.yaml, else
+(--resolve-digests) what the release's tag names in the registry. A release that
+the graph of the release before (--previous-graph) gives another digest stops the
+graph: nodes got that image, and somebody pushed over its tag. A person who means
+the new one writes it into the entry: `indexDigest: sha256:...`
+(docs/releasing.md, "An older release has another image").
+
 Cluster patches (`clusterPatches`, k4all#300) are published next to
 `releases`, each with `manifest`, the URL of the k4all-release.yaml attached
 to its GitHub release, and `manifestSha256`. A cluster patch has no image:
@@ -81,6 +89,37 @@ def load_yaml(path):
         out = subprocess.run(["yq", "-o=json", "eval", ".", path],
                              capture_output=True, text=True, check=True).stdout
         return json.loads(out)
+
+
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]+")
+
+
+def given_digests(items):
+    """({version: digest}, errors) of the --digest arguments."""
+    out, errors = {}, []
+    for item in items:
+        version, _, digest = item.partition("=")
+        if not DIGEST_RE.fullmatch(digest):
+            errors.append("--digest %s: write it as VERSION=sha256:..." % item)
+        out[version] = digest
+    return out, errors
+
+
+def moved_images(path, tool, entries, stated):
+    """Why ``entries`` cannot be published: a release has another image than the
+    graph of the release before gave to nodes, and its digest in releases.yaml
+    (``stated``) does not say that this is meant. previous_patches() says when that
+    graph cannot be read."""
+    with open(path, encoding="utf-8") as fh:
+        before = {tool.normalize_version(entry["version"]): entry.get("indexDigest")
+                  for entry in json.load(fh).get("releases", [])}
+    return ["%s: its image is %s, and the graph of the release before gave nodes %s. "
+            "The image of a release never changes: docs/releasing.md, \"An older "
+            "release has another image\", says what to do"
+            % (entry["version"], entry["indexDigest"], before[entry["version"]])
+            for entry in entries
+            if entry.get("indexDigest") and before.get(entry["version"])
+            and entry["indexDigest"] not in (before[entry["version"]], stated[entry["version"]])]
 
 
 def resolve_digest(image, version):
@@ -326,7 +365,8 @@ def main(argv=None):
                              "release, instead of the one at its tag)")
     parser.add_argument("--previous-graph", metavar="FILE",
                         help="the upgrade-graph.json of the release before: "
-                             "the manifests of the older cluster patches")
+                             "the manifests of the older cluster patches, and "
+                             "the images that the older releases keep")
     parser.add_argument("--require-manifests", action="store_true",
                         help="fail when a cluster patch that is not blocked "
                              "has no manifest")
@@ -342,6 +382,8 @@ def main(argv=None):
                                         need_manifest=False)
     errors += tool.validate_cluster_patches(releases, patches)
     errors += given_up.problems(data)
+    known, problems = given_digests(args.digest)
+    errors += problems
     if not errors and args.previous_graph:
         errors = lost_given_up(args.previous_graph, data)
     if not errors:
@@ -351,7 +393,6 @@ def main(argv=None):
             print("graph error: %s" % err, file=sys.stderr)
         return 1
 
-    known = dict(item.split("=", 1) for item in args.digest)
     out = []
     for rel in releases:
         entry = rel.to_dict()
@@ -365,6 +406,13 @@ def main(argv=None):
             print("graph error: no digest for %s" % rel.version, file=sys.stderr)
             return 1
         out.append(entry)
+    if args.previous_graph:
+        errors = moved_images(args.previous_graph, tool, out,
+                              {rel.version: rel.index_digest for rel in releases})
+        for err in errors:
+            print("graph error: %s" % err, file=sys.stderr)
+        if errors:
+            return 1
 
     doc = json.dumps({"schema": 1, "image": args.image, "releases": out,
                       "clusterPatches": cluster_patches,

@@ -12,6 +12,7 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
+from release_planner import rehearsal_pins
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
 
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/1"
@@ -457,11 +458,13 @@ def next_patch(version):
 
 def everything_moves(tmp_path):
     """The real manifest and policy, and an upstream with one more patch of
-    everything: (the repository, the new manifest, its moves)."""
+    everything: (the repository, the new manifest, its moves). The track moves final
+    versions only: the test build of a rehearsal counts as the one that it tests."""
     repo, facts = tmp_path / "repo", tmp_path / "facts"
     for path in (MANIFEST, POLICY, "bootc/Containerfile"):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(os.path.join(REPO, path), repo / path)
+    (repo / MANIFEST).write_text(rehearsal_pins.released_manifest(REPO), encoding="utf-8")
     policy = yaml.safe_load((repo / POLICY).read_text())
     for entry in policy["components"].values():
         entry.pop("byHand", None)
@@ -918,8 +921,14 @@ elif method == "GET" and parts[0] == "contents":
     save()
     print(git("show", "%s:%s" % (asked["ref"][0], "/".join(parts[1:]))), end="")
     sys.exit()
+elif method == "GET" and parts == ["releases"]:
+    out = [{"tag_name": each["tagName"], "draft": each["isDraft"], "prerelease": each["isPrerelease"],
+            "assets": [], "created_at": "2020-01-01T00:00:00Z",
+            "updated_at": each.get("changed", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))}
+           for each in state["releases"] if not each["isDraft"] or TOKEN == "app-token"]
 elif method == "GET" and parts[:2] == ["releases", "tags"]:
-    out = {"assets": []}
+    out = {"assets": [{"name": "promotion.json", "state": "uploaded", "digest": None,
+                       "created_at": "2026-12-01T00:00:00Z"}] if parts[2] in state.get("records", []) else []}
 elif method == "GET" and parts[:3] == ["git", "matching-refs", "heads"]:
     out = [{"ref": line.split()[1], "object": {"sha": line.split()[0]}} for line in git(
         "for-each-ref", "--format=%(objectname) %(refname)",
@@ -962,6 +971,9 @@ elif method == "POST" and parts == ["git", "trees"]:
         git("read-tree", fields["base_tree"], **index)
         for each in fields["tree"]:
             assert each["type"] == "blob"
+            if each.get("sha", "") is None:     # so GitHub takes a file out
+                git("update-index", "--index-info", stdin="0 %040d\t%s\n" % (0, each["path"]), **index)
+                continue
             blob = git("hash-object", "-w", "--stdin", stdin=each["content"]).strip()
             git("update-index", "--add", "--cacheinfo",
                 "%s,%s,%s" % (each["mode"], blob, each["path"]), **index)

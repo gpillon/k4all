@@ -7,31 +7,38 @@ and the path rules from the tree of the pull request:
     git diff --name-only --no-renames -z BASE HEAD |
         release-planner.py fragment --pull-request N
 
-Prints the verdict in Markdown, for the run's summary. Red, exit 1:
+Prints the verdict in Markdown, for the run's summary, and when the fragment of
+pull request N is what is wrong, one to copy. Red, exit 1:
   - the diff touches the release manifest or the host, and pull request N has
     no fragment;
   - its fragment contradicts the diff;
   - a fragment that the diff adds or changes, also one of another pull
     request, is not valid, or its file name is not a pull request's number;
   - the diff is empty: it could not be read.
-With --report red is a warning and the exit code is 0.
 """
 
 import os
 import sys
 
-from release_planner import REPO, error, fragments, verdict, warning
+from release_planner import REPO, error, fragments, verdict
 
 HELP = "check a pull request's change fragment against its diff"
 TITLE = "Change fragment"
+TO_COPY = """
+The file `%s`, to copy:
+
+```yaml
+%s```
+
+It fits the files of the diff. Whether it fits the change, only you know: `class` and
+`preReboot` are explained in CONTRIBUTING.md, "Change fragments".
+"""
 
 
 def add_arguments(parser):
     parser.add_argument("--pull-request", required=True, type=int, metavar="N")
     parser.add_argument("--repo", default=REPO, metavar="DIR",
                         help="the tree of the pull request (default: this one)")
-    parser.add_argument("--report", action="store_true",
-                        help="only warn: exit 0 when red")
 
 
 def described(areas):
@@ -43,9 +50,10 @@ def described(areas):
 
 
 def check(repo, number, paths):
-    """(red reasons, other lines) for pull request ``number``."""
+    """(red reasons, other lines, the text for its fragment or None when that is
+    not what is wrong) for pull request ``number``."""
     if not paths:
-        return ["could not check: the diff is empty"], []
+        return ["could not check: the diff is empty"], [], None
     mine = fragments.path_of(number)
     red, lines = [], []
     for path in paths:
@@ -66,29 +74,29 @@ def check(repo, number, paths):
     try:
         fragment = fragments.load(repo, number)
     except fragments.FragmentError as exc:
-        return red + [str(exc)], lines
+        return red + [str(exc)], lines, fragments.fitting(areas)
+    wrong = []
     if areas:
         lines.append("The diff touches %s." % described(areas))
     if fragment:
         lines.append("`%s` says `class: %s`, `preReboot: %s`."
                      % (mine, fragment.release_class, str(fragment.pre_reboot).lower()))
-        red += fragments.contradictions(fragment, areas)
+        wrong = fragments.contradictions(fragment, areas)
     elif areas:
-        red.append("no change fragment, and the diff touches %s: add `%s` with `class` and "
-                   "`preReboot` (see CONTRIBUTING.md)" % (described(areas), mine))
+        wrong = ["no change fragment, and the diff touches %s: add the file `%s` with `class` "
+                 "and `preReboot` (see CONTRIBUTING.md)" % (described(areas), mine)]
     else:
         lines.append("A fragment is not needed: the diff touches neither the release "
                      "manifest nor the host.")
-    return red, lines
+    return red + wrong, lines, fragments.fitting(areas, fragment) if wrong else None
 
 
 def run(args):
     paths = [path for path in sys.stdin.read().split("\0") if path]
-    red, lines = check(args.repo, args.pull_request, paths)
+    red, lines, to_copy = check(args.repo, args.pull_request, paths)
     print(verdict.markdown([(TITLE, red, lines)]))
+    if to_copy:
+        print(TO_COPY % (fragments.path_of(args.pull_request), to_copy))
     for reason in red:
-        if args.report:
-            warning(TITLE, reason)
-        else:
-            error(reason)
-    return 1 if red and not args.report else 0
+        error(reason)
+    return 1 if red else 0

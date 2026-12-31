@@ -15,7 +15,8 @@ are too small for that, so it runs on a machine that somebody lends
 | after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` when that is another one |
 | after that, with the published files | kind again, and the sync in a VM again | kind again, and the VM tests again |
 | the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, which can be [a cluster patch](#a-hop-from-a-cluster-patch), and one from its `minFrom` when that is another one |
-| the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule |
+| the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule; for a minor always |
+| the lab, on three control planes | no | the hop from the newest release with an image before it: [for a minor](#what-a-minor-needs) |
 
 The promotion makes no release Latest before all that applies to it is green. Nobody has to start any
 of it: see [The lab test of a candidate](#the-lab-test-of-a-candidate). Every Sunday a VM test looks
@@ -302,6 +303,16 @@ starts by itself.
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
 
+### What a minor needs
+
+Every node of every cluster goes through a minor, so it needs three green lab tests of its published files, whatever it
+changes: the hops with Calico, the same with Cilium, and a hop on a cluster with three control planes (size
+`lab-3control`). They run one after the other, and each starts by itself. Without one of them the promotion is red,
+also when a person starts it by hand.
+
+The third one needs a `lab.yaml` that has that size. Without it nothing starts the test, the promotion says so, and no
+minor can become Latest ([#437](https://github.com/gpillon/k4all/issues/437)).
+
 ### A release that moves Cilium is tested twice
 
 A cluster has one network, so one lab test says nothing about the other. A release needs two green
@@ -501,12 +512,14 @@ A cluster with two nodes has one such node, for about 10 minutes. The hop that a
 the same checks, in `hop/`. The looks are in `evidence/cluster/old-image.jsonl`, and the cluster's
 warnings at the end in `old-image-events.json`.
 
-**A candidate that is not a release yet** needs its image, under its version as
-the tag, and a graph with the image's digest:
+**A candidate that is not a release yet** needs its image and a graph with the
+image's digest. The image has its version as the tag, or is the one of its rehearsal,
+`rehearsal-vX.Y.Z`. When the registry has both,
+[releasing.md](releasing.md#when-the-registry-has-both-images) says which one the lab takes:
 
 - `graph` empty: the published graph, plus the candidate's entry in
   `releases.yaml` of the branch you start the workflow from, plus the digest
-  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  that this image has now. Start it from the candidate's branch (`--ref`). A
   download of the release's own graph that fails is treated as "no release" too:
   the log of the job Release says which graph it took;
 - `graph` = the https URL of a graph that has the candidate, for example the
@@ -650,6 +663,9 @@ how long the CPU limit held the container then. About as long as the lines were 
 the limit. Much shorter: it was something else. The line is a PASS, or a WARN when nobody read
 it, and never red. It helps most when `guest` is red, because that can be the log alone.
 A guest that booted again has no such line: `guest` says that it did.
+
+A cirros guest that a person makes for a test of their own needs a cloud-init disk (`cloudInitNoCloud`, also
+an empty one). Without it the guest looks for its data for about 16 minutes before its SSH server starts.
 
 ### The evidence of a hop
 

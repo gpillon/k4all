@@ -105,9 +105,10 @@ start_node() { # NAME ROLE COMMAND...
 }
 
 start_install() { # NAME
-    local kind=worker qemu env=()
+    # stalled() looks at the install, and has a remedy.
+    local kind=worker qemu env=("INSTALL_STALL_SECONDS=0")
     [ "$1" != control ] || kind=bootstrap
-    [ "$kind $CNI" != "bootstrap cilium" ] || env=("KS_FILE=$CLUSTER_DIR/cilium.ks" "HTTP_PORT=$KS_PORT")
+    [ "$kind $CNI" != "bootstrap cilium" ] || env+=("KS_FILE=$CLUSTER_DIR/cilium.ks" "HTTP_PORT=$KS_PORT")
     # With a monitor, for nudge. Without one the install is the same.
     ! qemu=$(command -v qemu-system-x86_64) || env+=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
     if [ "$WORKLOADS" != none ]; then

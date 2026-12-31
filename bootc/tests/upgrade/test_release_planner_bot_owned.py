@@ -289,6 +289,9 @@ def test_a_diff_that_cannot_be_read_is_never_a_yes(pull, diff):
 @pytest.mark.parametrize("fragment", [
     None, "", "class: cluster\npreReboot: false", "class: node\npreReboot: false\n",
     "preReboot: false\nclass: cluster\n", "class: cluster\npreReboot: false\n# x\n",
+    # valid ones, that somebody added a line to
+    "class: cluster\npreReboot: false\nsummary: A line.\n",
+    "class: cluster\npreReboot: false\nhideUntilRelease: true\n",
 ])
 def test_a_fragment_that_the_bot_does_not_write(pull, fragment):
     pull.fragment = fragment
