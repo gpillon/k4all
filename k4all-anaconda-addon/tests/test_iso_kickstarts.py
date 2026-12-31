@@ -2,7 +2,10 @@
 
 from pathlib import Path
 import shlex
+import subprocess
+import sys
 import tomllib
+from types import SimpleNamespace
 
 import pytest
 
@@ -101,3 +104,44 @@ def test_bootstrap_kickstarts_still_choose_the_cni(path):
     assert data.role == "bootstrap"
     assert "--cni=calico" in kickstart
     assert data.cluster_config["networking"]["cni"]["type"] == "calico"
+
+
+# ---------------------------------------------------------------------------
+# The lab's cluster with kube-vip (bootc/tests/lab, the size lab-3control)
+# ---------------------------------------------------------------------------
+def _is_complete(kickstart):
+    """Whether the text and the graphical spoke have all that they need: Anaconda without anybody to ask installs
+    nothing when one of them has not, and starts the machine again"""
+    from com_k4all_installer.gui.spokes import k4all as gui
+    from com_k4all_installer.service.k4all import K4All
+    from com_k4all_installer.tui.spokes import k4all as tui
+
+    service = K4All.__new__(K4All)
+    data = _parse_k4all_addon(kickstart)
+    service._role, service._config = data.role, data.cluster_config
+    module = SimpleNamespace(
+        Role=service.role, HaType=service.ha_type, ApiControlEndpoint=service.api_control_endpoint,
+        ApiControlEndpointSubnetSize=service.api_control_endpoint_subnet_size,
+        IngressTraefikEnabled=service.ingress_traefik_enabled, IngressCiliumEnabled=service.ingress_cilium_enabled,
+        IngressTraefikDedicatedIP=service.ingress_traefik_dedicated_ip,
+        IngressCiliumDedicatedIP=service.ingress_cilium_dedicated_ip)
+    found = set()
+    for kind in (gui.K4AllSpoke, tui.K4AllSpoke):
+        spoke = kind.__new__(kind)
+        spoke._k4all_module = module
+        found.add(spoke.completed)
+    assert len(found) == 1
+    return found.pop()
+
+
+def test_the_lab_s_kickstart_with_kube_vip_leaves_nothing_to_ask():
+    ours = _kickstart_from_toml(TOML_CONFIGS[1])
+    proc = subprocess.run([sys.executable, PROJECT_ROOT / "bootc/tests/lab/lab-control-checks.py", "kickstart", "10.213.77.10/24"],
+                          input=ours, capture_output=True, text=True, check=True)
+    config = _parse_k4all_addon(proc.stdout).cluster_config
+    assert config["cluster"]["ha"] == {"type": "kubevip", "interface": "auto", "apiControlEndpoint": "10.213.77.10",
+                                       "apiControlEndpointSubnetSize": "24"}
+    _assert_clusterconfig_contract(config)
+    assert _is_complete(ours) and _is_complete(proc.stdout)
+    word = " --api-control-endpoint=10.213.77.10"
+    assert proc.stdout.count(word) == 1 and not _is_complete(proc.stdout.replace(word, ""))

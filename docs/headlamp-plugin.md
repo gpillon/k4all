@@ -1,6 +1,6 @@
 # The k4all section in Headlamp
 
-From k4all v2.4.0 the Headlamp dashboard has a **k4all** section in its
+The Headlamp dashboard has a **k4all** section in its
 sidebar. It shows the state of the cluster, runs upgrades, and changes the
 common settings without editing YAML.
 
@@ -12,7 +12,7 @@ token. A control plane shows it at root's login (`sudo -i`), or:
 kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d
 ```
 
-On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
+On a cluster restored from 1.x the Secret is `admin-user`.
 `sudo k4all-login-info` prints whichever one exists.
 
 ## Pages
@@ -21,17 +21,16 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 |---|---|
 | **Overview** | The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase. |
 | **Upgrades** | Move every node to a newer k4all release and follow it. |
-| **Network** (v2.7.7) | How every node is wired, the bridges and networks for VMs and pods, storage and live migration, tests that the nodes really talk, and the ports open on the nodes. |
-| **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
-| **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
-| **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
-| **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
-| **Backups** (v2.7.5) | Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console. |
-| **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
+| **Network** | How every node is wired, the bridges and networks for VMs and pods, storage and live migration, tests that the nodes really talk, and the ports open on the nodes. |
+| **Settings** | Features (Virtualization, Rook/Ceph storage, Velero backups, hosted clusters with Cloister, the application store Galleria, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. It links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
+| **Virtualization** | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent and its guest bridge, the metadata service. |
+| **Node settings** | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
+| **Storage** | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. Also the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
+| **Backups** | Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console. |
+| **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx and kubevirt-manager) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
-phase, network interfaces and, from v2.7.7, one line about its bridges and
-networks.
+phase, network interfaces, and one line about its bridges and networks.
 
 Every change opens a review first. The API server checks it (dry run), and
 the review lists what changes and what that does to the cluster, with the
@@ -51,9 +50,7 @@ known state, say so, and retry by themselves; you do not need to reload.
 
 ## Ingresses still on the nginx class
 
-From v2.4.0, the release that brings the plugin, Traefik is the ingress
-controller. It still serves the
-Ingresses of class `nginx`, through its ingress-nginx compatibility, but
+Traefik is the ingress controller. It also serves the Ingresses of class `nginx`, through its ingress-nginx compatibility, but
 they are best moved to the `traefik` class. **Settings > Ingress** lists
 them, and the Overview counts them. **Switch to traefik** sets the class and
 converts what has a Traefik equivalent:
@@ -70,7 +67,7 @@ sync puts the nginx class back; the review says when it sees one.
 
 ## Upgrading the cluster
 
-From v2.4.0 every k4all upgrade can be run from **k4all > Upgrades**. The
+Every k4all upgrade can be run from **k4all > Upgrades**. The
 k4all-operator moves the nodes one at a time: the bootstrap node, then the
 other control planes, then the workers. Each release on the way is one *hop*;
 every node reboots once per hop. A hop never skips a minor release, and a
@@ -104,7 +101,7 @@ for a break.
 
 ### Cluster patches
 
-From v2.8.0 a release can be a **cluster patch**: it changes only the
+A release can be a **cluster patch**: it changes only the
 components of the cluster (k4all-operator, this addon and others) and has no
 new OS image. The list marks it "cluster patch, no reboot". One control
 plane applies it (the bootstrap node, where there is one); no node is drained or rebooted, and there is no rollback.
@@ -148,9 +145,9 @@ do and the commands:
 The upgrade, or the node-settings rollout, goes on by itself once they are
 gone.
 
-### Before you upgrade (from v2.7.2)
+### Before you upgrade
 
-From k4all v2.7.2 (k4all-operator v0.7.0) the operator checks what each
+The k4all-operator checks what each
 node's drain and reboot would do: every 30 minutes while a release is
 available or an upgrade runs, before each node's drain, and when you click
 **Check again** (with dry-run evictions). The **Before you upgrade** panel
@@ -169,7 +166,7 @@ mode: *auto* fixes k4all applies by itself, *ask* fixes wait for your
 approval, *off* fixes are only reported (Settings → Upgrades sets the modes).
 
 When you start an upgrade, the review begins with the same cards: choose a
-fix (or "fix it myself", or go on anyway) for what stops a drain, and tick
+fix (or **Fix it myself**, or go on anyway) for what stops a drain, and tick
 the fixes you want for what disrupts. **Approve all safe fixes** picks every
 fix without downtime. The choices are written with the upgrade, for that
 release only: they never carry over to the next upgrade.
@@ -179,7 +176,7 @@ While the upgrade runs, a node that waits shows **what holds it now**, with
 the drain, the node is drained anyway, up to the drain timeout; a pod that
 declares no controller is deleted by the drain). An approval that you wrote
 by hand for something that stops the drain counts only with
-`decision: Accept` (from vNEXT). Without it, or when the pod was made after
+`decision: Accept` (from v2.8.5). Without it, or when the pod was made after
 the Accept, the card says so and has **Accept** again. **What k4all changed**
 lists every fix k4all applied and puts back once the node is done; **Put
 back now** restores one at once, for a node that is not coming back. On a
@@ -188,16 +185,15 @@ again at once: withdraw the approval first (`spec.approvals`,
 `kubectl edit clusterupgrade k4all`).
 
 An approval counts only for the release it was given for, as k4all-operator
-counts it. One left from an earlier upgrade shows as "approved for v2.7.2,
-not for this upgrade": approve it again (**Apply fix**, or in the start
+counts it. One left from an earlier upgrade shows as "approved for" that release,
+"not for this upgrade": approve it again (**Apply fix**, or in the start
 review) to have it applied.
 
 A fix that failed (*A fix failed*, `RemediationFailed`: not ready in time,
 or refused) holds its node, and its card says why. **Retry** applies it
-again (the `k4all.magesgate.com/retry` annotation). From k4all v2.7.3
-(k4all-operator v0.7.1) it applies that fix only
-(`k4all.magesgate.com/retry-remediation`, with the fix's record), and never
-a fix you answered otherwise: with an Accept, or another fix of its finding
+again. It applies that fix only
+(the annotation `k4all.magesgate.com/retry-remediation`, with the fix's
+record), and never a fix you answered otherwise: with an Accept, or another fix of its finding
 approved. While another failed fix holds the node, the retried fix waits
 until that one is answered: What holds lists it as *An approved fix waits*,
 with what it waits for (any fix k4all would apply for the node while
@@ -248,14 +244,7 @@ need `ssh` to it and `sudo`.
   than the cluster, or a node without the k4all-upgrade annotations): the
   page shows k4all-operator's message. Choose another target, or **Stop**.
 
-### Before v2.4.0
-
-Clusters on older releases have no upgrades from Headlamp; the page says so.
-Upgrade each node with `sudo k4all-upgrade run --to v2.4.0`, the bootstrap
-node first, as in [upgrades.md](upgrades.md). Nodes on v2.0 – v2.2.3 take the
-v2.2.4 bridge first.
-
-## Virtualization settings (v2.7.0)
+## Virtualization settings
 
 **k4all > Virtualization** (`/k4all/settings/virtualization`; Hangar links
 to it). What k4all does for VMs, and what an upgrade does to them, is in
@@ -275,15 +264,15 @@ to it). What k4all does for VMs, and what an upgrade does to them, is in
   the state at each live migration.
 - **Hangar node agent**: the privileged agent behind Hangar's Hardware tab
   and PCI passthrough; on by default with Virtualization.
-- **Hangar guest bridge** (from v2.7.2): the API behind Hangar's Guest and
+- **Hangar guest bridge**: the API behind Hangar's Guest and
   Files tabs, one pod per node; on by default with Virtualization. When its
   APIService has been unavailable for more than 10 minutes the row says
   so, as k4all-operator reports it. See [guest-bridge.md](guest-bridge.md).
 - **Metadata service** (`#metadata`): VMs reach `169.254.169.254` (OpenStack
   and EC2 formats) for their instance metadata, the SSH keys of their
   `accessCredentials` and ServiceAccount tokens; the user-data served is the
-  one of the VM's cloud-init volume (user-data without a cloud-init disk
-  comes in a later release). With **Labelled** a VM opts in with the template label
+  one of the VM's cloud-init volume, and a VM without one gets no
+  user-data. With **Labelled** a VM opts in with the template label
   `k4all.magesgate.com/metadata: enabled` (Hangar's wizard sets it) and picks
   its ServiceAccount with `k4all.magesgate.com/service-account`. The VM needs
   a pod-network (masquerade) interface, and namespaces that enforce
@@ -292,7 +281,7 @@ to it). What k4all does for VMs, and what an upgrade does to them, is in
   restart it: a running VM keeps its server, and gets the new one when it is
   stopped and started again.
 
-## Node settings (v2.7.0)
+## Node settings
 
 **k4all > Node settings** (`/k4all/settings/nodes`) sets the same values on
 every node. What each setting does, and what to do when a change does not go
@@ -322,8 +311,8 @@ node (each node's CPU count is shown).
 
 VMs with dedicated CPUs (`dedicatedCpuPlacement`) need more than the static
 CPU manager: KubeVirt's `CPUManager` gate too, which KubeVirt 1.9 and
-1.10 leave off. Without it those VMs stay unschedulable. From addon 0.2.1,
-with Virtualization on, the CPU manager row says so while the gate is off, and
+1.10 leave off. Without it those VMs stay unschedulable.
+With Virtualization on, the CPU manager row says so while the gate is off, and
 links to the gates of the Virtualization page (`#feature-gates`), where you
 turn it on.
 
@@ -333,21 +322,22 @@ runs during a cluster upgrade. When it is held (a node refuses the settings,
 a drain cannot evict a pod, nodes still on an older release), the page says
 why and what to do.
 
-## Storage (v2.7.0)
+## Storage
 
 **k4all > Storage** (`/k4all/settings/storage`; Cairn links to it) turns
 Rook/Ceph on. k4all then creates, once, a Ceph cluster on the blank disks of
 the nodes (or those matching **Disks for Ceph**, a regular expression such
 as `^sdb$`; with Hangar's node agent the page lists the disks that would
 become OSDs), the pool `vm-pool` and the StorageClass `ceph-rbd`. Below 3
-nodes it creates nothing unless **Below 3 nodes** is **Allow**, which means
-no redundancy: a failed disk loses data.
+nodes it creates nothing unless **Below 3 nodes** is **Allow**. On one node
+a failed disk then loses data, and on two nodes Ceph stops while the node of
+its only mon is down: see [Small clusters](rook.md#small-clusters).
 
 Once the cluster exists the page says **Created: manage it in Cairn**:
 disks, pools and daemon counts are Cairn's from then on, and the creation
 inputs here do nothing.
 
-From v2.7.2:
+The page also has:
 
 - **Named devices**: instead of **Disks for Ceph**, name the devices of each
   node that become OSDs, one OSD each: `/dev/<vg>/<lv>` for a logical
@@ -356,8 +346,8 @@ From v2.7.2:
   thin pool) and carry no signature:
   `lvcreate -L <size> -n <lv> --wipesignatures y --zero y <vg>`. The disks
   table shows a disk with LVM as "LVM: a logical volume can be named". The
-  pool gets one replica per named node; below 3 named nodes the
-  **Below 3 nodes** rule applies to them.
+  pool gets one replica per named node, and never more than 3; below 3 named
+  nodes the **Below 3 nodes** rule applies to them.
 - **Ceph CSI image** (`#csi-image`): Auto picks the cephcsi build from the
   nodes' CPUs (the standard build needs x86-64-v3 on amd64; the other is the
   same version for older CPUs). The page says which build runs and why, and
@@ -370,8 +360,8 @@ From v2.7.2:
   your Prometheus selects by. Without one the page says so before you turn
   it on.
 - **CephFS** (`#cephfs`): a shared-files (ReadWriteMany) StorageClass
-  `ceph-cephfs`. Not set, it comes with a Ceph cluster created from v2.7.2;
-  **On** creates it on an older one. Pods that share a CephFS volume need the
+  `ceph-cephfs`. Not set, it comes with the Ceph cluster that k4all creates;
+  **On** creates it on a Ceph cluster that has none. Pods that share a CephFS volume need the
   same `securityContext.seLinuxOptions.level`.
 
 Turning Rook off is refused while a Ceph cluster exists; the page shows the
@@ -380,14 +370,13 @@ delete the CephCluster). k4all never wipes disks: before turning Rook on
 again, wipe `/var/lib/rook` on every node and the disks the OSDs used.
 More in [rook.md](rook.md).
 
-### NFS servers (v2.7.2)
+### NFS servers
 
 **NFS storage** installs csi-driver-nfs. Each entry of **NFS servers**
 (`#nfs`) becomes a StorageClass named after it, on one export of one
 server: shared (ReadWriteMany) filesystem volumes, on which VMs can
-move live; Hangar offers them as shared datastores. Without
-Virtualization or Rook, turning NFS on also installs the snapshot
-controller.
+move live; Hangar offers them as shared datastores. Turning NFS on also
+installs the snapshot controller, if nothing else has installed it already.
 
 - **Add an NFS server**: a name (the StorageClass's), the server (an
   address or a name the nodes resolve) and the share (the export path).
@@ -421,7 +410,7 @@ k4all owns every field of these StorageClasses and of their Secrets
 StorageClasses of `nfs.csi.k8s.io` that k4all did not make are left alone.
 
 **Default storage class** (`#default-class`): the class of the claims that
-name none. Not set, TopoLVM stays the default; pick an NFS server, or
+name none. Not set, TopoLVM is the default; pick an NFS server, or
 `ceph-rbd` with Rook. k4all annotates the new default before the old one
 gives it up. The page shows the class that is the default now, says when
 k4all waits for the chosen class to exist, and warns when another
@@ -431,9 +420,8 @@ newest).
 ## Backups
 
 **k4all > Backups** (`/k4all/settings/backup`; Cellar links to it for what
-k4all owns) turns Velero on, with Cellar, the backup console. It needs
-k4all-operator v0.7.3 (k4all v2.7.5); with an older one the page says so
-and is read-only. More in [velero.md](velero.md).
+k4all owns) turns Velero on, with Cellar, the backup console. More in
+[velero.md](velero.md).
 
 - **Velero backups**: installs Velero and Cellar. Turning it off is refused
   while a backup or a restore runs, and the switch says so. Velero's CRDs,
@@ -456,7 +444,7 @@ and, while Headlamp has Cellar's plugin loaded, **Open Cellar**: storage
 locations, schedules, backups and restores are managed there. The page reads
 only the ClusterConfig and the ReleaseManifest.
 
-## Network (v2.7.7)
+## Network
 
 **k4all > Network** (`/k4all/network`) shows how the nodes are wired and
 lets you add what a virtualizer calls virtual switches and port groups:
@@ -469,8 +457,6 @@ lets you add what a virtualizer calls virtual switches and port groups:
 
 The words are explained in the [glossary](../GLOSSARY.md#the-node-network).
 
-It needs k4all-operator v0.7.5 (k4all v2.7.7). With an older operator the
-page says so and still shows the topology and the interfaces, read only.
 The header names the cluster's pod network (Calico or Cilium); the page
 does not change it and works the same with either.
 
@@ -505,7 +491,7 @@ NetworkManager gives a new Ethernet NIC a profile of its own, with DHCP. When
 the DHCP server of that network also gives a gateway, the node gets a second
 default route, and the new one wins: its metric is about 100, and the one of
 the main bridge is 800. Then the node answers only in its own networks, and so
-do the API address and the Ingress on it. Seen on a node of v2.8.0.
+do the API address and the Ingress on it.
 
 So first tell NetworkManager, on that node, to make no profile for new NICs:
 
@@ -515,9 +501,8 @@ sudo systemctl reload NetworkManager
 ```
 
 Then plug the NIC in. It gets no address, so it is a free NIC, and you can put a
-bridge on it. The profiles that are there already stay as they are. This was
-tried on one node of v2.8.0. The option is in the manual page
-`NetworkManager.conf`.
+bridge on it. The profiles that are there already stay as they are. The option
+is in the manual page `NetworkManager.conf`.
 
 While the file is there, a NIC that replaces another one gets no profile
 either. Before you change the NIC of the main interface, remove the file and
@@ -601,6 +586,9 @@ everything.
   gateway. The gateway is never used as a node's default route.
 - **Node access**: none, **Static addresses** (type one per node the
   bridge is on, or give a start address and press **Fill**), or **DHCP**.
+  Two networks cannot give a node the same address (from v2.8.4): it stays
+  with the one that has it on the node, else with the older one, and the other
+  says so on that node.
 - **VMs and pods can attach**: makes an attachment named after the
   network, in `default` (usable from every namespace) or in the namespaces
   you list. It needs *OVS secondary networks* in Settings → Features; the
@@ -651,8 +639,21 @@ When the change stops before every node has it (a node failed, or it waits
 for Cilium with some nodes done), you have 15 minutes to repair the cause, or
 the time you picked if it is longer. The banner says where it stopped and
 counts down to when it is undone. If it goes on, the countdown stops, and the
-time to confirm starts when the change is on every node. When the undo fails on
-a node, see [A node that cannot be taken back](#a-node-that-cannot-be-taken-back).
+time to confirm starts when the change is on every node. From v2.8.4 the 15
+minutes start again only when one more node has the change.
+
+An undo does not wait for a cluster patch that a node was asked for and has
+not started (from v2.8.4): the change can be what cut that node off. When the
+undo fails on a node, see [A node that cannot be taken
+back](#a-node-that-cannot-be-taken-back).
+
+**What the state of a node says** (from v2.8.4), with the reason in words:
+
+| State | The node's network |
+|---|---|
+| Rolled back | nmstate refused the change, or a check failed after it, and the node has the network it had before |
+| Failed | the node did not get the change. When the message says to look at the node's network, the way back may have failed too: do that first |
+| Applying, with a number of failed tries | nmstate tries the change again by itself. The message says how to end that sooner: correct the change, or undo it |
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
@@ -679,8 +680,8 @@ bridge takes that interface, the API address must go with it:
 - with kube-vip on an interface set by hand, the bridge is refused on the
   control planes: use free NICs, or first set `cluster.ha.interface` to
   `auto` in the ClusterConfig;
-- while the ClusterConfig still says `keepalived`, which is not supported
-  from k4all v2.8.0, the page says so and refuses the bridge on the control
+- while the ClusterConfig still says `keepalived`, which k4all does not
+  support, the page says so and refuses the bridge on the control
   planes: move to kube-vip first, as in [Keepalived to kube-vip](https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip).
 
 **A Cilium that k4all does not manage.** If you set Cilium to Unmanaged,
@@ -702,17 +703,16 @@ the kind of reason. Deleting has
 no confirmation timer: the dialog says what it removes. A bridge that is
 in use cannot be deleted: the dialog lists the networks, the
 NetworkAttachmentDefinitions, the virtual machines and the pods on it. When
-something takes the bridge after the delete was sent, k4all-operator (from
-v0.8.0) keeps the bridge, and the page says what holds it. The delete then
+something takes the bridge after the delete was sent, k4all-operator keeps the
+bridge, and the page says what holds it. The delete then
 waits. It cannot be taken back: the bridge goes by itself as soon as nothing
 uses it. Do not take the finalizer off the object by hand: the bridge is then
 removed at once, under what uses it. Neither the page nor the operator can see
 a pod whose attachment was deleted while it ran, the pod of a VM included.
 
 Before you delete a network, delete the VMs and pods that are attached to it,
-or take them off the network. An operator that holds the delete of a network
-waits for the running ones, and the page says which. Any other operator
-deletes the network under them. If you restart a VM while its network waits
+or take them off the network. The k4all-operator waits for the running ones,
+and the page says which. If you restart a VM while its network waits
 to be deleted, the network can go between the old pod of the VM and the new
 one, and the new pod then has no network to attach to.
 
@@ -721,12 +721,18 @@ you make them again.** The VM still shows `Running` and `Ready`. When the
 bridge and the network are back, restart the VM (`virtctl restart <vm>`) or
 delete the pod so that its controller makes a new one.
 
+**Taking a namespace out of "VMs and pods can attach", or turning it off,** is
+not refused. From v2.8.4 the attachment there stays while a pod or a virtual
+machine uses it, running or not, and the network's message names them. It goes
+when the last one is gone. To end the wait at once, delete the attachment by
+hand. Up to v2.8.3 it goes at once, and what uses it cannot start again.
+
 An edit of a bridge's nodes or uplink has no such check: a node that leaves
 the bridge loses it, also under the VMs and pods attached there.
 
 ### A node that cannot be taken back
 
-From vNEXT the banner says when a change could not be undone on every node. The
+From v2.8.5 the banner says when a change could not be undone on every node. The
 message has the node, the reason, and what the node has. The other nodes
 have the settings of before. Upgrades and changes of the node settings
 wait, because a node with a change that nobody confirmed may not be reached
@@ -751,15 +757,23 @@ For a network it is `clusternetwork` in place of `networkbridge`. When the API
 server refuses the undo, there is no button: k4all tries again by itself, and
 an upgrade waits until the undo is written.
 
+The hop of a control plane that runs a release before v2.8.5 does not wait for
+such a node. So on a cluster with several control planes, make no change with a
+time to confirm while an upgrade to v2.8.5 is on its way, until every control
+plane runs it.
+
 ### The bridge on the main interface
 
 The **main bridge**, `ovs-bridge`, is on the nodes' main interface and
 carries their main address.
 
-**The main bridge that the installation made cannot be edited or removed yet.**
+**The main bridge that the installation made cannot be edited or removed.**
 It is listed as Adopted, read only; networks can go on it. A NetworkBridge
 `ovs-bridge` that you make by hand for it is only shown as `Adopted`, and an
-edit of it changes nothing on the nodes.
+edit of it changes nothing on the nodes. Its `spec.mtu` is only for the
+networks on it that have no MTU of their own. From v2.8.4 the bridge's message
+says when it is more than the bridge's uplink has, and which value to set:
+larger packets are lost until then.
 
 On a cluster installed without the main bridge you can add it here, and it is
 then a bridge like the others:
@@ -824,7 +838,7 @@ The **Advanced** tab lists what is behind bridges and networks: nmstate's
 policies, what each node made of them, and the network attachment
 definitions, marked as made by k4all or not, with their YAML. Read only.
 
-## Fixes for drains: Settings → Upgrades (v2.7.2)
+## Fixes for drains: Settings → Upgrades
 
 **Settings → Upgrades** sets the mode of each fix the operator can apply
 before a drain, for upgrades and the node-settings rollout alike: *auto*,
@@ -836,47 +850,34 @@ settings page lists what holds the rollout's drain with the same fixes.
 
 ## Settings that need a newer operator
 
-The Virtualization, Node settings and Storage pages need k4all-operator
-v0.6.0 (k4all v2.7.0); with an older operator they say so and are
-read-only. The NFS servers and the default StorageClass need k4all-operator
-v0.7.0 (k4all v2.7.2), the Backups page k4all-operator v0.7.3 (k4all
-v2.7.5), and the Cloister and Galleria switches and MetalLB's
-announcements from control-plane nodes k4all-operator v0.7.4 (k4all
-v2.7.6), and the Network page k4all-operator v0.7.5 (k4all v2.7.7).
+Each k4all release brings the addon and the k4all-operator that belong
+together. When the operator in the cluster is older, because its component is
+`Unmanaged` for example, a page that needs a newer one says which, and is
+read-only.
 
 ## The CNI and the bridge on the main interface
 
-**Settings → Networking** shows the CNI that runs. With k4all-operator
-v0.8.0 (k4all v2.8.0) this is what the operator finds in the cluster, not
-what the ClusterConfig asks for.
+**Settings → Networking** shows the CNI that runs: what the operator finds in
+the cluster, not what the ClusterConfig asks for.
 
 The CNI is chosen at installation. When someone changes
 `networking.cni.type` on a running cluster, k4all-operator refuses the
 change and removes nothing. The page shows the reason, and **Put the type
 back** changes the setting back; review and apply it as any other change.
 
-An operator that can switch the CNI says so in the ClusterConfig
-(`status.cniSwitch`). Only then the page has a control for it. A switch
-stops the whole cluster: every node is cleaned and rebooted, every pod gets
-a new address, and NetworkPolicy, Ingress and this console do not work until
-it is done. Virtual machines that still run shut down with their node: better shut
-them down yourself first. Nothing stops before you read the report and
-approve it.
-
 `features.ovsBridge.enabled` only says what the installation starts with: with
 or without the bridge on the nodes' main interface. A later change is refused,
 and **Settings → Features** shows it with a button that sets the field back.
-The main bridge of an installation cannot be changed or removed in this
-version: see
+The main bridge of an installation cannot be changed or removed: see
 [The bridge on the main interface](#the-bridge-on-the-main-interface).
 
-*OVS secondary networks* cannot be turned off on a running cluster yet. With
-k4all-operator v0.8.0 the switch stays on once Multus is installed. When
+*OVS secondary networks* cannot be turned off on a running cluster: the switch
+stays on once Multus is installed. When
 someone sets `features.ovsCni.enabled` to `false` in another way, the operator
 refuses the change and Multus stays installed: the card shows the reason, and
 **Turn it back on** sets the field back. Until then the Overview and the
-Network page show secondary networks as on, because they are. With an older
-operator, do not turn it off: see
+Network page show secondary networks as on, because they are. What would
+happen without that refusal:
 [Turned off: no new pod starts](networking.md#turned-off-no-new-pod-starts).
 
 ## Applications: Galleria
@@ -896,9 +897,6 @@ spec:
       enabled: true
 ```
 
-It needs k4all-operator v0.7.4 (k4all v2.7.6): v0.7.3 and older do not know
-the feature and give Galleria to Headlamp on every cluster, and the switch
-is off, marked "coming with k4all-operator v0.7.4 (k4all v2.7.6)".
 Headlamp restarts to load or unload the plugin, and the page reloads.
 
 **Hosted clusters (Cloister)** sits next to it, and turns on
@@ -918,17 +916,22 @@ roles for users other than admin (`galleria-viewer`, `galleria-installer`,
 
 ## Users other than admin
 
-The admin token can do everything. For other users, bind one of the
-ClusterRoles in `headlamp-plugin/distribution/rbac.yaml`:
+The admin token can do everything. For other users there are three
+ClusterRoles in
+[`headlamp-plugin/distribution/rbac.yaml`](../headlamp-plugin/distribution/rbac.yaml).
+k4all does not install them: take the file, look at its end, and apply it.
+**The bindings at its end are examples, and they work at once**: they give
+`k4all-editor` and `k4all-upgrader` to every member of a group `k4all-ops`.
+Put your own group or user there, or take them out.
 
 | Role | Can |
 |---|---|
-| `k4all-viewer` | see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters for the v2.7.0 pages, and to nmstate's objects and the network attachment definitions for the Network page) |
-| `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik; from v2.7.7 make, change and delete bridges, networks and firewall rules, run tests, keep or undo a network change |
-| `k4all-upgrader` | also start, pause, resume, stop and retry upgrades; from v2.7.2 check again, approve fixes, accept, put back now (and read the ClusterConfig) |
+| `k4all-viewer` | see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters, and to nmstate's objects and the network attachment definitions for the Network page) |
+| `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik; make, change and delete bridges, networks and firewall rules, run tests, keep or undo a network change |
+| `k4all-upgrader` | also start, pause, resume, stop and retry upgrades; check again, approve fixes, accept, put back now (and read the ClusterConfig) |
 
-Controls a user may not use are disabled, with the reason; the v2.7.2 fix
-buttons are not shown at all. Settings → Upgrades and the rollout's fixes
+Controls a user may not use are disabled, with the reason; the buttons
+of the fixes are not shown at all. Settings → Upgrades and the rollout's fixes
 need `k4all-editor`. The crash collector's Turn on / Turn off needs `patch`
 on the CephCluster (Cairn's `cairn-editor`, or the admin token).
 

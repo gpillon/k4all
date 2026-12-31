@@ -1,6 +1,6 @@
 #!/bin/bash
 # lab-hop.sh VERSION SIZE GRAPH OUT: the hop scenario of the lab workflow.
-# Installs a cluster of SIZE (lab-3node, lab-2node) from the ISOs of START, hops
+# Installs a cluster of SIZE (lab-3node, lab-2node, lab-3control) from the ISOs of START, hops
 # it to the candidate VERSION through the operator's ClusterUpgrade, and checks
 # every node and the cluster: lab-cluster.sh and lab-cluster-upgrade.sh do the
 # work.
@@ -18,7 +18,7 @@
 # versions and the pods count from there. When that sync is red there is no hop, and the
 # red says nothing about VERSION.
 #
-# LAB_WORKLOADS=ceph-vm (lab-3node only): the cluster also has Rook/Ceph on its
+# LAB_WORKLOADS=ceph-vm (three nodes only): the cluster also has Rook/Ceph on its
 # nodes' second disks, and a guest that the drains must migrate live
 # (lab-workloads.sh). Default none. The node checks then wait until Rook, which is not done
 # with Ceph's daemons when the hop ends, has moved them all (ceph-rollout, ceph-settled).
@@ -27,17 +27,25 @@
 # hop until Cilium runs whole again after it, lab-cni.sh looks how long what a user has
 # stands still on each node.
 #
+# SIZE=lab-3control: three control planes, no worker, and kube-vip. From before the hop until
+# the cluster is whole after it, lab-control.sh looks from this machine how long the API's
+# address, each member of etcd and the ingress of each node are away. There are no golden disks
+# of it.
+#
 # When the lab has golden disks of START with this size, these workloads and this CNI, the
 # cluster starts from them and nothing is installed (lab-golden.sh).
 # LAB_FRESH=true installs all the same.
 #
-# LAB_FAULT, to see it red: stuck-pdb = a budget on a worker that never lets its
+# LAB_FAULT, to see it red: stuck-pdb = a budget on the last node that never lets its
 # only pod go; the scenario must stop before the hop. failed-unit = a service on
-# a worker that fails at each boot; the hop must end, and a node check fail.
+# the last node that fails at each boot; the hop must end, and a node check fail.
 # ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and only the
 # check of Ceph or of the guest fail. old-image (with ceph-vm) = the new virt-handler cannot
-# start on the worker that hops last until that one has the new image: the hop must end, and only
+# start on the node that hops last until that one has the new image: the hop must end, and only
 # "old-image" fail. It needs a START and a VERSION with another KubeVirt.
+# etcd-stays-away (with lab-3control and no workloads) = etcd does not run on the first node after
+# its reboot. The check "etcd-next" says whether the hop went on to the next one or held, also when
+# the hop does not end.
 #
 # From the sync of the bootstrap node on, the other nodes run the new components on the old
 # image, each until its own reboot. lab-old-image.sh looks at them during the hop, and
@@ -87,6 +95,7 @@ installed() {
     look_on
     limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_controls within 600 control first "$OUT" \
         && limited 300 cluster serve "$GRAPH" \
         && limited "$WORKLOADS_TIMEOUT" workloads setup "$OUT"
 }
@@ -104,7 +113,7 @@ synced() {
 
 ready() { if [ -z "$PATCH" ]; then installed; else synced; fi; }
 
-break_it() { # on the last worker, or on the one that hops last
+break_it() { # on the last node, or on the one that hops last
     local worker node
     worker=$(tail -1 "$CLUSTER_DIR/nodes")
     [ "${LAB_FAULT:-}" != old-image ] || worker=$(cut -d" " -f2 "$CLUSTER_DIR/last-to-hop")
@@ -128,24 +137,29 @@ UNIT
             # container with it. /run is empty again after the reboot.
             "$HERE/lab-cluster.sh" ssh "$worker" "sudo sh -c 'cd /run && mv kubevirt-libvirt-runtimes \
                 k4all-lab-fault && ln -s kubevirt-libvirt-runtimes kubevirt-libvirt-runtimes'" </dev/null || return 1 ;;
+        etcd-stays-away) SCENARIO_TIMEOUT=$BEFORE_HOP within 300 control break "$OUT"; return ;;
         *) return 0 ;;
     esac
     echo "$worker: broken on purpose (LAB_FAULT=$LAB_FAULT)"
 }
 
-# What lab-cni.sh waits for adds nothing to the sum of the limits either: see below.
+# What lab-cni.sh and lab-control.sh wait for adds nothing to the sum of the limits either: see below.
 FIRST_STEP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT))
 BEFORE_HOP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT))
 AFTER_HOP=$((BEFORE_HOP + UPGRADE_TIMEOUT))
+
+controls_after() { SCENARIO_TIMEOUT=$AFTER_HOP with_controls within 2700 control after "$OUT" --hop; }
 
 # The checks run after a hop that ended, good or bad for the first of them.
 RC=0 SYNC_RED=""
 if ready \
         && limited "$GUEST_START_TIMEOUT" workloads guest "$OUT" \
         && SCENARIO_TIMEOUT=$BEFORE_HOP with_cilium within 900 cni before "$OUT" \
+        && SCENARIO_TIMEOUT=$BEFORE_HOP with_controls within 900 control before "$OUT" \
         && break_it \
         && limited "$UPGRADE_TIMEOUT" cluster-upgrade hop "$VERSION" "$OUT"; then
     SCENARIO_TIMEOUT=$AFTER_HOP with_cilium within 2700 cni after "$OUT" --hop || RC=1
+    controls_after || RC=1
     # This wait adds nothing to the sum of the limits: it has the time that the steps
     # before it left over.
     [ "$LAB_WORKLOADS" = none ] \
@@ -157,6 +171,10 @@ if ready \
     limited "$FAULT_TIMEOUT" workloads fault "$OUT" || RC=1
 else
     RC=1
+    # With this fault a hop that holds has a verdict too.
+    if [ "${LAB_FAULT:-}" = etcd-stays-away ] && [ -e "$OUT/evidence/cluster/control-began.txt" ]; then
+        controls_after || true
+    fi
 fi
 mkdir -p "$OUT/evidence/cluster"
 if [ -z "$SYNC_RED" ]; then     # else all there is to know is in OUT/sync

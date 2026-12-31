@@ -10,7 +10,7 @@ k4all refuses that, because no new pod would start.
 You rarely write the definitions by hand: the page **k4all → Network** makes a network for VMs and pods, and
 [Hangar](hangar.md) attaches a VM to it.
 
-[Network](../headlamp-plugin.md#network-v277) explains that page, and
+[Network](../headlamp-plugin.md#network) explains that page, and
 [Secondary networks](../networking.md#secondary-networks-featuresovscni-on-a-running-cluster) what to do on a cluster with
 Cilium. Its own documentation:
 [github.com/k8snetworkplumbingwg/multus-cni](https://github.com/k8snetworkplumbingwg/multus-cni).

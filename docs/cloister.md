@@ -16,9 +16,6 @@ are virtual machines or pods. It is optional:
 
 No hosted cluster exists until you make one, in **Cloister → New cluster**.
 
-It needs k4all-operator v0.7.4 (k4all v2.7.6). v0.7.3 and older do not
-know the feature, and install nothing.
-
 ## Turn it on
 
 In the console: **Settings → Features**, turn on **Hosted clusters
@@ -69,11 +66,9 @@ new release after an upgrade that changes Cloister's version.
 
 A node that is a pod is Cloister's to make again: when a ClusterUpgrade
 drains the k4all node it runs on, the pod is evicted and Cloister brings a
-new node up, on this single node after the upgrade. What ran on that hosted
-node is stopped meanwhile, so give such pools more than one k4all node, or
-expect the pause. A pod made by a Cloister before 0.1.0 declares no
-controller and holds the drain (see
-[upgrades.md](upgrade-drains.md#pods-that-declare-no-controller)).
+new node up on another k4all node. On a cluster of one node, that is after the
+upgrade. What ran on that hosted node is stopped meanwhile, so give such pools
+more than one k4all node, or expect the pause.
 
 ## Roles
 
@@ -93,8 +88,7 @@ Cloister's pages show what runs in a hosted cluster. Headlamp can also have
 the cluster in its own list of clusters, next to this one (`main`), with
 every page it has: turn on **List it in Headlamp** for the cluster, in
 **People** when you make or edit it or in its **Access** tab
-(`spec.access.listInHeadlamp`). It needs Cloister 0.1.5 or newer, which
-k4all v2.7.7 installs.
+(`spec.access.listInHeadlamp`).
 
 Headlamp gets no credential for it. Cloister writes the list, a kubeconfig
 without credentials, to the ConfigMap `cloister-clusters` of the namespace
