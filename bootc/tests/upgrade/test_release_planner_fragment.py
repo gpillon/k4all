@@ -3,6 +3,7 @@ its diff, and the path rules that say when one is needed."""
 
 import os
 import re
+import shutil
 
 import pytest
 import yaml
@@ -100,6 +101,40 @@ def test_a_fragment_that_contradicts_the_diff_is_red(check, paths, files, reason
 ])
 def test_an_invalid_fragment_is_red(check, text):
     assert_red(check([HOST], {"290.yaml": text}), "changes/290.yaml")
+
+
+NODE = "class: node\npreReboot: false\n"
+
+
+@pytest.mark.parametrize("more", [
+    'summary: "The installer no longer takes a data partition that is not empty."', "hideUntilRelease: true",
+    "summary: %s" % ("x" * 160), "summary: Più rete è più sicura.\nhideUntilRelease: true"])
+def test_a_line_for_people_changes_nothing_that_the_check_says(check, more, tmp_path):
+    found = []
+    for name, text in (("with", NODE + more), ("without", NODE)):
+        proc = check([HOST], {"290.yaml": text})
+        found.append((proc.returncode, proc.stdout, proc.stderr))
+        shutil.rmtree(tmp_path / "bootc")
+    assert found[0] == found[1] and found[0][0] == 0
+
+
+@pytest.mark.parametrize("more, said", [
+    ("summary:", "`summary`"), ("summary: 5", "`summary`"), ("summary: [a]", "`summary`"),
+    ("summary: ''", "`summary`"), ("summary: '  '", "`summary`"), ('summary: "a\\nb"', "`summary`"),
+    ("summary: |\n  one line, and the end of it\n", "`summary`"), ('summary: "a\\u202eb"', "`summary`"),
+    ("summary: " + "x" * 161, "160"),
+    ("hideUntilRelease: false", "`hideUntilRelease`"), ("hideUntilRelease: 'true'", "`hideUntilRelease`"),
+    ("hideUntilRelease: 1", "`hideUntilRelease`"), ("hideUntilRelease:", "`hideUntilRelease`"),
+    ("Summary: x", "`Summary`"), ("hide: true", "`hide`"), ("5: x", "`5`"),
+    ("prereboot: true", "`prereboot`")])
+def test_a_wrong_line_for_people_is_red_and_named(check, more, said):
+    assert_red(check([HOST], {"290.yaml": NODE + more}), "changes/290.yaml", said)
+
+
+def test_the_name_of_a_wrong_key_is_no_command_and_short(check):
+    proc = check([HOST], {"290.yaml": NODE + '"a\\n::error::b`%s": x' % ("c" * 900)}, actions=True)
+    assert proc.returncode == 1 and "c" * 100 not in proc.stdout + proc.stderr
+    assert not re.search("^::error::b", proc.stdout + proc.stderr, re.M)
 
 
 def test_a_fragment_the_diff_adds_for_an_older_pull_request_is_checked_too(check):

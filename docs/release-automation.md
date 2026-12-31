@@ -97,7 +97,7 @@ to `main` cancels the build before it. Neither does the build of a tag or of ano
 failed for three days, the page says that in red. The history has nothing of these builds.
 
 The page "Releases" also shows what is on `main` and in no release yet, as "In preparation": the pull requests with a
-change fragment, by their titles, that the newest published release does not have, and for the next cluster patch the
+change fragment, each by its `summary` or else its title, that the newest published release does not have, and for the next cluster patch the
 new versions that need no decision. It is a preview: it makes nothing red or yellow, and what could not be read is
 "Not available" there.
 

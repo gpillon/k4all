@@ -425,6 +425,21 @@ def test_a_cluster_pull_request_with_a_later_one_inside_names_the_later_class(ma
     assert [held["class"] for held in cluster["waitsFor"]] == ["minor"]
 
 
+FOR_PEOPLE = 'summary: "A line for people."\nhideUntilRelease: true\n'
+
+
+@pytest.mark.parametrize("outer, inner", [("cluster", "cluster"), ("node", "cluster"), ("cluster", "minor")])
+def test_a_line_for_people_changes_no_class(tmp_path, outer, inner):
+    changes = [change(295, MANIFEST, carried(290), carried(295)), change(299, HOST, carried(299))]
+    texts = {290: fragment(inner), 295: fragment(outer), 299: fragment("node", True)}
+    found = []
+    for name, more in (("without", ""), ("with", FOR_PEOPLE)):
+        (tmp_path / name).mkdir()
+        repo = Main(tmp_path / name, changes, {number: text + more for number, text in texts.items()})
+        found.append([repo.classify(track) for track in ("cluster", "node")])
+    assert found[0] == found[1]
+
+
 @pytest.mark.parametrize("outer", ["cluster", "node", "minor"])
 @pytest.mark.parametrize("text, why", [
     ("class: patch\n", "must have the keys"),

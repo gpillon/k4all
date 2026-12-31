@@ -44,6 +44,26 @@ the reboot: planning, the agent, and the steps from the preflight to the drain,
 `k4all-backup.sh` included. The release after such a change accepts no older
 release. Otherwise it is `false`.
 
+Two more lines are optional. They are only for
+[the status page](https://gpillon.github.io/k4all/releases.html), which shows
+under "In preparation" the changes that wait for a release. They change no check
+and no release:
+
+```yaml
+class: node
+preReboot: false
+summary: "The installer no longer takes a data partition that is not empty."
+hideUntilRelease: true
+```
+
+- `summary` is one sentence for people who run a cluster, in plain text on one
+  line, with 160 characters at most. Say what is different for a cluster, not
+  what the code does, and use no "you" and no "we": the page speaks to nobody.
+  Without it the page shows the title of the pull request.
+- `hideUntilRelease: true` is for a security repair. Until its release is out the
+  page says only that there is one more change. The pull request is public all the
+  same. Leave the line out for any other change.
+
 A pull request that fits two classes takes the later one in the table. To get
 the release manifest part out sooner, split the pull request.
 

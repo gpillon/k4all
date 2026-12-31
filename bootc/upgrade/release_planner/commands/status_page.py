@@ -93,7 +93,8 @@ The state has the items with their colours (release_planner/status.py has the
 rules), the release that users have, the one on its way, the machines, and all
 releases since v2.7.0, each with what its notes say. "inPreparation" has what is on main
 and comes after the newest release (k4all#536): {cluster, node, minor}, each {changes:
-[{number, title}] or null, more: how many are not listed}, and cluster also {merged,
+[{number, title: the line of its fragment for people, else the one of the pull request}]
+or null, more: how many are not listed}, and cluster also {merged,
 updates: versions of components, or null; unread: the components whose versions are not
 known; nextRun: of the job that prepares it}. null: not known. "unread" is for the next
 page. "format" grows when a program that reads it would break.
