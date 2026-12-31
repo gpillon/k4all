@@ -158,23 +158,23 @@ def test_the_operator_is_paused_as_for_a_new_kubernetes(node):
 
 def control(node, *releases, cluster, **kwargs):
     host = node(*releases, role="control", **kwargs)
-    host.apiserver = host.cluster_version = cluster
-    host.cluster_config["kubernetesVersion"] = "v" + cluster
+    host.applied_elsewhere(cluster)
     host.extra_nodes = [bootstrap_node("v2.8.6", HERE)]
     return host
 
 
-def test_another_control_plane_follows_the_bootstrap_node(node):
+def test_another_control_plane_follows_the_first_one(node):
     host = control(node, SAME, cluster=HERE)
     assert run_cli(host, "run", "--yes") == 0
     assert len(kubeadm_calls(host, "node")) == 1 and own_version(host) == HERE
 
 
-def test_it_is_not_held_where_the_cluster_is_behind_too(node):
-    # the bootstrap node was restored with the ISO of v2.8.6: only its next hop moves the cluster
+def test_it_brings_the_cluster_up_where_that_is_behind_too(node):
+    # the bootstrap node was restored with the ISO of v2.8.6, and nobody has to wait for its next hop
     host = control(node, SAME, cluster=OLD)
     assert run_cli(host, "run", "--yes") == 0
-    assert no_kubeadm(host) and finish(host)["current"] == "v2.8.6"
+    assert len(kubeadm_calls(host, "apply")) == 1 and own_version(host) == HERE
+    assert finish(host)["current"] == "v2.8.6"
 
 
 @pytest.mark.parametrize("times", [2, 10000])

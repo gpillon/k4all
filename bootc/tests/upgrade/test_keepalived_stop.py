@@ -186,8 +186,8 @@ def test_a_control_plane_that_joined_reads_the_cluster_config(node):
 
 def test_a_control_plane_is_told_of_keepalived_before_the_order(node):
     host = node(role="control")
-    assert "bootstrap node" in (ku.bootstrap_behind(
-        host.extra_nodes, "k4all-node-1", {"to": "v2.8.0"}) or "")
+    host.extra_nodes[0]["metadata"]["annotations"][ku.ANNOTATION_TURN] = "v2.8.0"
+    assert ku.turns_of_others(host.extra_nodes, "k4all-node-1")
     run_cli(host, "run", "--to", "v2.8.0", "--yes")
     assert SAID in not_yet(host)[0]
 

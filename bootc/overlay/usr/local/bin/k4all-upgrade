@@ -98,6 +98,14 @@ ANNOTATION_NS_STEP = "k4all.magesgate.com/node-settings-step"
 # upgrade hop and a cluster patch sync wait for it. Only its presence is
 # read, never its value.
 ANNOTATION_CNI_SWITCH = "k4all.magesgate.com/cni-switch"
+# On the Node of a control plane while it has the turn: the release of its hop.
+# One control plane at a time has it (Upgrader.take_turn), from the end of its
+# PREFLIGHT to its COMMIT. It stays next to a HOLD, once something changed.
+ANNOTATION_TURN = "k4all.magesgate.com/upgrade-turn"
+# On kube-system/kubeadm-config: the Kubernetes version to which `kubeadm upgrade
+# apply` went through. kubeadm writes the version of the cluster there before its
+# last steps, and drops this annotation when it does.
+ANNOTATION_KUBEADM_APPLIED = "k4all.magesgate.com/kubeadm-applied"
 LABEL_CONTROL_PLANE = "node-role.kubernetes.io/control-plane"
 # On kube-system/kubelet-config: the operator's JSON record of the settings
 # (hash, the kubelet fields it wrote, hugepages, iommu).
@@ -296,6 +304,10 @@ PHASES = ["PREFLIGHT", "BACKUP", "STAGE", "PRE_REBOOT", "DRAIN", "REBOOT",
           "SYNC", "COMMIT"]
 VALID_MODES = ("auto", "manual", "managed")
 VALID_ALLOW = ("patch", "minor")
+# How often, and how many seconds apart, a control plane looks whether another one
+# that asked for the turn in the same moment steps back.
+TURN_LOOKS = 4
+TURN_SECONDS = 5
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
@@ -1966,58 +1978,43 @@ def node_ready(node):
     return False
 
 
-K4ALL_BOOTSTRAP_PREFIX = "kube-bootstrap-"     # set-hostname.sh
-
-
-def find_bootstrap_node(nodes, me):
-    """The bootstrap node's Node among ``nodes``, other than ``me``: the one
-    whose node-type annotation says so (published from v2.2.4), else the one
-    named as k4all names a bootstrap node. None when there is no single one."""
-    others = [n for n in nodes or []
-              if (n.get("metadata") or {}).get("name") != me]
-    for match in (
-            lambda n: ((n.get("metadata") or {}).get("annotations") or {}).get(
-                ANNOTATION_NODE_TYPE) == "bootstrap",
-            lambda n: str((n.get("metadata") or {}).get("name", "")).startswith(
-                K4ALL_BOOTSTRAP_PREFIX)):
-        found = [n for n in others if match(n)]
-        if len(found) == 1:
-            return found[0]
-        if found:
-            return None
+def control_plane_behind(nodes, me, hop):
+    """Why another control plane goes first, or None: it reports an older
+    release than the one that ``hop`` leaves. The control planes of a cluster are
+    at most one hop apart. A Node with no release is not k4all's to judge."""
+    for node in sorted(nodes or [], key=_name_of):
+        release = str(_annotations_of(node).get(ANNOTATION_RELEASE) or "").strip()
+        if _name_of(node) != me and is_control_plane(node) \
+                and is_version(release) \
+                and parse_version(release) < parse_version(hop["from"]):
+            return ("the control plane %s runs %s, this node %s: its hop comes "
+                    "first. Delete the Node of a machine that does not come back"
+                    % (_name_of(node), normalize_version(release), hop["from"]))
     return None
 
 
-def bootstrap_behind(nodes, me, hop):
-    """Why a control plane may not start ``hop`` yet, or None.
+def turns_of_others(nodes, me):
+    """The Nodes, by name, of the other control planes that have the turn or
+    ask for it now."""
+    return sorted((n for n in nodes or [] if _name_of(n) != me
+                   and _annotations_of(n).get(ANNOTATION_TURN)), key=_name_of)
 
-    The bootstrap node goes first. Its Node tells how far it is: the release
-    annotation once a v2.2.4 or newer k4all-upgrade has written it (the last
-    committed hop), otherwise only the kubelet version, which shows the hops
-    that change Kubernetes. A hop that changes neither cannot be checked
-    before the bootstrap node publishes its release."""
-    boot = find_bootstrap_node(nodes, me)
-    if boot is None:
-        return None
-    name = boot["metadata"]["name"]
-    release = ((boot["metadata"].get("annotations") or {}).get(
-        ANNOTATION_RELEASE) or "").strip()
-    if is_version(release):
-        if parse_version(release) < parse_version(hop["to"]):
-            return ("the bootstrap node %s runs %s: run the hop to %s there "
-                    "first (its release annotation changes when the hop is "
-                    "committed)" % (name, normalize_version(release), hop["to"]))
-        return None
-    kubelet = ((boot.get("status") or {}).get("nodeInfo") or {}).get(
-        "kubeletVersion", "")
-    try:
-        if k8s_key(kubelet) < k8s_key(hop["kubernetes"]):
-            return ("the bootstrap node %s runs kubelet %s, the hop to %s "
-                    "brings %s: run it there first"
-                    % (name, kubelet, hop["to"], hop["kubernetes"]))
-    except ValueError:
-        pass
-    return None
+
+def turn_message(node):
+    """Why a control plane waits for ``node``, which has the turn, and what
+    ends a turn that does not end by itself."""
+    name, ann = _name_of(node), _annotations_of(node)
+    phase = ann.get(ANNOTATION_PHASE)
+    text = "one control plane at a time: %s makes its hop to %s" % (
+        name, ann[ANNOTATION_TURN])
+    if phase == PHASE_HOLD or ann.get(ANNOTATION_REASON) == REASON_STOPPED:
+        return text + (", which stopped (%s). On %s go on with it (`sudo "
+                       "k4all-upgrade status` says how), or give it up: `sudo "
+                       "k4all-upgrade clear-hold --abandon`" % (phase, name))
+    if not node_here(node):
+        return text + (", and is not Ready. Delete the Node of a machine that "
+                       "does not come back")
+    return text + (" (%s)" % phase if phase else "")
 
 
 # One failed check in the /readyz body. kubectl quotes the body in its error
@@ -2593,6 +2590,14 @@ def cluster_kubernetes_version(host, kubeconfig):
     return str((cfg or {}).get("kubernetesVersion", "")).lstrip("v")
 
 
+def kubeadm_applied_version(host, kubeconfig):
+    """The version to which `kubeadm upgrade apply` went through, on whichever
+    control plane; "" when nobody says so."""
+    cm = kubectl_json(host, kubeconfig,
+                      ["-n", "kube-system", "get", "configmap", "kubeadm-config"])
+    return str(_annotations_of(cm).get(ANNOTATION_KUBEADM_APPLIED) or "").lstrip("v")
+
+
 def image_tag_version(image):
     """The Kubernetes version a ``repo/name:v1.36.7[@sha256:...]`` image
     is tagged with, None when its tag names none."""
@@ -2931,7 +2936,9 @@ def node_report(state, role=None, release=None, problem=None, target=None,
     state = state or {}
     sync = cluster_sync_open(state)
     want = {ANNOTATION_PHASE: None, ANNOTATION_MESSAGE: None,
-            ANNOTATION_REASON: None}
+            ANNOTATION_REASON: None, ANNOTATION_TURN: None}
+    if (state.get("hop") or {}).get("turn"):
+        want[ANNOTATION_TURN] = state["hop"]["to"]
     release = release or state.get("current")
     if release:
         want[ANNOTATION_RELEASE] = release
@@ -4507,10 +4514,10 @@ class Upgrader:
         return self._list_nodes()[0]
 
     def _single_node(self):
-        """True only on a bootstrap node that lists the Nodes and finds
-        itself alone. A control plane or a worker always has a bootstrap
-        node next to it, and a node that cannot list the Nodes cannot tell."""
-        if self._role() != "bootstrap":
+        """True only on a control plane that lists the Nodes and finds itself
+        alone. A worker always has a control plane next to it, and a node that
+        cannot list the Nodes cannot tell."""
+        if self._role() not in ("bootstrap", "control"):
             return False
         nodes = self._cluster_nodes()
         return nodes is not None and len(nodes) <= 1
@@ -4776,7 +4783,7 @@ class Upgrader:
             raise NotYet(other)
         # Before the reboot, not 45 minutes after it: the sync of this hop
         # would wait for components that the k4all-operator holds.
-        if hop.get("syncManifest") and role == "bootstrap":
+        if self._will_sync(hop):
             held = self._components_held(kc)
             if held:
                 raise NotYet(held)
@@ -4784,30 +4791,13 @@ class Upgrader:
         # not a HOLD: they pass once another node has moved or someone has
         # drained this one.
         target = hop["kubernetes"]
-        if k8s_key(target) != k8s_key(kubelet):
-            if role == "worker":
-                api = server_version(host, kc)
-                if k8s_key(api) < k8s_key(target):
-                    raise NotYet("the apiserver is at %s; upgrade the control "
-                                 "plane to %s first" % (api, target))
-            elif role == "control":
-                cluster = cluster_kubernetes_version(host, kc)
-                if k8s_key(cluster) < k8s_key(target):
-                    raise NotYet("the cluster is at %s; run the upgrade on the "
-                                 "bootstrap node first" % cluster)
-            elif role == "bootstrap":
-                # kubeadm would take the control plane to the target
-                older = older_kubernetes(
-                    hop, control_plane=cluster_kubernetes_version(host, kc))
-                if older:
-                    raise RefusedAfterTheWaits(older)
-        if role == "control":
-            behind = bootstrap_behind(nodes, self._node_name(), hop)
-            if behind:
-                raise NotYet(behind)
-            if find_bootstrap_node(nodes, self._node_name()) is None:
-                host.log("no bootstrap Node found: cannot check that it "
-                         "already runs %s" % hop["to"])
+        if role != "worker":
+            self._check_control_planes(hop, kc, nodes)
+        elif k8s_key(target) != k8s_key(kubelet):
+            api = server_version(host, kc)
+            if k8s_key(api) < k8s_key(target):
+                raise NotYet("the apiserver is at %s; upgrade the control "
+                             "plane to %s first" % (api, target))
         # Every hop reboots. A hop the k4all-operator asked for comes after its
         # cordon and drain; any other hop on a node that cannot drain itself
         # waits until someone drained it from a control plane.
@@ -4859,6 +4849,101 @@ class Upgrader:
         # more, a VM above all, before anything changes.
         if kc == ADMIN_KUBECONFIG and self._single_node():
             self._warn_long_grace(kc, hop)
+        # Last: a node that is refused above keeps no other one waiting.
+        self.take_turn(state)
+
+    def _will_sync(self, hop):
+        """manifest_due before the hop, where a cluster that does not answer
+        is no reason to hold it."""
+        try:
+            return self.manifest_due(hop)
+        except UpgradeError:
+            return self._role() == "bootstrap"
+
+    # --- the order of the control planes ----------------------------------
+    def _check_control_planes(self, hop, kc, nodes):
+        """Whether this control plane may start ``hop``, whichever node created
+        the cluster (k4all#557): no other one is a release behind, and kubeadm
+        can take the cluster to the Kubernetes of the hop from here."""
+        target = hop["kubernetes"]
+        if k8s_key(target) != k8s_key(self._kubernetes_now(hop)):
+            cluster = self._wait_for(self._cluster_kubernetes)
+            older = older_kubernetes(hop, control_plane=cluster)
+            if older:
+                raise RefusedAfterTheWaits(older)
+            if kc != ADMIN_KUBECONFIG and k8s_key(cluster) < k8s_key(target):
+                raise NotYet("the cluster is at %s, and this node has no %s to "
+                             "take it to %s: a control plane that has one goes "
+                             "first" % (cluster, ADMIN_KUBECONFIG, target))
+        behind = control_plane_behind(nodes, self._node_name(), hop)
+        if behind:
+            raise NotYet(behind)
+
+    def take_turn(self, state):
+        """Take the turn of the control planes, or raise NotYet: one at a time
+        is in a hop, so one at a time runs kubeadm and reboots.
+
+        The turn is an annotation on the Node of whoever has it. A node writes
+        its own first and looks at the others after that, so of two that ask in
+        the same moment at least one sees the other. That one steps back, and the
+        first by name looks again until it has. No operator is needed for it, and
+        a node that cannot reach the API takes no turn.
+
+        It belongs to the hop: it goes away with the hop's end, when the hop is
+        given up, with the Node, and with a HOLD that changed nothing (hold)."""
+        host, hop, me = self.host, state["hop"], self._node_name()
+        if self._role() not in ("bootstrap", "control") \
+                or not self._kubeconfig():
+            return
+        nodes, forbidden = self._list_nodes()
+        mine = next((n for n in nodes or [] if _name_of(n) == me), None)
+        if hop.get("turn") and (
+                forbidden or _annotations_of(mine).get(ANNOTATION_TURN)):
+            return
+        hop.pop("turn", None)
+        if nodes is None and not forbidden:
+            raise NotYet("cannot list the Nodes, to see whether another control "
+                         "plane is in a hop")
+        others = turns_of_others(nodes, me)
+        if others:
+            raise NotYet(turn_message(others[0]))
+        if not self.patch_annotations({ANNOTATION_TURN: hop["to"]}):
+            raise NotYet("cannot write %s on Node %s" % (ANNOTATION_TURN, me))
+        if forbidden:
+            host.log("this node may not list the Nodes: it cannot see whether "
+                     "another control plane is in a hop")
+            hop["turn"] = True
+            return
+        for look in range(TURN_LOOKS):
+            if look:
+                host.sleep(TURN_SECONDS)
+            nodes = self._cluster_nodes()
+            others = turns_of_others(nodes, me)
+            if nodes is not None and not others:
+                hop["turn"] = True
+                return
+            if others and _name_of(others[0]) < me:
+                break
+        self.patch_annotations({ANNOTATION_TURN: None})
+        raise NotYet(turn_message(others[0]) if others else
+                     "cannot list the Nodes, to see whether another control "
+                     "plane is in a hop")
+
+    def _turn_before_kubeadm(self, state):
+        """The turn, right before the cluster changes. The hop has it since its
+        PREFLIGHT, unless a HOLD gave it back or the Node was made again. When
+        another control plane has it now, the hop goes back to its start and
+        waits there: nothing changed yet."""
+        hop = state["hop"]
+        try:
+            self.take_turn(state)
+        except NotYet as exc:
+            if hop.get("clusterChanged"):
+                raise UpgradeError(str(exc)) from exc
+            self.resume_operator(hop)
+            self.annotate(None)
+            state["phase"] = "PREFLIGHT"
+            raise
 
     def _no_keepalived(self, hop):
         """k4all has no keepalived from v2.8.0: a hop into v2.8.0 or a later
@@ -5219,16 +5304,7 @@ class Upgrader:
         when the release has the Kubernetes that the kubelet runs already."""
         host = self.host
         kubelet = kubelet_version(host)
-        behind = left_behind(host, kubelet)
-        if behind and self._role() == "control" \
-                and k8s_key(kubelet) == k8s_key(hop["kubernetes"]):
-            # `kubeadm upgrade node` goes to the version of the cluster, which
-            # the bootstrap node moves. Where that one is behind too, there is
-            # nothing to do yet, and no reason to hold this node.
-            cluster = self._wait_for(self._cluster_kubernetes)
-            if not cluster or k8s_key(cluster) < k8s_key(hop["kubernetes"]):
-                return kubelet
-        return behind or kubelet
+        return left_behind(host, kubelet) or kubelet
 
     def _cluster_kubernetes(self):
         """(problem, version of the cluster), for _wait_for."""
@@ -5309,6 +5385,10 @@ class Upgrader:
         if state.get("phase") in HOLD_RESUMES_OPERATOR and state.get("hop"):
             self.resume_operator(state["hop"])
             self.annotate(None)
+        if state.get("phase") in ("BACKUP", "STAGE", "PRE_REBOOT") \
+                and not state["hop"].get("clusterChanged"):
+            # Another control plane may go meanwhile: PRE_REBOOT asks again.
+            state["hop"].pop("turn", None)
         put_on_hold(self.host, state, reason, code, recheck, after_waits)
         self.report(state)
 
@@ -5367,6 +5447,7 @@ class Upgrader:
     # --- PRE_REBOOT ------------------------------------------------------
     def pre_reboot(self, state):
         host, hop = self.host, state["hop"]
+        self._turn_before_kubeadm(state)
         self._pause_for_hop(state)
         target = hop["kubernetes"]
         current = self._kubernetes_now(hop)
@@ -5382,20 +5463,13 @@ class Upgrader:
         hop["clusterChanged"] = True
         save_state(host, state)
         role = self._role()
-        self._run_hooks(current, target, role)
+        step = self._kubeadm_step(hop, target)
+        self._run_hooks(current, target, step == "apply")
         kubeadm = self.kubeadm_from_staged(target)
         # kubeadm would write an empty CRI endpoint where it finds none (#185)
         instance_config_before_kubeadm(host)
-        if role == "bootstrap":
-            cluster = cluster_kubernetes_version(host, ADMIN_KUBECONFIG)
-            if cluster and k8s_minor(cluster) == k8s_minor(target) \
-                    and k8s_key(cluster) > k8s_key(target):
-                # kubeadm refuses an apply that goes down
-                host.log("control plane already at %s" % cluster)
-                return
-            if self._kubeadm_apply_done(hop, target, cluster):
-                host.log("control plane already at %s" % cluster)
-            else:
+        if step in ("apply", "applied"):
+            if step == "apply":
                 self._preload_images(target, kubeadm)
                 host.log("kubeadm upgrade apply v%s" % target)
                 hop.pop("kubeadmApplied", None)
@@ -5407,31 +5481,71 @@ class Upgrader:
                 # resumes without a second apply.
                 hop["kubeadmApplied"] = target
                 save_state(host, state)
+            self._tell_kubeadm_applied(target)
             # Of this node: at the address of the cluster another control
             # plane can answer, and it keeps the old version until its own
             # hop (k4all#535). kubeadm has just started this one again.
             self._wait_for(lambda: (self._own_api_not_at(target), None))
-        else:
-            if role == "control":
+        elif step == "node":
+            if role != "worker":
                 self._preload_images(target, kubeadm)
             host.log("kubeadm upgrade node (%s)" % role)
             self._kubeadm_twice([kubeadm, "upgrade", "node"]
                                 + self._kubeadm_config(),
-                                self._kubeconfig() if role == "control" else None)
+                                self._kubeconfig() if role != "worker" else None)
+
+    def _kubeadm_step(self, hop, target):
+        """What kubeadm has to do on this node: "apply" on the first control
+        plane that finds the cluster on an older Kubernetes, and wherever nobody
+        can say that an apply went through; "node" on every other node;
+        "applied" when this hop did its apply already; "" when the control plane
+        of this node is past the target. The node has the turn, so nobody else
+        changes the answer meanwhile."""
+        host = self.host
+        if self._kubeconfig() != ADMIN_KUBECONFIG:
+            return "node"
+        cluster = cluster_kubernetes_version(host, ADMIN_KUBECONFIG)
+        if cluster and k8s_minor(cluster) == k8s_minor(target) \
+                and k8s_key(cluster) > k8s_key(target):
+            # kubeadm refuses an apply that goes down
+            own = own_control_plane_version(host)
+            if own and k8s_key(own) < k8s_key(target):
+                return "node"
+            host.log("control plane already at %s" % cluster)
+            return ""
+        if not self._kubeadm_apply_done(hop, target, cluster):
+            return "apply"
+        if hop.get("kubeadmApplied") != target:
+            return "node"
+        host.log("control plane already at %s" % cluster)
+        return "applied"
+
+    def _tell_kubeadm_applied(self, target):
+        """Say in the cluster that the apply went through, for the control
+        planes that come next. Best effort: without it the next one runs
+        `kubeadm upgrade apply` too, which does no harm."""
+        got = kubectl(self.host, ADMIN_KUBECONFIG, [
+            "-n", "kube-system", "annotate", "configmap", "kubeadm-config",
+            "%s=%s" % (ANNOTATION_KUBEADM_APPLIED, target), "--overwrite",
+            KUBECTL_TIMEOUT], check=False)
+        if got.returncode != 0:
+            self.host.log("cannot annotate kubeadm-config: %s"
+                          % (got.stderr or got.stdout or "").strip()[-300:])
 
     def _kubeadm_apply_done(self, hop, target, cluster):
-        """Whether `kubeadm upgrade apply` to ``target`` already went through
-        in this hop. kubeadm-config is not enough: kubeadm writes it before
-        its addon phases, so a run that failed in addon/coredns (a timeout on
-        a slow disk) leaves it at the target with kube-proxy on the old
-        version. Only an apply that exited 0 in this hop counts, and
+        """Whether `kubeadm upgrade apply` to ``target`` already went through,
+        in this hop or on another control plane. kubeadm-config's version is not
+        enough: kubeadm writes it before its addon phases, so a run that failed
+        in addon/coredns (a timeout on a slow disk) leaves it at the target with
+        kube-proxy on the old version. Only an apply that exited 0 counts, and
         kube-proxy, where kubeadm installed it, must run the target too."""
         host = self.host
         if not cluster or k8s_key(cluster) != k8s_key(target):
             return False
-        if hop.get("kubeadmApplied") != target:
-            host.log("kubeadm-config names %s, but no kubeadm upgrade apply "
-                     "finished in this hop: it runs again" % cluster)
+        if hop.get("kubeadmApplied") != target \
+                and kubeadm_applied_version(host, ADMIN_KUBECONFIG) != target:
+            host.log("kubeadm-config names %s, but nobody says that a kubeadm "
+                     "upgrade apply went through: it runs again" % cluster)
             return False
         proxy = kube_proxy_version(host, ADMIN_KUBECONFIG)
         if proxy and k8s_key(proxy) < k8s_key(target):
@@ -7415,11 +7529,11 @@ class Upgrader:
                 loaded += 1
         return loaded
 
-    def _run_hooks(self, current, target, role):
+    def _run_hooks(self, current, target, first):
         for minor, hooks in sorted(HOOKS_BEFORE_MINOR.items()):
             if k8s_minor(current) < minor <= k8s_minor(target):
                 for hook in hooks:
-                    hook(self, role)
+                    hook(self, first)
 
     # --- manifest sync ---------------------------------------------------
     def sync_manifest(self, state=None, manifest=None, applied=None,
@@ -8233,7 +8347,7 @@ def rewrite_kubeadm_config_file(host, needles, transform, backup_suffix,
     return True
 
 
-def hook_migrate_kubeadm_config_file(upgrader, role):
+def hook_migrate_kubeadm_config_file(upgrader, first):
     """kubeadm 1.37 removes v1beta3: convert /etc/k8s-config.yaml. Runs
     with the kubeadm still installed (1.36), before the 1.37 apply."""
     rewrite_kubeadm_config_file(
@@ -8274,14 +8388,14 @@ def drop_flexvolume_from_file(host):
         "removed flex-volume-plugin-dir from %s" % KUBEADM_CONFIG_FILE)
 
 
-def hook_drop_flexvolume(upgrader, role):
+def hook_drop_flexvolume(upgrader, first):
     """kubeadm 1.36 no longer mounts the flex-volume directory into the
     controller-manager: drop the flag from the cluster configuration before
     `kubeadm upgrade apply` regenerates the static pod, and from the node's
     own kubeadm config file."""
     host = upgrader.host
     drop_flexvolume_from_file(host)
-    if role != "bootstrap":
+    if not first:       # the control plane that runs the apply edits it
         return
     cm = kubectl_json(host, ADMIN_KUBECONFIG,
                       ["-n", "kube-system", "get", "configmap", "kubeadm-config"])
