@@ -72,7 +72,7 @@ class Ready(Upstream):
             file = self.facts / ("classify-%s.json" % track)
             file.unlink(missing_ok=True)
             if track in tracks:
-                file.write_text(json.dumps({"since": "v2.8.1", "changes": rows}))
+                file.write_text(json.dumps({"since": "v2.8.1", "tags": ["v2.8.1", "v2.8.2"], "changes": rows}))
         (self.facts / "classify-pre-reboot.json").write_text(
             json.dumps({"since": "v2.8.1", "changed": False, "changes": []}))
 
@@ -746,6 +746,26 @@ def test_what_waits_on_main_takes_the_update_along(ready_updates, change, compon
     else:
         assert "already" not in text
         assert "the next %s patch" % ("cluster" if component == "hangar" else "node") in text
+
+
+def test_a_release_that_waits_for_its_promotion_takes_nothing_along(ready_updates):
+    # It has #400 already, whose file its release commit #401 deleted.
+    four(ready_updates)
+    ready_updates.waits((400, "node", MANIFEST), (401, "cluster", "docs/x.md"))
+    folder = ready_updates.repo / "bootc/upgrade"
+    shutil.rmtree(folder / "changes")
+    (folder / "releases.yaml").write_text("releases: [{version: v2.8.1}, {version: v2.8.2}]\n")
+    for track in ("cluster", "node"):
+        path = ready_updates.facts / ("classify-%s.json" % track)
+        doc = json.loads(path.read_text())
+        doc["changes"][1].update(
+            paths=["bootc/upgrade/releases.yaml", "bootc/upgrade/changes/400.yaml"],
+            releases=[{"tag": "v2.8.2", "prerelease": True, "assets": []}])
+        path.write_text(json.dumps(doc))
+    for name, klass in (("hangar", "cluster"), ("kube-vip", "node")):
+        text = body_of(ready_updates, name)
+        assert "It ships with the next %s patch" % klass in text
+        assert "could not check" not in text and "already" not in text
 
 
 def test_two_that_wait_ship_with_the_later_one(ready_updates):

@@ -17,7 +17,9 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
      not wait for that. So with several control planes, make no network change with a time to confirm until every control
      plane runs v2.8.5;
    - the drain of this node can end: see [Drains that never end](upgrade-drains.md#drains-that-never-end);
-   - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one.
+   - from v2.8.3, the release has no older Kubernetes minor. Only a [given-up minor](upgrade-settings.md#a-minor-that-was-given-up) can meet one;
+   - from v2.8.5, the release is at most one Kubernetes minor ahead of the control plane of this node. Only a control plane that
+     [a restore left behind](upgrade-stopped.md#the-control-plane-is-older-than-the-kubelet) can meet one.
 2. **Backup**, to `/var/lib/k4all/upgrade/backup/<from>-<to>/`. On a control plane that is etcd, the certificates and the
    settings, on a worker the settings of the kubelet.
 3. **Stage.** The node downloads the image. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
@@ -25,6 +27,13 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
 4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
    the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
    supports that. After a HOLD here, `kubeadm` runs again, unless it had ended well.
+   - `kubeadm` restarts etcd. From v2.8.5 it waits 10 minutes for it, not 2: with many PVCs on the node etcd comes back late.
+     The tool writes this into `/var/lib/k4all/upgrade/kubeadm-upgrade.yaml`, and tries a `kubeadm` that failed once more.
+   - From v2.8.5 the tool then asks the API server of this node for its version, not the API address of the cluster, where
+     another control plane can answer. It waits for it up to `apiserverReadyTimeoutMinutes`.
+   - From v2.8.5 "new" is judged by the older of the kubelet and the control plane of this node, which is read from its static
+     pods. A control plane that [a restore left behind](upgrade-stopped.md#the-control-plane-is-older-than-the-kubelet) comes up in
+     the next hop.
 5. **Drain and reboot.** A control plane drains itself. A worker waits until [somebody drains it](upgrade-several-nodes.md). A
    single node is not drained.
    - While it drains, the node has the label `k4all.magesgate.com/draining=true`, so that the k4all-operator goes to another
@@ -38,8 +47,9 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
    goes back to the image before, once, and stops in HOLD.
 7. **Sync**, only on the bootstrap node, and only for a release that changes components. The tool writes the new ReleaseManifest
    and waits for the operator, then for the components. What fails here is a HOLD, and the node stays on the new release.
-   - A component with `uninstall refused:` holds nothing. It waits for you, and `status` shows it: see
-     [virtualization.md](virtualization.md#turn-it-off).
+   - A component with `uninstall refused:` holds nothing, and from v2.8.5 neither does one that waits behind it
+     (`uninstall queued:`). It waits for you, and `status` shows it: see
+     [Components that are turned off](#components-that-are-turned-off).
    - After a new operator, and with a Cilium that k4all manages, the node waits until that operator has checked Cilium, 5
      minutes at most. It restarts its own Cilium agent when the settings changed.
    - The operator comes with the release. If you install another one by hand, the sync waits 45 minutes for the one that the
@@ -63,6 +73,7 @@ sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the nod
 | `release` | node | the release that the node runs |
 | `node-type` | node | `bootstrap`, `control` or `worker`, from `/etc/node-type` |
 | `upgrade-target` | operator | the release that this node has to go to now |
+| `upgrade-asked` (from v2.8.4) | operator | the step that it asked this node for, and the target of that upgrade. It stays when you [give the step up](upgrade-several-nodes.md#a-step-that-you-gave-up), so the operator knows that. It goes when the step is done, with a retry, a Stop or another target |
 | `upgrade-cordoned` | operator | who cordoned the node: the operator uncordons only what it cordoned |
 | `draining` (a label) | operator, node | `true` from the cordon to the uncordon. The operator's own pod prefers other nodes |
 | `upgrade-in-progress` | node | the operator changes no component while a node has it |
@@ -103,6 +114,21 @@ The sync of a release writes the ReleaseManifest, and the operator moves the com
 - **A Helm step that was cut off is done again.** When the operator stops in the middle of an installation or an
   upgrade, the next one waits a minute, then goes on: a first installation takes over what is there, and an upgrade goes
   back to the last good revision and starts again. Nothing is uninstalled.
+
+### Components that are turned off
+
+The status of each component is in the ReleaseManifest:
+
+```bash
+kubectl get releasemanifest k4all -o json | jq '.status.components | map_values({state, message})'
+```
+
+| `message` has | What it means, and what to do |
+|---|---|
+| `uninstall refused: <reason>` | something would be lost, such as [your VMs](virtualization.md#turn-it-off), or (from v2.8.4) a manifest that says what to delete cannot be read. The component stays as it is, and is uninstalled when the reason is gone. When the manifest does not come back: delete the objects of the component by hand, or keep them, and set the component `Unmanaged` |
+| `its install had failed half way, and this stays in the cluster: …` (from v2.8.4) | the feature was turned off after an install that failed. The message names what is there. k4all does not delete it, because some of it can be yours. Turn the feature on again, or delete by hand what nothing uses: the message goes within an hour after that. An Event `LeftInCluster` says the same |
+
+Neither holds an upgrade.
 
 ## Disk space and old images
 

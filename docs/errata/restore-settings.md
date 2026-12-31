@@ -1,5 +1,5 @@
 ---
-versions: ">=2.8.0 <=2.8.2"
+versions: ">=2.8.0 <2.8.5"
 page: upgrade-reinstall
 action: notice
 title: "A restore of the bootstrap node takes the cluster's settings back to the installation"

@@ -18,8 +18,10 @@ and so is one that has an [acknowledgement](#acknowledgements). Of the holes tha
 security border and have no repair, the summary only says
 [how many there are](#holes-without-a-repair).
 
-The watch only reports. Someone decides whether to cut a release for it. A red
-watch never holds a release that is on its way: a patch is not worse because the
+The watch reports, and for a red advisory of the nodes it can start the node track:
+["A critical advisory starts the node track"](releasing.md#a-critical-advisory-starts-the-node-track).
+That is off unless `criticalAdvisories` is on. For the others, someone decides whether to cut a
+release. A red watch never holds a release that is on its way: a patch is not worse because the
 kernel that users have has a hole, and the repair is a release itself. The cluster
 track only asks whether the watch ran, and the merge, the cut and the promotion do
 not look at it.
@@ -157,7 +159,7 @@ tests of a pull request refuse a file with an entry that lacks one, and
 to main anyway, the watch is red and no entry counts.
 
 An acknowledged advisory is listed in the summary with its reason, does not
-turn the watch red, and never starts a release. "Could not check" cannot be
+turn the watch red, and never starts the node track or a release. "Could not check" cannot be
 acknowledged. The file is public, so a hole that the watch only counts gets no entry
 before it is red.
 

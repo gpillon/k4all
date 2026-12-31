@@ -41,7 +41,8 @@ ask nothing and erase the disk. The settings of the cluster, such as the CNI and
 takes them from the cluster. See [install.md](install.md) for the ISO and the first login.
 
 The node restarts once more after the installation, and then waits. Its name is `kube-worker-` or `kube-control-` with
-five characters.
+five characters. From v2.8.5 it takes no automatic update while it waits, so it does not get ahead of the cluster:
+`k4all-upgrade status` says `Install:   waits for the join`. `sudo k4all-upgrade run` still updates it.
 
 **3. Make the code**, on a control plane that works. Give the full path, and `sudo`: without it the script shows an
 error and prints a code that does not work.
@@ -146,6 +147,6 @@ kubectl delete node <node>
 kubectl get nodes
 ```
 
-The command can print `deleted` and then wait for some minutes, until TopoLVM has cleaned up. Do not interrupt it.
+The command can print `deleted` and then wait, because TopoLVM's controller removes the finalizer `topolvm.io/node` of the Node. When its one pod was on the node that you remove, this takes about six minutes, until Kubernetes has started the pod on another node. Do not interrupt it.
 
 **Do not start the machine again as it is.** To use it again, install it, and join it as a new node.

@@ -583,7 +583,8 @@ def test_every_lab_job_finds_this_lab_and_one_at_a_time():
     values = only_values()
     with open(os.path.join(REPO, ".github", "workflows", "lab.yaml"), encoding="utf-8") as fh:
         sizes = yaml.safe_load(fh)[True]["workflow_dispatch"]["inputs"]["size"]["options"]
-    assert {"self-hosted", "k4all-lab", *sizes} == set(values["scaleSetLabels"])
+    # three control planes need the machine of lab-3node, and ask for that one
+    assert {"self-hosted", "k4all-lab", *sizes} - {"lab-3control"} == set(values["scaleSetLabels"])
     assert (values["minRunners"], values["maxRunners"]) == (0, 1)
 
 
@@ -1082,8 +1083,9 @@ def test_the_refresh_comes_after_the_promotion_and_makes_what_the_lab_test_start
     with open(os.path.join(KUBEVIRT, "refresh-golden.sh"), encoding="utf-8") as fh:
         [kinds] = re.findall(r"KINDS:-([\w/ -]+)", fh.read())
     [first] = {"%(size)s/%(workloads)s" % test for test in lab_gate.TESTS.values()}
-    # in the order of the tests: every release needs the first one
-    assert kinds.split() == [first + ("" if cni == lab_gate.CALICO else "-" + cni) for cni in lab_gate.WITH]
+    # in the order of the tests: every release needs the first one. Three control planes are installed each time
+    assert kinds.split() == [first + ("" if cni == lab_gate.CALICO else "-" + cni)
+                             for cni in lab_gate.WITH if cni != lab_gate.CONTROLS]
 
 
 def test_the_refresh_may_read_no_secret_and_change_no_runner():

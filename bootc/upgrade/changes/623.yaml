@@ -1,0 +1,3 @@
+class: node
+preReboot: false
+summary: "The installer needs only the address of kube-vip, and an unattended install that stops says which option is missing."

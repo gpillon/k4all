@@ -31,6 +31,8 @@ The facts, of bootc/upgrade/cut-facts.sh, in one directory:
                    have, or, when it has none, the one that it points to} and {version
                    without a tag: when its entry came to main}. What is there for too
                    long is red, so a date that is missing is red too
+  draft-dates.json {tag that a draft release names: when somebody changed it last}. Only a
+                   token with contents: write sees a draft
   classify-*.json  what came to main since the last release (watch-facts/classify.sh)
   written-by.json  {version without a tag: the addresses of who last changed its entry
                    in releases.yaml and its notes}
@@ -44,16 +46,18 @@ platforms.json. A fact that is missing is a red reason, never "nothing is in the
 import collections
 import os
 
-from release_planner import bot_branches, bot_owned, classifier, cluster_patches, entry, given_up
-from release_planner import in_flight, ladder, promotion, release_notes, versions
+from release_planner import bot_branches, bot_owned, candidates, classifier, cluster_patches, entry
+from release_planner import given_up, in_flight, ladder, promotion, release_notes, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, PolicyError, load_components
 
 NOTHING, WAIT, STOP, WRITE, TAG = "nothing", "wait", "stop", "write", "tag"
 # What the job with the bot's key has in the place of the notes on the versions and the
-# images: it never renders upstream's charts. No text has this character.
+# images: it never renders upstream's charts. In the notes of a node patch it is in the place of
+# what our images have too. No text has this character.
 NOT_KNOWN = "\0"
+TAKING_BACK = "docs/releasing.md, \"Taking a release back\""
 OTHER = 3       # exit code: nothing is red, and nothing may be cut
 
 # GitHub and main, read once. holds: [in_flight.Hold]. mine: the version whose entry
@@ -64,7 +68,7 @@ World = collections.namedtuple(
     "World", "latest tags releases published was_latest doc holds mine pull left_out")
 
 # red: reasons for a person. waits: what a cut waits for, nobody has to act yet. since:
-# {one of these texts: since when; None for a draft}. mine, pull: as in the World.
+# {one of these texts: since when}. mine, pull: as in the World.
 Plan = collections.namedtuple(
     "Plan", "action version image files red waits lines since mine pull")
 
@@ -108,20 +112,43 @@ def since(when):
 
 
 def _begun(doc):
-    """The versions whose entry the release bot made: only it writes `automatic: true`."""
-    return [versions.tool().normalize_version(row["version"])
-            for row in doc.get("clusterPatches") or [] if row.get("automatic") is True]
+    """{version: track} of the entries that the release bot made: only it writes
+    `automatic: true`."""
+    return {versions.tool().normalize_version(row["version"]): track
+            for name, track in (("clusterPatches", "cluster"), ("releases", "node"))
+            for row in doc.get(name) or [] if row.get("automatic") is True}
 
 
-def _is_the_bots(facts, doc, version):
-    """Whether the release bot wrote the entry of ``version`` and its notes, and nobody
-    changed them since."""
-    return version in _begun(doc) and \
+def _is_the_bots(facts, doc, version, track):
+    """Whether the release bot wrote the entry of ``version`` and its notes for ``track``, and
+    nobody changed them since."""
+    return _begun(doc).get(version) == track and \
         facts.json("written-by.json").get(version) == [bot_owned.EMAIL]
 
 
-def read_world(facts, now):
-    """The World. now: a datetime, in UTC. FactError."""
+def held(release, latest, was_latest, track="cluster"):
+    """Why nothing is cut while ``release`` (in_flight.Release) is on its way. One that was
+    promoted before waits for a person, and for no promotion."""
+    if release.tag not in was_latest:
+        return bot_owned.held(release, latest, track)
+    return ("the release %s was %spromoted before, and Latest is %s: somebody took it back, or its "
+            "promotion stopped halfway, and a person decides. If it was taken back: %s (%s)" % (
+                release.tag, "tagged more than %d days ago and was " % in_flight.NORMAL.days
+                if release.hangs else "", latest, candidates.after_taking_back(release.tag), TAKING_BACK))
+
+
+def _entry(version, begun, track, tags, when, now):
+    """The Hold of an entry on main without a tag that ``track`` does not tag."""
+    if begun and (begun != track or not tags):
+        return in_flight.of_a_track(version, begun, when, now)
+    return in_flight.entry(version, begun is not None, when, now)
+
+
+def read_world(facts, now, track="cluster", tags_it=True):
+    """The World, as ``track`` sees it: the release of the other one is somebody's. tags_it:
+    whether the track tags what it began; else a person does, and there is no ``mine``. now: a
+    datetime, in UTC. FactError."""
+    branch = in_flight.BRANCHES[track]
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
     tags = promotion.read_tags(facts, latest)
@@ -133,20 +160,22 @@ def read_world(facts, now):
         dates = facts.json("tag-dates.json")
         if set(tags) - set(dates):
             raise FactError("tag-dates.json does not have the tag %s" % min(set(tags) - set(dates)))
-        holds = [in_flight.Hold(bot_owned.held(release, latest.tag), release.hangs, release.since)
+        was_latest = promotion.was_latest(facts, releases, latest)
+        holds = [in_flight.Hold(held(release, latest.tag, was_latest, track), release.hangs, release.since)
                  for release in in_flight.releases(latest.tag, dates, doc, now)]
         holds += in_flight.rehearsals(dates, now)
         holds += in_flight.drafts(latest.tag, [release.tag for release in releases
-                                               if release.draft and release.tag not in tags])
+                                               if release.draft and release.tag not in tags],
+                                  facts.json("draft-dates.json"), now)
         ready = in_flight.prepared(latest.tag, tags, listed)
-        mine = [version for version in ready if _is_the_bots(facts, doc, version)]
-        if len(ready) != 1:
+        mine = [version for version in ready if _is_the_bots(facts, doc, version, track)]
+        if len(ready) != 1 or not tags_it:
             mine = []       # one of them is not the bot's, or a person has to choose
         listed_since = facts.json("listed-since.json")
-        holds += [in_flight.entry(version, version in _begun(doc), listed_since[version], now)
+        holds += [_entry(version, _begun(doc).get(version), track, tags_it, listed_since[version], now)
                   for version in ready if version not in mine]
         pulls = _pulls(facts)
-        theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now)
+        theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now, branch)
         holds += theirs
         holds += in_flight.branches(latest.tag, _list(facts, "branches.json"), pulls,
                                     facts.json("branch-dates.json"), now)
@@ -154,8 +183,9 @@ def read_world(facts, now):
         raise FactError("the facts are not in the format of cut-facts.sh: %r" % exc) from None
     return World(latest.tag, tags, releases,
                  {release.tag for release in releases if not release.draft},
-                 promotion.was_latest(facts, releases, latest), doc, holds, (mine or [None])[0],
-                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull)), None),
+                 was_latest, doc, holds, (mine or [None])[0],
+                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull, branch)),
+                      None),
                  left_out)
 
 
@@ -203,7 +233,7 @@ def stands_in_the_way(facts, world, now):
     release pull request, before its merge, and before the tag. FactError."""
     ships = _ships(facts, world)
     red = list(ships["red"])
-    if red or not (ships["class"] or ships["waitsFor"] or world.mine):
+    if red or not (ships["class"] or ships["waitsFor"] or ships["onItsWay"] or world.mine):
         return red, [], ships
     holds = [_for_another_class(held, now) for held in ships["waitsFor"]] + world.holds
     if ships["gaveUp"]:
@@ -215,6 +245,37 @@ def stands_in_the_way(facts, world, now):
         red.append("releases.yaml on main lists %s, and main has nothing that it would bring: take "
                    "its entry out, with its notes" % world.mine)
     return red, holds, ships
+
+
+def bad_on_main(world):
+    """Why the bot makes no release of what main has now: a text for each patch that is newer
+    than the Latest release and was taken back from Latest, and one for the Latest release when
+    main blocks it. Until main blocks one that was taken back, it is a release on its way, and
+    nobody asks here.
+
+    main can still have what was wrong with it, and the same content under the next number is
+    as green as before. That main has the repair, a person says by making the next release:
+    when that is Latest, this is over. No line in a file says it. `fixedBy` would also say
+    that no cluster has the release, and then a pin may go back (candidates.failed()). And
+    the notes of the bot compare with the Latest release: a cluster that runs the one that
+    was taken back would read nothing about itself. A minor that was taken back has its own
+    reason, of entry.follows() or of _after_a_given_up_minor()."""
+    back = [version for version in sorted(world.was_latest, key=versions.release_key)
+            if not given_up.is_minor(version)]
+    red = ["%s was Latest and was taken back, and main can still have what was wrong with it. The "
+           "bot cuts nothing until a newer release is Latest: a person makes the next release, with "
+           "the repair (%s)" % (version, TAKING_BACK) for version in back]
+    if back and world.mine:
+        red.append("main has the entry and the notes of %s, which the bot does not tag now: take both out "
+                   "of main" % world.mine)
+    latest = candidates.entries(world.doc)[0].get(world.latest)
+    if latest and latest.why:
+        does, undo = ("gives it up", "takes it out of `%s`" % given_up.LIST) if latest.given_up else (
+            "blocks it", "takes `blocked` off it")
+        red.append("%s is the Latest release, and main %s: clusters still take it, and main can still have "
+                   "what is wrong with it. The bot cuts nothing until a newer release is Latest, or a person "
+                   "takes its promotion back or %s (%s)" % (world.latest, does, undo, TAKING_BACK))
+    return red
 
 
 def wrong_version(world, version, image, doc):
@@ -232,7 +293,7 @@ def wrong_version(world, version, image, doc):
 
 
 # --- the files -----------------------------------------------------------------------------
-def _moves(facts):
+def moves_of(facts):
     """(the Moves since the Latest release, the pinned operator, red reasons)."""
     from release_planner.policy import POLICY, load_policy
     old, new = [load_components(path) for path in (
@@ -248,7 +309,7 @@ def make(facts, world, version, ships, sections):
     """(the image release, {path: text}, red reasons): the files that main has to have
     before ``version`` is tagged. sections: of the notes. FactError."""
     try:
-        moves, operator, red = _moves(facts)
+        moves, operator, red = moves_of(facts)
         image = entry.image_release(world.doc, version)
         texts = [read_text(facts.repo_path(path))
                  for path in (cluster_patches.RELEASES, ladder.DOCS)]
@@ -266,13 +327,30 @@ def version_of(world):
             release.tag for release in world.releases})
 
 
+def not_known(text, made):
+    """[what ``text`` has in each place where ``made``, of the planner, has NOT_KNOWN], or None
+    when the rest is not the same. Both can be None: a file that is not there."""
+    if text is None or made is None:
+        return [] if text is made else None
+    first, *middle = made.split(NOT_KNOWN)
+    if not middle:
+        return [] if text == made else None
+    if not text.startswith(first):
+        return None
+    found, rest = [], text[len(first):]
+    for each in middle[:-1]:
+        there, known, rest = rest.partition(each)
+        if not known:
+            return None
+        found.append(there)
+    last = middle[-1]
+    return found + [rest[:len(rest) - len(last)]] if rest.endswith(last) else None
+
+
 def as_written(text, made):
     """Whether ``text`` is what the planner writes, ``made``; anything may be where that
     has NOT_KNOWN."""
-    before, hole, after = made.partition(NOT_KNOWN)
-    if not hole or text is None:
-        return text == made
-    return text.startswith(before) and text[len(before):].endswith(after)
+    return not_known(text, made) is not None
 
 
 def decide(facts, now, sections=None):
@@ -293,7 +371,9 @@ def decide(facts, now, sections=None):
         version = version_of(world)
         text, problems = sections(world) if sections else (NOT_KNOWN, [])
         image, files, wrong = make(facts, world, version, ships, text)
-        plan = plan._replace(version=version, image=image, files=files, red=problems + wrong)
+        # A person who makes the release asks for the files too (`entry`): not in make().
+        plan = plan._replace(version=version, image=image, files=files,
+                             red=problems + wrong + bad_on_main(world))
         if plan.red:
             return plan
         right = all(as_written(read_text(facts.repo_path(path)), text)
@@ -305,13 +385,16 @@ def decide(facts, now, sections=None):
 
 # --- the release pull request on top of main ---------------------------------------------------
 def wrong_merge(entries, merged, files):
-    """Why the merge of the pull request would not give main the three ``files`` and
-    nothing else. entries: the diff from main to that merge, of bot_owned.read_diff().
-    merged: {path: text} of the merge."""
+    """Why the merge of the pull request would not give main the ``files`` and nothing else.
+    One without a text goes. entries: the diff from main to that merge, of
+    bot_owned.read_diff(). merged: {path: text} of the merge."""
     wrong = ["%s changes too" % bot_owned.cell(path) for *_, path in entries if path not in files]
     for old, new, status, path in entries:
-        if path in files and (new != bot_owned.FILE or status not in "AM"
-                              or old not in (bot_owned.FILE, bot_owned.NONE)):
+        if path in files and files[path] is None:
+            if status != "D":
+                wrong.append("%s does not go" % bot_owned.cell(path))
+        elif path in files and (new != bot_owned.FILE or status not in "AM"
+                                or old not in (bot_owned.FILE, bot_owned.NONE)):
             wrong.append("%s is not changed as a file of text" % bot_owned.cell(path))
     return wrong + ["%s is not what the bot writes today" % bot_owned.cell(path)
                     for path in files if not as_written(merged.get(path), files[path])]

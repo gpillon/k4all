@@ -69,6 +69,7 @@ kubectl get clusterconfig k4all-cluster-config -o json | jq '.spec | {cni: .netw
 | v2.7.1 or older | the same | **at once** | Do not reboot and do not upgrade. Open an [issue](https://github.com/gpillon/k4all/issues): the steps for v2.7.x do not work there |
 | v2.6.5 or older | had Virtualization on, and it was turned off | **at once**, and before somebody turns it on again. The usual repair deletes the disks of the VMs | [issue 94](https://github.com/gpillon/k4all/issues/94), "Recovery" |
 | v2.0 to v2.2.3 | any | any other release | [The bridge](#the-bridge-from-v20-to-v223) |
+| v2.3.0 or older | has Cilium, also one of its own | the bridge. On v2.2.4 or v2.3.0 **at once** | [Cilium on Linux 7.3](#cilium-on-linux-73-the-bridge-into-v224) |
 | v2.2.4 or older | has images without a registry in their name, such as `nginx:latest` | the hop into v2.3.0 | Write the registry into the name. From v2.3.0 a node looks for such an image only on docker.io |
 | v2.3 or older | has a Service of its own on the NodePort 32323 | the hop into v2.4.0 | Delete it, or give it another port. Headlamp needs this one: see [Names and ports](networking.md#names-and-ports-the-components-take) |
 | v2.3 or older | has Virtualization on, and you changed its StorageProfile | the hop into v2.4.0 | [Save the StorageProfile](#save-the-storageprofile-the-hop-into-v240) |
@@ -83,6 +84,7 @@ kubectl get clusterconfig k4all-cluster-config -o json | jq '.spec | {cni: .netw
 | v2.2.4 to v2.5.0 | has Cilium, and one control plane with workers | the hops into v2.3.0 and v2.6.0 | Look at the agents of the workers during it: [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
 | v2.7.1 or older | has Cilium, and one control plane with workers | the hop into v2.7.2. Stop on v2.7.0, and do it there, not earlier | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
 | v2.7.6 or older | has a control plane with many pods that use a PVC | each hop that changes Kubernetes | Nothing. The hop can stop before its reboot, and nothing is lost: [etcd comes back too late](#etcd-comes-back-too-late-hops-into-v278-and-older) |
+| v2.7.6 or older | has several control planes | each hop that changes Kubernetes, on the bootstrap node | Nothing. The hop can stop before its reboot, and nothing is lost: [another control plane answers](#another-control-plane-answers-hops-into-v278-and-older) |
 | v2.7.8 or older | has keepalived | the hop into v2.8.0, when every node is on v2.7.8 | [keepalived](#keepalived-not-supported-from-v280) |
 | v2.7.8 or older | has Cilium, MetalLB and a CiliumLoadBalancerIPPool | the hop into v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
 | v2.7.8 or older | any | the hop into v2.8.0 | "Before you upgrade" in the [notes of v2.8.0](release-notes/v2.8.0.md): a restore that failed in the past, a gate of KubeVirt, and more |
@@ -93,6 +95,8 @@ How a hop works: [upgrade-internals.md](upgrade-internals.md). When one stops: [
 
 v2.0 to v2.2.3 have no `k4all-upgrade`. v2.2.4, the bridge, brings it. Go one node at a time: the bootstrap node, then
 the other control planes, then the workers.
+
+With Cilium, first do [Cilium on Linux 7.3](#cilium-on-linux-73-the-bridge-into-v224).
 
 1. On the node, **before you drain it**:
 
@@ -139,6 +143,37 @@ pods and reboots at once. Each pod gets its own time to stop, between 30 and 300
 
 The operator can drive the hops from v2.4.0 on. When **every** node runs v2.4.0 or later, you can set `mode: managed` in
 that file, and start the next upgrades in Headlamp.
+
+## Cilium on Linux 7.3: the bridge into v2.2.4
+
+v2.2.3 has Linux 7.0, and v2.2.4 has 7.3. Cilium 1.19.1, the one of v2.0 to v2.3.0, does not start there, and no older
+one does. The pods of the node then have no network. [networking.md](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium)
+says which versions start, and what of this was seen. So upgrade Cilium in the whole cluster **before the first node takes
+the bridge**. From a control plane, look which version runs, and whether k4all manages it:
+
+```bash
+kubectl -n kube-system get ds cilium -o jsonpath='{.spec.template.spec.containers[?(@.name=="cilium-agent")].image}{"\n"}'
+kubectl get releasemanifest k4all -o jsonpath='{.spec.components.cilium}{"\n"}'
+```
+
+- **The second line has `"management":"Unmanaged"`, or you installed Cilium yourself:** use the `helm` command of
+  [networking.md](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium).
+- **Otherwise k4all manages it.** Write the new version into the ReleaseManifest, and the operator upgrades Cilium. The hop
+  into v2.4.0 goes on from there:
+
+  ```bash
+  kubectl patch releasemanifest k4all --type merge -p '{"spec":{"components":{"cilium":{"version":"1.19.8"}}}}'
+  ```
+
+Go on when the first command says `v1.19.8`, `kubectl -n kube-system rollout status ds/cilium` ends without an error, and
+all nodes are Ready. On a control plane `k4all-bridge.sh` checks the version too, in every namespace, and stops before it
+changes anything when that Cilium does not start on Linux 7.3; on a worker it only says that it did not check.
+
+**The nodes are on v2.2.4 or v2.3.0 already, and Cilium does not start?** The operator can be without a network too. So,
+when k4all manages Cilium, first run the `kubectl patch` above, and then in both cases the `helm` command. Without the
+patch the operator would bring 1.19.1 back.
+
+Nobody has tried these steps on a cluster of these releases.
 
 ## kube-vip on HA clusters
 
@@ -658,12 +693,55 @@ Each hop that changes Kubernetes, because kubeadm then restarts etcd:
 | v2.7.0 or v2.7.1 to v2.7.2 | 1.36.6 to 1.36.7 | stays 3.6.8 | not tried. First do [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
 | v2.7.2 to v2.7.6, into v2.7.7 or v2.7.8 | 1.36.7 to 1.36.8 | stays 3.6.8 | worked from v2.7.6 to v2.7.8 |
 
-A cluster on v2.7.7 or later does not meet it on the way to v2.8.2: Kubernetes stays at 1.36.8.
+A cluster on v2.7.7 or later does not meet it: all releases from v2.7.7 to v2.8.5 have Kubernetes 1.36.8, and from v2.8.5
+the tool gives kubeadm 10 minutes for etcd.
 
 **Why.** When the API server gets a new version, kubeadm renews etcd's certificates, restarts etcd, and waits two
 minutes for it. The kubelet starts the new etcd only when the volumes of the old one are gone. Before that it asks the
 API server about each PVC on the node, and the API server waits for etcd. With many PVCs this takes longer than two
 minutes ([#544](https://github.com/gpillon/k4all/issues/544)).
+
+## Another control plane answers: hops into v2.7.8 and older
+
+On a cluster with several control planes, a hop that changes Kubernetes can stop on the bootstrap node, before its reboot.
+`sudo k4all-upgrade status` says:
+
+```text
+HOLD:      apiserver reports 1.36.7 after kubeadm upgrade apply v1.36.8
+```
+
+**Nothing is wrong, and nothing is lost.** `kubeadm` ended well. The tool then asked the API address of the cluster for its
+version. `kubeadm` had just restarted the API server of this node, so the address can be at another control plane, which
+keeps the old version until its own hop. The other nodes are not touched. After a ClusterUpgrade the node is still
+cordoned.
+
+1. Look where the address is. The first command shows it, the second one the node that has it, with kube-vip:
+
+   ```bash
+   sudo grep server: /etc/kubernetes/admin.conf
+   kubectl -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}{"\n"}'
+   ```
+
+2. When it is the node with the HOLD, go on, on that node. `kubeadm` does not run again. **This reboots the node:**
+
+   ```bash
+   sudo k4all-upgrade clear-hold
+   sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade resume
+   journalctl -fu k4all-upgrade-run       # Ctrl-C ends the reading, not the hop
+   ```
+
+3. When it is another node, the hop would stop again at the same place, as often as you try. k4all has no command that
+   moves the address. Go [back to normal work](#back-to-normal-work-first), and open an
+   [issue](https://github.com/gpillon/k4all/issues) when the address stays there.
+
+With a load balancer of your own in front of the control planes there is no lease, and each try can reach another one: do
+step 2 again.
+
+**What was tried:** the lab has seen the HOLD, from v2.7.6 to v2.7.7. That the hop goes on when the address is back comes
+from the code: nobody has tried it on a real cluster.
+
+The same hops as [above](#which-hops-can-meet-it) can meet it. A cluster on v2.7.7 or later does not: all releases from
+v2.7.7 to v2.8.5 have Kubernetes 1.36.8, and from v2.8.5 the tool asks the API server of its own node.
 
 ## keepalived: not supported from v2.8.0
 

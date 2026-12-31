@@ -14,8 +14,9 @@
     node-checks.py sync-state P < state.json
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
-has settled: every component in a final state, every pod Running and ready,
-or Succeeded, and none that goes on with an address of CRI-O's bridge. A pod
+has settled: the operator has seen the last change of the ReleaseManifest
+(unseen_change), every component is in a final state, every pod Running and
+ready, or Succeeded, and none goes on with an address of CRI-O's bridge. A pod
 of a live migration that a node refused does not count (refused_launchers). Else
 exit 1 and say what it waits for; or exit 3 and say why it is no use to wait: all
 that is left are pods that failed for good (dead_pods), 300 seconds ago or more.
@@ -162,6 +163,19 @@ def component_waits(rm):
         if state not in FINAL_STATES:
             waits.append("%s=%s" % (name, state))
     return waits
+
+
+def unseen_change(rm):
+    """What to wait for while the operator has not looked at the ReleaseManifest since its last
+    change. Until then it tells the states of before: a component that keeps its version, and
+    gets other values, is still Installed. The sync to v2.8.4 was red by that: Headlamp began
+    to restart one second after the cluster had "settled"."""
+    generation = ((rm or {}).get("metadata") or {}).get("generation")
+    for cond in ((rm or {}).get("status") or {}).get("conditions") or []:
+        seen = cond.get("observedGeneration")
+        if cond.get("type") == "Ready" and generation and seen and seen < generation:
+            return ["the operator to see the last change of the ReleaseManifest"]
+    return []
 
 
 def refused_launchers(pods):
@@ -328,7 +342,7 @@ def cmd_settled(args):
 
     def waits(items):
         found = {"items": items}
-        return component_waits(rm) + pod_problems(found) + pods_on_bridge(found)[0]
+        return unseen_change(rm) + component_waits(rm) + pod_problems(found) + pods_on_bridge(found)[0]
     items = pods.get("items") or []
     left = waits(items)
     if not left:

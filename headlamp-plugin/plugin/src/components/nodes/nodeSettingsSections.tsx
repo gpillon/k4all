@@ -30,7 +30,7 @@ import { useHistory } from 'react-router-dom';
 import { DrainBlock, drainBlockAdvice } from '../../model/drainBlock';
 import { FieldId, FIELDS } from '../../model/fields';
 import {
-  ACTION_LABEL,
+  actionLabel,
   clearedKubeletValue,
   HUGEPAGE_REFUSE_PERCENT,
   HUGEPAGE_WARN_PERCENT,
@@ -437,7 +437,7 @@ export function PlanView(props: { plan: RolloutPlan; title?: string }) {
       icon={<Icon icon="mdi:format-list-numbered" />}
     >
       <AlertTitle>
-        {props.title ?? 'What saving does'}: {ACTION_LABEL[plan.action]}
+        {props.title ?? 'What saving does'}: {actionLabel(plan.action, plan.singleNode)}
       </AlertTitle>
       <Typography variant="body2">{plan.summary}</Typography>
       <Typography variant="body2" sx={{ mt: 0.5, fontWeight: 600 }}>
@@ -654,7 +654,9 @@ export function RolloutPanel(props: {
                           variant="body2"
                           color={n.kind === 'refusal' ? 'error' : 'text.secondary'}
                         >
-                          {n.next ? `next: ${ACTION_LABEL[n.next]}` : n.message ?? ''}
+                          {n.next
+                            ? `next: ${actionLabel(n.next, view.total === 1)}`
+                            : n.message ?? ''}
                         </Typography>
                       </TableCell>
                     </TableRow>

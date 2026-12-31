@@ -246,7 +246,8 @@ echo '{"assets": [{"name": "k4all-bootstrap-%s-x86_64.iso.zst"}, {"name": "k4all
 """ % (IMAGE, IMAGE))
     hops = [{"name": "a", "start": PATCH, "image": IMAGE}, {"name": "b", "start": IMAGE}]
     subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, check=True, env=dict(
-        os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=json.dumps(hops), VERSION=NEXT, GITHUB_REPOSITORY="o/r"))
+        os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=json.dumps(hops), VERSION=NEXT, OTHERS="worker",
+        GITHUB_REPOSITORY="o/r"))
     assert (tmp_path / "asked").read_text().split() == [IMAGE]
 
 

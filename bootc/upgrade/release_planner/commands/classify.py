@@ -25,6 +25,11 @@ Prints one JSON object:
                   manifest, each {pullRequest, class, since, reason}. A cluster
                   patch ships main's whole manifest, so none is cut while one
                   waits (k4all#300, R-11). since: when it was merged
+  onItsWay        {release: the pull requests that it ships}: a node patch or a
+                  minor on main that waits for its tag, or to become the Latest release.
+                  Its release commit deleted their fragments, and nobody puts
+                  them back. On the cluster track only those that touch the
+                  release manifest, and no cluster patch is cut while there is one
   gaveUp          the newest minor after `since` that releases.yaml gives up, or
                   null (k4all#413). main has its content, so no patch is cut from
                   main before the next minor is Latest
@@ -34,7 +39,8 @@ Prints one JSON object:
   red             the red reasons: a change nobody classified, a fragment that
                   is not valid or contradicts the diff, a `class: cluster` pull
                   request with one of a later class inside, a wrong fragment
-                  inside any pull request, a missing fact
+                  inside any pull request, a missing fact. Also a change whose
+                  fragment is gone, when no release under `onItsWay` ships it
 
 Exit 1 when there is a red reason; then `class` and `included` leave out what
 is red. Exit 3 when nothing is red and the cluster track waits: no cluster
@@ -85,6 +91,8 @@ def run(args):
     waits = [held["reason"] for held in result.get("waitsFor", [])]
     if args.track == "cluster" and result["gaveUp"]:
         waits.append(classifier.waits_for_a_minor(result))
+    if args.track == "cluster":
+        waits += classifier.waits_for_the_promotion(result)
     for why in waits:
         error("no cluster patch may be cut: " + why)
     return 1 if result["red"] else WAITS if waits else 0

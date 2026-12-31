@@ -1,6 +1,7 @@
 #!/bin/bash
 # k4all-login-info: the message root sees at login on a control plane: the
-# dashboard's addresses and a Headlamp token.
+# dashboard's addresses and a Headlamp token, and a warning when the control
+# plane is older than the kubelet.
 #
 #   k4all-login-info                   print the message
 #   k4all-login-info --update-profile [FILE]
@@ -44,6 +45,22 @@ headlamp_token() {
     return 1
 }
 
+# warn_left_behind: says when the control plane of this node is older than its
+# kubelet, as after a restore with a newer ISO (left_behind of k4all-upgrade).
+warn_left_behind() {
+    local dir="$ROOT/etc/kubernetes/manifests" kubelet own
+    kubelet=$(kubelet --version 2>/dev/null | sed -nE 's/.* v([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
+    own=$(sed -nE 's#^[[:space:]]*image:.*/kube-[a-z-]+:v([0-9]+\.[0-9]+\.[0-9]+).*#\1#p' \
+              "$dir"/kube-{apiserver,controller-manager,scheduler}.yaml 2>/dev/null | sort -V | head -n 1)
+    if [ -z "$kubelet" ] || [ -z "$own" ] || [ "$own" = "$kubelet" ] \
+            || [ "$(printf '%s\n' "$own" "$kubelet" | sort -V | head -n 1)" != "$own" ]; then
+        return 0
+    fi
+    echo "WARNING: the control plane of this node runs Kubernetes $own, older than its kubelet ($kubelet)."
+    echo "What brings it up: sudo k4all-upgrade status"
+    echo ""
+}
+
 print_info() {
     local host_ip token
     # Root's login has its own kubeconfig; `sudo k4all-login-info` may not.
@@ -53,6 +70,7 @@ print_info() {
     fi
     host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     echo ""
+    warn_left_behind
     echo "Welcome! Connect to the dashboard using those addresses: "
     if [ -f "$LOGIN_DATA" ]; then
         cat "$LOGIN_DATA"

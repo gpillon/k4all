@@ -87,7 +87,8 @@ def test_a_green_minor_is_asked_for_with_everything_that_the_click_stands_for(wo
         MINOR, "v2.8.0", "c" * 40, False)
     assert request["assets"] == world.assets[MINOR]
     assert [(one["check"], one["result"]) for one in request["results"]] == [
-        ("kind-e2e", "passed"), ("vm-test", "passed"), ("lab", "passed")]
+        ("kind-e2e", "passed"), ("restore", "passed"), ("vm-test", "passed"), ("lab", "passed"),
+        ("lab-cilium", "passed"), ("lab-three-control", "passed")]
     assert "The next run of approval.yaml asks for the approval" in report
 
 
@@ -107,6 +108,8 @@ def test_a_minor_gets_its_request_on_any_day(world):
 
 @pytest.mark.parametrize("break_it, state", [
     (lambda world: world.passed(MINOR, "vm-test", result="failed"), "red"),
+    (lambda world: world.passed(MINOR, "restore", result="failed"), "red"),
+    (lambda world: world.results[MINOR].pop("restore"), "missing"),
     (lambda world: world.lab.clear(), "missing"),
     (lambda world: world.results[MINOR].pop("vm-test"), "missing"),
     (lambda world: world.results[MINOR]["vm-test"]["assets"].update({GRAPH: sha("0")}), "red")])
@@ -482,9 +485,9 @@ def test_an_approval_by_a_person_next_to_one_by_an_app_counts(world):
 
 
 def less_was_tested(world):
-    """A second attempt of the lab's run: green at the same address, and it compared less."""
-    (run, left), = world.lab[MINOR]
-    world.lab[MINOR] = [(run, dict(left, notCompared=["multus-cni is not installed in this lab"]))]
+    """A second attempt of the lab's runs: green at the same addresses, and they compared less."""
+    world.lab[MINOR] = [(run, dict(left, notCompared=["multus-cni is not installed in this lab"]))
+                        for run, left in world.lab[MINOR]]
 
 
 def test_a_click_is_not_for_more_that_was_not_tested(world):
@@ -496,7 +499,8 @@ def test_a_click_is_not_for_more_that_was_not_tested(world):
     # and a request that still waits is made again
     world.requests.clear()
     asked(world)
-    world.lab[MINOR][0][1].pop("notCompared")
+    for _, left in world.lab[MINOR]:
+        left.pop("notCompared")
     assert ask(world)[0]["close"] == [OLD]
 
 
@@ -660,8 +664,7 @@ def test_the_text_of_the_release_hides_nothing_of_the_request(world, notes):
 
 
 def test_what_the_lab_did_not_test_is_shown(world):
-    world.lab.clear()
-    world.lab_run(MINOR, result={"notCompared": ["multus-cni is not installed in this lab"]})
+    less_was_tested(world)
     request = ask(world)[0]["request"]
     text = shown(world, request)
     assert "multus-cni" in text.partition("### Not tested")[2].partition("###")[0]
@@ -1278,7 +1281,7 @@ def test_a_run_that_waits_holds_no_other_run_up():
     assert set(groups) == {"ask", "promote"}
     # GitHub takes the same group of two workflows for one
     promotion = yaml.safe_load(WORKFLOWS["promotion.yaml"])["concurrency"]["group"]
-    assert groups["promote"] == {"group": "promotion", "cancel-in-progress": False}
+    assert groups["promote"] == {"group": "promotion", "cancel-in-progress": False, "queue": "max"}
     assert "'promotion'" in promotion
     assert groups["ask"]["group"] != "promotion" and groups["ask"]["cancel-in-progress"] is False
 

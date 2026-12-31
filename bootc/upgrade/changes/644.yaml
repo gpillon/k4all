@@ -1,0 +1,3 @@
+class: node
+preReboot: false
+summary: An update that changes only the values of a component waits for it, and holds when it cannot start

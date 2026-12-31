@@ -151,6 +151,11 @@ class Words:
                 None if runs else texts["noResult"]["waits"]
             words["labDo"] = texts["labDo"]["now" if runs else "stuck" if data["stuck"]
                                             else "waits"]
+        if item["kind"] == "candidate-look":
+            facts = dict(words, withdrawn=listed(texts, data.get("withdrawn", [])))
+            why, steps = texts["look"][data["why"]]
+            words["lookWhy"], words["lookDo"] = fill(why, facts), fill(steps, facts)
+            words["thenDo"] = self._approval(data) if data["why"] == "withdrawn" else None
         if item["kind"] == "candidate-ready":
             words["labDone"] = texts["labDone"][data["lab"]]
         if data.get("untested") is not None:
@@ -190,8 +195,12 @@ class Words:
         words["alsoManual"] = fill(texts["alsoManual"], facts)
         words["untestedWhy"] = fill(texts["why"], facts) or texts["whyNot"]
         words["untestedDo"] = fill(texts["do"], facts) or texts["doNot"]
-        words["thenDo"] = texts["command"] if data.get("command") \
-            else texts["form"].format(version=data["version"])
+        words["thenDo"] = self._approval(data)
+
+    def _approval(self, data):
+        """How a release is promoted by hand. The page shows the command below this."""
+        texts = self.texts["untested"]
+        return texts["command"] if data.get("command") else texts["form"].format(version=data["version"])
 
     def _system(self, data):
         texts, high = self.texts, data["high"]
@@ -755,6 +764,10 @@ def _preparation(state, words, texts):
         if kind == "cluster":
             [machine] = [each for each in state["machines"] if each["key"] == "cluster"]
             facts.append((texts["columns"]["next"], _next_run(machine, words, texts)))
+            waits = found["waits"]
+            facts.append((said["waits"], texts["notKnown"] if waits is None else fill(said["asOf"], {
+                "what": " ".join(said["waitsFor"][each] for each in waits["for"] or ["nothing"]),
+                "day": words.day(waits["day"])})))
             parts.append((said["components"], _planned_components(found, state, words, texts)))
         blocks.append(tag("article", tag("h4", said[kind]), _facts(facts), [
             tag("div", tag("h5", name), tag("div", content), class_="part")

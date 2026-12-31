@@ -1902,10 +1902,48 @@ def test_a_hop_that_nobody_watched_is_red(world):
 
 def test_a_sampler_that_does_not_run_is_red(lab):  # noqa: F811
     (lab / "tests" / "lab" / "lab-sampler.sh").write_text("#!/bin/bash\nexit 1\n")
+    (lab / "no-samples").touch()
     assert hop(lab).returncode == 1
     got = result(lab)
     [failure] = got["failures"]
     assert failure.startswith("cluster: FAIL memory ") and got["least_memory_mb"] is None
+
+
+# lab-look.sh's `timeout` without a clock, in $D: a machine that stands still for some seconds must
+# not cut an answer that is only late. It writes its limit down. A tool that hangs is `stuck`, and
+# is cut once Ceph has answered beside it. When that does not come, or nothing cuts it, it ends
+# after a minute and says so.
+LOOK_TOOLS = {
+    "timeout": r"""#!/bin/bash
+grace=0; [ "$1" != -k ] || { grace=$2; shift 2; }
+echo "$(($1 + grace))" >>"$D/limits"; shift
+"$@" &
+while kill -0 $! 2>/dev/null; do
+    if [ -e "$D/stuck-$!" ] && ceph-is-done; then kill $!; exit 124; fi
+    sleep 0.05
+done
+wait $!
+""",
+    "stuck": r"""#!/bin/bash
+touch "$D/stuck-$$"
+for ((try = 0; try < 1200; try++)); do sleep 0.05; done
+echo "$PPID" >>"$D/not-cut"
+""",
+    "ceph-is-done": r"""#!/bin/bash
+[ -e "$D/answered" ] || { [ -e "$D/no-mon" ] && grep -qFe '--name ^mon$' "$D/asked"; }
+"""}
+
+
+def limits(directory):
+    """In $D for lab-look.sh -> () -> the longest that a look with it could take, in seconds."""
+    for name, text in LOOK_TOOLS.items():
+        (directory / "bin" / name).write_text(text)
+        (directory / "bin" / name).chmod(0o755)
+
+    def longest():
+        assert not (directory / "not-cut").exists(), "a tool that hangs has no limit, or the others wait for it"
+        return max(int(limit) for limit in (directory / "limits").read_text().split())
+    return longest
 
 
 @pytest.mark.parametrize("hangs", [False, True])
@@ -1917,10 +1955,10 @@ def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path, hangs):
     crictl = tmp_path / "bin" / "crictl"
     crictl.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\n"
                       "case $1 in ps) echo mon1 ;; exec) shift 2; [ \"$1\" != env ] || { %s shift 2; }; exec \"$@\" ;; esac\n"
-                      % (tmp_path, "sleep 60;" if hangs else ""))
+                      % (tmp_path, 'exec stuck;' if hangs else ""))
     ceph_tool = tmp_path / "bin" / "ceph"
     ceph_tool.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\n"
-                         "case $1 in --admin-daemon) cat <<'X'\n%s\nX\nexit ;; esac\necho; cat <<'X'\n%s\nX\n"
+                         "case $1 in --admin-daemon) cat <<'X'\n%s\nX\nexit ;; esac\necho; cat <<'X'\n%s\nX\ntouch \"$D/answered\"\n"
                          % (tmp_path, json.dumps(mon_status("c", "bc"), indent=4), json.dumps(REBOOT)))
     (tmp_path / "ceph-mon.c.asok").touch()
     for tool in (crictl, ceph_tool):
@@ -1929,13 +1967,13 @@ def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path, hangs):
         script = fh.read().replace("/var/log/pods", str(tmp_path)).replace("/run/ceph", str(tmp_path))
     answers = tmp_path / "answers"
     answers.mkdir()
-    env = dict(os.environ, ROOK_CEPH_MON_HOST="[v2:h:1],[v2:i:1]",
+    longest = limits(tmp_path)
+    env = dict(os.environ, ROOK_CEPH_MON_HOST="[v2:h:1],[v2:i:1]", D=str(tmp_path),
                PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]))
-    start = time.monotonic()
     (answers / "n").write_text(subprocess.run(["sh", "-s"], input=script, text=True, check=True,
                                               capture_output=True, env=env).stdout)
     # the sampler gives a look 15 s, and what the mon's socket holds up is not lost
-    assert time.monotonic() - start < 10
+    assert longest() < 15
     assert hangs or "--admin-daemon %s/ceph-mon.c.asok mon_status" % tmp_path in (tmp_path / "asked").read_text()
     assert "-n mon. -k /etc/ceph/keyring-store/keyring -m [v2:h:1],[v2:i:1]" in (tmp_path / "asked").read_text()
     WORKLOADS.main(["sample", str(tmp_path), str(answers)])
@@ -1962,7 +2000,7 @@ STAT = "usage_usec 9000\nuser_usec 5000\nnr_periods %d\nnr_throttled %d\nthrottl
 @pytest.fixture
 def node(tmp_path):
     """A node of the control plane with the guest's container and a mon:
-    () -> (the sample, what it was asked, its seconds)."""
+    () -> (the sample, what it was asked)."""
     scope = tmp_path / "cg" / "kubepods-burstable.slice" / "kubepods-burstable-pod1.slice" / "crio-abc123.scope"
     (scope / "container").mkdir(parents=True)
     # the limit is of the scope, or of what crun makes in it
@@ -1974,13 +2012,14 @@ def node(tmp_path):
     (tmp_path / "bin").mkdir()
     crictl = tmp_path / "bin" / "crictl"
     crictl.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\ncase \"$*\" in\n"
-                      "*guest-console-log*) [ ! -e %s/hangs ] || exec sleep 60; echo abc123 ;;\n"
+                      "*guest-console-log*) [ ! -e %s/hangs ] || exec stuck; echo abc123 ;;\n"
                       "ps*) [ -e %s/no-mon ] || echo mon1 ;;\n*mon_status*) echo '%s' ;;\n"
-                      "*) [ ! -e %s/hangs ] || sleep 4; echo '%s' ;; esac\n"
-                      % (tmp_path, tmp_path, tmp_path, json.dumps(mon_status("c", "bc")), tmp_path, json.dumps(REBOOT)))
+                      "*) echo '%s'; touch \"$D/answered\" ;; esac\n"
+                      % (tmp_path, tmp_path, tmp_path, json.dumps(mon_status("c", "bc")), json.dumps(REBOOT)))
     kubectl = tmp_path / "bin" / "kubectl"
-    kubectl.write_text("#!/bin/bash\necho \"kubectl $*\" >>%s/asked\n[ ! -e %s/api-hangs ] || exec sleep 60\n"
-                       "[ ! -e %s/api-slow ] || sleep 2\ncat %s/api\necho \"API has answered\" >>%s/asked\n" % ((tmp_path,) * 5))
+    kubectl.write_text("#!/bin/bash\necho \"kubectl $*\" >>%s/asked\n[ ! -e %s/api-hangs ] || exec stuck\n"
+                       "[ ! -e %s/api-slow ] || for ((try = 0; try < 1200; try++)); do ! ceph-is-done || break; sleep 0.05; done\n"
+                       "cat %s/api\necho \"API has answered\" >>%s/asked\n" % ((tmp_path,) * 5))
     (tmp_path / "api").write_text(json.dumps(API, indent=4))
     (tmp_path / "admin.conf").touch()
     for tool in (crictl, kubectl):
@@ -1992,23 +2031,23 @@ def node(tmp_path):
         assert real in script
         script = script.replace(real, here)
     (tmp_path / "answers").mkdir()
+    longest = limits(tmp_path)
 
     def look():
-        start = time.monotonic()
         # Into files, as in lab-sampler.sh: a pipe would wait for what the script left running.
         with open(tmp_path / "answers" / "n", "w", encoding="utf-8") as answer, \
                 open(tmp_path / "errors", "w", encoding="utf-8") as errors:
             subprocess.run(["sh", "-s"], input=script, text=True, check=True, stdout=answer, stderr=errors,
-                           env=dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"])))
-        took = time.monotonic() - start
+                           env=dict(os.environ, D=str(tmp_path), PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"])))
+        assert longest() < 15       # the sampler gives a look 15 s
         WORKLOADS.main(["sample", str(tmp_path), str(tmp_path / "answers")])
         assert (tmp_path / "errors").read_text() == ""
-        return WORKLOADS.load_samples(str(tmp_path))[-1], (tmp_path / "asked").read_text(), took
+        return WORKLOADS.load_samples(str(tmp_path))[-1], (tmp_path / "asked").read_text()
     return look
 
 
 def test_a_node_with_the_guest_says_what_its_log_waited_for_the_cpu(node):
-    row, _, _ = node()
+    row, _ = node()
     [(container, said)] = row["log_cpu"].pop("n").items()
     assert container == "abc123" and abs(said.pop("at") - time.time()) < 30 and not row["log_cpu"]
     assert said == {"nr_periods": 700, "nr_throttled": 650, "throttled_usec": 61000000}
@@ -2017,7 +2056,7 @@ def test_a_node_with_the_guest_says_what_its_log_waited_for_the_cpu(node):
 
 def test_a_node_without_the_guest_is_not_asked_for_its_log(node, tmp_path):
     shutil.rmtree(tmp_path / "k4all-lab-guest_virt-launcher-guest-x_1")
-    row, asked, _ = node()
+    row, asked = node()
     assert "guest-console-log" not in asked and "log_cpu" not in row
     assert row["ceph"]["mons"] == 2 and row["mons"]["c"]["state"] == "peon"
 
@@ -2027,13 +2066,12 @@ def test_the_control_plane_says_what_rook_does_and_who_is_cordoned(node, tmp_pat
     (tmp_path / "api-slow").touch()     # Ceph answers before it, and the look waits for both
     if not mon:
         (tmp_path / "no-mon").touch()
-    row, asked, _ = node()
+    row, asked = node()
     assert row["rook"] == {"cordoned": ["b"], "clusters": [
         {"name": "rook-ceph/rook-ceph", "phase": "Progressing", "message": "Configuring Ceph Mons", "versions": VERSIONS}],
         "upgrade": {"reason": "Progressing", "message": 'v2.8.3: waiting for "Rook"', "nodes": ["b"]}}
     assert asked.count("kubectl ") == 1 and (row["ceph"] is not None) is mon and "log_cpu" in row
     assert " get nodes,cephclusters.ceph.rook.io,clusterupgrades.k4all.magesgate.com -A -o json" in asked
-    # beside the others: one after the other would be more than the 15 s of a look when both hang
     assert asked.index("--name ^mon$") < asked.index("API has answered")
 
 
@@ -2045,7 +2083,7 @@ def test_the_control_plane_says_what_rook_does_and_who_is_cordoned(node, tmp_pat
      {"nodes": [], "reason": "Idle", "message": ""})])
 def test_a_field_that_is_not_there_costs_no_other(node, tmp_path, status, want, upgrade, says):
     (tmp_path / "api").write_text(json.dumps({"items": [API["items"][0], dict(API["items"][2], status=status)] + upgrade}))
-    row, _, _ = node()
+    row, _ = node()
     assert row["rook"] == {"cordoned": [], "upgrade": says, "clusters": [
         {"name": "rook-ceph/rook-ceph", "phase": want, "message": None, "versions": None}]}
 
@@ -2060,10 +2098,9 @@ def test_an_api_server_without_an_answer_costs_nothing_else(node, tmp_path, wron
         # kubectl prints what it has when only one of its questions fails
         some = {"items": [item for item in API["items"] if "no " + item["kind"] != wrong]}
         (tmp_path / "api").write_text({"no-answer": "", "half": json.dumps(API)[:200]}.get(wrong, json.dumps(some)))
-    row, asked, took = node()
+    row, asked = node()
     assert "rook" in row and row["rook"] is None and ("kubectl" in asked) is (wrong != "a worker")
     assert row["ceph"]["mons"] == 2 and row["mons"]["c"]["state"] == "peon" and "log_cpu" in row
-    assert took < 12, took      # the sampler gives a look 15
 
 
 @pytest.mark.parametrize("wrong", ["hangs", "no-cgroup", "no-mon", "not-numbers", "hangs no-mon"])
@@ -2076,9 +2113,8 @@ def test_a_reading_that_fails_costs_nothing_else(node, tmp_path, wrong):
     for name in ("hangs", "no-mon"):
         if name in wrong:
             (tmp_path / name).touch()
-    row, _, took = node()
-    # 5 s at most, and Ceph's 4 s are in them: the sampler gives a look 15
-    assert ("log_cpu" in row) is (wrong == "no-mon") and took < 8, took
+    row, _ = node()
+    assert ("log_cpu" in row) is (wrong == "no-mon")
     assert len(WORKLOADS.spoken((tmp_path / "console.log").read_text())) == 31
     assert (row["ceph"] is None) is ("no-mon" in wrong)
 

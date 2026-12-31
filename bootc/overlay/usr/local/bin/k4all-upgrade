@@ -149,6 +149,26 @@ APISERVER_ENDPOINT_ANNOTATION = (
     "kubeadm.kubernetes.io/kube-apiserver.advertise-address.endpoint")
 APISERVER_SELECTOR = "component=kube-apiserver,tier=control-plane"
 KUBEADM_API_SERVER_PORT = 6443
+# On a control plane: the static pod of its own API server, with that
+# annotation. And a name that kubeadm puts into the certificate of every API
+# server. The loopback address is not in it.
+APISERVER_MANIFEST = "/etc/kubernetes/manifests/kube-apiserver.yaml"
+# The static pods with the version of Kubernetes, in the order in which kubeadm
+# upgrades them.
+CONTROL_PLANE_MANIFESTS = (
+    APISERVER_MANIFEST,
+    "/etc/kubernetes/manifests/kube-controller-manager.yaml",
+    "/etc/kubernetes/manifests/kube-scheduler.yaml")
+APISERVER_CERT_NAME = "kubernetes"
+# How long kubeadm asks etcd for one answer (2 minutes by default). With many
+# PVCs on the node, kubelet starts etcd later than that (k4all#544).
+KUBEADM_UPGRADE_CONFIG = STATE_DIR + "/kubeadm-upgrade.yaml"
+KUBEADM_ETCD_MINUTES = 10
+# Seconds for one run of kubeadm. Where the new etcd does not come up, kubeadm
+# looks for the old one ten times, puts its data back, and looks ten times
+# more, KUBEADM_ETCD_MINUTES and 15 s each: 3 h 45 min on one control plane. A
+# kubeadm that is killed before that leaves etcd without its data put back.
+KUBEADM_TIMEOUT = 4 * 3600
 # Seconds between two preflight checks of /readyz and of the nodes.
 READY_POLL_SECONDS = 10
 # Lock waits (seconds): resume must not lose the hop to a short agent pass.
@@ -197,6 +217,8 @@ KUBE_VIP_IMAGE = "ghcr.io/kube-vip/kube-vip"
 KEEPALIVED_GONE_IN = (2, 8)
 KEEPALIVED_GUIDE = "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
 GIVEN_UP_GUIDE = "https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#giving-up-a-minor"
+LEFT_BEHIND_GUIDE = ("https://github.com/gpillon/k4all/blob/main/docs/upgrade-stopped.md"
+                     "#the-control-plane-is-older-than-the-kubelet")
 SUPER_ADMIN_KUBECONFIG = "/etc/kubernetes/super-admin.conf"
 OPERATOR_NAMESPACE = "k4all-operator-system"
 OPERATOR_DEPLOYMENT = "k4all-operator-controller-manager"
@@ -949,6 +971,8 @@ def _plain(version):
 # Removed), because its uninstall would break what runs on it: KubeVirt while
 # VMs exist. The component stays Installed at the version it runs.
 UNINSTALL_REFUSED = "uninstall refused: "
+# ... and that of one that goes after another one, which it names.
+UNINSTALL_QUEUED = re.compile(r"uninstall queued: waiting for (\S+) to be ")
 # The reasons k4all-operator gives the ReleaseManifest's Ready condition at the
 # end of a reconcile, once it looked at every component (setReadySummary). The
 # others, like UpgradeInProgress or MigrationFailed, come before that.
@@ -986,6 +1010,25 @@ def uninstall_refusals(cr):
     return refused
 
 
+def behind_refusals(cr):
+    """{component}: those whose uninstall waits for one that the operator
+    refuses to uninstall, directly or behind others that wait for it."""
+    observed = (((cr or {}).get("status") or {}).get("components")) or {}
+    behind = {}
+    for name, st in observed.items():
+        queued = UNINSTALL_QUEUED.match((st or {}).get("message") or "")
+        if queued:
+            behind[name] = queued.group(1)
+    kept = {name for name, _ in uninstall_refusals(cr)}
+    found = set()
+    while True:
+        more = {name for name, first in behind.items()
+                if first in kept | found} - found
+        if not more:
+            return found
+        found |= more
+
+
 def failed_component_messages(cr, names):
     """{component: the operator's message, one bounded line} for ``names``."""
     observed = (((cr or {}).get("status") or {}).get("components")) or {}
@@ -999,12 +1042,14 @@ def components_settled(cr):
     A component is settled when the operator reports it in a final state
     and, for a pinned version, has installed exactly that version. One
     whose uninstall the operator refuses is settled too: it waits on the
-    user (delete what runs on it, or set it Unmanaged), not on the hop.
+    user (delete what runs on it, or set it Unmanaged), not on the hop. So
+    is one that is queued behind it: k4all-metadata, which has another
+    version in every release with a new operator, behind KubeVirt.
     """
     spec = ((cr or {}).get("spec") or {}).get("components") or {}
     status = (cr or {}).get("status") or {}
     observed = status.get("components") or {}
-    refused = {name for name, _ in uninstall_refusals(cr)}
+    refused = {name for name, _ in uninstall_refusals(cr)} | behind_refusals(cr)
     failed, waiting = [], []
     for name, comp in sorted(spec.items()):
         management = comp.get("management") or "Managed"
@@ -1039,6 +1084,36 @@ def components_settled(cr):
 def generation_of(cr):
     """The generation of an object's spec, None when it has none."""
     return ((cr or {}).get("metadata") or {}).get("generation")
+
+
+def manifest_unseen(cr):
+    """Why the states in ``cr`` may be those of an earlier ReleaseManifest:
+    the k4all-operator has not ended a reconcile of the one that is there
+    now. None when it has, or when it does not tell.
+
+    It writes the generation on Ready at the end of a reconcile. Until then a
+    component whose version stays and whose values change is still Installed,
+    as before (#643). A reason that does not end a reconcile, such as
+    MigrationFailed, is given with the operator's message. Nobody waits for
+    an Unmanaged k4all-operator: whoever runs it may have stopped it."""
+    operator = (((cr or {}).get("spec") or {}).get("components") or {}).get(
+        OPERATOR_COMPONENT) or {}
+    if not operator.get("version") or operator.get("management") == "Unmanaged":
+        return None
+    generation = generation_of(cr)
+    for cond in ((cr or {}).get("status") or {}).get("conditions") or []:
+        if cond.get("type") != "Ready":
+            continue
+        seen = cond.get("observedGeneration")
+        if generation is None or seen is None:
+            return None
+        if seen < generation:
+            return "it has not looked at this ReleaseManifest yet"
+        if cond.get("status") != "True" \
+                and cond.get("reason") not in RECONCILE_ENDED_REASONS:
+            return "%s: %s" % (cond.get("reason") or "no reason",
+                               short_message(cond.get("message")) or "no message")
+    return None
 
 
 def component_checked(cr, name, replaced_generation):
@@ -1461,6 +1536,77 @@ def older_kubernetes(hop, node="", control_plane=""):
             % (hop["to"], target, where, so, GIVEN_UP_GUIDE))
 
 
+def own_control_plane_version(host):
+    """The Kubernetes version of the control plane on this node: the oldest
+    one in its static pods. None on a worker, and where they name no version.
+    From files: no API server has to answer, and with several control planes
+    it is not the version of another one."""
+    versions = []
+    for path in CONTROL_PLANE_MANIFESTS:
+        try:
+            pod = load_yaml_file(host, path)
+            version = image_tag_version(pod["spec"]["containers"][0]["image"])
+        except Exception:  # pylint: disable=broad-except
+            continue
+        if version:
+            versions.append(version)
+    return min(versions, key=k8s_key) if versions else None
+
+
+def left_behind(host, kubelet):
+    """The version of this node's control plane where it is older than
+    ``kubelet``, else None. No hop leaves that: kubeadm moves the control plane
+    before the reboot, the kubelet comes with the reboot. A restore does, with
+    an ISO that has a newer Kubernetes than the backup, and so does a control
+    plane that joins an older cluster."""
+    own = own_control_plane_version(host)
+    return own if own and k8s_key(own) < k8s_key(kubelet) else None
+
+
+def next_minor(version):
+    return "%d.%d" % (k8s_minor(version)[0], k8s_minor(version)[1] + 1)
+
+
+def minors_apart(older, newer):
+    """How many minors ``newer`` is ahead; a new major counts as too many."""
+    (major, minor), (new_major, new_minor) = k8s_minor(older), k8s_minor(newer)
+    return new_minor - minor if new_major == major else 99
+
+
+def too_far_ahead(hop, kubelet, control_plane):
+    """Why ``hop`` cannot take the control plane of this node along, or None.
+    kubeadm upgrades one minor at a time. Each hop of the graph is at most
+    that, so only a control plane that was left behind meets it."""
+    target = hop["kubernetes"]
+    if not control_plane or minors_apart(control_plane, target) <= 1:
+        return None
+    here = "%d.%d" % k8s_minor(control_plane)
+    if minors_apart(control_plane, kubelet) <= 1:
+        so = ("a release with Kubernetes %s first, or a restore with an ISO "
+              "that has Kubernetes %s" % (next_minor(control_plane), here))
+    else:
+        so = ("a restore with an ISO that has Kubernetes %s or %s"
+              % (here, next_minor(control_plane)))
+    return ("%s has Kubernetes %s, and the control plane of this node runs %s. "
+            "It goes up one minor at a time: this node needs %s. See %s"
+            % (hop["to"], target, control_plane, so, LEFT_BEHIND_GUIDE))
+
+
+def left_behind_message(control_plane, kubelet):
+    """What `status` says as long as left_behind is so."""
+    apart = minors_apart(control_plane, kubelet)
+    if apart > 1:
+        so = ("No upgrade can bring it up: it needs a restore with an ISO that "
+              "has Kubernetes %d.%d or %s"
+              % (k8s_minor(control_plane) + (next_minor(control_plane),)))
+    else:
+        so = "The next hop to a node release%s brings it up, a cluster patch does not" % (
+            " with Kubernetes %s" % next_minor(control_plane) if apart else "")
+    return ("the control plane of this node runs Kubernetes %s, older than its "
+            "kubelet (%s). %s. See %s"
+            % (control_plane, kubelet, so, LEFT_BEHIND_GUIDE))
+
+
 def kubeconfig_for(host, role):
     if role in ("bootstrap", "control") and host.exists(ADMIN_KUBECONFIG):
         return ADMIN_KUBECONFIG
@@ -1785,10 +1931,43 @@ def kubectl_json(host, kubeconfig, args):
     return json.loads(kubectl(host, kubeconfig, args + ["-o", "json"]).stdout)
 
 
-def server_version(host, kubeconfig):
-    out = kubectl(host, kubeconfig, ["version", "-o", "json"]).stdout
+def git_version(out):
+    """The API server's version in what `kubectl version -o json` printed."""
     git = (json.loads(out).get("serverVersion") or {}).get("gitVersion", "")
     return git.lstrip("v")
+
+
+def server_version(host, kubeconfig):
+    """The version of the API server that answers at the kubeconfig's
+    address: with several control planes, any of them."""
+    return git_version(kubectl(host, kubeconfig,
+                               ["version", "-o", "json"]).stdout)
+
+
+def own_api_server(host):
+    """https://address:port of the API server that runs on this control
+    plane, from the static pod that kubeadm wrote; None where that says
+    nothing. The server in admin.conf is the address of the cluster: with
+    several control planes, any of them can answer there.
+
+    The loopback address, unless the API server listens on one address only.
+    It never goes to a proxy; the node's own address does where noProxy has
+    only the address of the cluster."""
+    try:
+        pod = load_yaml_file(host, APISERVER_MANIFEST)
+        address, port = parse_endpoint(
+            pod["metadata"]["annotations"][APISERVER_ENDPOINT_ANNOTATION])
+        flags = pod["spec"]["containers"][0]["command"]
+        bound = [flag.partition("=")[2] for flag in flags
+                 if flag.startswith("--bind-address=")]
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if bound and bound[-1] not in ("0.0.0.0", "::"):
+        address = bound[-1]
+    else:
+        address = "::1" if ":" in address else "127.0.0.1"
+    return "https://%s:%d" % ("[%s]" % address if ":" in address else address,
+                              port)
 
 
 def node_ready(node):
@@ -4154,6 +4333,8 @@ class Upgrader:
         self.cfg = cfg
         self.graph_loader = graph_loader or (lambda: load_best_graph(host, cfg))
         self._name = None
+        # `resume` without --boot: waits_for_first_boot does not keep a person.
+        self.by_hand = False
         # The ReleaseManifest's generation once the operator a manifest sync
         # brought was rolled out: the operator it replaced may have reconciled
         # up to here, a later one is the new operator's (component_checked).
@@ -4436,9 +4617,11 @@ class Upgrader:
         if parse_version(booted) != parse_version(hop["from"]):
             raise UpgradeError("node runs %s, the hop starts from %s"
                                % (booted, hop["from"]))
-        older = older_kubernetes(hop, node=kubelet_version(host))
-        if older:
-            raise UpgradeError(older)
+        kubelet = kubelet_version(host)
+        never = older_kubernetes(hop, node=kubelet) \
+            or too_far_ahead(hop, kubelet, own_control_plane_version(host))
+        if never:
+            raise UpgradeError(never)
         for where, key in (("/sysroot", "minFreeSysrootGiB"),
                            ("/var", "minFreeVarGiB")):
             free = host.free_gib(where)
@@ -4473,8 +4656,7 @@ class Upgrader:
         # not a HOLD: they pass once another node has moved or someone has
         # drained this one.
         target = hop["kubernetes"]
-        running = kubelet_version(host)
-        if k8s_key(target) != k8s_key(running):
+        if k8s_key(target) != k8s_key(kubelet):
             if role == "worker":
                 api = server_version(host, kc)
                 if k8s_key(api) < k8s_key(target):
@@ -4690,6 +4872,45 @@ class Upgrader:
         else:
             hop.pop("preflightWarning", None)
 
+    def _own_api(self, kc):
+        """(what to call it, kubectl's arguments for it): the API server of
+        this control plane, for what is asked about this node and not about
+        the cluster. Without its static pod, the address in ``kc``."""
+        server = own_api_server(self.host)
+        if server is None:
+            return "the apiserver at the address in %s" % kc, []
+        return "the apiserver of this node (%s)" % server, [
+            "--server=" + server, "--tls-server-name=" + APISERVER_CERT_NAME]
+
+    def _own_api_not_ready(self, kc):
+        """What keeps the API server of this node, and the etcd under it,
+        from being ready; None when nothing does."""
+        name, there = self._own_api(kc)
+        problem = readyz_problem(kubectl(
+            self.host, kc, ["get", "--raw", "/readyz", KUBECTL_TIMEOUT] + there,
+            check=False))
+        return "%s is not ready: %s" % (name, problem) if problem else None
+
+    def _own_api_not_at(self, target):
+        """Why the API server of this node does not run ``target`` after
+        `kubeadm upgrade apply`; None when it does."""
+        name, there = self._own_api(ADMIN_KUBECONFIG)
+        after = "after kubeadm upgrade apply v%s" % target
+        got = kubectl(self.host, ADMIN_KUBECONFIG,
+                      ["version", "-o", "json", KUBECTL_TIMEOUT] + there,
+                      check=False)
+        if got.returncode != 0:
+            return "%s does not answer %s: %s" % (
+                name, after, short_message(got.stderr)[-300:]
+                or "kubectl rc=%d" % got.returncode)
+        try:
+            api = git_version(got.stdout)
+            if k8s_key(api) == k8s_key(target):
+                return None
+        except ValueError:
+            return "%s does not say its version %s" % (name, after)
+        return "%s reports %s %s" % (name, api, after)
+
     def _cluster_not_ready(self, kc, check_nodes=True):
         """(problem, nodes): what keeps the control plane from being ready
         (None when nothing does), and the nodes read."""
@@ -4723,15 +4944,20 @@ class Upgrader:
         aggregated APIs (metrics-server, calico-apiserver) come up, and the
         node itself takes a moment to turn Ready. Only a problem that lasts
         apiserverReadyTimeoutMinutes stops the hop."""
+        return self._wait_for(lambda: self._cluster_not_ready(kc, nodes))
+
+    def _wait_for(self, look):
+        """Call ``look``, which returns (problem, answer), until it has no
+        problem, and return its answer. A problem that lasts
+        apiserverReadyTimeoutMinutes is an UpgradeError."""
         host = self.host
         minutes = int(self.cfg["apiserverReadyTimeoutMinutes"])
         deadline = host.now() + datetime.timedelta(minutes=minutes)
         last = None
-        check_nodes = nodes
         while True:
-            problem, nodes = self._cluster_not_ready(kc, check_nodes)
+            problem, answer = look()
             if problem is None:
-                return nodes
+                return answer
             if host.now() >= deadline:
                 raise UpgradeError("%s (still after %d minutes)"
                                    % (problem, minutes))
@@ -4774,9 +5000,37 @@ class Upgrader:
         hop = state["hop"]
         self.annotate("%s->%s" % (hop["from"], hop["to"]))
         # The operator that asked for the hop knows the pause gate.
-        if k8s_key(hop["kubernetes"]) != k8s_key(kubelet_version(self.host)) \
-                and not operator_driven(state):
+        if not operator_driven(state) and (
+                hop.get("clusterChanged")
+                or k8s_key(hop["kubernetes"]) != k8s_key(self._kubernetes_now(hop))):
             self.pause_operator(hop)
+
+    def _kubernetes_now(self, hop):
+        """The Kubernetes version that ``hop`` takes this node on from: the
+        kubelet's, or the one of its control plane where that was left behind
+        (left_behind). The hop then brings it up like any new version, also
+        when the release has the Kubernetes that the kubelet runs already."""
+        host = self.host
+        kubelet = kubelet_version(host)
+        behind = left_behind(host, kubelet)
+        if behind and self._role() == "control" \
+                and k8s_key(kubelet) == k8s_key(hop["kubernetes"]):
+            # `kubeadm upgrade node` goes to the version of the cluster, which
+            # the bootstrap node moves. Where that one is behind too, there is
+            # nothing to do yet, and no reason to hold this node.
+            cluster = self._wait_for(self._cluster_kubernetes)
+            if not cluster or k8s_key(cluster) < k8s_key(hop["kubernetes"]):
+                return kubelet
+        return behind or kubelet
+
+    def _cluster_kubernetes(self):
+        """(problem, version of the cluster), for _wait_for."""
+        try:
+            return None, cluster_kubernetes_version(self.host,
+                                                    self._kubeconfig())
+        except UpgradeError as exc:
+            return "cannot read the Kubernetes version of the cluster: %s" \
+                % short_message(str(exc))[-300:], None
 
     # --- operator pause --------------------------------------------------
     def pause_operator(self, hop):
@@ -4908,8 +5162,11 @@ class Upgrader:
         host, hop = self.host, state["hop"]
         self._pause_for_hop(state)
         target = hop["kubernetes"]
-        current = kubelet_version(host)
-        if k8s_key(target) == k8s_key(current):
+        current = self._kubernetes_now(hop)
+        # clusterChanged: kubeadm may have stopped halfway, with the static
+        # pods at the target already.
+        if k8s_key(target) == k8s_key(current) \
+                and not hop.get("clusterChanged"):
             host.log("Kubernetes stays at %s" % current)
             return
         # The hooks and kubeadm change the cluster, so from here on the hop
@@ -4936,21 +5193,23 @@ class Upgrader:
                 host.log("kubeadm upgrade apply v%s" % target)
                 hop.pop("kubeadmApplied", None)
                 self._kubeadm_twice([kubeadm, "upgrade", "apply", "v" + target,
-                                     "--yes"], ADMIN_KUBECONFIG)
+                                     "--yes"] + self._kubeadm_config(),
+                                    ADMIN_KUBECONFIG)
                 # Only once kubeadm exited 0, and saved at once: a HOLD from
                 # here on, or a tool stopped before the phase moves on,
                 # resumes without a second apply.
                 hop["kubeadmApplied"] = target
                 save_state(host, state)
-            api = server_version(host, ADMIN_KUBECONFIG)
-            if k8s_key(api) != k8s_key(target):
-                raise UpgradeError("apiserver reports %s after kubeadm upgrade "
-                                   "apply v%s" % (api, target))
+            # Of this node: at the address of the cluster another control
+            # plane can answer, and it keeps the old version until its own
+            # hop (k4all#535). kubeadm has just started this one again.
+            self._wait_for(lambda: (self._own_api_not_at(target), None))
         else:
             if role == "control":
                 self._preload_images(target, kubeadm)
             host.log("kubeadm upgrade node (%s)" % role)
-            self._kubeadm_twice([kubeadm, "upgrade", "node"],
+            self._kubeadm_twice([kubeadm, "upgrade", "node"]
+                                + self._kubeadm_config(),
                                 self._kubeconfig() if role == "control" else None)
 
     def _kubeadm_apply_done(self, hop, target, cluster):
@@ -4974,12 +5233,28 @@ class Upgrader:
             return False
         return True
 
+    def _kubeadm_config(self):
+        """The arguments that give `kubeadm upgrade` more time for etcd. No
+        flag sets it, only a file. kubeadm (1.36.8) fills in what the file
+        leaves out as it does without a file, so nothing else changes, and it
+        takes the version and --yes next to --config."""
+        self.host.write(KUBEADM_UPGRADE_CONFIG,
+                        "# k4all-upgrade writes this file before each kubeadm "
+                        "upgrade.\n"
+                        "apiVersion: %s\n"
+                        "kind: UpgradeConfiguration\n"
+                        "timeouts:\n"
+                        "  etcdAPICall: %dm0s\n"
+                        % (V1BETA4, KUBEADM_ETCD_MINUTES))
+        return ["--config", self.host.path(KUBEADM_UPGRADE_CONFIG)]
+
     def _kubeadm_twice(self, argv, kc):
         """kubeadm restarts etcd and the apiserver, and gives up when the
         kubelet takes longer than its own timeouts to bring them back (seen
         on a lab VM: etcd back after 150 s, "context deadline exceeded").
         kubeadm upgrade can run again: wait for the apiserver, then try one
-        more time before the HOLD."""
+        more time before the HOLD. ``kc``: the kubeconfig of a control
+        plane, None on a worker."""
         host = self.host
         try:
             self._kubeadm_logged(argv)
@@ -4988,6 +5263,9 @@ class Upgrader:
             host.log("%s failed (%s); waiting for the apiserver to try once more"
                      % (" ".join(argv[1:3]), exc))
         if kc:
+            # kubeadm restarted what runs here; it talks to the cluster's
+            # address itself.
+            self._wait_for(lambda: (self._own_api_not_ready(kc), None))
             self._wait_cluster_ready(kc, nodes=False)
         else:
             host.sleep(30)
@@ -5002,7 +5280,7 @@ class Upgrader:
         # shows; a run takes minutes.
         log = "%s/logs/kubeadm-%s.log" % (
             STATE_DIR, host.now().strftime("%Y%m%dT%H%M%S"))
-        proc = host.run(argv, check=False, timeout=3600)
+        proc = host.run(argv, check=False, timeout=KUBEADM_TIMEOUT)
         try:
             host.write(log, "$ %s\nrc=%d\n--- stdout\n%s\n--- stderr\n%s\n"
                        % (" ".join(argv), proc.returncode, proc.stdout or "",
@@ -6593,7 +6871,8 @@ class Upgrader:
                     hook(self, role)
 
     # --- manifest sync ---------------------------------------------------
-    def sync_manifest(self, state=None, manifest=None, applied=None):
+    def sync_manifest(self, state=None, manifest=None, applied=None,
+                      wait=True):
         """Apply this image's ReleaseManifest to the cluster in two steps,
         or ``manifest``, the fetched one of a cluster patch.
 
@@ -6620,6 +6899,10 @@ class Upgrader:
         and the pause gate is not touched: no hop runs here. ``applied`` is
         called once step 2 has written the manifest. The time another
         node's hop pauses the operator does not count toward the waits.
+
+        ``wait`` False: return once step 2 has written the manifest, and
+        leave the components to the operator (the first boot of a restored
+        node, whose unit has 10 minutes).
         """
         patch = manifest is not None
         host = self.host
@@ -6681,6 +6964,8 @@ class Upgrader:
         self._apply(kc, merged)
         if applied:
             applied()
+        if not wait:
+            return []
         return self._wait_components(kc, state, **waits)
 
     def _hand_over_kube_vip(self, kc, cluster):
@@ -6822,7 +7107,10 @@ class Upgrader:
         A component the operator reports Failed is retried by it, so the
         wait goes on until the deadline; each one is logged the first time
         it turns Failed, with the operator's message, and kept in the
-        hop's "failedComponents" while it stays Failed (#131)."""
+        hop's "failedComponents" while it stays Failed (#131).
+
+        The states count only after the operator has looked at the manifest
+        as it is now (``manifest_unseen``)."""
         host, deadline = self.host, self._deadline()
         logged = set()
         paused = None
@@ -6830,6 +7118,11 @@ class Upgrader:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
             settled, failed, waiting = components_settled(cr)
+            unseen = manifest_unseen(cr) if settled else None
+            turn = 5 if unseen else 30
+            if unseen:
+                settled = False
+                waiting = ["(k4all-operator: %s)" % unseen]
             messages = failed_component_messages(cr, failed)
             for name in failed:
                 if name not in logged:
@@ -6849,7 +7142,7 @@ class Upgrader:
             if pause_waits:
                 paused = self._operator_paused(paused, state)
             if paused:
-                deadline += datetime.timedelta(seconds=30)
+                deadline += datetime.timedelta(seconds=turn)
             # Failed components are retried by the operator; give up only at
             # the deadline.
             elif host.now() >= deadline and failed:
@@ -6860,7 +7153,7 @@ class Upgrader:
                                    "minutes: %s"
                                    % (self.cfg["componentsTimeoutMinutes"],
                                       ", ".join(waiting)))
-            host.sleep(30)
+            host.sleep(turn)
 
     def _keep_failed_components(self, state, messages):
         """Keep in the hop, or in the cluster patch sync, what is Failed
@@ -7008,6 +7301,11 @@ class Upgrader:
 
     def _auto_may_continue(self, state):
         nxt = state["pending"][0]["version"]
+        stopped = None if self.by_hand else starts_nothing_yet(self.host)
+        if stopped:
+            self.host.log("next hop %s -> %s waits: %s"
+                          % (state["current"], nxt, stopped))
+            return False
         if self.cfg["mode"] == "managed":
             self.host.log("mode is managed: the hops left by the timer wait "
                           "for the k4all-operator or `k4all-upgrade run`")
@@ -7651,6 +7949,42 @@ def status_cluster(upgrader, state):
     return {"release": release, "syncNode": upgrader.cluster_sync_node()[0]}
 
 
+# deploy-operator.sh says the same in its log.
+RESTORED_FROM_FILE = "/opt/k4all/restored-from-version"
+OLD_INGRESS_MESSAGE = (
+    "the ingress-nginx of k4all 1.x still has the IngressClass nginx, so Traefik "
+    "cannot be installed, and cluster patches wait for it. To change over: "
+    "sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n ingress-nginx uninstall ingress-nginx. "
+    "Then no Ingress answers until Traefik is Installed, some minutes later. See "
+    "https://github.com/gpillon/k4all/blob/main/docs/upgrade-reinstall.md"
+    "#components-of-k4all-1x-that-need-a-hand")
+
+
+def old_ingress(host, upgrader):
+    """OLD_INGRESS_MESSAGE on a cluster that was restored from k4all 1.x, as
+    long as its ingress-nginx keeps Traefik away, else None (#581). Only for a
+    node whose status_cluster has something."""
+    try:
+        if not host.read(RESTORED_FROM_FILE).startswith("1."):
+            return None
+    except OSError:
+        return None
+    manifest = upgrader._release_manifest(ADMIN_KUBECONFIG) or {}
+    traefik = ((manifest.get("status") or {}).get("components") or {}).get("traefik") or {}
+    if traefik.get("state") in (None, "Installed", "Unmanaged", "Removed"):
+        return None
+    got = kubectl(host, ADMIN_KUBECONFIG,
+                  ["get", "ingressclass", "nginx", "--ignore-not-found",
+                   "-o", "json", KUBECTL_TIMEOUT], check=False)
+    try:
+        found = json.loads(got.stdout) if got.returncode == 0 else {}
+    except ValueError:      # nothing is printed when there is none
+        return None
+    owner = ((found.get("metadata") or {}).get("annotations") or {}).get(
+        "meta.helm.sh/release-name")
+    return OLD_INGRESS_MESSAGE if owner == "ingress-nginx" else None
+
+
 def status_worker_line(upgrader):
     """What `status` says of the cluster's release on a worker, which may not
     read it (k4all#374). None on a control plane, and before the join."""
@@ -7673,9 +8007,19 @@ def cmd_status(host, cfg, args, upgrader):
     stopped = first_boot_error(host)
     if stopped:
         info["firstBootError"] = stopped
+    try:
+        kubelet = kubelet_version(host)
+        behind = left_behind(host, kubelet)
+    except UpgradeError:
+        behind = None
+    if behind:
+        info["controlPlaneBehind"] = {"controlPlane": behind, "kubelet": kubelet}
     cluster = status_cluster(upgrader, state)
     if cluster is not None:
         info["cluster"] = cluster
+        in_the_way = old_ingress(host, upgrader)
+        if in_the_way:
+            info["oldIngress"] = in_the_way
     # Outside a plan, any verdict for a release after the one booted. After a
     # cluster patch, any for a release after that one: this node has no hop to
     # it. A newer release of the cluster can also be the one of a hop that the
@@ -7716,14 +8060,24 @@ def cmd_status(host, cfg, args, upgrader):
         print("Install:   STOPPED: %s" % lines[0])
         for line in lines[1:]:
             print("           %s" % line)
+        if waits_for_first_boot(host):
+            print("           %s By hand: sudo k4all-upgrade run"
+                  % FIRST_BOOT_NO_UPDATES)
+    elif waits_for_first_join(host):
+        print("Install:   waits for the join: until this node is in a cluster, it "
+              "takes no automatic update. By hand: sudo k4all-upgrade run")
     print("Policy:    mode=%s autoAllow=%s window=%s %s +%smin"
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
+    if behind:
+        print("Warning:   %s" % left_behind_message(behind, kubelet))
     _print_upgrade(state, version)
     sync = cluster_sync_open(state)
     failed = (sync or {}).get("failedComponents") or {}
     for name in sorted(failed):
         print("Failed:    %s: %s" % (name, failed[name] or "no message"))
+    if info.get("oldIngress"):
+        print("Warning:   %s" % info["oldIngress"])
     if sync and sync.get("hold"):
         print("HOLD:      %s" % cluster_sync_hold_line(sync))
     elif sync and sync.get("waiting") \
@@ -7982,7 +8336,9 @@ def cmd_run(host, cfg, args, upgrader):
     state = load_state(host)
     if _active(state):
         raise UpgradeError("an upgrade is already in progress (phase %s); use "
-                           "`k4all-upgrade resume` or `clear-hold`" % state["phase"])
+                           "`k4all-upgrade resume` to go on with it, or "
+                           "`k4all-upgrade clear-hold --abandon` to forget it"
+                           % state["phase"])
     refuse_while_sync_pending(state)
     refuse_while_cluster_sync(state)
     current, path, graph, wanted = _plan(host, cfg, args, upgrader)
@@ -8054,10 +8410,55 @@ def cmd_run(host, cfg, args, upgrader):
     return 1 if state.get("hold") else 0
 
 
+def set_up_without_its_backup(host):
+    """The node was set up although its restore failed, which releases before
+    v2.8.0 allowed. The restore fails at every boot, with the error of a
+    stopped first boot, but that one is long over. node_is_set_up of
+    k4all-restore.sh, and a worker or control plane that was joined by hand:
+    its kubelet.conf is not one that a restore wrote."""
+    if host.exists("/opt/k4all/restore.done"):
+        return False
+    return host.exists("/opt/k4all/k8s-setup-init.done") \
+        or host.exists("/opt/k4all/auto-join.done") \
+        or (host.exists("/etc/kubernetes/kubelet.conf")
+            and not host.exists("/opt/k4all/restore-started"))
+
+
+def waits_for_first_boot(host):
+    """Why nothing starts by itself on this node: its first boot is stopped
+    (#451), and somebody may be repairing it, or copying a backup to it. None
+    when it is not. `run` and `resume` by hand do not ask."""
+    if not first_boot_error(host) or set_up_without_its_backup(host):
+        return None
+    return ("the first boot of this node is stopped (k4all-upgrade status), "
+            "and until it has gone through no automatic update starts")
+
+
+def waits_for_first_join(host):
+    """Why nothing starts by itself on a worker or a control plane that is in
+    no cluster yet (#451): with autoAllow minor it would get a newer Kubernetes
+    than the cluster that it is to join, and a kubelet may not be newer than
+    the API server. None for any other node."""
+    try:
+        role = node_role(host)
+    except UpgradeError:
+        return None
+    if role == "bootstrap" or kubeconfig_for(host, role):
+        return None
+    return ("this node is in no cluster yet, and until it has joined one no "
+            "automatic update starts")
+
+
+def starts_nothing_yet(host):
+    """Why the timer starts nothing on this node, None when it may."""
+    return waits_for_first_boot(host) or waits_for_first_join(host)
+
+
 def cmd_auto(host, cfg, args, upgrader):
     if cfg["mode"] != "auto":
         return 0
     state = load_state(host)
+    stopped = starts_nothing_yet(host)
     if _active(state):
         # A plan started by the timer continues between hops; anything else
         # (a manual run, a phase after a reboot) belongs to `resume`.
@@ -8068,6 +8469,9 @@ def cmd_auto(host, cfg, args, upgrader):
             # starts only inside the window
             if state["phase"] == "PREFLIGHT" and not in_window(
                     host.now(), cfg["window"]):
+                return 0
+            if stopped:
+                host.log("auto: the hop waits: %s" % stopped)
                 return 0
             if state.get("hold") and not upgrader.recheck_hold(state):
                 return 0
@@ -8083,6 +8487,9 @@ def cmd_auto(host, cfg, args, upgrader):
             upgrader.resume_cluster_sync(state)
         return 0
     if not in_window(host.now(), cfg["window"]):
+        return 0
+    if stopped:
+        host.log("auto: no new plan: %s" % stopped)
         return 0
     if (state or {}).get("syncPending"):
         host.log("auto: no new plan: %s"
@@ -8235,6 +8642,7 @@ def cmd_resume(host, cfg, args, upgrader):
             return 0
         if not _may_retry_parked(host, cfg, upgrader, state):
             return 0
+    upgrader.by_hand = not args.boot
     upgrader.drive(state)
     if state.get("waiting") and state.get("mode") == "run":
         host.log("the hop still waits%s" % how_it_goes_on(state))
@@ -8577,6 +8985,9 @@ def cmd_agent(host, cfg, args, upgrader):
                 graph = upgrader.graph_loader()
                 answer, value = agent_cluster_target(upgrader, graph, current,
                                                      target)
+                stopped = waits_for_first_boot(host)
+                if stopped and answer in ("hop", "sync"):
+                    answer, value = "wait", stopped
             if answer == "hop":
                 # Not even upgrade-done for the release the node boots: the
                 # operator would take its hop as finished.
@@ -8683,7 +9094,7 @@ def cmd_kube_vip_manifest(host, cfg, args, upgrader):
 
 def cmd_sync_manifest(host, cfg, args, upgrader):
     try:
-        upgrader.sync_manifest()
+        upgrader.sync_manifest(wait=not args.no_wait)
     except ManifestOlder as exc:
         # The guard: the cluster is past this image's release. A sync an
         # abandoned hop left behind is then no longer owed.
@@ -8716,6 +9127,9 @@ def cmd_sync_manifest(host, cfg, args, upgrader):
 FIRST_BOOT_ERROR_FILE = "/run/k4all/first-boot-error"
 FIRST_BOOT_MOTD = "/run/motd.d/k4all-first-boot"
 FIRST_BOOT_ISSUE = "/etc/issue.d/50_k4all_first_boot.issue"
+# The same words as in k4all-utils. waits_for_first_boot keeps them.
+FIRST_BOOT_NO_UPDATES = ("Until the first boot has gone through, this node "
+                         "takes no automatic update.")
 HOSTS_FILE = "/etc/hosts"
 # kubelet's resolv.conf: the network's DNS servers as systemd-resolved lists
 # them where it runs (kubeadm then points kubelet at this file), else
@@ -9021,7 +9435,8 @@ def report_first_boot_error(host, message):
     this user may write it."""
     for line in message.splitlines():
         host.log("ERROR: %s" % line)
-    banner = "k4all: the first boot of this node is stopped:\n%s\n" % message
+    banner = "k4all: the first boot of this node is stopped:\n%s\n%s\n" \
+        % (message, FIRST_BOOT_NO_UPDATES)
     # agetty expands backslash escapes in issue files
     for path, text in ((FIRST_BOOT_ERROR_FILE, message + "\n"),
                        (FIRST_BOOT_MOTD, "\n" + banner + "\n"),
@@ -9120,8 +9535,11 @@ def build_parser():
     p.add_argument("--sync-done", action="store_true",
                    help="forget the manifest sync that a hop abandoned after "
                    "its reboot left undone (once it was done otherwise)")
-    sub.add_parser("sync-manifest",
-                   help="apply this image's ReleaseManifest to the cluster")
+    p = sub.add_parser("sync-manifest",
+                       help="apply this image's ReleaseManifest to the cluster")
+    p.add_argument("--no-wait", action="store_true",
+                   help="do not wait for the components: the k4all-operator "
+                   "goes on by itself")
     p = sub.add_parser("kube-vip-manifest",
                        help="print kube-vip's static pod for this control "
                        "plane (HA kube-vip), or write it")

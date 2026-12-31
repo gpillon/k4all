@@ -60,6 +60,8 @@
 #                   ignores its flushes: faster, for a disk nobody keeps.
 #   DATA_DISK       (default: none) a qcow2 file: a second disk of the installed
 #                    system. The installer does not see it
+#   BOOT_SMBIOS     (default: none) one -smbios argument of QEMU for the installed
+#                   system: systemd reads credentials from there. Not for the installer
 #   SMP             (default: 4)
 #   SSH_PORT        (default: 2222)
 #   HTTP_PORT       (default: random 8000-8999 — only used with KS_FILE)
@@ -72,12 +74,17 @@
 #   KS_FILE         (default: none — use the ISO's own embedded kickstart)
 #   VNC_DISPLAY     (default: none — set e.g. ":1" to enable a VNC display)
 #   NO_AUTO_REBOOT  (default: false — see above)
-#   NODE_ROLE       (default: bootstrap) worker: the ISO is the worker's. Its node
+#   NODE_ROLE       (default: bootstrap) worker or control: the ISO is that one's. Its node
 #                    has no cluster to check: instead of phases D and E the
 #                    test waits until its first boot is over and it can join one
 #   KEEP_VM_RUNNING (default: false — after all checks, leave the installed VM
 #                    running until Ctrl-C or shutdown from inside the guest)
 #   INSTALL_TIMEOUT (default: 2400  seconds — Anaconda install)
+#   INSTALL_STALL_SECONDS (default: 300) an installer that stands still for so
+#                    long ends the test, with what is known of it in
+#                    EVIDENCE_DIR/install-stall. 0: nobody looks, and the VM has
+#                    no monitor (the lab's lab-cluster.sh does both itself)
+#   EVIDENCE_DIR    (default: WORK_DIR/evidence)
 #   BOOT_TIMEOUT    (default: 300   seconds — first real boot to SSH)
 #   CLUSTER_TIMEOUT (default: 600   seconds — kubeadm init + node Ready)
 #   OPERATOR_TIMEOUT (default: 900  seconds — operator and managed workloads)
@@ -125,6 +132,7 @@ else
     GUEST_HOST_BIND=127.0.0.1
 fi
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}"
+INSTALL_STALL_SECONDS="${INSTALL_STALL_SECONDS:-300}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-300}"
 CLUSTER_TIMEOUT="${CLUSTER_TIMEOUT:-600}"
 OPERATOR_TIMEOUT="${OPERATOR_TIMEOUT:-900}"
@@ -349,7 +357,9 @@ fi
 # PXE use) — without it Anaconda tries to start a GUI and hangs forever here.
 # Also mask brltty.service: it probes serial ports for braille displays,
 # which collides with using ttyS0 as our console and can hang the boot.
-APPEND="$BASE_ARGS inst.text systemd.mask=brltty.service console=ttyS0,115200n8 console=tty0"
+# sysrq_always_enabled: for the task dump of an installer that stands still. The
+# installed system does not get it.
+APPEND="$BASE_ARGS inst.text systemd.mask=brltty.service sysrq_always_enabled console=ttyS0,115200n8 console=tty0"
 
 # ---------------------------------------------------------------------------
 # PHASE A: run the unattended install
@@ -381,6 +391,12 @@ if [ -n "$NET_TAP" ]; then
 fi
 NIC="virtio-net-pci,netdev=net0${NET_MAC:+,mac=${NET_MAC}}"
 
+MONITOR="$WORK_DIR/monitor.sock"
+MONITOR_ARGS=()
+# QEMU does not start with a socket whose path is too long (107 bytes).
+[ "$INSTALL_STALL_SECONDS" -eq 0 ] || [ "${#MONITOR}" -gt 100 ] \
+    || MONITOR_ARGS=(-monitor "unix:$MONITOR,server=on,wait=off")
+
 # shellcheck disable=SC2086
 $QEMU_BIN \
     -name k4all-install -machine q35 $KVM_ARGS \
@@ -392,7 +408,7 @@ $QEMU_BIN \
     "${NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
     -serial file:"$INSTALL_LOG" \
-    "${VNC_ARGS[@]}" -display none "${NOREBOOT_FLAG[@]}" \
+    "${VNC_ARGS[@]}" -display none "${NOREBOOT_FLAG[@]}" "${MONITOR_ARGS[@]}" \
     &
 QEMU_PID=$!
 
@@ -410,22 +426,131 @@ if [ "$NO_AUTO_REBOOT" = "true" ]; then
     exit 0
 fi
 
+# The CPU time that QEMU's threads had or waited for, in 1/100 s. With the wait, because
+# on a loaded host a guest that works can get little.
+cpu_wanted() {
+    { cat "/proc/$QEMU_PID"/task/*/schedstat 2>/dev/null || true; } \
+        | awk '{ ns += $1 + $2 } END { if (!NR) exit 1; printf "%d\n", ns / 1e7 }'
+}
+
+# Exit 0 when the installer stands still: at each look of INSTALL_STALL_SECONDS there was
+# no new byte on its console and no write to its disk, and in all that time its CPUs were
+# idle. A step that works and says nothing needs a whole CPU (100 %), an idle guest a few
+# percent for its clock. Called every LOOK seconds. A look that comes much too late means
+# that this host stood still, and the count begins again.
+LOOK=10
+IDLE_PERCENT=25     # of one CPU
+LOOKS=()            # since the last byte or write: "TIME CPU", in 1/100 s
+SEEN="" LAST_TIME=0 LAST_CPU=0 CPU_SUM=0 CPU_PERCENT="?"
+stands_still() {
+    local seen now cpu from before need=$(((INSTALL_STALL_SECONDS + LOOK - 1) / LOOK))
+    cpu=$(cpu_wanted) || return 1
+    read -r now _ </proc/uptime
+    now=${now/./}
+    seen=$(stat -c '%s %y' "$INSTALL_LOG" "$DISK" 2>/dev/null) || true
+    if [ "$seen" != "$SEEN" ] || [ $((now - LAST_TIME)) -gt $((LOOK * 300)) ]; then
+        LOOKS=()
+    fi
+    # Less than before: a thread of QEMU has ended, and took its time with it.
+    [ "$cpu" -le "$LAST_CPU" ] || CPU_SUM=$((CPU_SUM + cpu - LAST_CPU))
+    SEEN=$seen LAST_TIME=$now LAST_CPU=$cpu
+    LOOKS+=("$now $CPU_SUM")
+    CPU_PERCENT="?"
+    [ "${#LOOKS[@]}" -gt "$need" ] || return 1
+    read -r from before <<<"${LOOKS[-need - 1]}"
+    CPU_PERCENT=$((100 * (CPU_SUM - before) / (now - from + 1)))
+    [ "$CPU_PERCENT" -lt "$IDLE_PERCENT" ]
+}
+
+# The last line of the installer's console, without the terminal's control sequences.
+last_line() {
+    { tail -c 20000 "$INSTALL_LOG" 2>/dev/null || true; } | tr -d '\r\0' \
+        | LC_ALL=C sed -E $'s/\x1b\\[[0-?]*[ -\\/]*[@-~]//g; s/\x1b[ -\\/]*[0-~]//g' \
+        | { grep -av '^[[:space:]]*$' || echo "(an empty console)"; } | tail -1 | cut -c1-200
+}
+
+monitor() { "$SCRIPT_DIR/lab/lab-monitor.py" "$MONITOR" "$@" >>"$STALL_DIR/monitor.log" 2>&1; }
+
+# What an installer that does not end looks like, before its VM is stopped. The task dump
+# is the last: it takes keys, and a key can wake an installer.
+STALL_DIR="${EVIDENCE_DIR:-$WORK_DIR/evidence}/install-stall"
+install_evidence() {
+    local size now last still=0
+    mkdir -p "$STALL_DIR"
+    tail -c 20000 "$INSTALL_LOG" >"$STALL_DIR/console-end.log" 2>/dev/null || true
+    echo "  Evidence: $STALL_DIR"
+    if [ ! -S "$MONITOR" ]; then
+        warn "the VM has no monitor: no state of its CPUs, no screenshot, no task dump"
+        return 0
+    fi
+    # Twice the registers: a CPU that goes on is at another place.
+    if monitor "info status" "info registers -a" "info blockstats" "info registers -a"; then
+        ok "the state of the CPUs: monitor.log"
+    else
+        warn "QEMU's monitor did not tell the state of the CPUs: monitor.log"
+    fi
+    # A QEMU before 7.1 has no png.
+    monitor "screendump $STALL_DIR/screen.png -f png" || true
+    [ -s "$STALL_DIR/screen.png" ] || monitor "screendump $STALL_DIR/screen.ppm" || true
+    if [ -s "$STALL_DIR/screen.png" ] || [ -s "$STALL_DIR/screen.ppm" ]; then
+        ok "a screenshot: screen.png or screen.ppm"
+    else
+        warn "no screenshot: monitor.log"
+    fi
+
+    # SysRq 9: all messages come to the console. w, l, t: the tasks that are blocked, what
+    # the CPUs do, all tasks.
+    size=$(stat -c %s "$INSTALL_LOG" 2>/dev/null || echo 0)
+    last=$size
+    monitor "sendkey alt-sysrq-9" "sendkey alt-sysrq-w" "sendkey alt-sysrq-l" "sendkey alt-sysrq-t" || true
+    for _ in $(seq 60); do
+        sleep 1
+        now=$(stat -c %s "$INSTALL_LOG" 2>/dev/null || echo 0)
+        if [ "$now" -gt "$last" ]; then still=0; else still=$((still + 1)); fi
+        last=$now
+        [ "$still" -lt 3 ] || break
+    done
+    tail -c "+$((size + 1))" "$INSTALL_LOG" >"$STALL_DIR/tasks.log" 2>/dev/null || true
+    if grep -aq 'sysrq: Show' "$STALL_DIR/tasks.log"; then
+        ok "a dump of its tasks: tasks.log"
+    else
+        warn "no task dump: the guest did not accept the key ($((last - size)) bytes came on the console after it)"
+    fi
+}
+
 elapsed=0
 INSTALL_OK=false
+STALLED=false
 while [ $elapsed -lt "$INSTALL_TIMEOUT" ]; do
     if ! kill -0 "$QEMU_PID" 2>/dev/null; then
         # QEMU exited on its own — that's the expected signal (kickstart `reboot` + -no-reboot)
         INSTALL_OK=true
         break
     fi
-    sleep 10
-    elapsed=$((elapsed + 10))
+    if [ "$INSTALL_STALL_SECONDS" -gt 0 ] && stands_still; then
+        STALLED=true
+        break
+    fi
+    sleep "$LOOK"
+    elapsed=$((elapsed + LOOK))
 done
 
 if ! $INSTALL_OK; then
-    fail "Install did not finish within ${INSTALL_TIMEOUT}s — killing QEMU"
+    AT=$(last_line)
+    if $STALLED; then
+        WHY="the installer stood still for ${INSTALL_STALL_SECONDS}s, after ${elapsed}s, at: ${AT}"
+        fail "$WHY"
+        echo "  Nothing new on its console, no write to its disk, and its CPUs were idle (${CPU_PERCENT} % of one)."
+        echo "  This says nothing about the candidate: nothing of it was tested. Run it again. Only an"
+        echo "  installer that stands still at the same place each time points to its ISO."
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error::No verdict on the candidate: $WHY"
+    else
+        fail "Install did not finish within ${INSTALL_TIMEOUT}s — killing QEMU"
+        echo "  Its console is at: ${AT} (its CPUs in the last ${INSTALL_STALL_SECONDS}s: ${CPU_PERCENT} % of one)"
+    fi
     echo "  Last 40 lines of $INSTALL_LOG:"
     tail -40 "$INSTALL_LOG" 2>/dev/null | sed 's/^/    /'
+    [ "$INSTALL_STALL_SECONDS" -eq 0 ] || install_evidence
     exit 1
 fi
 QEMU_PID=""
@@ -462,6 +587,9 @@ DATA_ARGS=()
     -drive "file=${DATA_DISK},if=none,format=qcow2,id=data0${DISK_CACHE:+,cache=${DISK_CACHE}}"
     -device virtio-blk-pci,drive=data0)
 
+SMBIOS_ARGS=()
+[ -z "${BOOT_SMBIOS:-}" ] || SMBIOS_ARGS=(-smbios "$BOOT_SMBIOS")
+
 BOOT_LOG="$WORK_DIR/boot-serial.log"
 info "Serial log: $BOOT_LOG"
 
@@ -473,7 +601,7 @@ $QEMU_BIN \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     "${BOOT_NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
-    "${DATA_ARGS[@]}" \
+    "${DATA_ARGS[@]}" "${SMBIOS_ARGS[@]}" \
     -serial file:"$BOOT_LOG" \
     "${VNC_ARGS[@]}" -display none \
     &
@@ -544,15 +672,11 @@ fi
 # Each sets VERIFIED. Never call them in a condition: that turns set -e off.
 VERIFIED=false
 
-# A worker is ready to join once its setup has rebooted it for the last time
-# (setup-k8s-ph3.sh) and CRI-O runs again.
-verify_worker() {
+first_boot() { # WHO IS_OVER: wait until the command IS_OVER is true on the node
     local elapsed=0
-    phase "PHASE D: FIRST BOOT OF A WORKER (timeout ${CLUSTER_TIMEOUT}s)"
+    phase "PHASE D: FIRST BOOT OF $1 (timeout ${CLUSTER_TIMEOUT}s)"
     while [ "$elapsed" -lt "$CLUSTER_TIMEOUT" ]; do
-        if SSH 'sudo test -e /opt/k4all/setup-ph3.done \
-                && [ "$(sudo stat -c %Y /opt/k4all/setup-ph3.done)" -lt "$(awk "/^btime/ { print \$2 }" /proc/stat)" ] \
-                && systemctl is-active --quiet crio' 2>/dev/null; then
+        if SSH "$2" 2>/dev/null; then
             ok "The first boot is over: the node can join a cluster"
             VERIFIED=true
             return 0
@@ -562,6 +686,22 @@ verify_worker() {
     done
     fail "The first boot was not over within ${CLUSTER_TIMEOUT}s"
     SSH "systemctl list-units --no-pager 'fck8s-*'; sudo ls -l /opt/k4all" | sed 's/^/    /' || true
+}
+
+# A worker is ready to join once its setup has rebooted it for the last time
+# (setup-k8s-ph3.sh) and CRI-O runs again.
+verify_worker() {
+    first_boot "A WORKER" 'sudo test -e /opt/k4all/setup-ph3.done \
+        && [ "$(sudo stat -c %Y /opt/k4all/setup-ph3.done)" -lt "$(awk "/^btime/ { print \$2 }" /proc/stat)" ] \
+        && systemctl is-active --quiet crio'
+}
+
+# Another control plane is ready to join when its setup has done its last step: the
+# reboot of a worker at the end of phase 3 is not one of a control plane.
+# shellcheck disable=SC2317 # called as verify_$NODE_ROLE
+verify_control() {
+    first_boot "ANOTHER CONTROL PLANE" 'sudo test -e /opt/k4all/setup-ph3.done \
+        && sudo test -e /opt/k4all/k8s-setup-init.done && systemctl is-active --quiet crio'
 }
 
 # shellcheck disable=SC2317 # called as verify_$NODE_ROLE
