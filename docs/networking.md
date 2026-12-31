@@ -592,6 +592,13 @@ most. Two things wait longer, on one or two nodes at a time:
 With Cilium most of that time is the download of the images. With the images on
 the node before, both took less than 20 seconds.
 
+After a reboot all pods of the node ask for their network at once. With Cilium,
+k4all lets the agent begin with five pods a second, where Cilium's default is
+one in two seconds. For another limit, set
+[`apiRateLimit`](https://docs.cilium.io/en/stable/configuration/api-rate-limiting/)
+under `spec.componentOverrides.cilium.values`; it counts after the next restart
+of the agents.
+
 In a hop each node reboots, so its own pods move or stop, and the node is away
 for two to four minutes.
 

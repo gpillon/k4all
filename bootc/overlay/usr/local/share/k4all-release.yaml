@@ -74,6 +74,13 @@ spec:
       # otherwise networking.cni.cilium.gatewayAPI is silently ignored.
       dependsOn:
         - gateway-api
+      values:
+        # After a reboot every pod of the node asks for its network at once.
+        # By default an agent begins with one in two seconds, and refuses
+        # (429) what would wait longer than a minute; the kubelet then tries
+        # again much later (#377). The agent adjusts these numbers itself: up
+        # while it is fast, down while it is slow.
+        apiRateLimit: "endpoint-create=rate-limit:5/s,rate-burst:20,parallel-requests:8"
       custom: {}
 
     cilium-cli:
