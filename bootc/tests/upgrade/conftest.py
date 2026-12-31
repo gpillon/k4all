@@ -334,6 +334,9 @@ class FakeHost(ku.Host):
     def free_gib(self, p):
         return 50.0
 
+    def boot_space(self):
+        return None         # /boot is no filesystem of its own (test_boot_room.py has one)
+
     def log(self, message):
         self.logs.append(message)
 
@@ -388,6 +391,7 @@ class FakeHost(ku.Host):
             digest = info.get("digest", manifest_digest(info["version"]))
             return {"image": {"image": {"image": image, "transport": "registry"},
                               "imageDigest": digest},
+                    "pinned": info.get("pinned", False),
                     "ostree": {"checksum": "c-" + info["version"],
                                "deploySerial": 0, "stateroot": "default"}}
         return {"status": {"booted": entry(self.booted),

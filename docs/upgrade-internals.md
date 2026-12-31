@@ -8,7 +8,7 @@ The tool of the release that the node **leaves** makes the hop up to the reboot,
 it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
 
 1. **Preflight.** Nothing is changed yet. The hop waits, or stops in HOLD, unless:
-   - no other image is staged, and there is enough space;
+   - no other image is staged, and there is enough space, from v2.8.5 also [on `/boot`](#room-on-boot);
    - the API server answers and all nodes are Ready. After a boot that can take a minute, so a control plane waits up to 5;
    - it is this node's turn: see [Hops from the command line](upgrade-several-nodes.md#from-the-command-line);
    - the drain of this node can end: see [Drains that never end](upgrade-drains.md#drains-that-never-end);
@@ -16,7 +16,8 @@ it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
 2. **Backup**, to `/var/lib/k4all/upgrade/backup/<from>-<to>/`. On a control plane that is etcd, the certificates and the
    settings, on a worker the settings of the kubelet.
 3. **Stage.** The node downloads the image. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
-   the k4all-operator. From v2.8.3 the tool then [reads the graph again](upgrade-settings.md#saved-plans).
+   the k4all-operator. From v2.8.3 the tool then [reads the graph again](upgrade-settings.md#saved-plans). From v2.8.5 it
+   checks `/boot` again before that annotation, with the real size of the new system.
 4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
    the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
    supports that. After a HOLD here, `kubeadm` runs again, unless it had ended well.
@@ -170,3 +171,41 @@ It keeps what the pass keeps, but does not wait for 3 looks. When it cannot tell
 node or in a hop on HOLD past its preflight, it prints `REFUSED` with the reason and exits with 1. Then uncordon the
 node, or finish the hop: see [HOLD](upgrade-stopped.md). If the hop itself needs the space, remove single
 images that you know with `sudo crictl rmi <image>`.
+
+### Room on /boot
+
+`/boot` is a small filesystem of its own. It holds the kernel, the initramfs and, on arm64, the device trees of each OS
+image that the node can boot: the one that runs, and the one of a rollback. k4all's installer makes it 1 GiB. It is
+smaller on a node with a layout of your own, or on one that began as Fedora CoreOS (350 MB).
+
+The files of a new system come to `/boot` only while the node shuts down for the reboot of the hop. When the space is
+short, ostree first removes the system of the rollback. When that is not enough either, **the node boots the old release
+again**, after its drain, and with a new Kubernetes after `kubeadm`. The hop is then on HOLD with `the node rebooted but
+is still on …`, and `journalctl -b -u ostree-boot-complete` has the reason.
+
+From v2.8.5 the tool counts first, and stops in HOLD with `/boot is too full for …`:
+
+- **before the download**, with the size of the system that runs. The size of the new one is not known yet;
+- **after the download**, with the real size, before `kubeadm` and the drain of the tool. A new system with the same
+  kernel, initramfs and device trees as one that is there needs no room.
+
+It counts what is free, and what ostree removes by itself: every system except the one that runs and pinned ones. 4 MiB
+have to stay free. There is no setting for it.
+
+```bash
+df -h /boot
+sudo du -sh /boot/ostree/*     # one folder for each system
+sudo ostree admin status       # "Pinned: yes": ostree never removes this one
+```
+
+- Is a system pinned that you do not need? `sudo ostree admin pin --unpin <number>`, where the first line of `ostree admin
+  status` is number 0.
+- Are there files of your own in `/boot`? Move them away.
+- Otherwise `/boot` is too small. [Install the node again](upgrade-reinstall.md), with k4all's layout.
+
+Do not delete anything under `/boot/ostree` by hand. The boot entries need these files, and ostree copies missing device
+trees again at the next hop.
+
+**On arm64**, an image before v2.8.5 has 106 MB of device trees, and needs 218 MB on `/boot`. From v2.8.5 the images have
+none, as Fedora CoreOS from Fedora 45, and need about 112 MB. The tool of a release before v2.8.5 does not look at `/boot`,
+so check it yourself before a hop from there: two systems have to fit.

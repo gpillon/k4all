@@ -128,6 +128,8 @@ check "NetworkManager reads the metric of the main bridge's default route" \
     "NetworkManager --print-config | grep -A3 '^\[connection-k4all-main-bridge\]' | grep -qx 'ipv4.route-metric=90'"
 check_command "firewall-cmd" "firewalld is installed"
 check "keepalived is not in the image (gone from v2.8.0)" "! command -v keepalived"
+check "no device trees: ostree would copy them to /boot with every kernel" \
+    "! find /usr/lib/modules/*/dtb -type f 2>/dev/null | grep -q ."
 
 info "3. PACKAGES - Tools"
 for cmd in helm jq yq lvm openssl curl git python3; do

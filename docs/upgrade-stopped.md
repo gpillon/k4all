@@ -16,6 +16,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `HOLD:      … fatal error creating etcd client …` | etcd came back later than kubeadm waits | [`fatal error creating etcd client`](#fatal-error-creating-etcd-client) |
 | `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the API address is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
 | `HOLD:      … Kubernetes does not go back to an older minor …` | the release is no way for this cluster | [A minor that was given up](upgrade-settings.md#a-minor-that-was-given-up) |
+| `HOLD:      /boot is too full for …` | the kernel of the new release does not fit on `/boot` | [Room on /boot](upgrade-internals.md#room-on-boot) |
 | `HOLD:` with the name of a thin pool | the pool under `/sysroot` or `/var` is almost full | [A thin pool that is almost full](#a-thin-pool-that-is-almost-full) |
 | `HOLD:      the drain of … would never end` | a PodDisruptionBudget holds a pod | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `HOLD:      the drain of … would refuse the pods that declare no controller` | a pod has no owner that makes it again | [Pods that declare no controller](upgrade-drains.md#pods-that-declare-no-controller) |

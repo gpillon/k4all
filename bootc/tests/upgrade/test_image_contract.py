@@ -938,6 +938,14 @@ def test_crio_finds_the_container_policy_on_fedora_45():
     assert 'ln -s "../../usr/share/containers/$f" "/etc/containers/$f"' in text
 
 
+def test_no_device_trees_in_the_image():
+    # ostree copies /usr/lib/modules/<kernel>/dtb to /boot with every kernel:
+    # 106 MB on arm64. After the packages: one of them could bring a kernel.
+    packages, rest = read(BOOTC, "Containerfile").split("dnf clean all", 1)
+    assert "\nRUN rm -rf /usr/lib/modules/*/dtb/*\n" in rest
+    assert "dnf install" not in rest and "dtb" not in packages
+
+
 def test_lvm_setup_keeps_thick_volumes():
     script = read(BIN, "setup-lvm.sh")
     assert "lvs --noheadings -o lv_name vg_data" in script
