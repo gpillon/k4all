@@ -211,11 +211,77 @@ sudo ostree admin status       # "Pinned: yes": ostree never removes this one
 - Is a system pinned that you do not need? `sudo ostree admin pin --unpin <number>`, where the first line of `ostree admin
   status` is number 0.
 - Are there files of your own in `/boot`? Move them away.
-- Otherwise `/boot` is too small. [Install the node again](upgrade-reinstall.md), with k4all's layout.
+- Otherwise `/boot` is too small. [Install the node again](upgrade-reinstall.md), with k4all's layout. For an arm64 node on
+  its way to v2.8.5 there is [a way without a new
+  installation](#a-small-boot-on-arm64-on-the-way-to-v285).
 
 Do not delete anything under `/boot/ostree` by hand. The boot entries need these files, and ostree copies missing device
-trees again at the next hop.
+trees again at the next hop. The only exception is step 3 [below](#a-small-boot-on-arm64-on-the-way-to-v285).
 
 **On arm64**, an image before v2.8.5 has 106 MB of device trees, and needs 218 MB on `/boot`. From v2.8.5 the images have
 none, as Fedora CoreOS from Fedora 45, and need about 112 MB. The tool of a release before v2.8.5 does not look at `/boot`,
 so check it yourself before a hop from there: two systems have to fit.
+
+#### A small /boot on arm64, on the way to v2.8.5
+
+An arm64 node on v2.8.0 reaches v2.8.5 through v2.8.3, whose image has the device trees. With a `/boot` of 350 MB, v2.8.3
+does not fit beside v2.8.0. It fits when the device trees stay away from `/boot`: ostree copies none, for any system, when it
+finds `OSTREE_SYSROOT_DEBUG=no-dtb` in its environment.
+
+> **Know what this is before you use it.** The switch is an aid for testing in ostree's source, not a setting that ostree
+> documents or promises to keep. It is tried on one arm64 node (UEFI, ACPI) with a `/boot` of 350 MB, which the
+> k4all-operator updated from v2.8.0 to v2.8.3, and on a test VM (x86_64 with the device trees of v2.8.3, ostree 2026.4).
+> The way back is tried only on the VM. Have a [backup](upgrade-reinstall.md) on another machine and a console at the node.
+> The other way is to install the node again.
+
+1. Look whether the node can do without the files, and which ostree it has:
+
+   ```bash
+   ls -d /sys/firmware/acpi/tables                       # is there: the firmware describes the hardware itself
+   sudo grep -r '^devicetree ' /boot/loader/entries/     # prints nothing: no boot entry loads a device tree
+   ostree --version | head -2                            # 2026.4 is the one of the test VM
+   ```
+
+   Is one of the first two different? Then stop here: this node may need a device tree to boot.
+
+2. Turn the switch on for systemd and all that it starts. That covers the step in the shutdown, which writes to `/boot`,
+   and `k4all-upgrade`, with its own way back too. The file goes along into the new system:
+
+   ```bash
+   sudo mkdir -p /etc/systemd/system.conf.d
+   printf '[Manager]\nDefaultEnvironment=OSTREE_SYSROOT_DEBUG=no-dtb\n' |
+     sudo tee /etc/systemd/system.conf.d/50-ostree-no-dtb.conf
+   sudo restorecon -R /etc/systemd/system.conf.d
+   sudo systemctl daemon-reload
+   sudo systemd-run -q --wait --pipe env | grep OSTREE   # OSTREE_SYSROOT_DEBUG=no-dtb
+   ```
+
+   **When the last command prints nothing, stop here**: the switch is not on, and the device trees would be copied.
+
+3. Take the device trees away that are on `/boot` already. Do this only with the switch on: without it ostree copies them
+   again at the next hop.
+
+   ```bash
+   sudo unshare -m sh -c "mount -o remount,rw /boot; find /boot/ostree/*/dtb -mindepth 1 -delete"
+   df -BM /boot                                          # about 112 MB used by one system
+   ```
+
+4. Make the hop to v2.8.3 as [always](upgrades.md). After the reboot `sudo bootc status` has the new release and the old
+   one as the rollback, and `df -BM /boot` says about 224 MB used.
+5. Go on to v2.8.5, whose image has no device trees. Remove the switch when no system in `sudo bootc status` is older than
+   v2.8.5:
+
+   ```bash
+   sudo rm /etc/systemd/system.conf.d/50-ostree-no-dtb.conf
+   sudo systemctl daemon-reload
+   ```
+
+**The way back** to the release before needs the switch too:
+
+```bash
+sudo systemd-run --wait --pipe bootc rollback && sudo systemctl reboot
+```
+
+**Do not type `sudo bootc rollback` alone.** A shell does not have the switch, so that command copies the device trees and
+ends with `No space left on device`. `/boot` is then full, and the boot entries are as before. To clean up, run
+`sudo ostree admin cleanup` and the first command of step 3.
