@@ -50,10 +50,9 @@ exec "$(dirname "$0")/vm-ssh.scenario" "$@"
 
 
 # The limits of these questions, 30 and 90 s, are 1 s here.
-TIMEOUT = """#!/bin/bash
+TIMEOUT = cluster.TIMEOUT.replace("#!/bin/bash\n", """#!/bin/bash
 case "$1" in 30 | 90) shift; set -- 1 "$@" ;; esac
-exec /usr/bin/timeout "$@"
-"""
+""", 1)
 
 
 def ready(directory):

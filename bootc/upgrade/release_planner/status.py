@@ -32,8 +32,8 @@ from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
 from release_planner.holds import HOLDS, decision, load_holds
-from release_planner.policy import (POLICY, PinError, PolicyError, load_auto_merge, load_pinned,
-                                    load_policy, read_pin)
+from release_planner.policy import (POLICY, PinError, PolicyError, load_auto_merge,
+                                    load_node_track, load_pinned, load_policy, read_pin)
 
 FORMAT = 1
 COLOURS = ("green", "yellow", "orange", "red")      # the worst is last
@@ -65,7 +65,7 @@ KINDS = {
     "candidate-lab": "orange",      # nothing says that a lab tested it: a person starts that
     "candidate-no-lab": "orange",   # that starts by itself, and gave no result for LAB_WAITS_LONG
     "candidate-person": "orange",   # it moves a part that no automatic test runs
-    "candidate-look": "orange",     # a patch from a branch, and git cannot tell all of it
+    "candidate-look": "orange",     # a patch from a branch, or the first after one that was withdrawn
     "candidate-ready": "orange",    # tested, and nothing promotes it by itself yet
     "candidate-big": "orange",      # tested, and a minor always waits for the maintainer
     "candidate-rejected": "orange",     # the maintainer said no to it
@@ -186,14 +186,28 @@ REASONS = (
     ("other-graph", r"nodes do not download the upgrade graph of the Latest release |"
                     r"the Latest release \S+ has no upgrade-graph\.json: |"
                     r"the upgrade graph that nodes download |nodes still get the upgrade graph of "),
-    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
+    ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium| on three control planes)? "
+                      r"is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
-    ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come) from a branch, and a person looks at it before )"),
+    ("look", r"(?P<version>v[\d.]+)(, to look at: | (comes|may come|follows) [^:]*, and a person "
+             r"looks at it before )"),
     ("approval", r"(?P<version>v[\d.]+)( was rejected on |: it was rejected|: nobody approved it|"
                  r" was approved, and nothing came of it|"
                  r" is green, and nobody can be asked| is not what was approved)"),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
+)
+# What the cluster track waits for, by the first words of its plan (cut.py, in_flight.py).
+WAITS = (
+    ("release", r"the release v\S+ is on its way"),
+    ("taken-back", r"the release v\S+ was promoted before"),
+    ("rehearsal", r"the rehearsal v\S+ is tagged"),
+    ("draft", r"v\S+ is a draft release"),
+    ("tag", r"releases\.yaml on main lists v"),
+    ("pull-request", r"#\d+ is an open release pull request"),
+    ("branch", r"the branch \S+ is there: somebody prepares a release"),
+    ("node-change", r"no cluster patch may be cut: #\d+ is `class: "),
+    ("next-minor", r"no cluster patch may be cut: v\S+ was given up"),
 )
 # What the promotion looks at in the Latest release whenever it promotes nothing.
 USERS_READ = ("changed-files", "other-graph")
@@ -205,7 +219,7 @@ LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green"
 COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\d+\.\d+\.\d+) "
                      r"-f dry_run=false$")
 # Its start, when a test passed and another one did not end yet.
-AGAIN = re.compile(r"v\S+ is waiting for a lab( with Cilium)? since \S+: it has a green test \(")
+AGAIN = re.compile(r"v\S+ is waiting for a lab( with Cilium| on three control planes)? since \S+: it has a green test \(")
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # A line of the weekly check about a security problem that it does not call red
 # (watch_checks/advisories.py), of the system image or, with its name in the bump
@@ -290,7 +304,8 @@ ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
 
 # What a fact raises that is not there, or not in its format.
 BROKEN = (FactError, fragments.FragmentError, PolicyError, PinError, EntryError, AttributeError,
-          IndexError, KeyError, OSError, OverflowError, TypeError, ValueError, yaml.YAMLError)
+          IndexError, KeyError, OSError, OverflowError, StopIteration, TypeError, ValueError,
+          yaml.YAMLError)
 
 # good: True, False, or None when it ended without a result, or runs. test: what
 # a run of the lab tested, or None.
@@ -317,16 +332,18 @@ def read_time(text):
 
 def next_run(cron, now, due=lambda day: True):
     """The time of the next run of ``cron``, or None when it is not a time on
-    every day or on one day of the week. due: whether it works on a day."""
-    match = re.fullmatch(r"(\d+) (\d+) \* \* (\*|[0-7])", " ".join(str(cron).split()))
+    every day or on one day of the week, of each month or of some. due: whether it works on a day."""
+    match = re.fullmatch(r"(\d+) (\d+) \* (\*|\d+(?:,\d+)*) (\*|[0-7])", " ".join(str(cron).split()))
     if not match or int(match.group(1)) > 59 or int(match.group(2)) > 23:
         return None
     start = now.replace(hour=int(match.group(2)), minute=int(match.group(1)), second=0,
                         microsecond=0)
-    for days in range(1 if start <= now else 0, 60):
+    months = match.group(3).split(",")
+    for days in range(1 if start <= now else 0, 100):       # to the next quarter
         time = start + datetime.timedelta(days=days)
         day = time.date()
-        if match.group(3) in ("*", str(day.isoweekday()), str(day.isoweekday() % 7)) and due(day):
+        if match.group(4) in ("*", str(day.isoweekday()), str(day.isoweekday() % 7)) \
+                and (months == ["*"] or str(day.month) in map(str, map(int, months))) and due(day):
             return time
     return None
 
@@ -383,16 +400,23 @@ def _time(time):
 
 def _lab_test(given):
     """What a run of the lab tested, {scenario, version, fault, graph, cni}, or None:
-    its name does not say it. version: "latest" is the one of that day."""
+    its name does not say it. version: "latest" is the one of that day. controls is there,
+    and true, for a cluster with three control planes."""
     if not isinstance(given, dict) or given.get("scenario") not in SCENARIOS \
             or not isinstance(given.get("version"), str) \
             or not isinstance(given.get("graph"), bool) \
             or given.get("cni") not in ("calico", "cilium") \
+            or given.get("controls", True) is not True \
             or not isinstance(given.get("fault", 0), (str, type(None))):
         return None
     if given["version"] != "latest" and not versions.tool().is_version(given["version"]):
         return None
     return given
+
+
+def _which(run):
+    """Which test of a release a run of the lab is: a green one says nothing of another."""
+    return run.test["scenario"], run.test["cni"], "controls" in run.test
 
 
 def _on_purpose(run):
@@ -594,9 +618,7 @@ class State:
         for run in doc["runs"]:
             time, done = read_time(run["created_at"]), run["conclusion"]
             events = EVENTS[:1 if key in SCHEDULED else None] + (("push",) if key in PUSHED else ())
-            if run["event"] not in events or (
-                    key == "cluster"
-                    and not last_runs.cluster_track_is_due(run["event"], time.date())):
+            if run["event"] not in events or not last_runs.is_due(key, run["event"], time.date()):
                 continue
             good = done == "success" if done in RESULT else None
             if key == "lab" and good is False and run.get("reached") is False:
@@ -640,8 +662,8 @@ class State:
 
     def _worked_in(self, key):
         """The ISO weeks in which a machine did its work, so that its later runs of the
-        same week do nothing. Only the cluster track has such weeks (last_runs.py)."""
-        if key != "cluster":
+        same week do nothing. Only the two tracks have such weeks (last_runs.py)."""
+        if key not in last_runs.DUE:
             return set()
         runs, _, _ = self._runs(key)
         return {run.time.isocalendar()[:2] for run in runs if run.good}
@@ -655,8 +677,8 @@ class State:
         if key == "promotion":      # what starts after its day promotes nothing
             after = max(after, self.now.replace(hour=0, minute=0, second=0, microsecond=0))
         worked = self._optional(self._worked_in, key) or set()
-        return _first_time(crons, after, lambda day: key != "cluster" or (
-            last_runs.cluster_track_is_due("schedule", day) and day.isocalendar()[:2] not in worked))
+        return _first_time(crons, after, lambda day: last_runs.is_due(key, "schedule", day)
+                           and day.isocalendar()[:2] not in worked)
 
     def _is_late(self, key, last):
         if key in last_runs.LIMITS:
@@ -749,21 +771,21 @@ class State:
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag and run.time >= release["time"]:
-                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
+                newest.setdefault(_which(run), run)
         if not all(run.good for run in newest.values()):
             return "failed"
         needed = LAB_TEST.get(kind)
         if any(self._tested(run) == tag and run.test["scenario"] == needed
                for run in self.lab_now):
             return "running"
-        return "passed" if (needed, "calico") in newest else None    # each release needs that one
+        return "passed" if (needed, "calico", False) in newest else None    # each release needs that one
 
     def _failed_in_the_lab(self, tag):
         """The newest test of a release that failed, and was not good since."""
         newest = {}
         for run in self.lab:
             if run.good is not None and self._tested(run) == tag:
-                newest.setdefault((run.test["scenario"], run.test["cni"]), run)
+                newest.setdefault(_which(run), run)
         return next((run for run in newest.values() if not run.good), None)
 
     def _lab(self):
@@ -999,7 +1021,9 @@ class State:
         if not updates and not high and not ready:
             return
         node = self._machine_of("node")
-        by_itself = node["result"] not in ("not-built", "off")
+        # the track prepares the release only while its switch is on
+        by_itself = node["result"] not in ("not-built", "off") and self._optional(
+            load_node_track, self.facts.repo_path(POLICY)) is True
         since = min((update["since"][:10] for update in found), default=None)
         since_ready = min((day for _, day in waiting), default=None)
         days, kind = [None, None], "system"
@@ -1276,7 +1300,8 @@ class State:
             self._item(item, name, PROMOTION, tests=tests, since=self._published(version),
                        untested=untested, command=said.command, **data)
         elif item == "candidate-look":
-            self._item(item, name, PROMOTION, tests=tests, since=self._published(version), **data)
+            self._item(item, name, PROMOTION, tests=tests, since=self._published(version),
+                       **self._what_to_look_at(version), **data)
         elif item in ("candidate-big", "candidate-rejected", "candidate-no-review"):
             asked = self._optional(self._promotion)
             asked = asked and asked.approval.get("state") in ("waiting", "rejected") \
@@ -1288,6 +1313,17 @@ class State:
         else:
             self._item(item, name, steps, tests=tests, lab=lab, **data)
         return candidate
+
+    def _what_to_look_at(self, version):
+        """The releases before ``version`` that were withdrawn, when that is why a person looks at
+        it, and the command that promotes it."""
+        look = self._optional(self._promotion).look
+        back = look.get("takenBack")
+        if not back:
+            return {"why": "branch"}        # the issue of the promotion has the points and the command
+        command = COMMAND.fullmatch(str(look.get("command")))
+        return {"why": "withdrawn", "withdrawn": [tag for tag in back if versions.release_key(tag)],
+                "command": command.group() if command and command["version"] == version else None}
 
     def _published(self, tag):
         return next((each["date"] for each in self.releases if each["tag"] == tag), None)
@@ -1735,8 +1771,16 @@ class State:
                       **{key: item["data"][key] for key in ("name", "from", "to", "package")}}
                      for item in self._of(*COMES_BY_ITSELF) if item["data"]["name"] in parts]
             if self.updates_known else None,
-            unread=sorted(self.unknown & parts), nextRun=self._machine_of("cluster")["next"])
+            unread=sorted(self.unknown & parts), nextRun=self._machine_of("cluster")["next"],
+            waits=self._optional(self._cluster_waits))
         return found
+
+    def _cluster_waits(self):
+        """{day, for}: what the last plan of the cluster track waits for, [] for nothing."""
+        plan = self.facts.json("cluster-waits.json")
+        found = {next(kind for kind, words in WAITS if re.match(words, why)) for why in plan["waits"]} \
+            if plan["action"] != "stop" else {"finding"}
+        return {"day": datetime.date.fromisoformat(plan["day"]).isoformat(), "for": sorted(found)}
 
     def _newest(self):
         """The highest version that is published and was not stopped, a candidate too."""
@@ -1748,7 +1792,8 @@ class State:
     def _waiting_changes(self, kind, newest):
         """{changes, more} of the pull requests of a class on main. A node release and a minor
         delete the fragments that they ship; a cluster patch keeps them, in its tree too."""
-        waiting = [number for number, given in self._fragments().items() if given == kind]
+        found = self._fragments()
+        waiting = [number for number, given in found.items() if given.release_class == kind]
         if kind == "cluster" and waiting:
             if newest is None:
                 raise FactError("nobody knows the newest release")
@@ -1756,25 +1801,27 @@ class State:
             if not isinstance(shipped, list) or not all(isinstance(each, int) for each in shipped):
                 raise FactError("not the changes of a release")
             waiting = [number for number in waiting if number not in shipped]
-        if not waiting:
-            return {"changes": [], "more": 0}
-        titles = self.facts.json("titles.json")
-        if not isinstance(titles, list):
-            raise FactError("not a list")
-        titles = {int(row["number"]): _change_title(row["title"]) for row in titles}
+        # these are only counted: a security repair is not named before its release
+        named = [number for number in waiting if not found[number].hidden]
+        titles = {number: _line(found[number].summary) for number in named if found[number].summary}
+        if len(titles) < len(named):
+            asked = self.facts.json("titles.json")
+            if not isinstance(asked, list):
+                raise FactError("not a list")
+            titles = {**{int(row["number"]): _change_title(row["title"]) for row in asked}, **titles}
         listed = [{"number": number, "title": titles[number]}
-                  for number in sorted(waiting, reverse=True) if number in titles]
+                  for number in sorted(named, reverse=True) if number in titles]
         return {"changes": listed, "more": len(waiting) - len(listed)}
 
     def _fragments(self):
-        """{number: class} of the change fragments on main."""
+        """{number: Fragment} of the change fragments on main."""
         try:
             names = os.listdir(self.facts.repo_path(fragments.CHANGES))
         except FileNotFoundError:
             return {}           # the last release deleted all, and git keeps no empty folder
         numbers = filter(None, (fragments.number_of("%s/%s" % (fragments.CHANGES, name))
                                 for name in names))
-        return {number: fragments.load(self.facts.repo, number).release_class for number in numbers}
+        return {number: fragments.load(self.facts.repo, number) for number in numbers}
 
     def _since_release(self, newest):
         """[{name, from, to, package}] of the components that main has in another version."""
@@ -1828,12 +1875,17 @@ def _name(text):
     return _short(site.without_secrets(" ".join(str(text).split())), 80)
 
 
+def _line(text):
+    """A text that somebody wrote for the page, on one line and without a private address."""
+    return text and " ".join(site.without_secrets(text).split())
+
+
 def _change_title(text):
     """The title of a pull request for the page, or None. Somebody wrote it: no private
     address stays in it, and it is cut."""
     if text is None:
         return None
-    text = " ".join(site.without_secrets(text).split())
+    text = _line(text)
     text = text[CHANGE_TYPE.match(text).end():] if CHANGE_TYPE.match(text) else text
     if re.match(r"[a-z]+(?![\w.-])", text):     # but not the name of a program: k4all-upgrade
         text = text[0].upper() + text[1:]

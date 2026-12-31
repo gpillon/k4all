@@ -304,7 +304,8 @@ def run_sync(host, hangar="v0.3.1", components_wait=True):
                yaml.safe_dump(manifest_with("v0.7.4", hangar)))
     up = upgrader(host)
     if not components_wait:
-        up._wait_components = lambda kc, state: []
+        up._wait_components = lambda kc, state: \
+            host.log("components reconciled") or []
     start = host.now()
     up.sync({"hop": {"syncManifest": True}})
     return (host.now() - start).total_seconds()
@@ -322,7 +323,7 @@ def test_a_new_operator_that_leaves_cilium_alone_is_not_waited_for(sync_host):
 def test_the_wait_ends_with_the_reconcile_that_leaves_cilium_alone(sync_host):
     sync_host.reconciles = False
     sync_host.after_sleep(3, sync_host.end_reconcile)
-    assert run_sync(sync_host) == 30
+    assert run_sync(sync_host, components_wait=False) == 30
     assert sync_host.deleted == []
 
 
@@ -359,7 +360,7 @@ def test_a_ready_condition_that_proves_no_check_of_cilium_is_no_answer(
 def test_cilium_reapplied_after_the_components_looked_settled_restarts(sync_host):
     sync_host.reconciles = False
     sync_host.after_sleep(3, sync_host.reapply_cilium)
-    assert run_sync(sync_host) == 30
+    assert run_sync(sync_host, components_wait=False) == 30
     assert sync_host.deleted == ["k8s-app=cilium", "name=multus"]
 
 
@@ -382,7 +383,7 @@ def test_a_reconcile_that_ends_between_two_reads_is_not_missed(
             host.reapply_cilium()
         return got
     monkeypatch.setattr(host, "_kubectl", kubectl)
-    run_sync(host)
+    run_sync(host, components_wait=False)
     assert done and host.deleted == ["k8s-app=cilium", "name=multus"]
 
 
@@ -400,7 +401,7 @@ def test_a_failed_read_does_not_end_the_wait(sync_host, monkeypatch, unread):
         return real_kubectl(args, input_text, kubeconfig)
     monkeypatch.setattr(host, "_kubectl", kubectl)
     host.after_sleep(3, host.reapply_cilium)
-    assert run_sync(host) == 30
+    assert run_sync(host, components_wait=False) == 30
     assert host.deleted == ["k8s-app=cilium", "name=multus"]
 
 
@@ -415,10 +416,89 @@ def test_an_operator_run_by_hand_is_not_waited_for(sync_host):
 
 def test_the_log_says_what_the_hop_waits_for_and_when_it_gave_up(sync_host):
     sync_host.reconciles = False
-    assert run_sync(sync_host) == 300
+    assert run_sync(sync_host, components_wait=False) == 300
     assert cilium_log(sync_host) == [
         "cilium: waiting until k4all-operator v0.7.4 has checked Cilium "
         "(5 minutes at most)",
         "cilium: k4all-operator v0.7.4 did not say in 5 minutes that it "
         "checked Cilium, going on; if it changes cilium-config later, restart "
         "this node's Cilium agent, then Multus where it runs"]
+
+
+# --- a component whose values change and whose version stays (#643) ------------
+def sync_new_values(host):
+    """The SYNC phase with an image that changes only hangar's values."""
+    doc = manifest_with("v0.7.3", "v0.3.0")
+    doc["spec"]["components"]["hangar"]["values"] = {"replicas": 2}
+    host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(doc))
+    start = host.now()
+    upgrader(host).sync({"hop": {"syncManifest": True}})
+    return (host.now() - start).total_seconds()
+
+
+def hangar_is(host, state, reason):
+    """The operator has looked: what it says about hangar, and its Ready."""
+    def act():
+        host.component_status["hangar"] = {"state": state, "message": "no node fits"}
+        host.release_manifest["status"]["components"]["hangar"].update(
+            host.component_status["hangar"])
+        host.end_reconcile(reason)
+    return act
+
+
+def test_new_values_alone_wait_for_the_operators_look(sync_host):
+    sync_host.reconciles = False
+    sync_host.after_sleep(2, sync_host.end_reconcile)
+    assert sync_new_values(sync_host) == 10
+    assert "components reconciled" in sync_host.logs
+
+
+def test_a_component_that_fails_with_its_new_values_is_not_reconciled(sync_host):
+    sync_host.reconciles = False
+    sync_host.after_sleep(1, hangar_is(sync_host, "Failed", "ComponentsFailed"))
+    with pytest.raises(ku.UpgradeError, match="components failed after the sync: hangar"):
+        sync_new_values(sync_host)
+    assert "components reconciled" not in sync_host.logs
+
+
+def test_a_component_that_does_not_roll_out_with_its_new_values_is_waited_for(sync_host):
+    sync_host.reconciles = False
+    sync_host.after_sleep(1, hangar_is(sync_host, "Installing", "ComponentsUpgrading"))
+    with pytest.raises(ku.UpgradeError, match="still reconciling after 45 minutes: hangar"):
+        sync_new_values(sync_host)
+
+
+@pytest.mark.parametrize("reason,said", [
+    (None, "it has not looked at this ReleaseManifest yet"),
+    ("MigrationFailed", "MigrationFailed: no message")])
+def test_an_operator_that_does_not_come_to_the_components_ends_in_a_hold(
+        sync_host, reason, said):
+    sync_host.reconciles = bool(reason)
+    sync_host.ready_reason = reason
+    with pytest.raises(ku.UpgradeError, match="(k4all-operator: %s)" % said):
+        sync_new_values(sync_host)
+
+
+def test_a_manifest_that_changes_nothing_is_not_waited_for(sync_host):
+    sync_new_values(sync_host)
+    assert sync_new_values(sync_host) == 0
+
+
+BEHIND = {"observedGeneration": 25, "status": "True"}
+
+
+@pytest.mark.parametrize("generation,condition,operator,unseen", [
+    (26, BEHIND, {"version": "v0.8.4"}, True),
+    (None, BEHIND, {"version": "v0.8.4"}, False),
+    (26, {"status": "True"}, {"version": "v0.8.4"}, False),     # it tells none
+    (26, None, {"version": "v0.8.4"}, False),
+    (26, {"observedGeneration": 26, "status": "False", "reason": "UninstallRefused"},
+     {"version": "v0.8.4"}, False),
+    (26, BEHIND, {"version": "v0.8.4", "management": "Unmanaged"}, False),
+    (26, BEHIND, None, False),
+])
+def test_when_the_operator_is_behind(generation, condition, operator, unseen):
+    cr = {"metadata": {"generation": generation} if generation else {},
+          "spec": {"components": {"k4all-operator": operator} if operator else {}},
+          "status": {"conditions": [dict(condition, type="Ready")] if condition else []}}
+    assert bool(ku.manifest_unseen(cr)) == unseen

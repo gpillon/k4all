@@ -66,6 +66,7 @@ test:
 	$(PYTHON) -m py_compile $(ADDON_NAME)/service/*.py
 	$(PYTHON) -m py_compile $(ADDON_NAME)/categories/*.py
 	$(PYTHON) -m py_compile $(ADDON_NAME)/gui/spokes/*.py
+	$(PYTHON) -m py_compile $(ADDON_NAME)/tui/*.py
 	$(PYTHON) -m py_compile $(ADDON_NAME)/tui/spokes/*.py
 	@echo "All checks passed!"
 

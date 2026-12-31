@@ -173,7 +173,7 @@ From k4all-operator v0.7.4 (k4all v2.7.6) MetalLB's speaker runs with
 
 | `spec.networking.loadBalancer.announceFromControlPlane` | MetalLB announces from control-plane nodes |
 |---|---|
-| left out (Automatic in the console) | while no node outside the control plane can run pods: a first worker turns it off, and MetalLB is applied again |
+| left out (Automatic in the console) | while no node outside the control plane can run pods: a first worker turns it off, and MetalLB is applied again. From v2.8.4 a worker that k4all drains, or that restarts, still counts, so MetalLB is not applied again for it. One that is not Ready for 15 minutes, or that you cordoned by hand, does not |
 | `true` | always |
 | `false` | never, as kubeadm means it |
 

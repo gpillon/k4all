@@ -307,7 +307,8 @@ def test_the_required_check_waits_for_every_other_job_and_is_never_skipped():
     assert last["name"] == "lint-and-test" and "strategy" not in last
     assert sorted(last["needs"]) == sorted(set(CHECKS) - {"lint-and-test"})
     assert last["if"] == "${{ always() }}"
-    [judge] = [step for step in last["steps"] if "run" in step]
+    # the other one asks whether this is a rehearsal (test_rehearsal_pins.py)
+    [judge] = [step for step in last["steps"] if "run" in step and "rehearsal-pins" not in step["run"]]
     assert judge["run"] == "python3 bootc/tests/upgrade/parts.py --verdict --short"
     assert judge["env"] == {"NEEDS": "${{ toJSON(needs) }}"}
     for job in CHECKS.values():

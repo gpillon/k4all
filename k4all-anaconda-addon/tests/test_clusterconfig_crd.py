@@ -11,6 +11,7 @@
 import copy
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,9 @@ yaml = pytest.importorskip("yaml")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CRD_FILE = Path(__file__).parent / "fixtures" / "k4all.magesgate.com_clusterconfigs.yaml"
 RELEASE_MANIFEST = PROJECT_ROOT / "bootc/overlay/usr/local/share/k4all-release.yaml"
+
+sys.path.append(str(PROJECT_ROOT / "bootc/upgrade"))
+from release_planner import rehearsal_pins  # noqa: E402 (from the path above)
 
 # componentOverrides is written as the kickstart gives it (kickstart.py):
 # its Helm values are free.
@@ -91,10 +95,12 @@ def _installer_leaf_types(value=None, path="", out=None):
 
 def test_the_crd_is_the_one_of_the_operator_k4all_ships():
     # The fixture is the CRD of the pinned k4all-operator, or of a newer one
-    # (a release being made moves the fixture before the pin).
+    # (a release being made moves the fixture before the pin). The test build that
+    # a rehearsal pins counts as the version that it tests, here and there.
     def version(tag):
-        return tuple(int(part) for part in tag.lstrip("v").split("."))
-    fixture = re.search(r"^# k4all-operator: (v[0-9.]+)$", CRD_FILE.read_text(), re.M).group(1)
+        final = rehearsal_pins.final_version(PROJECT_ROOT, "k4all-operator", tag)
+        return tuple(int(part) for part in final.lstrip("v").split("."))
+    fixture = re.search(r"^# k4all-operator: (\S+)$", CRD_FILE.read_text(), re.M).group(1)
     pinned = yaml.safe_load(RELEASE_MANIFEST.read_text())[
         "spec"]["components"]["k4all-operator"]["version"]
     assert version(fixture) >= version(pinned), (
