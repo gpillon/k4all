@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "id": "updates/calico/hold-ended-v3.33.2-b364ef91c6",
+ "kind": "hold-ended",
+ "time": "2026-12-31T09:42:09Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/615",
+ "recorded": "2026-12-31T09:43:52Z",
+ "later": false,
+ "data": {
+  "name": "calico",
+  "version": "v3.33.2",
+  "package": false
+ },
+ "ai": null
+}
