@@ -148,5 +148,5 @@ control planes or the workers that most tests are about.
 - It is one hop, from the newest release with an image before the candidate, and the last test: it
   takes about two hours of the lab, because there are no golden disks of this layout. A set takes
   about 40 GiB and more than an hour of the lab for each image, and one hop would use it.
-- No release waits for it until the switch in `lab_gate.py` is turned on. A test that was never
+- A minor always needs it. No patch waits for it until the switch in `lab_gate.py` is turned on. A test that was never
   green says more about itself than about a release.

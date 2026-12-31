@@ -236,7 +236,8 @@ def only(found, name, *words):
 @pytest.mark.parametrize("args", [(), ("--hop",)])
 def test_what_never_stops(tmp_path, args):
     code, found = seen(tmp_path, args=args)
-    assert code == 0 and {level for level, _ in found.values()} == {"PASS"}, found
+    # a hop has to take each member away
+    assert code == 0 and {name for name, (level, _) in found.items() if level != "PASS"} == ({"etcd-members"} if args else set()), found
     assert "did not answer for at most 0 s at a time, in 0 stops" in found["api-address"][1]
 
 
@@ -334,8 +335,17 @@ def test_a_member_that_goes_without_a_hop_is_told(tmp_path):
     stops = {("control2", "etcd"): [(300, 330)], ("control2", "whole"): [(300, 340)]}
     code, found = seen(tmp_path, stops, args=())
     assert code == 0 and found["etcd-members"][0] == "WARN"
-    assert "a member went away and nothing asked it to: control2" in found["etcd-members"][1]
-    assert seen(tmp_path, stops)[1]["etcd-members"][0] == "PASS"
+    assert "a member went away and nothing asked it to: control2;" in found["etcd-members"][1]
+    assert seen(tmp_path, GOOD_HOP)[1]["etcd-members"][0] == "PASS"
+
+
+@pytest.mark.parametrize("stayed", [["control2"], ["control", "control3"], list(NAMES)])
+def test_a_hop_in_which_nobody_saw_a_member_go_is_no_plain_pass(tmp_path, stayed):
+    # one look that failed is no reboot
+    stops = {key: spells for key, spells in GOOD_HOP.items() if key[0] not in stayed} | {(name, "etcd"): [(500, 503)] for name in stayed[:1]}
+    code, found = seen(tmp_path, stops)
+    assert code == 0 and found["etcd-members"][0] == "WARN"
+    assert "nobody saw the member go away of: %s; never two members" % ", ".join(stayed) in found["etcd-members"][1]
 
 
 def test_a_slow_etcd_is_told_and_not_red(tmp_path):
@@ -821,13 +831,14 @@ def test_what_was_away_for_long_is_red(three, args, stopped, name):
     assert {each for each, (level, _) in of_cluster(three).items() if level == "FAIL"} == {name}
 
 
-@pytest.mark.parametrize("args, level", [((), "WARN"), (("--hop",), "PASS")])
-def test_the_script_says_whether_it_was_a_hop(three, args, level):
+@pytest.mark.parametrize("args, why", [((), "nothing asked it to: control2;"), (("--hop",), "nobody saw the member go away of: control, control3;")])
+def test_the_script_says_whether_it_was_a_hop(three, args, why):
     (three / "rows").write_text(rows([("control2", "etcd"), ("control2", "whole")]))
     assert control(three, "before").returncode == 0
     (three / "clock").write_text("99")
     assert control(three, "after", *args).returncode == 0
-    assert of_cluster(three)["etcd-members"][0] == level
+    level, text = of_cluster(three)["etcd-members"]
+    assert level == "WARN" and why in text
 
 
 @pytest.mark.parametrize("fault, away", [
@@ -1158,6 +1169,17 @@ def test_a_hop_of_three_control_planes(lab):  # noqa: F811
     assert cluster.calls(lab, "ssh").count("%s sudo sh -s" % AT["control3"]) == 1
 
 
+@pytest.mark.parametrize("step, before", [
+    ("first", ["first"]), ("before", ["first", "before"]), ("after", ["first", "before", "targetRelease", "after --hop", "check"])])
+def test_a_good_hop_whose_control_planes_are_not_well_is_red(lab, step, before):  # noqa: F811
+    three_nodes(ours(lab))
+    (lab / ("control-%s-fails" % step)).write_text("etcd-members")
+    assert cluster.hop(lab, SIZE).returncode == 1
+    assert steps(lab) == before
+    got = cluster.result(lab)
+    assert got["passed"] is False and "cluster: FAIL etcd-members       broken" in got["failures"]
+
+
 @pytest.mark.parametrize("ends, env, why", [
     ("", {}, None), ("slow", {"STILL_LIMIT": "5"}, "says the same since 5s: Progressing: draining w"),
     ("hold", {}, "Failed: w: HOLD: no space"), ("held", {"BLOCKED_LIMIT": "2"}, "waits for an answer since 2s: DrainBlocked: a budget"),
@@ -1213,7 +1235,7 @@ def test_the_time_of_that_hop():
         assert proc.stdout.split() == [str(want), "1800"]
 
 
-def test_a_sync_of_three_control_planes(world):  # noqa: F811
+def three_to_sync(world):  # noqa: F811
     three_nodes(ours(world))
     nodes = base.nodes()["items"]
     three = {"items": nodes + [json.loads(json.dumps(nodes[1]).replace('"w"', '"x"'))]}
@@ -1221,11 +1243,26 @@ def test_a_sync_of_three_control_planes(world):  # noqa: F811
         if name != "control":       # the one where the sync ran has more to say
             shutil.copytree(world / ("facts-" + base.WORKER1), world / ("facts-" + ip))
         base.write(world / ("facts-" + ip), {"nodes.json": three})
+    return world
+
+
+def test_a_sync_of_three_control_planes(world):  # noqa: F811
+    three_to_sync(world)
     proc = cluster.scenario(world, "sync", "v2.8.1", SIZE)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert steps(world) == ["first", "before", "k4all-upgrade run", "after"]
     got = cluster.result(world)
     assert (got["size"], got["nodes"], got["golden"], got["passed"]) == (SIZE, 3, None, True)
+
+
+@pytest.mark.parametrize("step, before", [
+    ("first", ["first"]), ("before", ["first", "before"]), ("after", ["first", "before", "k4all-upgrade run", "after"])])
+def test_a_good_sync_whose_control_planes_are_not_well_is_red(world, step, before):  # noqa: F811
+    (three_to_sync(world) / ("control-%s-fails" % step)).write_text("etcd-members")
+    assert cluster.scenario(world, "sync", "v2.8.1", SIZE).returncode == 1
+    assert steps(world) == before
+    got = cluster.result(world)
+    assert got["passed"] is False and "cluster: FAIL etcd-members       broken" in got["failures"]
 
 
 def test_the_steps_take_no_time_that_a_scenario_has_not():

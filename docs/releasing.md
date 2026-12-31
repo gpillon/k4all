@@ -766,8 +766,7 @@ change. A decision about an update is its own merged pull request. What is on `m
 1. Read the notes and that list. Correct the text on the branch: with a commit of a person on it, the bot does not write it
    again.
 2. Wait for the checks, the build and the lab. All are among the checks of the last commit. The lab makes a hop with Calico,
-   one with Cilium, and one on three control planes when [`lab.yaml` has that size](lab-tests.md#what-a-minor-needs): the job
-   `tested` says so when it has not. To start one again, use the branch:
+   one with Cilium, and [one on three control planes](lab-tests.md#what-a-minor-needs). To start one again, use the branch:
    `gh workflow run build.yaml --ref bot/minor-release -f version=v2.9.0 -f build_iso=true`, and for the lab `lab.yaml` with
    `--ref bot/minor-release` and the inputs in the summary of the job `lab`.
 3. Merge it, tag the merge, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
@@ -1431,8 +1430,8 @@ promotes the candidate when all of this holds, and otherwise it says why not:
   A release that changes something about Cilium, its version or its values in the release
   manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,
   [the same test on a cluster with Cilium](lab-tests.md#a-release-that-moves-cilium-is-tested-twice).
-  A green `lab-three-control`, a test [on three control planes](lab-tests.md#three-control-planes), is told and
-  not needed;
+  A minor needs `lab-three-control` too, a hop [on three control planes](lab-tests.md#three-control-planes). For any other
+  release a green one is told and not needed;
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red

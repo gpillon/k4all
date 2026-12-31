@@ -48,10 +48,10 @@ HELP = "tell a passed lab test from a failed one, and from no lab at all"
 MUST_BE_RED = {
     "no-join": "the start of the cluster, and no check runs",
     "stuck-pdb": "readiness-before, and there is no hop",
-    "failed-unit": "systemd on the last worker, after the hop",
+    "failed-unit": "systemd on the last node, after the hop",
     "ceph-unhealthy": "ceph the second time, after every other check",
     "lost-vmi": "guest, after the hop",
-    "old-image": "old-image, for virt-handler on the worker that hops last, and the hop ends well",
+    "old-image": "old-image, for virt-handler on the node that hops last, and the hop ends well",
     "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
     "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
     "cilium-agent": "cni, after the sync has restarted the agents, and what depends on that agent",

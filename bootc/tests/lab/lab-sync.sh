@@ -49,7 +49,7 @@
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
 # manifest; the tool must refuse it. hold (with LAB_WORKLOADS=ceph-vm) = an OSD stops
 # before the sync; the operator's check must hold the sync (lab-cluster-sync.sh).
-# cilium-agent (with LAB_CNI=cilium) = the agent of the last worker cannot start again
+# cilium-agent (with LAB_CNI=cilium) = the agent of the last node cannot start again
 # once the sync has restarted it: "cni" is red.
 #
 # Every step has its limit, and none goes past SCENARIO_TIMEOUT, which leaves

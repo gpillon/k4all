@@ -36,7 +36,8 @@ control-began.txt on. That script says what each look is. And a line that is nev
   etcd-members   Red: two of the three members away at the same time, for longer than BLIP.
                  Or one goes while another one that came back has not been up to date with a
                  majority since ("whole"): then the next node did not wait for etcd. A WARN
-                 when one goes without a hop: nothing asked it to. A member that runs is not
+                 when one goes without a hop: nothing asked it to. And when nobody saw one go in
+                 a hop, which reboots each node: then nobody saw what etcd did. A member that runs is not
                  away: with the other two away it has no quorum, else it is slow. Both are only
                  told, and red when its API server is not ready at the end
   ingress-nodes  Traefik at the address of each node. Red: longer than the limit at one node,
@@ -320,8 +321,12 @@ def judge_etcd(rows, names, began, now, hop):
             name, off[0], " from %s" % clock(off[1]) if off[1] else "",
             " without a quorum for at most %d s from %s," % (cut[0], clock(cut[1])) if cut[1] else "",
             max((long for long, _, alone in ran if not alone), default=0)))
-    lost = sorted(name for name in names if gone[name])
-    warn = "a member went away and nothing asked it to: %s" % ", ".join(lost) if lost and not hop else ""
+    stayed = [name for name in names if not gone[name]]
+    lost, warn = sorted(set(names) - set(stayed)), ""
+    if hop and stayed:
+        warn = "a hop reboots every node, and nobody saw the member go away of: %s" % ", ".join(stayed)
+    elif lost and not hop:
+        warn = "a member went away and nothing asked it to: %s" % ", ".join(lost)
     return verdict(list(dict.fromkeys(never)), list(dict.fromkeys(later)),
                    "never two members at the same time: " * (not never) + ", ".join(told), warn)
 

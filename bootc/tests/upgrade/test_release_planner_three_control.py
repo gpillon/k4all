@@ -9,11 +9,13 @@ import subprocess
 
 import pytest
 
+import test_lab_three_control as layout
 from conftest import REPO
+from test_lab_workflow import WORKFLOWS
 from test_release_planner_lab_gate import (
     COMPARED, HOP, INPUTS, MOVED, QUEUED, RUNS, SYNC, Report, in_process, lab_due, moving, real_hop, real_sync, title,
     turned, without, world)  # noqa: F401
-from test_release_planner_promote import LAB_TITLES, PROMOTE, stays
+from test_release_planner_promote import GRAPH, LAB_TITLES, PROMOTE, STAY, stays
 
 from release_planner import history, history_texts, lab_gate, results, status     # planner.py has put it on the path
 
@@ -279,6 +281,45 @@ def test_a_green_hop_on_three_control_planes_is_the_test(tmp_path, world):  # no
     # one from two releases is a test for a person
     said = report(tmp_path / "both", three(real_hop()), start="both")
     assert "This run does not count for v2.7.8: start is 'both', and the lab test of a candidate has ''" in said.said
+
+
+# --- a minor, from the start of the run to the promotion ----------------------------------------------
+def seen_in_a_hop(path, stops):
+    """The checks that lab-control-checks.py itself writes about a hop with these stops"""
+    found = dict(layout.seen(path / "looks", stops)[1])
+    layout.base.write(path / "whole", layout.whole_cluster())
+    found.update(layout.said(layout.checks("cluster", path / "whole", "--api", layout.API)))
+    return [{"node": "cluster", "name": name, "result": level, "text": text} for name, (level, text) in found.items()]
+
+
+@pytest.mark.parametrize("stayed, word", [(None, "passed"), ("control3", "incomplete")])
+def test_a_green_run_of_this_size_is_the_last_thing_that_a_minor_waits_for(world, tmp_path, stayed, word):  # noqa: F811
+    # The rule, lab.yaml, the scripts of the lab and the report each have the size, the title and the checks
+    # by themselves. Here each one gets them from the one before it.
+    assert lab_gate.CONTROLS_FOR == ()
+    world.lab_sizes = WORKFLOWS["lab.yaml"]
+    world.node("v2.9.0", kind="minor", min_from="v2.8.0", checks=("vm-test", "kind-e2e", "lab"))
+    world.lab["v2.9.0"].pop()
+    code, decision, _ = world.ask("v2.9.0", kind="dispatch")
+    assert code == STAY and [red for red in decision["red"] if "is waiting for a lab on three control planes" in red] == decision["red"]
+    asked = lab_due(world)[1]
+    assert asked["start"] and asked["inputs"] == dict(HOP_THREE, version="v2.9.0")
+    given = {name: asked["inputs"].get(name, INPUTS[name]["default"]) for name in ("scenario", "size", "workloads", "fault", "via", "cni")}
+    assert all(text in INPUTS[name]["options"] for name, text in given.items())
+    subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *given.values()], check=True)
+
+    result = three(real_hop(start="v2.8.0"))
+    result["checks"] = [check for check in result["checks"] if check["name"] not in OWN] + seen_in_a_hop(
+        tmp_path, {key: spells for key, spells in layout.GOOD_HOP.items() if key[0] != stayed})
+    (tmp_path / "run").mkdir()
+    ran = Report(tmp_path / "run", asked["inputs"], dict(result, version="v2.9.0"))
+    assert ran.left["result"] == word and ran.run["display_title"] == asked["title"], ran.said
+    world.lab_run("v2.9.0", title=ran.run["display_title"], after=200, conclusion="success" if ran.code == 0 else "failure")
+    run, _ = world.lab["v2.9.0"].pop()
+    world.lab["v2.9.0"].append((run, dict(ran.left, assets={GRAPH: world.assets["v2.9.0"][GRAPH]})))
+    code, decision, _ = world.ask("v2.9.0", kind="dispatch")
+    assert code == (STAY if stayed else PROMOTE), decision["red"]
+    assert ("lab-three-control" in [one["check"] for one in decision["results"]]) is not bool(stayed)
 
 
 def test_the_size_that_was_asked_for_is_the_one_that_was_tested(tmp_path):

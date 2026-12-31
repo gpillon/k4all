@@ -38,8 +38,8 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
 - the attended ISO, with the questions of the installer;
-- more than one control-plane node, kube-vip, and the ISO for more control planes. No release waits for a test of
-  them. Start one [with three control planes](#three-control-planes) by hand when a release moves Kubernetes, etcd or
+- more than one control-plane node, kube-vip, and the ISO for more control planes, for a patch. Only
+  [a minor](#what-a-minor-needs) waits for a test of them. Start one [with three control planes](#three-control-planes) by hand when a release moves Kubernetes, etcd or
   kube-vip, or changes how a node reboots;
 - Velero and Cellar;
 - a Service of type LoadBalancer;
@@ -263,8 +263,9 @@ Which components they are is `lab: false` in
 lab, and so does every other change of the manifest. A release with an image always needs it.
 
 **One more test for a release with an image.** The rule can ask for a hop
-[on three control planes](#three-control-planes) too, as the last test of a release. It is built and
-switched off: nothing starts that test, no release waits for it, and a red one holds nothing, while the
+[on three control planes](#three-control-planes) too, as the last test of a release. [A minor](#what-a-minor-needs)
+always needs it. For a node patch it is built and
+switched off: nothing starts that test, no patch waits for it, and a red one holds nothing, while the
 promotion says that it failed. A green one that somebody started by hand, with the inputs of
 [the example](#three-control-planes) and on main, is in "What was tested" of the release. To switch it on, change
 this line in `lab_gate.py` to `("node",)`:
@@ -300,6 +301,7 @@ starts by itself.
 | `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then. Else a release that restarts no agent is a good one |
 | `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
 | `etcd-members`, on three control planes: a member of etcd went away in a sync | yes, when a release waits for that test | nothing asked it to. The other two go on, and the next fault stops the cluster |
+| `etcd-members`, on three control planes: nobody saw a member go away in a hop | yes, when a release waits for that test | every node reboots in a hop, so the check did not see what it is for |
 | `etcd-pods`, on three control planes: the API called two members not Ready at the same time, or was not asked | no | `etcd-members` measures the members themselves, and has the verdict |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
 | `ceph-cordon`: a node was cordoned while Rook was at work, or nobody knows it | no | it only says why Ceph or the guest may have stood still. `ceph-hop` and `guest` measure that, and `ceph-rollout` says whether Rook got done |
@@ -325,9 +327,6 @@ Every node of every cluster goes through a minor, so it needs three green lab te
 changes: the hops with Calico, the same with Cilium, and a hop on a cluster with three control planes (size
 `lab-3control`). They run one after the other, and each starts by itself. Without one of them the promotion is red,
 also when a person starts it by hand.
-
-The third one needs a `lab.yaml` that has that size. Without it nothing starts the test, the promotion says so, and no
-minor can become Latest ([#437](https://github.com/gpillon/k4all/issues/437)).
 
 ### A release that moves Cilium is tested twice
 
@@ -1040,12 +1039,13 @@ It is on no node, so no reboot takes it away. These checks come from there, and 
 | `controls-before` | one of the looks has no answer before the test, 10 minutes long | |
 | `controls` | 10 minutes after the hop or the sync: there are not three Ready control planes and three healthy voting members of etcd, kube-vip does not run on each with the version of the release, the ClusterConfig does not say kube-vip with this address, or no node has the address. What nobody could be asked for is `not known`, and red too | the version of kube-vip, and which node has the address |
 | `api-address` | the API gave no answer at its address, or was not ready there, for more than 40 s at a time, or it is not back at the end | the longest time of both, and how many times it stopped |
-| `etcd-members` | two members were away at the same time. Or one went away while another one was back and not up to date yet: the next node did not wait for etcd. Or at the end one is not back, or runs and the API server of its node is not ready | how long each member was away, how long it ran without a quorum, and how long it was slow; WARN when one went away without a hop |
+| `etcd-members` | two members were away at the same time for more than 3 s. Or one went away while another one was back and not up to date yet: the next node did not wait for etcd. Or at the end one is not back, or runs and the API server of its node is not ready | how long each member was away, how long it ran without a quorum, and how long it was slow; WARN when one went away without a hop, or when nobody saw one go away in a hop, which reboots every node |
 | `ingress-nodes` | the ingress at one node stood still for longer than its limit, a node was off for more than 600 s, the ingress of two nodes stood still at the same time for more than 60 s, or it is not back at the end | the longest time at each node |
 | `etcd-pods` | never | from when to when the API called the pod of each member not Ready; WARN when two were not Ready at the same time, or when the API was not asked |
 
 A look that nobody made for more than 30 s is red in the three about the address, etcd and the ingress: nobody
-knows what was in that time.
+knows what was in that time. A shorter pause is accepted, and no check tells it. A stop of the etcd port of up to 3 s is
+one look that failed on a busy machine, and no member that went away.
 
 `etcd-pods` comes from the API, which a second program asks every 5 seconds through any node that answers. It
 is what the operator can see: the kubelet of a node that reboots says nothing, so its pod stays Ready for a
