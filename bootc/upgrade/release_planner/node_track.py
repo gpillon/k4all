@@ -19,6 +19,14 @@ facts are the ones of cut.py, and with `node` and `packages` of bootc/upgrade/cu
   packages.json              {old, new: {image, created, packages: ["name<TAB>version"]}}: the
                              packages of the last release's image, and of main's newest one
 
+  advisories.json            the critical security advisories that started the run, of the input
+                             `advisories` of node-track.yaml (k4all#264); [] when it was the clock
+                             or a person
+
+A run that an advisory started is urgent. It makes a node patch also when the quarter has one, and
+that one takes over a cluster patch that waits for its promotion: takes_over(). What else is in the
+way is red at once, because no later run comes by itself.
+
 What the track asks before the merge and before the tag has no packages.json: the notes then have
 cut.NOT_KNOWN where they tell of the images, and wrong_images() looks at the form of what is there.
 
@@ -36,8 +44,8 @@ import datetime
 import os
 import re
 
-from release_planner import bot_branches, bumps, classifier, cluster_patches, cluster_track, code, cut, entry
-from release_planner import fragments, in_flight, ladder, last_runs, versions
+from release_planner import bot_branches, bot_owned, bumps, classifier, cluster_patches, cluster_track, code
+from release_planner import candidates, critical, cut, entry, fragments, in_flight, ladder, last_runs, versions
 from release_planner.entries import EntryError
 from release_planner.facts import FactError, read_file
 from release_planner.holds import HOLDS, load_holds
@@ -45,7 +53,7 @@ from release_planner.manifest_edit import EditError
 from release_planner.policy import (MANIFEST, POLICY, PinError, PolicyError, build_args,
                                     load_node_patches, load_pinned, load_policy)
 from release_planner.release_notes import REPOSITORY
-from release_planner.releases_edit import put_node_patch
+from release_planner.releases_edit import block, put_node_patch
 
 CONTAINERFILE = "bootc/Containerfile"
 # A build of main runs each day, and each push starts one.
@@ -60,14 +68,15 @@ LINK = re.compile(r"www\.|\bgh-\d", re.IGNORECASE)
 FIELDS = ("version", "kind", "minFrom", "kubernetes", "crio", "fedora", "syncManifest", "automatic")
 DOCS = "https://github.com/gpillon/k4all/blob/main/docs/releasing.md" \
     "#the-node-track-prepares-a-node-patch"
-START = "`gh workflow run node-track.yaml --ref main -f dry_run=false`"
+START = critical.start()
 AGAIN = "start the node track again with " + START
 
 # The node patch that main would be. previous: the last release with an image. fields: of its
 # entry. moves: the build arguments. included: {pull request: its class}. early: whether main
-# changed the work before the reboot. gone, stays: the numbers of the change fragments.
+# changed the work before the reboot. gone, stays: the numbers of the change fragments. over: the
+# cluster patches that it takes over.
 Patch = collections.namedtuple(
-    "Patch", "version previous fields moves included early gone stays")
+    "Patch", "version previous fields moves included early gone stays over", defaults=((),))
 # old, new: {name: versions}. rows: [(name, old, new)] of what differs.
 Packages = collections.namedtuple("Packages", "old new rows built")
 
@@ -99,6 +108,32 @@ def of_the_quarter(doc, dates, today):
             if quarter(day) == quarter(today):
                 return version, day
     return None
+
+
+def advisories(facts):
+    """The identifiers of the advisories that started this run. FactError."""
+    return critical.identifiers(facts.json("advisories.json"))
+
+
+def opened_after(facts, number, when):
+    """Whether the open pull request ``number`` is younger than ``when``. FactError."""
+    return any(pull["number"] == number and pull["created"] > when for pull in facts.json("pulls.json"))
+
+
+def takes_over(world, dates, now):
+    """The cluster patches on their way, when an urgent node patch can take all that is on its way
+    over, the oldest first; else []. Not one that waits for longer than it should: somebody has to
+    say whether it failed. Nor one that was Latest: clusters have it. ValueError."""
+    listed, waiting = candidates.entries(world.doc)[0], in_flight.releases(world.latest, dates, world.doc, now)
+    can = all(release.tag in listed and listed[release.tag].kind == "cluster" and not release.hangs
+              and release.tag not in world.was_latest for release in waiting)
+    return waiting if can else []
+
+
+def taken_by(doc, version):
+    """The releases that ``version`` takes over, as releases.yaml ``doc`` says. ValueError."""
+    return {old for old, each in candidates.entries(doc)[0].items()
+            if each.field == candidates.TAKEN_OVER and each.next == version}
 
 
 def red_main(runs, now):
@@ -156,11 +191,11 @@ def entries(facts):
     return [each for each in load_policy(facts.repo_path(POLICY)) if each.track == "node"]
 
 
-def _updates(facts):
+def updates(facts, name="node-upstream.json"):
     """(moves, red reasons, lines) of the pins of the node image. A move: {pin, from, to,
     name}. FactError."""
     found = bumps.decide(entries(facts), load_pinned(facts.repo_path),
-                         facts.json("node-upstream.json")["sources"], facts.today)
+                         facts.json(name)["sources"], facts.today)
     groups, left = cluster_track.choose(found, "node")
     red = ["could not check the updates of %(name)s: %(error)s" % each for each in found["errors"]]
     lines = left + ["%s %s → %s does not move, %s" % (each["name"], each["from"], each["to"], why)
@@ -173,7 +208,7 @@ def _updates(facts):
 
 def moves_to(text, facts):
     """The moves from the build arguments of main to the ones of the Containerfile ``text``, as
-    _updates() has them. FactError."""
+    updates() has them. FactError."""
     pinned, new = load_pinned(facts.repo_path), build_args(text)
     moves = [{"pin": pin, "name": each.name, "from": pinned.get(pin), "to": new.get(pin)}
              for each in entries(facts) for pin in each.pins if new.get(pin) != pinned.get(pin)]
@@ -241,7 +276,7 @@ def _fragments(facts, included):
     return sorted(gone), sorted(there - gone)
 
 
-def make(facts, world, ships, moves):
+def make(facts, world, ships, moves, over=()):
     """The Patch, for a main with nothing in the way. FactError."""
     version = cut.version_of(world)
     previous = entry.image_release(world.doc, version)
@@ -252,9 +287,11 @@ def make(facts, world, ships, moves):
         text = with_moves(fh.read(), moves)
     args = dict(re.findall(r"(?m)^ARG (\w+)=(\S+)$", text))
     oldest = min_from(world.doc, version, previous, facts.json("pre-reboot-releases.json"))
+    # A cluster patch always syncs, and so does what takes it over (candidates.py).
+    syncs = sync(world.doc, version, oldest, world.tags, facts) or bool(over)
     fields = dict(zip(FIELDS, (
         version, "patch", oldest, args["KUBERNETES_VERSION"], args["CRIO_MINOR"],
-        int(args["FEDORA_MAJOR"]), sync(world.doc, version, oldest, world.tags, facts), True)))
+        int(args["FEDORA_MAJOR"]), syncs, True)))
     row = _row(world.doc, previous)
     for name in ("crio", "fedora"):
         if fields[name] != row[name]:
@@ -264,7 +301,7 @@ def make(facts, world, ships, moves):
         raise FactError("main has Kubernetes %s and %s has %s: that is a minor release, and a person "
                         "makes it" % (fields["kubernetes"], previous, row["kubernetes"]))
     return Patch(version, previous, fields, moves, _classes(ships, facts), ships["preRebootWhy"],
-                 *_fragments(facts, ships["included"]))
+                 *_fragments(facts, ships["included"]), tuple(over))
 
 
 # --- Fedora's packages ---------------------------------------------------------------------
@@ -514,6 +551,8 @@ def files(patch, texts, graph, text):
     """{path: text}. texts: {path: text} of main. graph: the short notes. text: the notes.
     EditError, ValueError."""
     written = put_node_patch(texts[cluster_patches.RELEASES], patch.fields, graph)
+    for old in patch.over:
+        written = block(written, old, candidates.TAKEN_OVER, patch.version)
     out = {cluster_patches.RELEASES: written, entry.NOTES % patch.version: text,
            ladder.DOCS: ladder.write(texts[ladder.DOCS], cluster_patches.load_text(written))}
     if patch.moves:
@@ -533,21 +572,26 @@ def wrong_version(world, version, doc):
         + tool.validate_graph(tool.load_graph(doc)) + cluster_patches.read(doc)[1]
 
 
-def wrong_plan(texts, written, version, moves, gone, policy, pinned):
+def wrong_plan(texts, written, version, moves, gone, policy, pinned, over=()):
     """Why ``written``, {path: text} of a job that ran other people's programs, is not what
     the node track makes of main's ``texts``, as texts. Taken as they are, because a person
-    reads and merges them: the notes, the short ones of the entry, `minFrom` and `syncManifest`."""
+    reads and merges them: the notes, the short ones of the entry, `minFrom` and `syncManifest`.
+    over: the cluster patches that it takes over."""
     import yaml
     notes_path, wrong = entry.NOTES % version, []
     expected = {cluster_patches.RELEASES, ladder.DOCS, notes_path} | ({CONTAINERFILE} if moves else set())
     if set(written) != expected or not all(isinstance(number, int) for number in gone):
         return ["it has other files than the ones of a node patch"]
     wrong += cluster_track.wrong_moves(moves, policy, pinned, "node")
+    listed = candidates.entries(yaml.safe_load(texts[cluster_patches.RELEASES]))[0]
+    if not all(old in listed and listed[old].kind == "cluster" and not listed[old].why
+               and versions.release_key(old) < versions.release_key(version) for old in over):
+        return wrong + ["it takes over what is no cluster patch that can still become Latest"]
     row = yaml.safe_load(written[cluster_patches.RELEASES])["releases"][-1]
     if tuple(row) != FIELDS + ("notes",) or (row["version"], row["kind"], row["automatic"]) != (
             version, "patch", True):
         return wrong + ["the last entry of releases.yaml is not the one of %s" % version]
-    patch = Patch(version, None, {name: row[name] for name in FIELDS}, moves, {}, [], gone, [])
+    patch = Patch(version, None, {name: row[name] for name in FIELDS}, moves, {}, [], gone, [], tuple(over))
     made = files(patch, texts, row["notes"], written[notes_path])
     wrong += ["%s is not main's with the node patch and nothing else" % path
               for path in made if made[path] != written[path]]
@@ -579,26 +623,47 @@ def _the_tag(facts, plan, world, now):
         files={path: cut.read_text(facts.repo_path(path)) for path in paths})
 
 
-def decide(facts, now, event, sections=None, images=True, merged=None):
+def _started_for(found, over):
+    """What the run and the pull request say of an urgent node patch."""
+    return (["it was started for %s: %s" % (
+        "a critical security advisory" if len(found) == 1 else "critical security advisories",
+        ", ".join(found))] if found else []) + [
+            "it takes %s over: that one never becomes Latest, and its content goes out in this release"
+            % old for old in over]
+
+
+def decide(facts, now, event, sections=None, images=True, merged=None, over=None):
     """(cut.Plan, the Patch or None). action: nothing, wait, stop, write, or tag, when main has
     the entry of the bot already. sections(world): as for cut.decide(). images: whether the job
     has packages.json. merged: the Containerfile of the merge that is to be tagged: a patch that
-    upstream made since then is for the next release."""
+    upstream made since then is for the next release. over: what that merge takes over. Whether it
+    was urgent was asked before the merge, and a later run that only tags does not know it."""
     plan, patch = cut.Plan(cut.STOP, None, None, {}, [], [], [], {}, None, None), None
     try:
         world = cut.read_world(facts, now, "node", load_node_patches(facts.repo_path(POLICY)))
         plan = plan._replace(pull=world.pull, mine=world.mine, lines=list(world.left_out))
         if world.mine:
             return _the_tag(facts, plan, world, now), None
+        found, dates = advisories(facts), facts.json("tag-dates.json")
+        waiting = takes_over(world, dates, now) if found or over else []
+        if over is not None and {release.tag for release in waiting} != set(over):
+            waiting = []
+        # as read_world() says it
+        gone = {bot_owned.held(release, world.latest, "node") for release in waiting}
+        world = world._replace(holds=[hold for hold in world.holds if hold.why not in gone])
+        taken = [release.tag for release in waiting]
         failed = red_main(facts.json("main-runs.json"), now)
         ships = classifier.classify("node", facts)
-        moves, unread, lines = _updates(facts) if merged is None else (moves_to(merged, facts), [], [])
+        moves, unread, lines = updates(facts) if merged is None else (moves_to(merged, facts), [], [])
         holds = world.holds + [hold for hold in (failed, _a_minor(ships, facts)) if hold] \
             + _held(moves, facts, {each.name for each in load_policy(facts.repo_path(POLICY))})
-        done = of_the_quarter(world.doc, facts.json("tag-dates.json"), now.date())
+        done = of_the_quarter(world.doc, dates, now.date())
+        if found or merged is not None or done and opened_after(facts, world.pull, dates[done[0]]):
+            done = None     # only an advisory opens one after it
         plan = plan._replace(waits=[hold.why for hold in holds],
                              since={hold.why: hold.since for hold in holds},
-                             lines=plan.lines + lines + classifier.lines(ships))
+                             lines=plan.lines + lines + classifier.lines(ships)
+                             + _started_for(found, taken))
         red = ships["red"] + unread
         key = versions.release_key
         if done or world.holds and key(_images(world.doc)[-1]) > key(world.latest):
@@ -608,15 +673,16 @@ def decide(facts, now, event, sections=None, images=True, merged=None):
         if done:
             said = "This quarter has a new OS image already: %s, of %s" % done
             return plan._replace(action=cut.NOTHING, lines=[said] + plan.lines, red=red), None
-        hanging = [hold for hold in holds if hold.hangs or last_chance(event, now.date())]
+        hanging = [hold for hold in holds if hold.hangs or found or last_chance(event, now.date())]
         plan = plan._replace(
             red=red + [hold.why + cut.since(hold.since) + (
-                "" if hold.hangs else ". No later run of this quarter comes by itself: when that is "
-                "over, start %s" % START) for hold in hanging],
+                "" if hold.hangs and not found else ". No later run %scomes by itself: when that is "
+                "over, start %s" % ("for the advisory " if found else "of this quarter ",
+                                    critical.start(found))) for hold in hanging],
             waits=[hold.why for hold in holds if hold not in hanging])
         if plan.red or plan.waits:
             return plan._replace(action=cut.STOP if plan.red else cut.WAIT), None
-        patch = make(facts, world, ships, moves)
+        patch = make(facts, world, ships, moves, taken)
         text, problems = sections(world) if sections else (cut.NOT_KNOWN, [])
         found = packages(facts.json("packages.json"), now) if images else None
         components, operator, _ = cut.moves_of(facts)

@@ -60,6 +60,7 @@ what it would do, and does nothing.
 | `autoMerge` | `bot-owned` | the merge of the pull request with the small updates: [CONTRIBUTING.md](../CONTRIBUTING.md#when-the-release-bot-merges-by-itself) |
 | `autoCut` | `cluster-patch` | the cut of a cluster patch: [below](#the-cluster-track-cuts-a-cluster-patch) |
 | `nodeTrack` | `pull-request`, `node-patch` | the pull request of a node patch, and with `node-patch` also its merge and the tag: [below](#the-node-track-prepares-a-node-patch) |
+| `criticalAdvisories` | `node-track` | the start of the node track for a critical security advisory: [below](#a-critical-advisory-starts-the-node-track) |
 | `readyUpdates` | `pull-requests` | a pull request for each bigger update: [below](#updates-that-need-the-maintainer) |
 | `updateAnswers` | `merge` | your answers "Later" and "No" are written by the bot |
 
@@ -441,7 +442,7 @@ person, and nothing is lost:
 | A minor waits for its approval | every patch, also an urgent one. A request ends after 30 days, and the next daily run asks again |
 | The pull request with the small updates has a red check | these updates |
 | There is a new minor or major version of a component | only this update |
-| A security advisory makes the watch red | nothing. A red watch never holds a release that is on its way, and it starts none |
+| A security advisory makes the watch red | nothing. A red watch never holds a release that is on its way. With `criticalAdvisories: node-track` it [starts the node track](#a-critical-advisory-starts-the-node-track), whose node patch can take a waiting cluster patch over |
 
 **Nobody takes a bad release back.** The automation says that something is wrong. It never takes a release
 back by itself.
@@ -610,7 +611,7 @@ Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release 
 
 | Reason | What then |
 |---|---|
-| The quarter has a new OS image already, a minor too | nothing to do until the next quarter. An open pull request of the bot is closed |
+| The quarter has a new OS image already, a minor too | nothing to do until the next quarter. An open pull request of the bot that is older than that image is closed. This does not count for [a critical advisory](#a-critical-advisory-starts-the-node-track) |
 | A release is on its way: a candidate, a rehearsal, a draft, an entry without a tag, a release pull request, or a branch `release/…` | it waits: [one candidate at a time](#one-candidate-at-a-time) |
 | The newest build of `main` that passed or failed is one that failed | it waits for a green one |
 | A version that would move is held in `holds.yaml` | it waits for the end of the hold, or for a newer patch. The pull request and the summary have only the `public` sentence of a hold, never its reason |
@@ -656,6 +657,47 @@ names and versions without a link, because `main` can have a newer image by then
 | Somebody starts an old run again | it merges and tags nothing |
 
 An entry or notes that a person changed on `main` are not the bot's any more: tag that release by hand.
+
+### A critical advisory starts the node track
+
+The watch looks every Sunday for [security advisories](security-advisories.md) about the Latest release. With
+`criticalAdvisories: node-track` in `bootc/upgrade/bump-policy.yaml` it starts the node track at once for the ones that
+
+- make the watch red, by its own rule, and have no [acknowledgement](security-advisories.md#acknowledgements);
+- are about the system image: the kernel, crun, runc, CRI-O or Kubernetes. A component of the cluster is not in it;
+- a node patch repairs: the newest image of `main` is not affected any more. For Kubernetes the patch that the track may
+  take counts too, and that one has to be seven days old, as always. Until then the advisory waits, and the next watch
+  looks again.
+
+With `report-only` the job `node patch` of the watch says which run it would start, and the command for it. That run does
+what `nodeTrack` says, with the same checks, the same lab test and the same promotion on a Thursday. With
+`nodeTrack: report-only` nothing is started.
+
+**Once for each advisory.** The name of the run, `Node track for CVE-…`, is what the watch looks for before it starts
+one. So a start that failed is tried again by the next watch, and a run that ended red is not: its issue asks for a person.
+
+| You want | Then |
+|---|---|
+| to see for what the track was started | `gh run list --repo gpillon/k4all --workflow node-track.yaml`, or the summary of the watch |
+| to take a start back, so that the next watch may start it again | cancel that run, or delete it when it has ended |
+| no start for an advisory at all | [acknowledge it](security-advisories.md#acknowledgements) |
+| to start it by hand | the command below |
+
+```bash
+gh workflow run node-track.yaml --repo gpillon/k4all -f dry_run=false -f advisories="CVE-2026-1234, CVE-2026-5678"
+```
+
+**When the track cannot take it**, nothing is started and the advisory stays for the next watch: a run of the node track
+that works or waits, its open pull request, or a release with a new system image on its way.
+
+**What such a run does differently:**
+
+- it makes a node patch also when the quarter has a new OS image already. For the quarter this one counts too;
+- it [takes over](#one-candidate-at-a-time) a cluster patch that waits for its promotion. The pull request blocks that
+  one with `takenOverBy`, says so, and the new release syncs its manifest. Its tests are the ones of a node patch, and
+  the lab's second one with Cilium when the cluster patch moved that;
+- what else is in the way is red at once, because no later run comes by itself. The reason has the command to start it
+  again. That goes for a cluster patch that waits for more than 8 days: first say whether it failed.
 
 ## Cutting a cluster patch
 
@@ -1566,6 +1608,14 @@ For `nodeTrack: node-patch`:
 4. A lab is on, or will be before the Thursday after: a node patch is not promoted without it.
 5. The first run with the switch on, in the first week of a quarter, is watched to its end. Its job
    `node-owned` names the build that it waited for, and the tag is on the merge.
+
+For `criticalAdvisories: node-track`:
+
+1. `nodeTrack` is `node-patch`, or `pull-request` when a person is there to merge and tag.
+2. With the switch still off, the job `node patch` of a watch named an advisory, and one started by hand with
+   `advisories` made the right node patch: a dry run is enough. Without a red advisory the watch has no such job.
+3. After the first start: the name of the run has all its advisories, and the second watch of that Sunday
+   says that the track was started for them.
 
 For `updateAnswers: merge`:
 

@@ -25,6 +25,8 @@ AUTO_CUT = {"report-only": False, "cluster-patch": True}
 # patch, and whether it also merges that and tags the merge.
 NODE_TRACK = {"report-only": False, "pull-request": True, "node-patch": True}
 NODE_PATCHES = {"report-only": False, "pull-request": False, "node-patch": True}
+# Whether the watch starts the node track for a critical security advisory.
+CRITICAL_ADVISORIES = {"report-only": False, "node-track": True}
 # Whether the release bot opens a pull request for each update that needs the maintainer.
 READY_UPDATES = {"report-only": False, "pull-requests": True}
 # Whether it writes the maintainer's "later" and "no" into holds.yaml.
@@ -204,6 +206,11 @@ def load_node_patches(path):
     """Whether the node track merges that pull request and tags the merge by itself: the same
     switch (k4all#263). PolicyError."""
     return _switch(path, "nodeTrack", NODE_PATCHES)
+
+
+def load_critical_advisories(path):
+    """The switch ``criticalAdvisories`` (k4all#264). PolicyError."""
+    return _switch(path, "criticalAdvisories", CRITICAL_ADVISORIES)
 
 
 def load_ready_updates(path):

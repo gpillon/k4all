@@ -60,7 +60,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 | Workflow | It does | When | Switch in `bump-policy.yaml` |
 |---|---|---|---|
 | `cluster-track.yaml` | moves the versions with a small update, in one pull request, and merges it. Then it cuts a cluster patch | Monday 06:17, 12:17 and 18:17, in even ISO weeks. By hand: a dry run | `autoMerge` for the merge, `autoCut` for the cut |
-| `node-track.yaml` | writes the pull request of the quarter's node patch, and starts the build of its branch. With `nodeTrack: node-patch` it waits for that build, merges the pull request and tags the merge: [releasing.md](releasing.md#the-node-track-prepares-a-node-patch) | Monday 04:47, 10:47 and 16:47, in January, April, July and October. By hand: a dry run | `nodeTrack` |
+| `node-track.yaml` | writes the pull request of the quarter's node patch, and starts the build of its branch. With `nodeTrack: node-patch` it waits for that build, merges the pull request and tags the merge: [releasing.md](releasing.md#the-node-track-prepares-a-node-patch) | Monday 04:47, 10:47 and 16:47, in January, April, July and October, and when the watch starts it. By hand: a dry run | `nodeTrack` |
 | `ready-updates.yaml` | keeps a pull request for each bigger update, and never merges one | every day 04:41 and 07:41, and when `main` changes a hold, a pin or the policy. By hand: a dry run | `readyUpdates` |
 | `update-answers.yaml` | writes the answers "Later" and "No" into `holds.yaml` | when somebody answers, and every day 05:23. By hand: a dry run | `updateAnswers` |
 
@@ -68,7 +68,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 
 | Workflow | It does | When |
 |---|---|---|
-| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run | Sunday 05:43 and 17:43, or by hand |
+| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run. With `criticalAdvisories: node-track` it [starts the node track](releasing.md#a-critical-advisory-starts-the-node-track) for a critical advisory of the nodes | Sunday 05:43 and 17:43, or by hand |
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
 | `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/releases/) and [the home page](https://gpillon.github.io/k4all/), and publishes the whole site | after the runs of the others, and every day 04:23 and 16:23 |
@@ -143,7 +143,7 @@ each job that may write. In short:
 | push to `history` | `history.yaml`: `write` | the run's own token |
 | replace the branch `docs-site` | `docs-site.yaml`: `write`. Its job `build`, which runs npm, may write nothing | the run's own token |
 | open an issue, comment on it and close it | `promotion.yaml`, `approval.yaml`, `cluster-track.yaml`, `node-track.yaml`, `ready-updates.yaml`: `report`; `update-answers.yaml`: `report`, `reply`; `release-watch.yaml`: `watch` | the run's own token |
-| start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `node-track.yaml`: `candidate`; `approval.yaml`: `close` | the run's own token |
+| start or cancel a run | `lab-candidate.yaml`: `start`, `next`; `node-track.yaml`: `candidate`; `release-watch.yaml`: `node-patch`; `approval.yaml`: `close` | the run's own token |
 | publish the status page | `status-page.yaml`: `publish`. Its job `ai` may only say who it is | the run's own token |
 | push a branch, open and merge a pull request, push a tag | the jobs of the cluster track, the node track, the ready updates and the answers that are in the environment `release-bot` | the key of the release bot |
 | write the GitHub Project | `project.yaml`: `sync` | a token of the owner |

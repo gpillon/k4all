@@ -55,6 +55,7 @@ class Node(World):
         self.ages = {}
         self.builds = [("success", "2027-01-04T03:30:00Z")]
         self.early = {}
+        self.advisories = []    # the critical ones that started the run (#264)
         self.same = False       # whether every release has the manifest of main
         self.packages = {"old": ["bash\t5.3-1.fc45", "kernel-core\t7.0.1-1.fc45", "cri-o1.36\t1.36.2-1.fc45",
                                  "kubelet\t1.36.8-1", "gone\t1-1"],
@@ -74,6 +75,7 @@ class Node(World):
                                       "created_at": when}
                                      for number, (how, when) in enumerate(self.builds)])
         self.json("pre-reboot-releases.json", self.early)
+        self.json("advisories.json", self.advisories)
         for tag in self.tags:
             self.json("manifests/%s.yaml" % tag, self.files[MANIFEST] if self.same else at_v281(MANIFEST))
         self.json("packages.json", {side: {
@@ -358,7 +360,7 @@ def test_a_quarter_gets_one_node_patch(node):
     assert red == [] and (decision["action"], decision["go"]) == ("nothing", "")
     assert "This quarter has a new OS image already: v2.8.0, of 2027-01-01" in said and "main is red" in said
     # the bot's pull request is an old one then
-    node.pull(head="bot/node-track", author=BOT)
+    node.pull(head="bot/node-track", author=BOT, created="2026-12-31T00:00:00Z")
     decision, said, _ = node.plan()
     assert decision["go"] == "close" and "closes its pull request #500" in said
 

@@ -7,11 +7,12 @@
                 --output DIR
                 what the track does now, on the main that is checked out. Writes into
                 the output directory
-                  decision.json     {action, go, merges, version, commit, moves, gone, body,
-                                    waits, notes, judged}. merges: whether the bot merges the
+                  decision.json     {action, go, merges, version, commit, moves, gone, over,
+                                    body, waits, notes, judged}. merges: whether the bot merges the
                                     pull request and tags the merge. commit: main as this saw it.
                                     moves: the build arguments. gone: the change fragments that
-                                    the release takes out. notes: the sha256 of the notes
+                                    the release takes out. over: the cluster patches that it
+                                    takes over. notes: the sha256 of the notes
                   files/PATH        the files of the pull request
                 and prints the version, the entry and the notes. action:
                   nothing  this quarter has a new OS image already
@@ -107,18 +108,23 @@ def _cuts(facts):
     return load_node_patches(facts.repo_path(POLICY))
 
 
-def _decide(facts, now, charts, event="", merged=None):
+def _decide(facts, now, charts, event="", merged=None, over=None):
     """The cut.Plan, with what the merge takes out too. No packages here: their newest list can be
     another one than an hour ago, and that is no reason against the release."""
     plan, patch = node_track.decide(
-        facts, now, event, (lambda world: command.sections_of(facts, world)) if charts else None, False, merged)
+        facts, now, event, (lambda world: command.sections_of(facts, world)) if charts else None, False, merged, over)
     gone = {fragments.path_of(number): None for number in patch.gone} if patch else {}
     return plan._replace(files=dict(plan.files, **gone))
 
 
 def _to_tag(facts, now):
-    path = node_track.CONTAINERFILE
-    return _decide(facts, now, False, merged=command.merged(facts, [path])[0][path])
+    path, version = node_track.CONTAINERFILE, None
+    texts, _ = command.merged(facts, [path, cluster_patches.RELEASES])
+    if texts.get(cluster_patches.RELEASES):
+        doc = cluster_patches.load_text(texts[cluster_patches.RELEASES])
+        version = versions.tool().normalize_version(str(doc["releases"][-1]["version"]))
+    return _decide(facts, now, False, merged=texts[path],
+                   over=node_track.taken_by(doc, version) if version else ())
 
 
 def _now(facts):
@@ -235,7 +241,7 @@ def plan_now(facts, now, event, dry, run_url):
     return {"action": cut.STOP if red else plan.action, "go": go, "merges": merges, "version": plan.version,
             "commit": head, "notes": command.digest(plan.files.get(entry.NOTES % plan.version)),
             "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "moves": patch.moves if patch else [],
-            "gone": patch.gone if patch else [],
+            "gone": patch.gone if patch else [], "over": list(patch.over) if patch else [],
             "body": node_track.body(patch, plan.lines, run_url, merges) if patch and not red else None,
             "waits": [{"why": why, "since": plan.since.get(why)} for why in plan.waits]}, plan, red, lines
 
@@ -282,7 +288,7 @@ def _paths(args):
                for folder, _, names in os.walk(root) for name in names}
     red = node_track.wrong_plan(
         {path: cut.read_text(here(path)) for path in node_track.SOURCES}, written, plan["version"],
-        plan["moves"], plan["gone"], load_policy(here(POLICY)), load_pinned(here))
+        plan["moves"], plan["gone"], load_policy(here(POLICY)), load_pinned(here), plan["over"])
     gone = [fragments.path_of(number) for number in plan["gone"]] if not red else []
     red += ["%s is not on main" % path for path in gone if not os.path.isfile(here(path))]
     if not red:
