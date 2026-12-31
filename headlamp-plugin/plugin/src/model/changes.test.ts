@@ -278,6 +278,16 @@ describe('describeChanges, k4all v2.7.0 settings', () => {
     expect(one.consequence).toBe(
       'The node is cordoned and reboots with the new kernel arguments: the workloads stop.'
     );
+    // ... and nothing stops when only its kubelet restarts
+    const [cpu] = describeChanges(
+      v270(),
+      setIn(v270(), ['nodes', 'kubelet', 'cpuManagerPolicy'], 'static'),
+      c270(),
+      caps,
+      { singleNode: true }
+    );
+    expect(cpu).toMatchObject({ severity: 'warning' });
+    expect(cpu.consequence).toMatch(/running pods keep running/);
     // maxPods alone: kubelet restarts without a drain, a warning
     const [only] = describeChanges(
       v270(),

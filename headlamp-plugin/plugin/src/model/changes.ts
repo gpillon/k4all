@@ -506,8 +506,10 @@ const SINGLE_NODE_ACTION_EFFECT: Record<NodeAction, Effect> = {
     consequence: 'kubelet restarts, without a cordon: running pods keep running.',
   },
   'drain-restart': {
-    severity: 'danger',
-    consequence: 'The node is cordoned and its kubelet restarts.',
+    severity: 'warning',
+    consequence:
+      'The node is cordoned and its kubelet restarts: running pods keep running, and settings that ' +
+      'they do not fit are refused.',
   },
   'drain-reboot': {
     severity: 'danger',
