@@ -225,6 +225,26 @@ def test_a_restored_cluster_without_a_release_manifest_gets_all_of_it(node, crd,
     assert "Cluster restored from a k4all %s backup" % backup in proc.stdout
 
 
+@pytest.mark.parametrize("backup,there,said", [("1.8.2", True, True), ("1.x", True, True),
+                                               ("1.8.2", False, False), ("unknown", True, False)])
+def test_the_log_says_that_the_ingress_nginx_of_1x_is_in_the_way_of_traefik(
+        node, backup, there, said):
+    # k4all does not uninstall it: the Ingresses of the cluster are served by it (#581).
+    cluster(node, None, backup)
+    fake(node.bin, "helm", """\
+        echo "helm $*" >> "%s"
+        [ "$*" = "status ingress-nginx -n ingress-nginx" ] && exit %d
+        exit 1
+        """ % (node.calls, 0 if there else 1))
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0 and done(node), proc.stdout + proc.stderr
+    assert ("WARNING: the ingress-nginx of k4all 1.x" in proc.stdout) is said
+    assert ("helm -n ingress-nginx uninstall ingress-nginx" in proc.stdout) is said
+    assert ("no Ingress answers" in proc.stdout) is said
+    assert not [c for c in node.ran() if c.startswith("helm") and "uninstall" in c]
+    assert node.stopped() is None, "the first boot is not stopped by it"
+
+
 def test_a_new_installation_that_was_interrupted_is_not_a_restore(node):
     # Its ReleaseManifest is there, and what came before it may be only in part.
     cluster(node, "v2.8.0", backup=None)

@@ -215,6 +215,20 @@ mark_restored_components_unmanaged() {
         [.key, .value.type, (.value.namespace // ""), (.value.management // "")] | @tsv' "$RELEASE_MANIFEST")
 }
 
+# The IngressClass nginx of k4all 1.x's ingress-nginx is also one of Traefik's,
+# and Helm does not take it over. k4all does not uninstall ingress-nginx by
+# itself: the cluster's Ingresses are served by it (#581). `k4all-upgrade status`
+# says this too, as long as it is so.
+say_what_keeps_traefik_away() {
+    local from
+    from="$(cat "$RESTORED_FROM_FILE" 2>/dev/null || true)"
+    [[ "$from" == 1.* ]] || return 0
+    component_present ingress-nginx helm ingress-nginx || return 0
+    echo "WARNING: the ingress-nginx of k4all 1.x still has the IngressClass nginx. It goes on serving, and Traefik will be Failed: it cannot be installed next to it. Cluster patches wait for Traefik."
+    echo "  To change over: sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n ingress-nginx uninstall ingress-nginx"
+    echo "  Then no Ingress answers until Traefik is Installed, some minutes later."
+}
+
 # The installer writes the ClusterConfig of a new install, with the
 # settings k4all v2.7.0 gives new clusters (spec §3): maxPods 250, the
 # metadata service. A cluster restored from a 1.x backup was not made by
@@ -365,6 +379,7 @@ else
     mark_restored_components_unmanaged
     update_topolvm_after_pool_rename
     create_release_manifest_cr
+    say_what_keeps_traefik_away
 fi
 
 echo "=== K4All Operator Deployment Complete ==="

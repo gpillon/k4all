@@ -25,7 +25,9 @@ Another day or hour, or no release by itself: [the settings](upgrade-settings.md
 ## Before the upgrade
 
 1. Read the [notes](https://github.com/gpillon/k4all/releases) of each release on the way. They say when something has to
-   be done first.
+   be done first. A component that is `Unmanaged` is yours: look whether its version supports the Kubernetes and the kernel
+   of the release. For Cilium: [its versions and the
+   kernel](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium).
 2. Look whether the cluster is well. Every node has to be `Ready`, and `status` has no line `HOLD:`:
 
    ```bash
