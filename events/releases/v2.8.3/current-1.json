@@ -1,0 +1,15 @@
+{
+ "format": 1,
+ "id": "releases/v2.8.3/current-1",
+ "kind": "release-current",
+ "time": "2026-12-31T13:58:13Z",
+ "release": "v2.8.3",
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/actions/runs/52977254467",
+ "recorded": "2026-12-31T14:00:08Z",
+ "later": false,
+ "data": {
+  "seen": false
+ },
+ "ai": null
+}
