@@ -119,6 +119,15 @@ against the release file with the new chart version.
 
 ## Changelog
 
+### 0.7.3
+
+- Upgrades: a text for a target with an older Kubernetes (`OlderKubernetes`),
+  and for the findings about etcd and Rook of k4all-operator v0.8.4
+  (`EtcdMemberAway`, `RookUpdateStalls`).
+- No Accept for a finding whose fix is applied already. In its place the page
+  says how to go on without the fix, for upgrades and for the node settings
+  (gpillon/k4all#521).
+
 ### 0.7.2
 
 - Settings > Storage: a DVD drive says "DVD drive: skipped" in the list of
