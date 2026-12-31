@@ -282,13 +282,10 @@ EN = {
             "next": ("{untestedDo}", "{thenDo}")},
         "candidate-look": {
             "title": "{version} awaits a manual check",
-            "text": ("Published, not yet the current release.",
-                     "Only a release from the main line becomes current by itself. An urgent update of the "
-                     "release line before a withdrawn release always has a manual check, which confirms that "
-                     "it has nothing of the cause of the withdrawal.",
+            "text": ("Published, not yet the current release.", "{lookWhy}",
                      "Component updates are paused until the approval."),
             "facts": (("Published", "{since}"),),
-            "next": "The check of the changes that the issue of the promotion names, then approval."},
+            "next": ("{lookDo}", "{thenDo}")},
         "candidate-big": {
             "title": "{version} awaits approval",
             "text": ("Published, not yet the current release. A minor release always has a manual "
@@ -533,6 +530,14 @@ EN = {
                  "alsoManual": "It may also change something in {names}, which the automatic tests "
                                "do not cover. A manual test on a cluster with {names} is required "
                                "too, and can take place now."},
+    # why a release that passed its tests has a manual check first: (the reason, the next step)
+    "look": {"branch": ("Only a release from the main line becomes current by itself. An urgent update of the "
+                        "release line before a withdrawn release always has a manual check, which confirms "
+                        "that it has nothing of the cause of the withdrawal.",
+                        "The check of the changes that the issue of the promotion names, then approval."),
+             "withdrawn": ("The first release since the withdrawal of {withdrawn}. No automatic test confirms that "
+                           "the cause is gone.",
+                           "Manual check that {version} has the correction.")},
     # what these are tested with: the operator sets the values of Cilium, and the system
     # image opens the firewall for it
     "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
@@ -661,6 +666,20 @@ EN = {
         "more": ("1 more change is not listed.", "{count} more changes are not listed."),
         "merged": "Merged",         # a word of STATES
         "mergedNotKnown": "Merged versions: not available.",
+        # what the last run of the update preparation waited for
+        "waits": "Waits for", "asOf": "{what} As of {day}.",
+        "waitsFor": {
+            "nothing": "Nothing.",
+            "finding": "The finding of the last run comes first.",
+            "release": "A release that is not the latest one yet comes first.",
+            "taken-back": "The maintainer's decision on a release comes first.",
+            "rehearsal": "A release in rehearsal comes first.",
+            "draft": "A draft release comes first.",
+            "tag": "A release without its tag comes first.",
+            "pull-request": "An open release pull request comes first.",
+            "branch": "A release branch comes first.",
+            "node-change": "A merged change that needs a node release or a minor release comes first.",
+            "next-minor": "The next minor release comes first."},
     },
 
     # --- the releases ---

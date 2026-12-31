@@ -1125,18 +1125,20 @@ def test_a_merge_that_takes_one_side_says_the_class(repo, at, before):
     assert shipped(repo.path, latest="v2.9.0") == {460: "minor"}
 
 
+@pytest.mark.parametrize("late", [0, 5])
 @pytest.mark.parametrize("before, then", [("minor", "node"), ("node", "minor")])
-def test_a_class_that_a_release_puts_back_and_deletes_counts(repo, at, before, then):
-    """The number before that failed had deleted the fragment."""
+def test_a_class_that_a_release_puts_back_and_deletes_counts(repo, at, before, then, late):
+    """The number before that failed had deleted the fragment. late: how many minutes the clock is
+    behind on the computer where somebody works on the release branch."""
     repo.git("checkout", "-q", "main")
     at(1)
     repo.commit("feat(host)!: a contract", fragment(460, before))
     at(2)
     without(repo, 460)
     repo.git("checkout", "-q", "-b", "release")
-    at(3)
+    at(3 - late)
     repo.commit("chore: the right class", fragment(460, then))
-    at(4)
+    at(4 - late)
     without(repo, 460)
     repo.git("checkout", "-q", "main")
     at(5)

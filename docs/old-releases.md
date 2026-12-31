@@ -69,6 +69,7 @@ kubectl get clusterconfig k4all-cluster-config -o json | jq '.spec | {cni: .netw
 | v2.7.1 or older | the same | **at once** | Do not reboot and do not upgrade. Open an [issue](https://github.com/gpillon/k4all/issues): the steps for v2.7.x do not work there |
 | v2.6.5 or older | had Virtualization on, and it was turned off | **at once**, and before somebody turns it on again. The usual repair deletes the disks of the VMs | [issue 94](https://github.com/gpillon/k4all/issues/94), "Recovery" |
 | v2.0 to v2.2.3 | any | any other release | [The bridge](#the-bridge-from-v20-to-v223) |
+| v2.3.0 or older | has Cilium, also one of its own | the bridge. On v2.2.4 or v2.3.0 **at once** | [Cilium on Linux 7.3](#cilium-on-linux-73-the-bridge-into-v224) |
 | v2.2.4 or older | has images without a registry in their name, such as `nginx:latest` | the hop into v2.3.0 | Write the registry into the name. From v2.3.0 a node looks for such an image only on docker.io |
 | v2.3 or older | has a Service of its own on the NodePort 32323 | the hop into v2.4.0 | Delete it, or give it another port. Headlamp needs this one: see [Names and ports](networking.md#names-and-ports-the-components-take) |
 | v2.3 or older | has Virtualization on, and you changed its StorageProfile | the hop into v2.4.0 | [Save the StorageProfile](#save-the-storageprofile-the-hop-into-v240) |
@@ -93,6 +94,8 @@ How a hop works: [upgrade-internals.md](upgrade-internals.md). When one stops: [
 
 v2.0 to v2.2.3 have no `k4all-upgrade`. v2.2.4, the bridge, brings it. Go one node at a time: the bootstrap node, then
 the other control planes, then the workers.
+
+With Cilium, first do [Cilium on Linux 7.3](#cilium-on-linux-73-the-bridge-into-v224).
 
 1. On the node, **before you drain it**:
 
@@ -139,6 +142,37 @@ pods and reboots at once. Each pod gets its own time to stop, between 30 and 300
 
 The operator can drive the hops from v2.4.0 on. When **every** node runs v2.4.0 or later, you can set `mode: managed` in
 that file, and start the next upgrades in Headlamp.
+
+## Cilium on Linux 7.3: the bridge into v2.2.4
+
+v2.2.3 has Linux 7.0, and v2.2.4 has 7.3. Cilium 1.19.1, the one of v2.0 to v2.3.0, does not start there, and no older
+one does. The pods of the node then have no network. [networking.md](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium)
+says which versions start, and what of this was seen. So upgrade Cilium in the whole cluster **before the first node takes
+the bridge**. From a control plane, look which version runs, and whether k4all manages it:
+
+```bash
+kubectl -n kube-system get ds cilium -o jsonpath='{.spec.template.spec.containers[?(@.name=="cilium-agent")].image}{"\n"}'
+kubectl get releasemanifest k4all -o jsonpath='{.spec.components.cilium}{"\n"}'
+```
+
+- **The second line has `"management":"Unmanaged"`, or you installed Cilium yourself:** use the `helm` command of
+  [networking.md](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium).
+- **Otherwise k4all manages it.** Write the new version into the ReleaseManifest, and the operator upgrades Cilium. The hop
+  into v2.4.0 goes on from there:
+
+  ```bash
+  kubectl patch releasemanifest k4all --type merge -p '{"spec":{"components":{"cilium":{"version":"1.19.8"}}}}'
+  ```
+
+Go on when the first command says `v1.19.8`, `kubectl -n kube-system rollout status ds/cilium` ends without an error, and
+all nodes are Ready. On a control plane `k4all-bridge.sh` checks the version too, in every namespace, and stops before it
+changes anything when that Cilium does not start on Linux 7.3; on a worker it only says that it did not check.
+
+**The nodes are on v2.2.4 or v2.3.0 already, and Cilium does not start?** The operator can be without a network too. So,
+when k4all manages Cilium, first run the `kubectl patch` above, and then in both cases the `helm` command. Without the
+patch the operator would bring 1.19.1 back.
+
+Nobody has tried these steps on a cluster of these releases.
 
 ## kube-vip on HA clusters
 

@@ -275,6 +275,7 @@ class FakeHost(ku.Host):
         # component -> {"state", "message"}: what the operator reports for
         # it after a write, instead of components_after_sync
         self.component_status = {}
+        self.ingress_classes = {}       # name: the Helm release that owns it
         # component -> reason: k4all-operator (v0.5.7 on) refuses its
         # uninstall and keeps it Installed at an older version
         self.refused = {}
@@ -742,6 +743,12 @@ class FakeHost(ku.Host):
                 return Proc(returncode=1, stderr='Error from server (NotFound): '
                             'releasemanifests.k4all.magesgate.com "k4all" not found')
             return Proc(json.dumps(self.release_manifest))
+        if args[:2] == ["get", "ingressclass"]:
+            owner = self.ingress_classes.get(args[2])
+            return Proc("" if owner is None else json.dumps({"metadata": {
+                "name": args[2], "annotations": {
+                    "meta.helm.sh/release-name": owner,
+                    "meta.helm.sh/release-namespace": owner}}}))
         if args[:1] == ["apply"]:
             doc = json.loads(input_text)
             self.applied_manifests.append(doc)

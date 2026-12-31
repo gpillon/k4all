@@ -41,7 +41,9 @@ KEYS = ("format", "id", "kind", "time", "release", "by", "proof", "recorded", "l
 BY = ("automation", "maintainer")
 RESULTS = ("passed", "failed", "no-result")
 STAGES = ("build", "tests", "publication")
-SCENARIOS = ("smoke", "install", "hop", "sync")
+# The last three: on a cluster with three control planes.
+SCENARIOS = ("smoke", "install", "hop", "sync", "install-three-control", "hop-three-control",
+             "sync-three-control")
 PART = r"[a-z0-9](?:[a-z0-9_-]|\.(?!\.)){0,79}"
 ID = re.compile(r"%s(/%s){1,3}" % (PART, PART))
 DAY = r"\d{4}-\d\d-\d\d"

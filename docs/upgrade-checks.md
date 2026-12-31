@@ -2,7 +2,7 @@
 
 For who runs a cluster and wants to know why a node is held, which fixes the operator can apply, and how to answer
 with `kubectl`. The k4all addon shows and does the same on its Upgrades page: see
-[Before you upgrade](headlamp-plugin.md#before-you-upgrade-from-v272).
+[Before you upgrade](headlamp-plugin.md#before-you-upgrade).
 
 This is about upgrades that the operator drives, from k4all v2.7.2 on. The rollout of the
 [node settings](node-settings.md#what-holds-a-node) makes the same check, with answers of its own. A hop that
@@ -39,7 +39,8 @@ A node that is held is looked at again every 30 seconds. When you have removed t
 
 A dry-run eviction asks the API server whether an eviction would pass, and evicts nothing. Every pod keeps running.
 
-What it found is in `status.readiness` of the ClusterUpgrade `k4all`, new at each check:
+What it found is in `status.readiness` of the ClusterUpgrade `k4all`, new at each check. When the upgrade is over and no
+other release is ahead, it is empty (from v2.8.4). A check that you ask for then has no `release`, and stays.
 
 | Field | What it has |
 |---|---|
@@ -59,9 +60,9 @@ Each finding has a `severity`, a `kind`, the `object` it is about, a `message`, 
 
 | Severity | What it means | Kinds |
 |---|---|---|
-| **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `RemediationFailed`; while a node drains, `EvictionRefused` |
+| **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `EtcdMemberAway` (from v2.8.4), `RemediationFailed`; while a node drains, `EvictionRefused` |
 | **Disrupts** | something goes down for the reboot, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
-| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget` |
+| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget`, `RookUpdateStalls` (from v2.8.4) |
 
 Two of them can have either of the two lower severities:
 
@@ -72,6 +73,14 @@ Two of them can have either of the two lower severities:
 With more nodes, a VM with `VMShutdown` is often one that could move live. It shuts down because it has no
 `evictionStrategy`: see [VMs in an upgrade](virtualization.md#vms-in-an-upgrade). On a single node every VM shuts down,
 whatever its `evictionStrategy` is.
+
+`EtcdMemberAway` is only for control planes. A member of etcd is away on another node, and with this node down too etcd
+would lose its quorum: the Kubernetes API would stop. Bring the member back, or accept the finding with an Accept that
+names the node: one without a node counts for nothing. The check needs three control planes or more. With two, every
+reboot takes the quorum.
+
+`RookUpdateStalls` is about the update of Ceph's OSDs, not about a reboot: a pool keeps one copy, and Rook waits for
+ever before it updates an OSD. See [Pools of one copy](rook.md#pools-of-one-copy).
 
 ### Ceph
 
@@ -119,6 +128,7 @@ These are no findings. `status.nodes[].blockers` is empty, `Blocked` is False, a
 | a hop that a node runs on its own, or a step of the node settings | `waiting for the hop … runs on its own`, `waiting for the node-settings step on …` | when that is over |
 | the node settings, which put something back | `waiting for the node-settings rollout to put back what it changed` | when it is back |
 | a change of the node network, or a CNI switch (from v2.8.0) | `an upgrade waits until the network change is over`, `a CNI switch is in work` | when it is over, or confirmed |
+| a Cilium agent that k4all restarts after a change of the node network (from v2.8.4) | `k4all restarts the Cilium agent of node w-0` | when the agent is ready, at most 5 minutes later |
 
 `spec.paused: true` also starts no node.
 

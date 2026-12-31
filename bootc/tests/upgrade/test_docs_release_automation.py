@@ -2,6 +2,7 @@
 """docs/release-automation.md says which workflow does what, when, and what it needs on
 GitHub. Where a program can read the same thing, the page has to agree."""
 
+import calendar
 import os
 import re
 
@@ -32,10 +33,13 @@ def row(name):
 def in_words(cron):
     """How the page says a schedule."""
     minute, hour, day, month, weekday = cron.split()
-    assert (day, month) == ("*", "*")
+    if day != "*":
+        assert (day, month, weekday) == ("2", "*", "*")
+        return ["the 2nd of each month", "%02d:%02d" % (int(hour), int(minute))]
     if hour.startswith("*/"):
         return ["every %s hours at :%02d" % (hour[2:], int(minute))]
-    return ["every day" if weekday == "*" else DAYS[weekday], "%02d:%02d" % (int(hour), int(minute))]
+    months = [] if month == "*" else [calendar.month_name[int(each)] for each in month.split(",")]
+    return ["every day" if weekday == "*" else DAYS[weekday], "%02d:%02d" % (int(hour), int(minute))] + months
 
 
 def test_the_page_has_each_workflow():
@@ -70,6 +74,14 @@ def test_the_page_has_each_switch():
     table = PAGE.split("| Switch in `bump-policy.yaml` |")[1].split("\n\n")[0]
     assert switches and {name for line in table.splitlines() if line.startswith("| `")
                          for name in re.findall(r"`(\w+)`", line.rsplit("|", 2)[1])} == switches
+
+
+def test_the_page_for_people_has_each_switch_too():
+    with open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8") as fh:
+        switches = [key for key, value in yaml.safe_load(fh).items() if isinstance(value, str)]
+    with open(os.path.join(REPO, "docs/releasing.md"), encoding="utf-8") as fh:
+        table = fh.read().split("| Switch | On | What it turns on |")[1].split("\n\n")[0]
+    assert switches and [name for name in switches if "| `%s` |" % name not in table] == []
 
 
 def test_the_page_has_each_job_that_may_write():

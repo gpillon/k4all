@@ -242,9 +242,10 @@ sudo bash k4all-backup.sh
 
 ### Components of k4all 1.x that need a hand
 
-**Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later**, which the ISOs from v2.7.8 have, and maybe
-older ones ([cilium#48016](https://github.com/cilium/cilium/issues/48016)). Its log says `failed to probe helper`, and the first boot
-waits: `No node is Ready and schedulable`. Cilium 1.19.8 starts. On the restored node:
+**Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later**, and every ISO from v2.2.4 on has Linux 7.3:
+see [the versions that start](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium). Its log says
+`failed to probe helper`, and the first boot waits: `No node is Ready and schedulable`. Cilium 1.19.8 starts. On the restored
+node:
 
 ```bash
 sudo -i
@@ -257,8 +258,10 @@ at a time, so do that before the backup: the links are in
 [networking.md](networking.md#to-hand-cilium-to-k4all-from-v271).
 
 **The ingress-nginx of k4all 1.x keeps serving, and Traefik stays `Failed`** with `IngressClass "nginx" ... exists`. A cluster
-patch waits for Traefik too. To change over, uninstall ingress-nginx. Within some minutes the operator installs
-[Traefik](addons/traefik.md), which also serves Ingresses of the class `nginx`. Until then no Ingress answers:
+patch waits for Traefik too. k4all does not uninstall ingress-nginx by itself. From v2.8.5 `sudo k4all-upgrade status` has a
+`Warning:` with the command as long as it is so, and `journalctl -u fck8s-operator-deploy` has it too. To change over,
+uninstall ingress-nginx. Within some minutes the operator installs [Traefik](addons/traefik.md), which also serves Ingresses
+of the class `nginx`. Until then no Ingress answers:
 
 ```bash
 helm -n ingress-nginx uninstall ingress-nginx

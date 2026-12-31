@@ -49,7 +49,7 @@ RUN dnf install -y \
     jq \
     firewalld \
     cri-tools \
-    openssl bash-completion tar gzip curl wget git python3 \
+    openssl bash-completion tar gzip curl wget git python3 rsync \
     qemu-guest-agent \
     && dnf clean all \
     && rm -rf /var/cache/dnf /run/dnf

@@ -26,6 +26,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `Abandoned:` | somebody gave the hop up | nothing, or start it again |
 | `Rollback:` | the node runs an older release than the one it had finished, for example after a `bootc rollback` by hand | nothing. The next plan starts from the release that runs |
 | `Warning:` | something to know about this hop. It goes on. Often a pod asks for more time than the reboot gives it | what the line says, and [VMs on a single node](upgrade-drains.md#vms-on-a-single-node) |
+| `Warning:   the ingress-nginx of k4all 1.x …` | after a restore from 1.x, Traefik cannot be installed, and cluster patches wait for it | [Components of k4all 1.x that need a hand](upgrade-reinstall.md#components-of-k4all-1x-that-need-a-hand) |
 | `Readiness:` | what the k4all-operator found when it checked the drain of this node | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `Install:   STOPPED:` | the first boot of a new node stopped | [A node that is installed again](upgrade-reinstall.md), or for its network [networking.md](networking.md#the-first-boot-checks-it-from-v272) |
 | `Install:   waits for the join:` | the node is in no cluster. Until it has joined one it takes no automatic update | [join it](add-and-remove-nodes.md#add-a-node), or update it by hand with `sudo k4all-upgrade run` |
@@ -80,8 +81,8 @@ sudo k4all-upgrade sync-manifest
 
 When the ReleaseManifest got there in another way, `sudo k4all-upgrade clear-hold --sync-done` takes the line away.
 
-When a ClusterUpgrade had asked for the hop, retry it to start again: see [Operator-driven
-upgrades](upgrade-several-nodes.md#with-a-clusterupgrade).
+When a ClusterUpgrade had asked for the hop, it stops too. What takes it on:
+[A step that you gave up](upgrade-several-nodes.md#a-step-that-you-gave-up).
 
 ## The node went back to the release before
 

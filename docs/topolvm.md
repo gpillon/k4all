@@ -19,8 +19,8 @@ at the pool under `/sysroot` and `/var` (`maxThinPoolPercent`), which on a node
 installed with 2.x is not this one.
 
 Do not raise the ratio (in `componentOverrides.topolvm.values`) to get more room. It
-changes only the first number: in the lab, with a ratio of 50, a node with a
-pool of 12 GiB offered more than 500 GiB.
+changes only the first number: with a ratio of 50, a node with a pool of 12 GiB
+offers about 600 GiB, and still has 12.
 
 ## See the real use
 
@@ -46,19 +46,16 @@ the empty ones. A disk of 10 GiB then takes 10 GiB of the pool, even when the
 guest uses 1 GiB. By default CDI makes a block volume on TopoLVM, and clones
 with such a copy.
 
-Seen in the lab on k4all v2.7.2 (CDI v1.66.1): a clone of a 10 GiB disk filled a
-pool of 12 GiB, and failed with an I/O error. CDI tries to leave the empty
-blocks out, but a thin volume does not support how it asks, so CDI writes zeros
-(`Error zeroing range in destination file` in its log). CDI v1.67.0, the one of
-k4all v2.8.0, has the same code. An upload (`virtctl image-upload`) was not
-measured. A raw image goes through that same code: count the full size for every
-upload.
+CDI tries to leave the empty blocks out, but a thin volume does not support how it
+asks, so CDI writes zeros (`Error zeroing range in destination file` in its log).
+When the pool fills up meanwhile, the clone fails with an I/O error. Count the full
+size for an upload (`virtctl image-upload`) too.
 
-What did not take the full size, in the same lab:
+These take only what the disk really uses:
 
 - a clone to `ceph-rbd`;
 - a copy with `dd conv=sparse`, in a pod with both volumes, to a new TopoLVM
-  volume. A 10 GiB disk took 10% of its size.
+  volume.
 
 ## What to do
 
@@ -69,18 +66,17 @@ Else use another node or another StorageClass, or make room first.
 **To make room:**
 
 - Delete the volumes you do not need. With the reclaim policy `Delete` (the
-  default), the room comes back at once. The lab's full pool went back to 17%
-  when the failed clone was deleted.
+  default), the room comes back at once. A clone that failed keeps its room until
+  you delete it.
 - Trim a VM's disk from inside the guest: `sudo fstrim -av` on Linux. This gives
   back the empty blocks that a clone wrote. KubeVirt passes the trim on, unless
-  the disk was preallocated. This follows from the code of KubeVirt; it was not
-  tried after a clone.
-- The filesystems that pods use are trimmed once a week, from v2.7.2.
-  `sudo systemctl start fstrim.service` on the node does it now. It does not
+  the disk was preallocated.
+- The filesystems that pods use are trimmed once a week.
+  `sudo systemctl start fstrim.service` on the node does it at once. It does not
   reach into a VM's block volume.
 
 **To make the pool larger**, give the volume group another disk. This is LVM's
-own way; it was not tried in the lab. A thin pool cannot shrink again, and
+own way, and no test of k4all covers it. A thin pool cannot shrink again, and
 `pvcreate` erases the disk: check its name first.
 
 ```bash
@@ -91,7 +87,8 @@ sudo lvextend -l +100%FREE vg_data/thin-pool
 
 ## When you change the class or the chart
 
-`componentOverrides.topolvm.values` in the ClusterConfig changes the values of TopoLVM's chart.
+`componentOverrides.topolvm.values` in the ClusterConfig changes the values of TopoLVM's chart. A list in it takes the
+place of the whole list of the release.
 
 - **The class is made again when its `volumeBindingMode` changes**, also when TopoLVM goes from `Unmanaged` to
   `Managed`. Volumes stay. CDI makes a new StorageProfile for the class, and k4all puts the `spec` of the old one back

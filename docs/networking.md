@@ -173,7 +173,7 @@ From k4all-operator v0.7.4 (k4all v2.7.6) MetalLB's speaker runs with
 
 | `spec.networking.loadBalancer.announceFromControlPlane` | MetalLB announces from control-plane nodes |
 |---|---|
-| left out (Automatic in the console) | while no node outside the control plane can run pods: a first worker turns it off, and MetalLB is applied again |
+| left out (Automatic in the console) | while no node outside the control plane can run pods: a first worker turns it off, and MetalLB is applied again. From v2.8.4 a worker that k4all drains, or that restarts, still counts, so MetalLB is not applied again for it. One that is not Ready for 15 minutes, or that you cordoned by hand, does not |
 | `true` | always |
 | `false` | never, as kubeadm means it |
 
@@ -460,6 +460,44 @@ helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --versi
 
 To go back: `helm -n kube-system rollback cilium <REVISION>`, then the two
 `rollout` commands again.
+
+### The kernel of the node, and the version of your Cilium
+
+**On Linux 7.2 or later Cilium has to be 1.18.14, 1.19.8 or 1.20.2, or a later patch of these minors, or a newer
+minor.** An older one does not start there: its log says `failed to probe helper`, and the node has no network for its
+pods and is not Ready ([cilium#48016](https://github.com/cilium/cilium/issues/48016)).
+
+| k4all | Linux in the image |
+| --- | --- |
+| v2.2.3 and older | 7.0 or older |
+| v2.2.4 and every later release | 7.3 |
+
+So a node meets it in two moments: [on the bridge into v2.2.4](old-releases.md#cilium-on-linux-73-the-bridge-into-v224),
+and [after a restore of a k4all 1.x backup](upgrade-reinstall.md#components-of-k4all-1x-that-need-a-hand). A Cilium that
+k4all manages is new enough from v2.4.0 on. This shows the version that runs:
+
+```bash
+kubectl -n kube-system get ds cilium -o jsonpath='{.spec.template.spec.containers[?(@.name=="cilium-agent")].image}{"\n"}'
+```
+
+**Before the update**, bring an older one to the version of its minor above. This restarts all agents: read
+[what stops meanwhile](#what-stops-while-the-network-restarts) first. On a control plane, for a Cilium 1.19:
+
+```bash
+sudo -i
+export KUBECONFIG=/etc/kubernetes/admin.conf
+helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version 1.19.8 --reset-then-reuse-values
+kubectl -n kube-system rollout status ds/cilium --timeout=30m
+```
+
+A Cilium before 1.18 goes up one minor at a time: see step 1 of [the next section](#to-hand-cilium-to-k4all-from-v271).
+Do that before the update too, because 1.17 and older have no version that starts on Linux 7.2.
+
+**On a node that has the new kernel already**, the same commands repair it. The API server and `helm` need no Cilium. The
+agent then starts by itself.
+
+Seen on one node: Cilium 1.19.1 stops on Linux 7.3.10, and 1.19.8 starts. That Linux 7.2 is the first such kernel, and
+that the other versions have the repair, is what Cilium's issue and release notes say.
 
 ### To hand Cilium to k4all (from v2.7.1)
 
