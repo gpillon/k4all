@@ -439,6 +439,115 @@ describe('live blockers', { timeout: 20000 }, () => {
     expect(screen.queryByRole('button', { name: /Apply fix cnpg-disable-pdb/ })).toBeNull();
   });
 
+  it.each(['Applying', 'Applied'])(
+    'offers no Accept for a finding whose fix is %s: it says how to take the fix back',
+    phase => {
+      const cu = clusterUpgradeBlocked();
+      const db = cu.status!.nodes!.find(n => n.name === 'cp-2')!.blockers![0];
+      db.remediations![0].mode = 'auto';
+      const answer = {
+        remediation: 'cnpg-disable-pdb',
+        target: cnpgFinding().object,
+        node: 'cp-2',
+      };
+      cu.spec!.approvals = [{ ...answer, release: 'v2.6.0', decision: 'Accept' }];
+      const record = { ...answer, id: 'rm-1', hop: 'v2.6.0', by: 'auto', phase };
+      const show = (records: (typeof record)[]) => {
+        cu.status!.remediations = records;
+        return (
+          <UpgradeProgressPanel
+            cu={cu}
+            view={upgradeView(cu)}
+            nodes={nodes()}
+            flow={flowStub()}
+            canPatch
+            now={NOW}
+            readiness
+            acceptStopsAuto
+          />
+        );
+      };
+      const { rerender } = render(show([record]));
+      const card = () => screen.getByRole('group', { name: /Cluster db\/app-pg/ });
+      expect(
+        within(card()).getByText(/pause the upgrade before the node is cordoned/)
+      ).toBeTruthy();
+      expect(within(card()).queryByText('accepted')).toBeNull();
+      expect(within(card()).queryByRole('button', { name: /^Accept/ })).toBeNull();
+      // The finding beside it has no applied fix.
+      expect(screen.getByRole('button', { name: 'Accept Pod default/debug on cp-2' })).toBeTruthy();
+
+      // Of another node, or put back: the Accept counts.
+      for (const other of [
+        { ...record, node: 'cp-1' },
+        { ...record, phase: 'Restored' },
+      ]) {
+        rerender(show([other]));
+        expect(within(card()).queryByText(/pause the upgrade/)).toBeNull();
+        expect(within(card()).getByText('accepted')).toBeTruthy();
+      }
+    }
+  );
+
+  it('offers the Accept of a finding whose fix in auto is not applied', () => {
+    const cu = clusterUpgradeBlocked();
+    const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+    cp2.blockers![0].remediations![0].mode = 'auto';
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flowStub()}
+        canPatch
+        now={NOW}
+        readiness
+        acceptStopsAuto
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Accept Cluster db/app-pg on cp-2' })).toBeTruthy();
+    expect(screen.queryByText(/An Accept does not undo it/)).toBeNull();
+  });
+
+  it('says that an Accept of an etcd member that is away stops the Kubernetes API', () => {
+    const etcd = { kind: 'Pod', namespace: 'kube-system', name: 'etcd-cp-1' };
+    const onAnswer = vi.fn();
+    render(
+      <NodeBlockers
+        node="cp-2"
+        blockers={[
+          {
+            severity: 'Blocks',
+            kind: 'EtcdMemberAway',
+            object: etcd,
+            message: 'etcd is not Ready on cp-1',
+            remediations: [
+              { remediation: 'acknowledge', target: etcd, mode: 'ask', risk: 'Downtime' },
+            ],
+          },
+        ]}
+        binding={{ release: 'v2.6.0' }}
+        onAnswer={onAnswer}
+      />
+    );
+    expect(
+      screen.getByText('go on: the Kubernetes API stops until enough etcd members are back')
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Accept Pod kube-system/etcd-cp-1 on cp-2' })
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Go on without a fix?' });
+    expect(within(dialog).getByText(/etcd then loses its quorum/)).toBeTruthy();
+    expect(within(dialog).queryByText(/stops the drain as it is/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept and drain' }));
+    expect(onAnswer).toHaveBeenCalledWith({
+      remediation: 'acknowledge',
+      target: etcd,
+      decision: 'Accept',
+      node: 'cp-2',
+    });
+  });
+
   it('a viewer sees the blockers and no button', () => {
     renderBlocked(flowStub(), false);
     expect(screen.getByRole('region', { name: 'What holds cp-2' })).toBeTruthy();
@@ -537,10 +646,17 @@ describe('What k4all changed', () => {
 });
 
 describe('UpgradesPage', { timeout: 20000 }, () => {
-  function renderPage(cu: ClusterUpgradeObject, opts: { canPatch: boolean; v272: boolean }) {
+  function renderPage(
+    cu: ClusterUpgradeObject,
+    opts: { canPatch: boolean; v272: boolean; operator?: string }
+  ) {
+    const rm = opts.v272 ? releaseManifestV272() : releaseManifestV270();
+    if (opts.operator) {
+      rm.status!.components!['k4all-operator'].installedVersion = opts.operator;
+    }
     vi.mocked(useK4allData).mockReturnValue({
       cc: clusterConfigV270(),
-      rm: opts.v272 ? releaseManifestV272() : releaseManifestV270(),
+      rm,
       extraClusterConfigs: [],
       nodes: nodes(),
       nodeConfigs: [],
@@ -587,6 +703,35 @@ describe('UpgradesPage', { timeout: 20000 }, () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(flow.checkReadiness).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['v0.8.3', /pause the upgrade before the node is cordoned, accept this finding under/],
+    ['v0.8.2', /before the node is cordoned, set the fix to ask in Settings → Upgrades, accept/],
+  ])('with operator %s, the report offers no Accept for a fix that is applied', (version, how) => {
+    const cu = withReport(clusterUpgradeBlocked());
+    const db = cu
+      .status!.readiness!.nodes!.find(n => n.name === 'cp-1')!
+      .findings!.find(f => f.kind === 'CNPGSingleInstance')!;
+    db.remediations![0].mode = 'auto';
+    cu.status!.remediations = [
+      {
+        id: 'rm-1',
+        remediation: 'cnpg-disable-pdb',
+        target: db.object,
+        node: 'cp-1',
+        hop: 'v2.5.0',
+        by: 'auto',
+        phase: 'Applied',
+      },
+    ];
+    renderPage(cu, { canPatch: true, v272: true, operator: version });
+    const cp1 = screen.getByRole('region', { name: 'Readiness of cp-1' });
+    const card = within(cp1).getByRole('group', { name: 'CNPGSingleInstance Cluster db/app-pg' });
+    expect(within(card).queryByRole('button', { name: /^Accept/ })).toBeNull();
+    expect(within(card).getByText(how)).toBeTruthy();
+    // The same database on the node that waits: no fix is applied for it.
+    expect(screen.getByRole('button', { name: 'Accept Cluster db/app-pg on cp-2' })).toBeTruthy();
   });
 
   it('a viewer sees the report, the blockers and the records, and no button of them', () => {

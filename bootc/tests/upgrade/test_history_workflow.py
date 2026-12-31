@@ -78,7 +78,9 @@ def test_no_pull_request_can_start_it_or_give_it_anything():
     assert triggers(WORKFLOW) == {"workflow_run", "schedule", "workflow_dispatch"}
     assert WORKFLOW[True]["workflow_dispatch"] is None
     code = re.sub(r"^\s*#.*$", "", TEXT, flags=re.M)
-    assert "github.event" not in code and "head_ref" not in code and "secrets." not in code
+    # but whether it did anything at all: GitHub says that, and no text of anybody is in it
+    assert set(re.findall(r"github\.event[\w.]*", code)) == {"github.event.workflow_run.conclusion"}
+    assert "head_ref" not in code and "secrets." not in code
     assert not [step["run"] for job in WORKFLOW["jobs"].values() for step in job["steps"]
                 if "${{" in step.get("run", "")]
     # it takes the code of the branch that it runs on, which is main for the writer
@@ -91,8 +93,7 @@ def test_no_pull_request_can_start_it_or_give_it_anything():
 def test_it_runs_after_the_same_workflows_as_the_page_and_the_page_after_it():
     page = yaml.safe_load(WORKFLOWS["status-page.yaml"])[True]
     listed = WORKFLOW[True]["workflow_run"]["workflows"]
-    assert page["workflow_run"]["workflows"] == listed + [WORKFLOW["name"]]
-    # GitHub starts at most three workflows one after the other like this
+    assert page["workflow_run"]["workflows"] == listed + [WORKFLOW["name"], "Documentation site"]
     assert not {WORKFLOW["name"], "Status page"} & set(listed)
     hours = [sorted(cron["cron"].split()[1] for cron in on["schedule"]) for on in (WORKFLOW[True], page)]
     assert [int(hour) + 1 for hour in hours[0]] == [int(hour) for hour in hours[1]]
@@ -100,8 +101,9 @@ def test_it_runs_after_the_same_workflows_as_the_page_and_the_page_after_it():
 
 def test_the_page_reads_the_history():
     steps = yaml.safe_load(WORKFLOWS["status-page.yaml"])["jobs"]["page"]["steps"]
-    [fetch] = [step["run"] for step in steps if step["name"] == "Fetch the facts"]
-    assert "history-read.sh facts/history ||" in fetch
+    # in a step of its own: a call for another fact that gets no answer does not cost it
+    [fetch] = [step["run"] for step in steps if "history-read.sh" in step.get("run", "")]
+    assert fetch.startswith("bash bootc/upgrade/history-read.sh facts/history ||") and "status-facts" not in fetch
 
 
 def test_its_actions_are_pinned():

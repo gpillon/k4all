@@ -563,8 +563,9 @@ def test_a_ticket_counts_whatever_started_the_run_of_main(github, event):
 
 
 def test_the_runs_of_each_job_on_the_page_are_facts(github):
-    """The list in the script has all of status.MACHINES. The lab has its own file."""
-    machines = [each for each in status.MACHINES if each[0] != "lab"]
+    """The list in the script has all of status.MACHINES. The lab has its own file, and a red
+    build of main is on the status page alone, for as long as it is red."""
+    machines = [each for each in status.MACHINES if each[0] not in ("lab", "build")]
     answers = {}
     for at, (_, file) in enumerate(machines):
         (github.seed / ".github/workflows" / file).write_text("name: x%d\n" % at)

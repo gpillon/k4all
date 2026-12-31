@@ -30,6 +30,10 @@ updated there. So no test shows that a pod gets a second network, or what a hop 
 - arm64. Its images are built, and never started;
 - the hop of a cluster on an older cluster patch than the newest one before the release;
 - the sync of a cluster patch on a cluster that is on an older one: every sync starts from the image release;
+- the sync of a cluster patch on a cluster of one node, by the timer or through the operator: the VM test starts it with
+  `k4all-upgrade run`;
+- what comes after a sync on HOLD: `resume`, `clear-hold --abandon`, or a newer release that takes its place. The fault
+  [`cilium-agent`](#a-cluster-with-cilium) ends in such a HOLD when the cluster patch moves Cilium, and goes no further;
 - a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
   scenario [`install`](#the-install-scenario) by hand;
 - the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;
@@ -632,6 +636,7 @@ and when, and it stays a PASS. What else can happen to the two clocks:
 |---|---|
 | the guest is paused, or its disk hangs, for more than 45 s | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
 | one after the other, for more than 45 s together | red, when the uptime stops or goes on. When it makes up for it later, it can be a PASS that tells of late lines |
+| the log comes back, and only the first of the late lines are there yet | no verdict: the lab looks again. A silence counts when the line that ended it is more than 60 seconds old. This holds for a sync too |
 | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
 | from some line on, the log is behind until the end | red: it looks like a pause |
 | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |

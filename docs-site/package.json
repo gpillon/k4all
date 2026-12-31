@@ -1,0 +1,7 @@
+{
+  "name": "k4all-docs-site",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "astro build" },
+  "dependencies": { "@astrojs/markdown-satteri": "0.4.10", "@astrojs/starlight": "0.43.4", "astro": "7.5.3" }
+}

@@ -444,6 +444,8 @@ export function UpgradesContent(props: {
   const readiness = capabilities(data.rm).upgradeReadiness;
   // Operator v0.7.1: a failed fix's Retry retries its record only.
   const retryRemediation = capabilities(data.rm).retryRemediation;
+  // Operator v0.8.3: an Accept keeps a fix in mode auto from being applied.
+  const acceptStopsAuto = capabilities(data.rm).acceptStopsAuto;
   const headlamp = useHeadlampNode(readiness);
   const report = readiness ? cu.status?.readiness : undefined;
   const target = cu.spec?.targetRelease || undefined;
@@ -513,6 +515,7 @@ export function UpgradesContent(props: {
               now={props.now}
               readiness={readiness}
               retryRemediation={retryRemediation}
+              acceptStopsAuto={acceptStopsAuto}
             />
           </Grid>
         )}
@@ -537,6 +540,7 @@ export function UpgradesContent(props: {
               busy={flow.busy !== null}
               approvals={cu.spec?.approvals}
               binding={upgradeBinding(cu, view.active)}
+              context={{ records, acceptStopsAuto }}
               release={running}
               headlampUnknown={headlamp.denied}
               controls={

@@ -4,7 +4,7 @@ For who makes releases of k4all. Who runs a cluster reads [upgrades.md](upgrades
 [GLOSSARY.md](../GLOSSARY.md).
 
 Releases make themselves, as far as the switches allow it. You look at one page, the
-[status page](https://gpillon.github.io/k4all/). When it is green, there is nothing to do.
+[status page](https://gpillon.github.io/k4all/releases/). When it is green, there is nothing to do.
 
 | I want to | Read |
 |---|---|
@@ -37,7 +37,7 @@ unless the text says something else.
 | every day, from 04:41 | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
 | Sunday, from 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
 | Sunday, from 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
-| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All" |
+| every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All", and the status page when it is red |
 | after most of the runs above, and twice a day | The history and the status page are written | the status page |
 
 **"From" is the earliest time.** GitHub starts a job of the clock hours later as a rule, now and then only on the
@@ -79,6 +79,7 @@ More about the parts:
 | It waits | You answer | Until then |
 |---|---|---|
 | A red run of the automation | in its open issue with the label `ready-for-human`. There is one issue at most for each part, and its next good run closes it | see the issue |
+| A red build of `main`, on the status page | start the failed jobs again once. What is red again needs a fix | the build of a release runs the same tests, and can be red too |
 | A candidate with a red test | with the next release: ["One candidate at a time"](#one-candidate-at-a-time) | nothing else is promoted |
 | A minor of k4all | on the page of the run: ["Approving a minor"](#approving-a-minor) | **no patch is promoted either, also not an urgent one** |
 | A patch of the stream before a given-up minor | look at the points in the issue of the promotion, then start it: ["Giving up a minor"](#giving-up-a-minor) | nothing else is promoted |
@@ -238,7 +239,7 @@ stays closed: until v2.10.0 no patch goes out, neither a v2.9.1 nor a v2.8.4.
 | has not started | It does not take the release. It takes the next good one |
 | runs the bad release | It stays on it. No tool goes back to an older release. It goes on to the release with the fix, like every other node |
 | has some nodes on the bad release, and some on the one before | They stay like that until the next release. When the two differ in the patch version of Kubernetes, that is a mix which Kubernetes supports, also between control planes |
-| has a node with a [saved plan](upgrades.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
+| has a node with a [saved plan](upgrade-settings.md#saved-plans) for it | From v2.8.3 the node drops the plan by itself, also when it has only downloaded the image. **A node on an older release still goes there.** Run `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts |
 | is in the middle of an upgrade with Headlamp or a ClusterUpgrade | No further node starts. The upgrade stops with the reason `NoPath`, and the nodes that are done stay on the bad release |
 
 These nodes still go to the bad release, with every version of the tool:
@@ -283,7 +284,7 @@ before it can do depends on one thing:
 This needs no new node image and no new operator: the published tools and operators, from v2.2.4 on,
 understand the upgrade graph with a given-up minor.
 [ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
-What it means for a cluster is in [upgrades.md](upgrades.md#giving-up-a-minor).
+What it means for a cluster is in [upgrade-settings.md](upgrade-settings.md#a-minor-that-was-given-up).
 
 **Before you start:**
 
@@ -1003,7 +1004,7 @@ tag with a release is ever deleted: v2.8.2 stays a prerelease.
 No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
 hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
 a component back when the repair does: the update stops on HOLD, and the message names
-the annotation that allows it ([No component goes back](upgrades.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
+the annotation that allows it ([No component goes back](upgrade-internals.md#the-components-what-a-sync-keeps-and-what-it-refuses)). So say on the
 release that it failed. Its text still says that it is in test, and this command puts
 the warning in the place of that. It changes only a prerelease:
 

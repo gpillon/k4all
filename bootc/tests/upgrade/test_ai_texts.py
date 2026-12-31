@@ -368,7 +368,8 @@ def test_only_what_is_red_or_open_gets_a_text(page):
     ({"kind": "lab-release"}, False), ({"kind": "late"}, False),
     ({"kind": "run-failed", "link": WEB + "/actions/workflows/build.yaml"}, False),
     ({"kind": "run-failed", "link": "https://github.com/evil/k4all/actions/runs/5"}, False),
-    ({"kind": "run-failed", "link": None}, False), ({"kind": "run-failed"}, True)])
+    ({"kind": "run-failed", "link": None}, False), ({"kind": "run-failed"}, True),
+    ({"kind": "main-failed"}, True)])
 def test_which_red_things_have_a_log_to_read(item, wants):
     item = {"id": "x", "data": {}, "link": WEB + "/actions/runs/5", **item}
     assert ai_texts.wanted({"items": [item]}) == (
@@ -501,11 +502,12 @@ def test_the_part_of_a_log_that_is_sent():
 @pytest.mark.parametrize("unit", ["a", "a.", "-", "://", ": ", "[", "password", "<", "x@", "::", "aB3/",
                                   "<a", "[](", "<!--", " -u a"])
 def test_no_log_keeps_the_cleaning_busy(unit):
-    log, start = "\n".join([(unit * 2000)[:2000]] * 450), time.monotonic()
+    # the time of this process alone: the other tests can keep the machine busy
+    log, start = "\n".join([(unit * 2000)[:2000]] * 450), time.process_time()
     ai_texts.excerpt(log, LIMITS["log"])
     ai_texts.readable_notes([log[:125_000]], LIMITS["notes"])
     ai_texts.readable_notes([(unit * 125_000)[:125_000]] * 2, LIMITS["notes"])
-    assert time.monotonic() - start < 30
+    assert time.process_time() - start < 30
 
 
 # --- the question ----------------------------------------------------------------------------------
@@ -882,7 +884,7 @@ def test_a_key_does_not_follow_to_another_address(world):
 
 # --- the three steps ------------------------------------------------------------------------------------
 GH = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 path = sys.argv[-1]
 with open(os.environ["GH_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
@@ -891,8 +893,16 @@ answer = next((answers[word] for word in answers if word in path), None)
 if answer is None:
     print("HTTP/2.0 404 Not Found\n\n{}")
     sys.exit(1)
+for rows in ("artifacts", "workflow_runs"):
+    if rows in answer and isinstance(answer, dict):
+        # one page of a list, and how many there are: 30 when nobody asks for more, 100 at most
+        size = min(100, int((re.findall(r"[?&]per_page=(\d+)", path) or [30])[0]))
+        answer = dict(answer, **{rows: answer[rows][:size]}, total_count=len(answer[rows]))
 if path.endswith("/zip"):
     import io, zipfile
+    if answer == "broken":
+        sys.stdout.write("no archive")
+        sys.exit(0)
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as fh:
         fh.writestr("kept.json", json.dumps(answer))
@@ -908,9 +918,20 @@ else:
 LOG = ("2026-12-20T07:00:00.1Z connecting to pve1.lan as maria@example.org\n"
        "2026-12-20T07:00:01.1Z Error: failed to pull image quay.io/cilium/cilium:v1.20.6: timeout\n"
        "2026-12-20T07:00:02.1Z ##[error]Process completed with exit code 1.\n")
-RUNS = {"workflow_runs": [{"id": 60, "event": "workflow_run", "status": "in_progress"},
-                          {"id": 50, "event": "pull_request"}, {"id": 41, "event": "schedule"},
-                          {"id": 40, "event": "workflow_run"}]}
+OURS = 796824720        # the number of this repository
+STORES, GOOD_RUNS = "/actions/artifacts?name=ai-texts", "status-page.yaml/runs?"
+
+
+def a_store(number, created="2026-12-26T21:00:00Z", expired=False, branch="main", repository=OURS, run=None):
+    """A row of GitHub's list of the artifacts ai-texts, which has all runs of all workflows."""
+    return {"id": number, "name": "ai-texts", "created_at": created, "expired": expired, "workflow_run": {
+        "id": run or number + 1000, "head_branch": branch, "repository_id": OURS,
+        "head_repository_id": repository}}
+
+
+def good_runs(count):
+    """GitHub's list of the runs of the page in this month that ended well."""
+    return {"workflow_runs": [{"id": 30 + at} for at in range(count)]}
 
 
 # ai-texts.py with another perMonth than the one in the file, at 23:30 UTC on TODAY.
@@ -944,11 +965,8 @@ class Steps:
         (folder / "gh").write_text(GH)
         (folder / "gh").chmod(0o755)
         self.answers = {
-            "status-page.yaml/runs?branch=main&per_page": RUNS,
-            "/runs/60/artifacts?name=ai-texts": {"artifacts": []},
-            "/runs/41/artifacts?name=ai-texts": {"artifacts": []},
-            "/runs/40/artifacts?name=ai-texts": {"artifacts": [
-                {"id": 8, "expired": True}, {"id": 9, "expired": False}]},
+            STORES: {"artifacts": [a_store(9), a_store(8, "2026-12-26T19:00:00Z")]},
+            GOOD_RUNS: good_runs(3),
             "/artifacts/9/zip": kept().doc(),
             "/runs/777/jobs": {"jobs": [a_job(3)]}, "/jobs/3/logs": LOG,
             "traefik-helm-chart/releases/tags/v43.0.0": {"body": "Breaking: the setting x is removed. " * 5},
@@ -1049,7 +1067,7 @@ def test_two_runs_of_the_page(steps, page):
     assert "mallory" not in str(asked)
     steps.answered((NOTES_KEY, "answer", HOSTILE["html"])).keep()
     assert steps.texts() == {"failed:vm-weekly": GOOD}
-    with open(os.path.join(steps.site, "index.html"), encoding="utf-8") as fh:
+    with open(os.path.join(steps.site, "releases", "index.html"), encoding="utf-8") as fh:
         html = fh.read()
     assert EN["ai"]["log"][0] in html and "k4all&#x27;s own values" in html and "alert(1)" not in html
     assert "`%s`: not used: another sign" % NOTES_KEY in steps.summary
@@ -1070,30 +1088,110 @@ def test_a_kept_text_is_shown_and_not_asked_again(steps):
     assert not [call for call in steps.calls if "/logs" in call or "/releases/" in call]
 
 
-def test_the_first_run_of_all_only_leaves_a_store(steps):
-    # and so does each run whose store is lost: that costs nothing, for ever
-    steps.answers["/runs/40/artifacts?name=ai-texts"] = {"artifacts": []}
+def starts_anew(steps):
+    """This run leaves an empty store and asks nothing, so the next one counts from 0."""
     steps.ask()
     assert steps.output == "kept=true\nasks=false\n"
-    assert steps.json("kept.json")["texts"] == {} and "no store, so this run leaves one" in steps.summary
+    assert steps.json("kept.json") == {"format": 1, "texts": {}, "months": {"2026-12": 0}}
+    return "no store, so this run leaves one" in steps.summary
 
 
-@pytest.mark.parametrize("word", ["status-page.yaml/runs", "/runs/41/artifacts", "/artifacts/9/zip"])
-@pytest.mark.parametrize("answer", [None, "limit", {"x": 1}])
+def asks_nothing(steps, **env):
+    """This run asks nothing, says why, and leaves no store that would count from 0."""
+    steps.ask(**env)
+    assert steps.output == "" and not steps.has("kept.json") and not steps.has("asks.json")
+    assert steps.texts() == {}
+    return "until the count of this month's questions can be read, or until the next month" in steps.summary
+
+
+def test_the_first_run_of_all_only_leaves_a_store(steps):
+    steps.answers.update({STORES: {"artifacts": []}, GOOD_RUNS: good_runs(0)})
+    assert starts_anew(steps)
+    # which runs count for that: of the page, on main, in this month, and only the ones that ended well
+    [runs] = [call for call in steps.calls if GOOD_RUNS in call]
+    assert set(runs.partition("?")[2].split("&")) == {
+        "branch=main", "status=success", "created=%3E%3D2026-12-01", "per_page=1"}
+
+
+@pytest.mark.parametrize("trial", ["", "true"])
+@pytest.mark.parametrize("stores", [
+    [], [a_store(9, expired=True)],
+    # of a fork, whose branch can be named main, of a fork that is gone, and of another branch
+    [a_store(9, repository=5), a_store(8, repository=None), a_store(7, branch="x")],
+    [dict(a_store(9), workflow_run=None)]])
+def test_a_month_whose_count_is_lost_gets_no_question(steps, page, stores, trial):
+    # not one that starts at 0 again: a run of the page in this month has left a count
+    steps.answers[STORES] = {"artifacts": stores}
+    assert asks_nothing(steps, TRIAL=trial)
+    assert steps.json("status.json", steps.site) == page.state
+    assert not [call for call in steps.calls if "/zip" in call]
+
+
+BROKEN_STORES = pytest.mark.parametrize("store", [
+    "broken", {}, {"x": 1}, [], {"format": 2, "texts": {}, "months": {"2026-12": 3}},
+    {"format": 1, "texts": {}}, {"format": 1, "texts": {}, "months": {"2026-12": "many"}},
+    {"format": 1, "texts": {}, "months": {"2026-12": -1}}])
+
+
+@BROKEN_STORES
+def test_a_store_of_this_month_that_cannot_be_read_is_a_lost_count(steps, store):
+    steps.answers["/artifacts/9/zip"] = store
+    assert asks_nothing(steps)
+
+
+@BROKEN_STORES
+def test_a_new_month_does_not_need_the_store_of_the_last_one(steps, store):
+    # GitHub keeps a store for 60 days, so one that has expired is of an older month too
+    for expired in (False, True):
+        steps.answers.update({
+            "/artifacts/9/zip": store, STORES: {"artifacts": [a_store(9, "2026-11-30T23:59:59Z", expired)]}})
+        assert starts_anew(steps)
+        assert not [call for call in steps.calls if GOOD_RUNS in call]
+
+
+def test_a_new_month_goes_on_with_the_texts_and_counts_from_0(steps):
+    store = kept(today=datetime.date(2026, 11, 30))
+    store.ask(LOG_KEY)
+    store.answer(LOG_KEY, "answer", GOOD)
+    steps.answers.update({"/artifacts/9/zip": store.doc(), STORES: {
+        "artifacts": [a_store(9, "2026-11-30T23:59:59Z")]}})
+    steps.ask()
+    assert steps.texts() == {"failed:vm-weekly": GOOD}
+    assert steps.json("kept.json")["months"] == {"2026-12": 1} and steps.output == "kept=true\nasks=true\n"
+
+
+def test_the_store_is_found_however_many_runs_left_none(steps):
+    # the list has the runs with a store alone. GitHub sorts it by number, which is not quite the
+    # order of time, and gives 100 rows at most
+    full = kept()
+    for at in range(LIMITS["perMonth"]):
+        full.ask("x:%d" % at)
+    rows = [a_store(1000 - at, "2026-12-26T%02d:%02d:00Z" % (20 - at // 60, 59 - at % 60)) for at in range(130)]
+    rows[99] = a_store(901, "2026-12-26T21:30:00Z", run=2001)
+    steps.answers.update({STORES: {"artifacts": rows}, "/artifacts/%d/zip" % rows[99]["id"]: full.doc()})
+    steps.ask()
+    assert steps.output == "kept=true\nasks=false\n"
+    assert "40 of 40 questions of this month used" in steps.summary
+    assert len([call for call in steps.calls if "/actions/" in call and "/runs/777/" not in call]) == 2
+
+
+@pytest.mark.parametrize("word", [STORES, GOOD_RUNS, "/artifacts/9/zip"])
+@pytest.mark.parametrize("answer", [None, "limit"])
 def test_when_nobody_knows_what_is_kept_nothing_is_asked(steps, page, word, answer):
     # an empty store after this one would make the next runs pay again
+    if word == GOOD_RUNS:
+        steps.answers[STORES] = {"artifacts": []}
     steps.put(word, answer).ask()
     if word.endswith("zip") and answer:
-        # a store that is none: a new one is left, and nothing asked
-        assert steps.output == "kept=true\nasks=false\n"
-        return
+        return      # no archive: a store that cannot be read, see above
     assert steps.output == "" and not steps.has("kept.json") and not steps.has("asks.json")
     assert "no text from the step `ask`" in steps.summary
     assert steps.json("status.json", steps.site) == page.state
 
 
 def test_a_run_that_failed_has_counted_too(steps):
-    steps.answers["/runs/41/artifacts?name=ai-texts"] = {"artifacts": [{"id": 7, "expired": False}]}
+    # nobody asks how the run ended that left the newest store
+    steps.answers[STORES] = {"artifacts": [a_store(9), a_store(7, "2026-12-26T21:00:01Z", run=1010)]}
     store = kept()
     for _ in range(LIMITS["tries"]):
         store.ask(LOG_KEY)
@@ -1101,12 +1199,23 @@ def test_a_run_that_failed_has_counted_too(steps):
     steps.answers["/artifacts/7/zip"] = store.doc()
     steps.ask()
     assert steps.output.endswith("asks=false\n")
-    [runs] = [call for call in steps.calls if "status-page.yaml/runs" in call]
-    # nor has one to be finished: GitHub can call it that a little later
-    assert "status=" not in runs and "success" not in runs
-    # a pull request is no source of texts, and the attempt before this one is
-    assert not [call for call in steps.calls if "/runs/50/" in call]
-    assert len([call for call in steps.calls if "/runs/60/artifacts" in call]) == 1
+    assert not [call for call in steps.calls if GOOD_RUNS in call or "/artifacts/9/" in call]
+
+
+@pytest.mark.parametrize("run,used", [(1003, 5), (1009, 2)])
+def test_a_run_that_a_person_starts_again(steps, run, used):
+    # An old run leaves its old count once more, with a new time: the count of the newest run goes on.
+    # The newest run itself has two stores then, and the later one goes on
+    def store(count):
+        left = kept()
+        for at in range(count):
+            left.ask("x:%d" % at)
+        return left.doc()
+    steps.answers.update({
+        STORES: {"artifacts": [a_store(9), a_store(8, "2026-12-26T21:30:00Z", run=run), a_store(3)]},
+        "/artifacts/8/zip": store(2), "/artifacts/9/zip": store(5)})
+    steps.ask()
+    assert steps.json("kept.json")["months"] == {"2026-12": used + 1}
 
 
 @pytest.mark.parametrize("word", ["/runs/777/jobs", "/jobs/3/logs"])
@@ -1137,7 +1246,7 @@ def test_only_github_is_read(steps):
 
 
 def test_a_trial_asks_once_and_shows_nothing_on_the_page(steps, page):
-    steps.answers["/runs/40/artifacts?name=ai-texts"] = {"artifacts": []}
+    steps.answers.update({STORES: {"artifacts": []}, GOOD_RUNS: good_runs(0)})
     steps.ask(TRIAL="true")
     [each] = steps.json("asks.json")
     assert each["key"] == "trial:60" and each["item"] is None
@@ -1290,9 +1399,10 @@ def test_a_slow_answer_ends_the_step_and_not_the_job():
 
 
 def test_the_runs_of_the_page_never_overlap():
-    # two at once would read the same store, and count one question for both
-    assert WORKFLOW["concurrency"] == {
-        "group": "status-page-${{ github.ref }}", "cancel-in-progress": False}
+    # two at once would read the same store, and count one question for both. One that does
+    # nothing has a group of its own (test_after_other_workflows.py)
+    assert WORKFLOW["concurrency"]["cancel-in-progress"] is False
+    assert WORKFLOW["concurrency"]["group"].endswith("|| github.ref }}")
     assert not any("concurrency" in job for job in JOBS.values())
 
 
@@ -1381,19 +1491,45 @@ def test_the_page_is_published_whatever_the_ai_does():
         assert word in publish["if"]
     assert "needs.texts" not in publish["if"] and "needs.ai" not in publish["if"]
     assert JOBS["texts"]["continue-on-error"] is True and "!cancelled()" in JOBS["texts"]["if"]
-    fetch, check, upload, deploy = publish["steps"]
+    # the two steps of the documentation are in test_docs_site_branch.py
+    fetch, check, _, _, upload, deploy, _, _ = publish["steps"]
     # GitHub Pages takes a name alone. So this job makes that artifact itself, right before,
     # and a second attempt makes another one: two of a name are an error there
     name = "github-pages-${{ github.run_attempt }}"
     assert "upload-pages-artifact" in upload["uses"] and "deploy-pages" in deploy["uses"]
     assert upload["with"] == {"name": name, "path": fetch["with"]["path"]}
-    assert deploy["with"] == {"artifact_name": name}
+    assert deploy["with"]["artifact_name"] == name
     assert TEXT.count("upload-pages-artifact@") == 1
     # and no other folder of the run is published as the page
     assert fetch["with"]["path"] == "${{ runner.temp }}/site"
-    for file in ("index.html", "status.json"):
+    for file in ("index.html", "releases/index.html", "status.json"):
         assert 'test -s "$RUNNER_TEMP/site/%s"' % file in check["run"]
     assert " && " in check["run"] and "continue-on-error" not in check
+
+
+def test_the_publication_has_a_second_try():
+    # GitHub's list of artifacts can be behind, and has not the one of a second ago
+    publish = JOBS["publish"]
+    *before, deploy, pause, again = publish["steps"]
+    # only the documentation may fail, and it has its own time
+    documentation = [each for each in before if "documentation" in each["name"]]
+    assert not any(each.get("continue-on-error") or "if" in each for each in before if each not in documentation)
+    assert deploy["continue-on-error"] is True and "if" not in deploy
+    # the second one is the same, and red when it fails
+    assert {key: again[key] for key in ("uses", "with")} == {key: deploy[key] for key in ("uses", "with")}
+    assert "continue-on-error" not in again and "continue-on-error" not in pause
+    # `outcome`: with continue-on-error the conclusion of a step that failed is success
+    for step in (pause, again):
+        assert step["if"] == "steps.%s.outcome == 'failure'" % deploy["id"]
+    seconds = int(re.fullmatch(r"sleep (\d+)", pause["run"]).group(1))
+    assert 20 <= seconds <= 30
+    # both and the pause fit into the time of the job. The action looks at its limit once a
+    # minute or more often; two minutes are for the steps before
+    limit = deploy["with"]["timeout"] / 1000
+    assert limit >= 60 and 2 * (limit + 60) + seconds + 120 + sum(
+        each["timeout-minutes"] for each in documentation) * 60 <= publish["timeout-minutes"] * 60
+    assert publish["environment"]["url"] == "${{ %s }}" % " || ".join(
+        "steps.%s.outputs.page_url" % step["id"] for step in (deploy, again))
     # the second site is the last thing that its job makes
     assert JOBS["texts"]["steps"][-1]["id"] == "site"
 

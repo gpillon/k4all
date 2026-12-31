@@ -496,7 +496,7 @@ export interface UpgradeView {
   /** An upgrade is under way (progressing, stopping, pausing, paused or failed). */
   active: boolean;
   graph: GraphState;
-  /** Reason of the Failed condition: a node reason, NoPath, Downgrade or NodeNotReported. */
+  /** Reason of the Failed condition: a node reason, NoPath, Downgrade, OlderKubernetes or NodeNotReported. */
   failedReason?: string;
   /** When the upgrade succeeded (Succeeded condition). */
   succeededAt?: string;
@@ -785,6 +785,9 @@ export const PLAN_FAILURE: Record<string, string> = {
     'The upgrade graph has no way from the current release to the target. Choose another target, or Stop.',
   Downgrade:
     'The target is older than the release the cluster runs. Choose a newer target, or Stop.',
+  OlderKubernetes:
+    'A release on the way to the target has an older Kubernetes minor than a node runs, and Kubernetes does not ' +
+    'go back. Choose a newer target, or Stop.',
   NodeNotReported:
     'A node has no release or node-type annotation, so k4all-upgrade v2.4.0 or later is not running there yet.',
 };

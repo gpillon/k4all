@@ -7,7 +7,8 @@ index.html        the condition of k4all in one line, the release line with the
                   current and the upcoming release, and what is open: the red and the
                   orange things, then the notices (the yellow ones, and the green ones
                   that are no update)
-releases.html     the upcoming release and all the others, with what they brought
+releases.html     what is in preparation, the upcoming release and all the others, with what
+                  they brought
 components.html   the updates of the components
 automation.html   the jobs
 
@@ -26,7 +27,7 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
           "candidate-rejected", "candidate-no-review", "candidate-person", "candidate-look", "pull",
-          "pull-failed", "pull-held", "pull-stuck")
+          "pull-failed", "pull-held", "pull-stuck", "main-failed")
 # The release is published, so it has a page with its notes.
 PUBLISHED = ("candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
              "candidate-rejected", "candidate-no-review", "candidate-person", "candidate-look",
@@ -120,7 +121,9 @@ class Words:
         if "with" in data:
             words["with"] = listed(texts, [self.component(name)[0] for name in data["with"]])
         if "facts" in data:
-            words["missing"] = listed(texts, [texts["facts"][name] for name in data["facts"]])
+            # a fact that nobody gave a name must not stop the page: it says that something is missing
+            names = [texts["facts"].get(name, texts["facts"]["other"]) for name in data["facts"]]
+            words["missing"] = listed(texts, list(dict.fromkeys(names)))
         if item["kind"] == "stopped":
             for key, text in zip(("stoppedTitle", "stoppedWhy", "stoppedDo"),
                                  texts["stopped"][data["why"]]):
@@ -243,6 +246,8 @@ def _sentences(item):
         return "lab-release-image"
     if item["kind"] == "no-result" and item["machine"] == "lab":
         return "no-result-lab"
+    if item["kind"] == "late" and item["machine"] == "build":
+        return "late-build"
     return item["kind"]
 
 
@@ -667,6 +672,15 @@ def _update(item, part, state, words, texts):
             _folded(drawn, details) if details and any(details) else drawn]
 
 
+def _next_run(machine, words, texts):
+    if machine["next"]:
+        return words.day(machine["next"], weekday=True)
+    if machine["result"] in ("not-built", "off"):
+        return texts["none"]
+    return texts["onRelease" if machine["onRelease"] else "byHand" if machine["byHand"]
+                 else "notKnown"]
+
+
 def _machine(machine, words, texts):
     name, what = texts["machines"][machine["key"]]
     word, more = texts["results"][machine["result"]]
@@ -677,20 +691,78 @@ def _machine(machine, words, texts):
         more.append(texts["runningNow"])
     if machine["unfinished"]:
         more.append(texts["unfinished"].format(unfinished=words.day(machine["unfinished"])))
-    if machine["next"]:
-        following = words.day(machine["next"], weekday=True)
-    elif machine["result"] in ("not-built", "off"):
-        following = texts["none"]
-    else:
-        following = texts["onRelease" if machine["onRelease"] else "byHand" if machine["byHand"]
-                          else "notKnown"]
     # not looked up, not a job of its own, or it never ran
     last = {"off": texts["notKnown"], "not-known": texts["notKnown"],
             "not-built": texts["none"]}.get(machine["result"], texts["never"])
     return [[tag("b", name), " ", tag("span", what, class_="quiet")],
             words.day(machine["last"] or machine["unfinished"]) or last,
             _state("ring" if machine["result"] == "never" else machine["colour"] or "dash", word,
-                   "".join(more)), following]
+                   "".join(more)), _next_run(machine, words, texts)]
+
+
+# --- what is in preparation ------------------------------------------------------------------
+def _planned_changes(found, texts):
+    """The changes of an update: POINTS in the open, and the others folded."""
+    said, changes = texts["preparation"], found["changes"]
+    if changes is None:
+        return tag("p", texts["notKnown"])
+    if not changes and not found["more"]:
+        return tag("p", said["none"])
+    rows = [tag("li", each["title"] or texts["notKnown"], " ", _link(
+        "#%d" % each["number"], "%s/pull/%d" % (site.OURS, each["number"]), each["title"]))
+            for each in changes]
+    more = tag("p", fill(said["more"], {"count": found["more"]})) if found["more"] else None
+    folded = rows[POINTS:]
+    return [tag("ul", rows[:POINTS]) if rows else None,
+            _folded(fill(said["further"], {"count": len(folded) + found["more"]}),
+                    tag("ul", folded), more)
+            if folded else more]
+
+
+def _planned_components(found, state, words, texts):
+    """The versions of the next cluster update: the ones on main, then the new ones."""
+    merged, updates = found["merged"], found["updates"]
+    if merged is None and not updates:
+        return tag("p", texts["notKnown"])
+    rows = [[tag("b", name), old or texts["none"], new,
+             _state(UPDATE_SIGNS["Merged"], texts["preparation"]["merged"])]
+            for name, old, new in _changes(merged or (), words)]
+    items = {item["id"]: item for item in state["items"]}
+    for each in updates or ():
+        item = items[each["id"]]
+        name, old, new, _, given = _update(
+            item, None, texts["kinds"][item["kind"]]["state"], words, texts)
+        rows.append([name, old, new, given])
+    names = listed(texts, [words.component(name)[0] for name in found["unread"]])
+    gaps = [text for there, text in (
+        (merged is None, texts["preparation"]["mergedNotKnown"]),
+        (updates is None, texts["updatesNotKnown"]),
+        (names, "%s." % fill(texts["kinds"]["updates-not-known"]["title"], {"names": names})))
+            if there]
+    return [_table("updates", ("component", "from", "to", "state"), rows, texts)
+            if rows else None if gaps else tag("p", texts["noUpdates"]),
+            [tag("p", gap, class_="quiet") for gap in gaps]]
+
+
+def _preparation(state, words, texts):
+    """What is on the main branch and comes after the newest release (k4all#536)."""
+    said, blocks = texts["preparation"], []
+    for kind, found in state["inPreparation"].items():
+        if kind == "minor" and found["changes"] == [] and not found["more"]:
+            continue
+        facts = [(texts["columns"]["kind"], ", ".join(texts["releaseKinds"][kind]))]
+        parts = [(said["changes"], _planned_changes(found, texts))]
+        if kind == "cluster":
+            [machine] = [each for each in state["machines"] if each["key"] == "cluster"]
+            facts.append((texts["columns"]["next"], _next_run(machine, words, texts)))
+            parts.append((said["components"], _planned_components(found, state, words, texts)))
+        blocks.append(tag("article", tag("h4", said[kind]), _facts(facts), [
+            tag("div", tag("h5", name), tag("div", content), class_="part")
+            for name, content in parts]))
+    # the releases under it are as deep as this heading, so it is no part of them or they of it
+    return tag("section", tag("h3", texts["headings"]["preparation"]),
+               tag("p", said["note"], class_="quiet"), blocks, id="preparation",
+               class_="preparation")
 
 
 # --- the pages --------------------------------------------------------------------------------
@@ -727,8 +799,10 @@ def today(state, texts):
 
 def releases(state, texts):
     """releases.html"""
-    rows = _releases(state, Words(state, texts), texts)
+    words = Words(state, texts)
+    rows = _releases(state, words, texts)
     return _page(state, texts, "releases.html", [
+        _preparation(state, words, texts),
         tag("p", texts["upcomingNotKnown"], class_="quiet") if state["candidate"] is None else None,
         tag("ol", rows, class_="releases") if rows else tag("p", texts["notKnown"]),
         tag("p", texts["labNote"], class_="quiet") if rows else None])

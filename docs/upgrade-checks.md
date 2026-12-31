@@ -2,12 +2,12 @@
 
 For who runs a cluster and wants to know why a node is held, which fixes the operator can apply, and how to answer
 with `kubectl`. The k4all addon shows and does the same on its Upgrades page: see
-[Before you upgrade](headlamp-plugin.md#before-you-upgrade-from-v272).
+[Before you upgrade](headlamp-plugin.md#before-you-upgrade).
 
 This is about upgrades that the operator drives, from k4all v2.7.2 on. The rollout of the
 [node settings](node-settings.md#what-holds-a-node) makes the same check, with answers of its own. A hop that
 `k4all-upgrade` drives itself reads the operator's verdict and applies no fix: see
-[Drains that never end](upgrades.md#drains-that-never-end).
+[Drains that never end](upgrade-drains.md#drains-that-never-end).
 
 ## In short
 
@@ -123,8 +123,8 @@ These are no findings. `status.nodes[].blockers` is empty, `Blocked` is False, a
 `spec.paused: true` also starts no node.
 
 After the drain the node makes checks of its own, such as the space on its disks. One that fails puts the node on HOLD:
-see [What a hop does](upgrades.md#what-a-hop-does) and
-[When something goes wrong: HOLD](upgrades.md#when-something-goes-wrong-hold).
+see [What a hop does](upgrade-internals.md#what-a-hop-does) and
+[When an upgrade stops](upgrade-stopped.md).
 
 ## The fixes
 
@@ -208,8 +208,8 @@ spec:
 - **Accept** goes on without the fix. The node is cordoned and drained, up to `spec.drain.timeoutMinutes`. When the drain
   still cannot end, the node stops with `DrainTimeout`, and `k4all.magesgate.com/retry` (below) starts the drain again. With
   `spec.drain.continueOnTimeout: true` it does not stop: the hop goes on.
-- **An Accept does not stop a fix in mode `auto`**: the fix is applied all the same. To say no to it, set its
-  [mode](#what-runs-without-asking-the-modes) to `ask` or `"off"` first.
+- **An Accept and a fix in mode `auto`:** from v2.8.3 the Accept wins, and the fix is not applied. Up to v2.8.2 the fix is
+  applied all the same: there, set its [mode](#what-runs-without-asking-the-modes) to `ask` or `"off"` first.
 - **For `acknowledge` the decision makes no difference.** The entry is the answer, also with `Apply` or without a decision.
 - **`NodeNotReady`, and Ceph with `HEALTH_ERR` or without a health, cannot be accepted.** The upgrade waits until that is
   over.
@@ -294,18 +294,18 @@ holds it. The report says what stops at its reboot: each VM (`VMShutdown`), and 
 
 One fix is useful there: `vm-stop-start` stops the VMs cleanly before the hop, and starts them when the node is done. In
 mode `auto` it does that at every hop, for every VM that it is offered for. Without it the reboot gives each VM its own
-grace period, up to `podStopMaxSeconds`: see [VMs on a single node](upgrades.md#vms-on-a-single-node). A database of
+grace period, up to `podStopMaxSeconds`: see [VMs on a single node](upgrade-drains.md#vms-on-a-single-node). A database of
 CloudNativePG with one instance needs nothing.
 
 ## A cluster patch alone
 
-A [cluster patch](upgrades.md#cluster-patches-from-v280) drains and reboots no node. So the check looks only at the cluster:
+A [cluster patch](upgrade-cluster-patches.md) drains and reboots no node. So the check looks only at the cluster:
 every node must be Ready, and Ceph must pass as above. A finding that blocks holds the sync. A pool of one copy, or one
 that needs all of its hosts, is reported because the sync can restart Ceph's daemons. With `confirmDisruptions` it waits
 for your answer.
 
 An answer for Ceph must be an Accept, and name the node that syncs: the bootstrap node, where there is one. What else a
-cluster patch waits for: [Why a cluster patch waits](upgrades.md#why-a-cluster-patch-waits).
+cluster patch waits for: [Why a cluster patch waits](upgrade-cluster-patches.md#why-a-cluster-patch-waits).
 
 ## Events and metrics
 

@@ -16,9 +16,11 @@ name: Status page
 #             makes the pages again with what it lets through. Whatever goes
 #             wrong in them, the page of the first job is published
 #   publish   the only job that may write, and only to GitHub Pages. It runs on
-#             main alone, and not while GitHub Pages is off
-# The page is always in the artifact status-page of the run too: index.html, and
-# status.json for programs. The next run reads there what this one could not
+#             main alone, and not while GitHub Pages is off. It adds the documentation
+#             of the releases as docs/, from the branch `docs-site` (docs-site.yaml).
+#             The page is published with or without it
+# The site is always in the artifact status-page of the run too: the home page of k4all,
+# the status pages in releases/, and status.json for programs. The next run reads there what this one could not
 # read, and since when. With texts of an AI it is in status-page-with-texts.
 #
 # Each job of a run can delete an artifact and make another one of that name,
@@ -35,8 +37,11 @@ on:
     # their names; bootc/tests/upgrade/test_release_planner_status_page.py checks them.
     # "Promotion" comes with k4all#254. Not "Update answers": every new issue, of anybody, starts
     # one. An answer that it merges changes holds.yaml, and that starts "Ready updates".
+    # "Lab" is for the runs that a person starts. GitHub starts nothing at the end of a run that
+    # a workflow started with its own token, as "Lab test of the candidate" does. That one waits
+    # for the end of the test, so its own end counts.
     workflows: [Watch, Cluster track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
-                Build K4All, History]
+                Lab test of the candidate, Build K4All, History, Documentation site]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -52,19 +57,23 @@ permissions:
   contents: read
 cache-mode: none
 
-# The next one waits for the one that runs: a deployment is not cut in the middle.
+# The next one waits for the one that runs: a deployment is not cut in the middle. GitHub keeps
+# one that waits, and cancels it for a newer one, which reads all again. A run that was skipped,
+# as "Lab test of the candidate" is after each build of main, did nothing: the job `page` leaves
+# it out, and it has a group of its own, or it would cancel a page that waits.
 concurrency:
-  group: status-page-${{ github.ref }}
+  group: status-page-${{ github.event.workflow_run.conclusion == 'skipped' && github.run_id || github.ref }}
   cancel-in-progress: false
 
 jobs:
   page:
     name: page
+    if: ${{ github.event.workflow_run.conclusion != 'skipped' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25     # more than the limits of its steps together: the page comes after them
     permissions:
       contents: read
-      actions: read         # the runs, and the artifact of the last page
+      actions: read         # the runs, and the artifacts of the last page
       issues: read          # the questions of the tracks
       pull-requests: read   # the pull request of the cluster track
       checks: read          # and its tests
@@ -84,11 +93,19 @@ jobs:
           persist-credentials: false
 
       - name: Fetch the facts
-        # What cannot be fetched is "not known" on the page.
+        # What cannot be fetched is "not known" on the page. So is what comes after a call
+        # that GitHub never answers. It takes less than two minutes, and five more to wait out
+        # a rate limit.
+        continue-on-error: true
+        timeout-minutes: 9
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
           bash bootc/upgrade/status-facts.sh facts || echo "::warning::a fact is missing"
-          bash bootc/upgrade/history-read.sh facts/history || echo "::warning::the history is missing"
+
+      - name: Fetch the history
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash bootc/upgrade/history-read.sh facts/history || echo "::warning::the history is missing"
 
       - name: Make the page
         # Red when there is no page: nothing else would tell.
@@ -273,13 +290,14 @@ jobs:
     # not `success()`: the pages of the first job are complete
     if: ${{ !cancelled() && needs.page.result == 'success' && needs.page.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 21     # two tries to publish, and six minutes for the documentation
     permissions:
+      contents: read
       pages: write
       id-token: write   # how GitHub Pages knows who deploys
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.again.outputs.page_url }}
     steps:
       - name: Fetch the page
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -288,7 +306,21 @@ jobs:
           path: ${{ runner.temp }}/site
 
       - name: Check that it is the page
-        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/status.json"
+        run: test -s "$RUNNER_TEMP/site/index.html" && test -s "$RUNNER_TEMP/site/releases/index.html" && test -s "$RUNNER_TEMP/site/status.json"
+
+      # The page does not wait for the documentation, and does not fail with it: whatever happens
+      # in these two steps, the ones after them run
+      - name: Check out the scripts of the documentation
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Add the documentation
+        continue-on-error: true
+        timeout-minutes: 4
+        run: bash bootc/upgrade/docs-site-add.sh "$RUNNER_TEMP/site"
 
       - name: Upload it for GitHub Pages
         # Here and not before: the next step finds it by its name alone, and refuses
@@ -300,6 +332,22 @@ jobs:
 
       - name: Publish on GitHub Pages
         id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
+          timeout: 300000     # milliseconds. Two tries have to fit into the time of the job
+
+      # GitHub's list of artifacts can be some seconds behind. Then the one of the step before
+      # is not in it, and the publication fails
+      - name: Wait for the second try
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+
+      - name: Publish on GitHub Pages, second try
+        id: again
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+          timeout: 300000

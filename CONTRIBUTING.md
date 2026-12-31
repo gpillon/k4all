@@ -1,8 +1,13 @@
 # Contributing
 
-The words used here are in [GLOSSARY.md](GLOSSARY.md). The tests and linters
+The parts of k4all, and the way of a change into a release, are in
+[docs/how-k4all-is-built.md](docs/how-k4all-is-built.md). The words used here
+are in [GLOSSARY.md](GLOSSARY.md). The tests and linters
 that every pull request must pass are in
 [`.github/workflows/checks.yaml`](.github/workflows/checks.yaml).
+
+What is planned, and what somebody works on, is in the public
+[GitHub Project](https://github.com/users/gpillon/projects/7).
 
 ## Change fragments
 
@@ -41,6 +46,14 @@ release. Otherwise it is `false`.
 
 A pull request that fits two classes takes the later one in the table. To get
 the release manifest part out sooner, split the pull request.
+
+A change of Cilium's settings (`cilium-config`) without a new Cilium version is
+`class: node`, also when it comes with a new k4all-operator. An agent reads its
+settings only when it starts, and a cluster patch reboots no node. After the sync
+`k4all-upgrade` restarts only the agent of the sync node, and not even that one
+when the sync went on HOLD after it wrote the manifest and ended with `resume`.
+The other agents keep the old settings
+[until they restart](docs/networking.md#after-a-change-the-agents-must-restart).
 
 A cluster patch ships the whole release manifest of `main`. So while a `node`
 or `minor` change that touches the release manifest waits on `main`, no cluster
@@ -143,9 +156,18 @@ files say what the automation does with it.
    `bootc/upgrade/release_planner/status_texts.py`.
 5. **A change fragment**: see [above](#change-fragments).
 6. **A page in `docs/`**, when there is something to choose or to know, and a
-   line in [docs/README.md](docs/README.md).
+   line in [docs/README.md](docs/README.md) and in
+   [`docs-site/pages.yaml`](docs-site/pages.yaml), which says whether it is for
+   the people who run k4all.
 
-A test is red when 3 or 4 is missing, and it says what to add.
+A test is red when 3, 4 or a line of 6 is missing, and it says what to add.
+
+## The documentation
+
+`docs/` on `main` is the text of the next release. The documentation site has a
+copy for each release, made from its tag, so a change here never reaches a
+release that is out. A correction for one is a small file in `docs/errata/`:
+[docs/documentation-site.md](docs/documentation-site.md) has an example of each kind.
 
 ## CRD changes in a minor
 
