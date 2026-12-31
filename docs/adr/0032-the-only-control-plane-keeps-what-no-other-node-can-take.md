@@ -66,8 +66,9 @@ widened.
 ## Consequences
 
 - A pod that stays gets the time that it asks for, up to `podStopMaxSeconds`, and its `preStop`
-  hook does not run. More pods stop at the reboot than after a full drain, so the reboot can
-  begin later.
+  hook does not run. Its network goes before its containers get the signal to stop: a database
+  ends cleanly, but one that has to reach another pod while it stops cannot. More pods stop
+  at the reboot than after a full drain, so the reboot can begin later.
 - A pod without a controller stays without a question when kubelet starts it again
   (`restartPolicy: Always`). Any other holds the node, as in every drain.
 - A cluster whose DNS pods are all on other nodes has none to keep. The check says so

@@ -76,7 +76,8 @@ From vNEXT its drain moves only what another node can take:
   instance is the usual case. Its pod is not evicted, but the reboot stops it all the same:
   [your answer](upgrade-checks.md#your-answers) lets the node go on.
 - **What stays gets its time to stop.** Before the reboot `k4all-upgrade` stops kubelet and then each pod, with the pod's own
-  `terminationGracePeriodSeconds`, up to `podStopMaxSeconds`. It runs no `preStop` hook.
+  `terminationGracePeriodSeconds`, up to `podStopMaxSeconds`. It runs no `preStop` hook,
+  and the pod has no network any more while it stops.
 
 The check lists what stays under `StopsAtReboot`. `DNSElsewhere` says that no Ready DNS pod is on the node: then its pods
 find no name after the reboot until another node answers. To have one there, keep the other nodes closed while a DNS pod
