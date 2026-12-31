@@ -20,6 +20,7 @@ import {
   Finding,
   OVS_BRIDGE_INSTALLED_ANNOTATION,
   REASON_REFUSED,
+  REASON_REMOVING,
 } from './types';
 
 /** The CNIs k4all installs. */
@@ -62,13 +63,17 @@ export function activeCNILabel(active: string): string {
 }
 
 /** A condition of an older generation may be about another edit: it counts for nothing. */
-function refusedCondition(cc: ClusterConfigObject | null | undefined, type: string) {
+function falseCondition(
+  cc: ClusterConfigObject | null | undefined,
+  type: string,
+  reason = REASON_REFUSED
+) {
   const generation = cc?.metadata.generation;
   return cc?.status?.conditions?.find(
     (c: Condition) =>
       c.type === type &&
       c.status === 'False' &&
-      c.reason === REASON_REFUSED &&
+      c.reason === reason &&
       (generation === undefined ||
         c.observedGeneration === undefined ||
         c.observedGeneration >= generation)
@@ -86,7 +91,7 @@ export interface Refusal<T> {
  * or when the type is what runs.
  */
 export function cniRefusal(cc: ClusterConfigObject | null | undefined): Refusal<string> | null {
-  const c = refusedCondition(cc, CONDITION_CNI_SWITCH);
+  const c = falseCondition(cc, CONDITION_CNI_SWITCH);
   if (!c) {
     return null;
   }
@@ -105,7 +110,7 @@ export function cniRefusal(cc: ClusterConfigObject | null | undefined): Refusal<
 export function mainBridgeRefusal(
   cc: ClusterConfigObject | null | undefined
 ): Refusal<boolean> | null {
-  const c = refusedCondition(cc, CONDITION_MAIN_BRIDGE);
+  const c = falseCondition(cc, CONDITION_MAIN_BRIDGE);
   if (!c) {
     return null;
   }
@@ -125,13 +130,14 @@ export function installedWithMainBridge(cc: ClusterConfigObject | null | undefin
 }
 
 /**
- * Turning features.ovsCni off, which the operator refuses on a running
- * cluster: Multus stays installed until the field is true again.
+ * Turning features.ovsCni off, which the operator refuses: before v0.9.0 on
+ * every running cluster, until the field is true again; from v0.9.0 while
+ * something needs Multus.
  */
 export function secondaryNetworksRefusal(
   cc: ClusterConfigObject | null | undefined
 ): Refusal<boolean> | null {
-  const c = refusedCondition(cc, CONDITION_SECONDARY_NETWORKS);
+  const c = falseCondition(cc, CONDITION_SECONDARY_NETWORKS);
   if (!c || cc?.spec?.features?.ovsCni?.enabled === true) {
     return null;
   }
@@ -142,6 +148,17 @@ export function secondaryNetworksRefusal(
         'Turn the switch back on.',
     putBack: true,
   };
+}
+
+/** What the operator says while it removes Multus: the nodes that are not done. */
+export function secondaryNetworksRemoving(
+  cc: ClusterConfigObject | null | undefined
+): string | null {
+  const c = falseCondition(cc, CONDITION_SECONDARY_NETWORKS, REASON_REMOVING);
+  if (!c || cc?.spec?.features?.ovsCni?.enabled === true) {
+    return null;
+  }
+  return c.message || 'Multus and OVS CNI are being removed.';
 }
 
 /**

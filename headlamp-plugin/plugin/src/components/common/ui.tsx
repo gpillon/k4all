@@ -21,6 +21,14 @@ import React from 'react';
 import { CAPABILITY_SINCE, CapabilityId, capabilityNote } from '../../model/capabilities';
 import { Tone } from '../../model/components';
 
+/**
+ * MUI's alpha() reads "rgb(1, 2, 3)" and not "rgb(1 2 3)", which Headlamp's dark
+ * theme has for its warning colour: the result is no colour at all.
+ */
+function withCommas(color: string): string {
+  return color.replace(/^rgb\((\d+) (\d+) (\d+)\)$/, 'rgb($1, $2, $3)');
+}
+
 export function toneColor(theme: Theme, tone: Tone): string {
   switch (tone) {
     case 'success':
@@ -28,7 +36,7 @@ export function toneColor(theme: Theme, tone: Tone): string {
     case 'info':
       return theme.palette.info.main;
     case 'warning':
-      return theme.palette.warning.main;
+      return withCommas(theme.palette.warning.main);
     case 'error':
       return theme.palette.error.main;
     default:

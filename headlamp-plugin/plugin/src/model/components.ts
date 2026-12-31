@@ -758,9 +758,10 @@ export function summarize(rows: ComponentRow[]): Summary {
   for (const row of rows) {
     if (row.activation.active) {
       s.active++;
-    }
-    if (row.status?.state === 'Installed' && row.state !== NOT_SEEN_STATE) {
-      s.installed++;
+      // Not what waits to be uninstalled: it is Installed until its turn comes.
+      if (row.status?.state === 'Installed' && row.state !== NOT_SEEN_STATE) {
+        s.installed++;
+      }
     }
     if (row.state.tone === 'error') {
       s.failed++;
@@ -806,7 +807,7 @@ export function removalBlockers(
   if (row.activation.feature && row.management === 'Managed') {
     const f = row.activation.feature;
     blockers.push(
-      f !== 'ovsCni'
+      f !== 'ovsCni' || caps?.ovsCniOff
         ? `Turn off ${FEATURE_LABEL[f]} in ${FEATURE_PLACE[f]} instead.`
         : caps?.ovsCniOffGuard
         ? 'It cannot be removed on a running cluster in this version: no new pod would start.'

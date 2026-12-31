@@ -372,6 +372,16 @@ describe('buildRows and summarize', () => {
     expect(s.upgrading).toBe(1);
   });
 
+  it('does not count as installed what waits to be uninstalled', () => {
+    const rm = releaseManifest();
+    rm.status!.components!.kubevirt = { state: 'Installed', message: 'installed successfully' };
+    const before = summarize(rows);
+    expect(summarize(buildRows(rm, calico()))).toMatchObject({
+      active: before.active,
+      installed: before.installed,
+    });
+  });
+
   it('marks a pending force-resync', () => {
     const rm = releaseManifest();
     rm.metadata.annotations = { 'k4all.magesgate.com/force-resync': 'traefik' };
@@ -601,7 +611,7 @@ describe('removalBlockers', () => {
     ]);
   });
 
-  it('never points Multus and OVS CNI to their switch: turned off, no new pod starts', () => {
+  it('points Multus and OVS CNI to their switch only where the operator can remove them', () => {
     const on = setIn(calico(), ['features', 'ovsCni', 'enabled'], true);
     const all = buildRows(releaseManifest(), on);
     for (const name of ['multus-cni', 'ovs-cni']) {
@@ -610,6 +620,8 @@ describe('removalBlockers', () => {
       expect(of('v0.8.0-rc.2')).toMatch(/cannot be removed on a running cluster in this version/);
       expect(of('v0.7.5')).toMatch(/Do not turn OVS secondary networks off in Settings either/);
       expect(of('v0.8.0') + of('v0.7.5')).not.toMatch(/instead/);
+      expect(of('v0.9.0')).toMatch(/Turn off OVS secondary networks in Settings instead\./);
+      expect(of('v0.9.0')).not.toMatch(/no new pod/);
     }
   });
 

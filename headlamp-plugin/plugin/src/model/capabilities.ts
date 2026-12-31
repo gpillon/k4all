@@ -78,6 +78,13 @@ export const CAPABILITY_SINCE = {
    */
   ovsCniOffGuard: 'v0.8.0',
   /**
+   * features.ovsCni can be turned off on a running cluster
+   * (gpillon/k4all-operator#181): Multus's CNI configuration goes from every
+   * node first. The condition SecondaryNetworks is Refused only while
+   * something needs Multus, and Removing while the nodes are worked on.
+   */
+  ovsCniOff: 'v0.9.0',
+  /**
    * Retry of one failed fix: the ClusterUpgrade annotation
    * k4all.magesgate.com/retry-remediation with the record's id (k4all v2.7.3,
    * gpillon/k4all-operator#100). Without it a failed fix's Retry is the wide
@@ -171,6 +178,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   nfs: 'v2.7.2',
   bridgeInUse: 'v2.8.0',
   ovsCniOffGuard: 'v2.8.0',
+  ovsCniOff: 'v2.8.6',
   retryRemediation: 'v2.7.3',
   velero: 'v2.7.5',
   lbControlPlane: 'v2.7.6',

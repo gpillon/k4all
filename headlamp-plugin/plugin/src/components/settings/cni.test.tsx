@@ -19,6 +19,7 @@ import {
   parseSwitchApproval,
   secondaryNetworksOn,
   secondaryNetworksRefusal,
+  secondaryNetworksRemoving,
   specAsRuns,
   switchStage,
 } from '../../model/cni';
@@ -44,6 +45,7 @@ vi.mock('../../api/resources', () => ({
 
 const V080 = capabilitiesOf('v0.8.0');
 const V075 = capabilitiesOf('v0.7.5');
+const V090 = capabilitiesOf('v0.9.0');
 const REFUSED = 'spec.networking.cni.type asks for cilium, and the cluster runs calico.';
 const BRIDGE_REFUSED =
   'features.ovsBridge.enabled only says what the install started with. The main bridge of this ' +
@@ -357,6 +359,71 @@ describe('secondary networks', () => {
       consequence: expect.stringMatching(/no new pod starts.*v0\.8\.0 \(k4all v2\.8\.0\)/),
     });
     expect(change(cc, false).consequence).toMatch(/^k4all-operator refuses this/);
+  });
+
+  describe('from operator v0.9.0', () => {
+    const HELD =
+      'features.ovsCni.enabled is false, and Multus and OVS CNI stay installed and managed ' +
+      'because of the pod t181/a.';
+    const REMOVING =
+      'Multus and OVS CNI are being removed: the CNI configuration of Multus, not done on ' +
+      'n1: its pod runs; n2: after n1';
+    const removing = (cc: ClusterConfigObject) => {
+      cc.status!.conditions!.push({
+        type: 'SecondaryNetworks',
+        status: 'False',
+        reason: 'Removing',
+        message: REMOVING,
+        observedGeneration: 7,
+      });
+      return cc;
+    };
+
+    it('can be turned off, and the page says before what goes and what keeps it', () => {
+      const cc = withNetworks(true, true);
+      const p = props(cc, V090);
+      const { rerender } = render(<FeaturesSection {...p} />);
+      expect(toggle().disabled).toBe(false);
+      expect(screen.queryByText(/cannot be turned off/)).toBeNull();
+      fireEvent.click(toggle());
+      rerender(<FeaturesSection {...p} draft={p.update.mock.calls[0][0](p.draft)} />);
+      const text =
+        /^Uninstalls multus-cni, ovs-cni and takes Multus's CNI configuration off the nodes, .*made by hand still uses a secondary network, k4all-operator keeps them installed/;
+      expect(screen.getByText(text)).toBeTruthy();
+      expect(change(cc, false, V090).consequence).toMatch(text);
+    });
+
+    it('shows what holds it, which may end by itself', () => {
+      render(
+        <FeaturesSection
+          {...props(refuse(withNetworks(false, true), 'SecondaryNetworks', HELD), V090)}
+        />
+      );
+      expect(screen.getByText(HELD)).toBeTruthy();
+      expect(screen.getByText('Removal refused')).toBeTruthy();
+      expect(screen.getByText('Not turned off yet: something still needs it')).toBeTruthy();
+      expect(screen.queryByText(/Turning off refused/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Turn it back on' })).toBeTruthy();
+    });
+
+    it('shows the nodes that are not done while it is removed', () => {
+      const cc = removing(withNetworks(false, true));
+      render(<FeaturesSection {...props(cc, V090)} />);
+      expect(screen.getByText(REMOVING)).toBeTruthy();
+      expect(screen.getByText('Removing')).toBeTruthy();
+      expect(screen.queryByText('Removal refused')).toBeNull();
+      expect(toggle().disabled).toBe(false);
+      expect(secondaryNetworksRefusal(cc)).toBeNull();
+      expect(secondaryNetworksOn(cc)).toBe(false);
+    });
+
+    it('says nothing of a removal once the field is true, nor from an older edit', () => {
+      expect(secondaryNetworksRemoving(removing(withNetworks(true, true)))).toBeNull();
+      const cc = removing(withNetworks(false, true));
+      expect(secondaryNetworksRemoving(cc)).toBe(REMOVING);
+      cc.metadata.generation = 8;
+      expect(secondaryNetworksRemoving(cc)).toBeNull();
+    });
   });
 });
 

@@ -11,7 +11,11 @@ import { defaultClusterConfig } from '../../model/fixtures';
 import { setIn } from '../../model/objects';
 import { FeaturesPanel } from './OverviewPage';
 
-vi.mock('@iconify/react', () => ({ Icon: () => null }));
+vi.mock('@iconify/react', () => ({
+  Icon: (p: { icon: string; style?: React.CSSProperties }) => (
+    <svg data-icon={p.icon} style={p.style} />
+  ),
+}));
 vi.mock('react-router-dom', () => ({ useHistory: () => ({ push: vi.fn() }) }));
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({ Router: {}, Utils: {} }));
 vi.mock('@kinvolk/headlamp-plugin/lib/CommonComponents', () => ({ Link: () => null }));
@@ -66,6 +70,16 @@ describe('secondary networks on the Overview', () => {
     render(<FeaturesPanel cc={off(true)} caps={capabilitiesOf('v0.8.0')} />);
     expect(line().getByText('On')).toBeTruthy();
     expect(line().getByText(/turning off refused: set it back to on/)).toBeTruthy();
+  });
+
+  it('say that something still needs them, with an operator that can remove them', () => {
+    render(<FeaturesPanel cc={off(true)} caps={capabilitiesOf('v0.9.0')} />);
+    expect(line().getByText('On')).toBeTruthy();
+    expect(line().getByText(/not turned off yet: Settings says what needs it/)).toBeTruthy();
+    expect(screen.queryByText(/turning off refused/)).toBeNull();
+    // the long note does not press the icon together
+    const icon = document.querySelector<SVGElement>('[data-icon="mdi:lan"]')!;
+    expect(icon.style.flexShrink).toBe('0');
   });
 
   it('are off when nothing holds them, whatever the old status says', () => {

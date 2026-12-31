@@ -92,7 +92,7 @@ function FeatureLine(props: {
   return (
     <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ py: 0.75 }}>
       <Stack direction="row" spacing={1.25} alignItems="center">
-        <Icon icon={props.icon} width={20} height={20} />
+        <Icon icon={props.icon} width={20} height={20} style={{ flexShrink: 0 }} />
         <Box>
           <Typography variant="body2" sx={{ fontWeight: 500 }}>
             {props.label}
@@ -205,7 +205,9 @@ export function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabiliti
         ready={status.ovsCniReady}
         note={
           secondaryNetworksOn(props.cc) && !spec.features?.ovsCni?.enabled
-            ? 'turning off refused: set it back to on in Settings'
+            ? props.caps.ovsCniOff
+              ? 'not turned off yet: Settings says what needs it'
+              : 'turning off refused: set it back to on in Settings'
             : undefined
         }
       />
