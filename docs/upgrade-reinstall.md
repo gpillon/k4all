@@ -18,7 +18,17 @@ answer. The node has to be installed again to restore it.
 Before v2.8.3 the installer said nothing in these cases, and the node was set up
 as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
 of the backup on another machine or on a USB stick before you install a node
-again.
+again. From v2.8.5 only root can read a backup, so `scp` as the user `core` is
+refused. Copy it from your machine with
+`ssh core@NODE sudo cat /var/opt/k4all/backups/FILE > FILE`.
+
+That is so for older backups too. Every boot sets the ones in k4all's own folders
+(`/var/opt/k4all/backups`, `/var/opt/k4all/restore` and
+`/var/lib/k4all/upgrade/backup`) to root and the mode 0600, and `k4all-backup.sh`
+does it for the ones in the folder that it writes to, also when that is one of
+your own. Only files named `k4all-backup-*.tar.gz` change. The installer's copy
+on the new node is readable by root only as well; the file on the stick or the
+disk that it came from stays as it is.
 
 ## Which ISO to restore with
 
@@ -103,9 +113,17 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   node's backups next to each other the newest. When that file is not good, the
   node takes no other one by itself, also not from the next folder. It does not
   look on USB drives and data partitions: choose a backup that is there in the
-  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
-  as places where the node finds it by itself; do not count on that
+  installer, under **K4All Storage & Backup**. Before v2.8.5 `k4all-backup.sh`
+  names both as places where the node finds it by itself: it does not
   ([#429](https://github.com/gpillon/k4all/issues/429)).
+- From v2.8.5 a file gets a backup's name only when it is whole. When the disk is
+  full or the script is stopped, `k4all-backup.sh` ends with
+  `No backup was made` and the reason, and leaves no such file. A file
+  `k4all-backup.*.part` is what a power loss left: the next backup in that folder
+  deletes it when it is an hour old. Before v2.8.5 a cut file with a backup's name
+  stays, and the first boot takes it for the newest one: delete it. `gzip -t FILE`
+  tells whether a file is whole
+  ([#428](https://github.com/gpillon/k4all/issues/428)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
