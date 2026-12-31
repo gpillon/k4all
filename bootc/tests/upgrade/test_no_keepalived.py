@@ -17,7 +17,7 @@ import textwrap
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import REPO, ku
 from test_restore_scripts import BIN, BOOTC, YQ, fake, read
 
 PH3 = os.path.join(BIN, "overrides", "bootstrap-control", "setup-k8s-ph3.sh")
@@ -54,8 +54,9 @@ class Node:
         for source, target in (
                 ("k4all-utils", "usr/local/bin/k4all-utils"),
                 ("overrides/bootstrap-control/control-plane-utils",
-                 "var/opt/k4all/bin/control-plane-utils")):
-            self.install(os.path.join(BIN, source), target)
+                 "var/opt/k4all/bin/control-plane-utils"),
+                ("k4all-migrate-config.sh", "usr/local/bin/k4all-migrate-config.sh")):
+            self.install(os.path.join(BIN, source), target).chmod(0o755)
 
     def install(self, source, target):
         path = self.root / target
@@ -64,7 +65,8 @@ class Node:
 
     def run(self, script):
         path = self.install(script, "tmp/script.sh")
-        env = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]))
+        env = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]),
+                   K4ALL_ROOT=str(self.root))
         return subprocess.run(["bash", str(path)], env=env, capture_output=True,
                               text=True, timeout=30, check=False)
 
@@ -84,7 +86,11 @@ class Node:
         if not any(p.exists() for p in texts):
             return None
         error, motd, issue = (p.read_text() for p in texts)
-        banner = "k4all: the first boot of this node is stopped:\n" + error
+        # A node in a cluster whose restore fails at every boot takes updates.
+        set_up = "The log: journalctl -u fck8s-restore" in error and any(
+            (self.root / "opt/k4all" / n).exists() for n in ("k8s-setup-init.done", "auto-join.done"))
+        banner = ("k4all: the first boot of this node is stopped:\n" + error
+                  + ("" if set_up else ku.FIRST_BOOT_NO_UPDATES + "\n"))
         assert motd == "\n" + banner + "\n"
         assert issue == banner.replace("\\", "\\\\") + "\n", "agetty's escapes"
         assert "agetty --reload" in self.ran()
@@ -118,6 +124,9 @@ def node(tmp_path):
 @pytest.mark.parametrize("name,text", [
     ("config/k4all-config.yaml", config("keepalived")),
     ("config/k4all-config.json", '{"cluster": {"ha": {"type": "keepalived"}}}'),   # 1.x
+    ("config/k4all-config.json", '{"node": {"ha": {"type": "keepalived"}}}'),   # up to 1.6.0
+    ("config/k4all-config.json",        # 1.x allowed comment lines
+     '{\n  // the API address\n"cluster": {"ha": {"type": "keepalived"}}}'),
 ])
 def test_a_backup_with_the_ha_type_keepalived_is_refused(node, node_type, name, text):
     (node.root / "etc/k4all-config.yaml").write_text(config("none"))    # the installer's

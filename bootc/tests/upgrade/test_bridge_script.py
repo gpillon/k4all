@@ -33,7 +33,7 @@ def node(tmp_path):
               release_manifest=None, kube_vip_manifest=None, vip_up=True,
               graces=(("pod-a", "30"), ("pod-b", "30")), ps_fails=False,
               networks=(("pod-a", "POD"), ("pod-b", "NODE")), inspect_fails=False,
-              status_sleep=0):
+              status_sleep=0, cilium=()):
         status = {"status": {"booted": {"image": {"image": {"image": booted}}},
                              "staged": ({"image": {"image": {"image": staged}}}
                                         if staged else None)}}
@@ -55,16 +55,26 @@ def node(tmp_path):
             (root / "etc/kubernetes/manifests").mkdir(parents=True, exist_ok=True)
             (root / "etc/kubernetes/manifests/kube-vip.yaml").write_text(
                 kube_vip_manifest)
+        # the DaemonSets of Cilium: (namespace, image of the agent), None: no answer
+        (tmp_path / "cilium.json").write_text(json.dumps({"items": [
+            {"metadata": {"name": "cilium", "namespace": namespace},
+             "spec": {"template": {"spec": {"containers": [
+                 {"name": "sidecar", "image": "example.com/sidecar:v9.9.9"},
+                 {"name": "cilium-agent", "image": image}]}}}}
+            for namespace, image in cilium or ()]}))
         # kubectl: reads are not logged, a patch is a change
         _fake(bin_dir, "kubectl",
               'case " $* " in\n'
               '  *" get --raw /readyz "*) exit %d ;;\n'
               '  *" get nodes "*) %s ;;\n'
+              '  *" get daemonsets -A -l k8s-app=cilium -o json "*) %s ;;\n'
               '  *" get releasemanifest "*) cat %s ;;\n'
               '  *" patch "*) echo "kubectl $*" >> %s ;;\n'
               "esac\n" % (0 if vip_up else 1,
                            ("cat %s" % (tmp_path / "nodes.txt")) if vip_up
-                           else "exit 1", tmp_path / "rm.json", log))
+                           else "exit 1",
+                           "exit 1" if cilium is None else "cat %s" % (tmp_path / "cilium.json"),
+                           tmp_path / "rm.json", log))
         if node_type:
             (root / "etc").mkdir(exist_ok=True)
             (root / "etc/node-type").write_text(node_type + "\n")
@@ -570,3 +580,85 @@ def test_a_bootc_status_timeout_that_is_not_a_number_is_refused(node):
     assert proc.returncode == 1
     assert "K4ALL_BOOTC_STATUS_TIMEOUT must be a number of seconds" in proc.stderr
     assert calls == []
+
+
+# --- Cilium: the bridge has Linux 7.3, where an old one does not start (#581) ----
+CILIUM_HELP = "docs/old-releases.md#cilium-on-linux-73-the-bridge-into-v224"
+AGENT = "quay.io/cilium/cilium:"
+DIGEST = "@sha256:" + "4" * 64
+
+
+@pytest.mark.parametrize("cilium,version,where", [
+    ([("kube-system", AGENT + "v1.19.1")], "1.19.1", "kube-system/cilium"),
+    ([("kube-system", AGENT + "v1.19.1" + DIGEST)], "1.19.1", "kube-system/cilium"),
+    ([("cilium", "registry.lan:5000/cilium/cilium:1.18.13")], "1.18.13", "cilium/cilium"),
+    ([("kube-system", AGENT + "v1.19.8"), ("own", AGENT + "v1.17.99")], "1.17.99", "own/cilium"),
+    ([("own", AGENT + "v1.20.1")], "1.20.1", "own/cilium"),
+    ([("own", AGENT + "v1.9.18")], "1.9.18", "own/cilium"),
+])
+def test_an_old_cilium_stops_the_bridge(node, cilium, version, where):
+    setup, run = node
+    setup(cilium=cilium)
+    proc, calls = run("--now")
+    assert proc.returncode == 1
+    assert "Cilium %s (DaemonSet %s) does not start on Linux 7.3" % (version, where) in proc.stderr
+    assert CILIUM_HELP in proc.stderr
+    assert calls == [], "nothing changed"
+
+
+@pytest.mark.parametrize("tag", ["v1.18.14", "v1.19.8", "v1.19.10" + DIGEST, "1.20.2", "v1.21.0",
+                                 "v1.100.0", "v2.0.0"])
+def test_a_cilium_that_starts_on_the_bridge_goes_on(node, tag):
+    setup, run = node
+    setup(cilium=[("kube-system", AGENT + tag)])
+    proc, calls = run()
+    assert proc.returncode == 0, proc.stderr
+    assert "Cilium" not in proc.stdout + proc.stderr
+    assert calls[-1].startswith("bootc switch ")
+
+
+def test_a_cluster_without_cilium_hears_nothing_of_it(node):
+    setup, run = node
+    setup()
+    proc, _ = run()
+    assert proc.returncode == 0, proc.stderr
+    assert "Cilium" not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("cilium,message", [
+    ([("own", AGENT + "latest")], "cannot tell the version of Cilium (DaemonSet own/cilium"),
+    ([("own", "registry.lan:5000/cilium/cilium" + DIGEST)], "cannot tell the version of Cilium"),
+    (None, "cannot read the DaemonSets of the cluster"),
+])
+def test_a_cilium_that_cannot_be_read_stops_the_bridge(node, cilium, message):
+    setup, run = node
+    setup(cilium=cilium)
+    proc, calls = run()
+    assert proc.returncode == 1
+    assert message in proc.stderr and "not checked" in proc.stderr
+    assert CILIUM_HELP in proc.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("kwargs,message", [
+    ({"cilium": [("kube-system", AGENT + "v1.19.1")]}, "WARNING: Cilium 1.19.1"),
+    ({"cilium": [("kube-system", AGENT + "latest")]}, "WARNING: cannot tell the version of Cilium"),
+    ({"cilium": None}, "WARNING: cannot read the DaemonSets"),
+    ({"vip_up": False}, "so Cilium was not checked (continuing"),
+])
+def test_force_goes_on_with_a_warning_about_cilium(node, kwargs, message):
+    setup, run = node
+    setup(**kwargs)
+    proc, calls = run("--force")
+    assert proc.returncode == 0, proc.stderr
+    assert message in proc.stderr
+    assert calls[-1].startswith("bootc switch ")
+
+
+def test_a_worker_says_that_cilium_was_not_checked(node):
+    setup, run = node
+    setup(admin=False, cilium=[("kube-system", AGENT + "v1.19.1")])
+    proc, calls = run()
+    assert proc.returncode == 0, proc.stderr
+    assert "Cilium was not checked" in proc.stdout and CILIUM_HELP in proc.stdout
+    assert calls[-1].startswith("bootc switch ")

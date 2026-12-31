@@ -12,7 +12,7 @@ setting does not: the default counts then. `k4all-upgrade status` shows the mode
 | `podStopMaxSeconds` | 300 | how long a pod may take to stop before the reboot. See [step 5 of a hop](upgrade-internals.md#what-a-hop-does) |
 | `maxThinPoolPercent` | 90 | how full the thin pool under `/sysroot` or `/var` may be. 100 turns the check off |
 | `minFreeSysrootGiB`, `minFreeVarGiB` | 3, 2 | the free space that a hop needs |
-| `apiserverReadyTimeoutMinutes` | 5 | how long a control plane waits before a hop until the API server and all nodes are Ready |
+| `apiserverReadyTimeoutMinutes` | 5 | how long a control plane waits before a hop until the API server and all nodes are Ready, and from v2.8.5 after `kubeadm`, until its own API server is back |
 | `drainTimeoutMinutes` | 15 | how long a node that drains itself waits for its pods |
 | `postBootTimeoutMinutes` | 20 | how long a node may take to get healthy after the reboot, before it goes back |
 | `componentsTimeoutMinutes` | 45 | how long the sync waits for the components |
