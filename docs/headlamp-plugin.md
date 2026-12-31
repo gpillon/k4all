@@ -851,13 +851,19 @@ and **Settings → Features** shows it with a button that sets the field back.
 The main bridge of an installation cannot be changed or removed: see
 [The bridge on the main interface](#the-bridge-on-the-main-interface).
 
-*OVS secondary networks* cannot be turned off on a running cluster: the switch
-stays on once Multus is installed. When
+*OVS secondary networks* can be turned off from k4all-operator v0.9.0. The
+operator takes Multus's configuration off the nodes, one after the other, and
+then removes Multus and OVS CNI; the card names the nodes that are not done.
+While a pod, a VM or a network attachment made by hand uses a secondary
+network, or a node is not Ready, it keeps them, and removes them as soon as
+nothing holds them. The card shows what does, and **Turn it back on** sets the
+field back. Until then the Overview and the Network page show secondary
+networks as on, because they are.
+
+With k4all-operator v0.8 the switch stays on once Multus is installed. When
 someone sets `features.ovsCni.enabled` to `false` in another way, the operator
-refuses the change and Multus stays installed: the card shows the reason, and
-**Turn it back on** sets the field back. Until then the Overview and the
-Network page show secondary networks as on, because they are. What would
-happen without that refusal:
+refuses the change until the field is `true` again. What would happen without
+that refusal:
 [Turned off: no new pod starts](networking.md#turned-off-no-new-pod-starts).
 
 ## Applications: Galleria

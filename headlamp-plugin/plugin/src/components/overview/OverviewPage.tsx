@@ -205,7 +205,9 @@ export function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabiliti
         ready={status.ovsCniReady}
         note={
           secondaryNetworksOn(props.cc) && !spec.features?.ovsCni?.enabled
-            ? 'turning off refused: set it back to on in Settings'
+            ? props.caps.ovsCniOff
+              ? 'not turned off yet: Settings says what needs it'
+              : 'turning off refused: set it back to on in Settings'
             : undefined
         }
       />

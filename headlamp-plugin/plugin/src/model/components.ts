@@ -806,7 +806,7 @@ export function removalBlockers(
   if (row.activation.feature && row.management === 'Managed') {
     const f = row.activation.feature;
     blockers.push(
-      f !== 'ovsCni'
+      f !== 'ovsCni' || caps?.ovsCniOff
         ? `Turn off ${FEATURE_LABEL[f]} in ${FEATURE_PLACE[f]} instead.`
         : caps?.ovsCniOffGuard
         ? 'It cannot be removed on a running cluster in this version: no new pod would start.'

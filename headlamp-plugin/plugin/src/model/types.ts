@@ -386,6 +386,8 @@ export const CONDITION_MAIN_BRIDGE = 'MainBridge';
 export const OVS_BRIDGE_INSTALLED_ANNOTATION = 'k4all.magesgate.com/ovs-bridge-installed';
 export const CONDITION_SECONDARY_NETWORKS = 'SecondaryNetworks';
 export const REASON_REFUSED = 'Refused';
+/** SecondaryNetworks, from operator v0.9.0: Multus is being removed, and the message names the nodes that are not done. */
+export const REASON_REMOVING = 'Removing';
 export const CONDITION_KUBEVIRT_SETTINGS = 'KubeVirtSettings';
 export const CONDITION_NODE_SETTINGS_ROLLOUT = 'NodeSettingsRollout';
 export const CONDITION_ROOK_READY = 'RookReady';

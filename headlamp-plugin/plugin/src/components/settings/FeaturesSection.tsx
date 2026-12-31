@@ -29,6 +29,7 @@ import {
   mainBridgeRefusal,
   Refusal,
   secondaryNetworksRefusal,
+  secondaryNetworksRemoving,
 } from '../../model/cni';
 import {
   belongsTo,
@@ -182,10 +183,17 @@ export function FeatureCard(props: FeatureCardProps) {
   const ready = def.readyKey ? props.status?.features?.[def.readyKey] : props.ready;
   // An operator without the feature prunes it: the switch could not stay on.
   const missing = !!def.capability && !props.caps[def.capability] && !wasEnabled;
-  // The operator refuses to turn secondary networks off: say it, and do not offer it.
+  // The operator refuses to turn secondary networks off: say it. Before v0.9.0 it
+  // does so on every running cluster: do not offer it there.
   const refusal = def.key === 'ovsCni' ? secondaryNetworksRefusal(props.cc) : null;
+  const removing = def.key === 'ovsCni' ? secondaryNetworksRemoving(props.cc) : null;
   const staysOn =
-    def.key === 'ovsCni' && props.caps.ovsCniOffGuard && wasEnabled && enabled && ready === true;
+    def.key === 'ovsCni' &&
+    props.caps.ovsCniOffGuard &&
+    !props.caps.ovsCniOff &&
+    wasEnabled &&
+    enabled &&
+    ready === true;
   const unguarded =
     (def.key === 'virt' && !props.caps.virtUninstallGuard) ||
     (def.key === 'ovsCni' && !props.caps.ovsCniOffGuard);
@@ -228,6 +236,8 @@ export function FeatureCard(props: FeatureCardProps) {
     );
   } else if (!enabled && (refusal || refusals.length > 0)) {
     status = <TonePill tone="warning" label="Removal refused" />;
+  } else if (!enabled && removing) {
+    status = <TonePill tone="info" busy label="Removing" />;
   } else if (!enabled) {
     status = <TonePill tone="neutral" label="Off" />;
   } else if (def.pluginOnly) {
@@ -303,9 +313,18 @@ export function FeatureCard(props: FeatureCardProps) {
             {...props}
             refusal={refusal}
             path={path}
-            title="Turning off refused: set it back to on"
+            title={
+              props.caps.ovsCniOff
+                ? 'Not turned off yet: something still needs it'
+                : 'Turning off refused: set it back to on'
+            }
             action="Turn it back on"
           />
+        )}
+        {removing && (
+          <Alert severity="info" sx={{ mt: 1.5 }}>
+            {removing}
+          </Alert>
         )}
         {GUARDED.includes(def.key) && wasEnabled && !enabled && (
           <Alert severity={unguarded ? 'error' : 'warning'} sx={{ mt: 1.5 }}>

@@ -117,6 +117,13 @@ export function featureOffConsequence(feature: Feature, list: string, caps?: Cap
     return FEATURE_OFF.galleria;
   }
   if (feature === 'ovsCni') {
+    if (caps?.ovsCniOff) {
+      return (
+        `Uninstalls ${list} and takes Multus's CNI configuration off the nodes, one node after ` +
+        'the other; while a pod, a VM or a network attachment made by hand still uses a secondary ' +
+        'network, k4all-operator keeps them installed and this switch says why.'
+      );
+    }
     return caps?.ovsCniOffGuard
       ? 'k4all-operator refuses this once Multus is installed: secondary networks cannot be turned ' +
           'off on a running cluster yet. Multus stays installed, and this switch says so.'

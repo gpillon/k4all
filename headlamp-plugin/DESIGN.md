@@ -306,10 +306,13 @@ Every row carries an apply badge: **Live** (the operator applies it),
   someone changed `features.ovsBridge.enabled`, the condition `MainBridge`
   (False, `Refused`) shows its message there, with a button that sets the
   field back in the draft. The card of OVS secondary networks does the same
-  for `features.ovsCni.enabled` (condition `SecondaryNetworks`), and from
-  operator v0.8.0 its switch cannot be turned off while
-  `status.features.ovsCniReady` is true. With an older operator it can, and
-  the card and the review say that no new pod starts then. The Overview and
+  for `features.ovsCni.enabled` (condition `SecondaryNetworks`). With
+  operator v0.8.x its switch cannot be turned off while
+  `status.features.ovsCniReady` is true. From operator v0.9.0 it can: the
+  card and the review say what is removed and what keeps it, and with the
+  reason `Removing` the card shows the message, which names the nodes that
+  are not done. With an operator before v0.8.0 it can too, and the card and
+  the review say that no new pod starts then. The Overview and
   the Network page read `secondaryNetworksOn`: on while the refusal stands.
   What shows the state of the cluster (the Overview, the Components pages, the
   Install-time tab) reads `specAsRuns`: the spec without the refused changes.
@@ -1335,7 +1338,7 @@ on the field with k4all-operator v0.4.0.
 | Virtualization switch | `features.virt.enabled` | edit | operator feature gate: installs/uninstalls kubevirt, cdi, virtctl, hangar, hangar-node-agent (Hangar, the VM console, from k4all v2.7.0; kubevirt-manager before) |
 | Software emulation | `features.virt.emulation` (`auto`/`true`/`false`) | edit | operator virt hook patches KubeVirt `useEmulation` |
 | Argo CD switch | `features.argocd.enabled` | edit | operator feature gate: argocd chart |
-| OVS secondary networks | `features.ovsCni.enabled` | edit; from operator v0.8.0 not off once installed, and set back when refused | operator feature gate: multus-cni, ovs-cni. Off on a running cluster is refused (condition `SecondaryNetworks`) |
+| OVS secondary networks | `features.ovsCni.enabled` | edit; with operator v0.8.x not off once installed; set back when refused | operator feature gate: multus-cni, ovs-cni. Off on a running cluster: refused before v0.9.0, from then on only while something needs Multus (condition `SecondaryNetworks`, `Refused` or `Removing`) |
 | Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`) |
 | CNI | `networking.cni.type` | read-only; put back when refused; edit where `status.cniSwitch` is | chosen at install. From operator v0.8.0 a change is refused (condition `CNISwitch`), or asks for a cold switch where the operator has it |
 | CNI switch approval | ClusterConfig annotation `k4all.magesgate.com/cni-switch-approved` | write at once, merge patch guarded by resourceVersion | JSON `{"to", "accept"}`; the operator starts the switch, and removes the annotation when it ends |
@@ -1408,6 +1411,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `machineJoin` | v0.9.0 (k4all v2.8.6) | the release that every node has to run before a machine that waits can become a node; the operator's part is gated on `spec.machine` in the served kind (3.13) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
 | `ovsCniOffGuard` | v0.8.0 (k4all v2.8.0) | the switch of OVS secondary networks cannot be turned off once Multus is installed, and the warning of an older operator goes (4.1) |
+| `ovsCniOff` | v0.9.0 (k4all v2.8.6) | the switch can be turned off, with what is removed and what keeps it; the Components page sends there to remove Multus (4.1) |
 | `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 

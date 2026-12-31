@@ -68,6 +68,13 @@ describe('secondary networks on the Overview', () => {
     expect(line().getByText(/turning off refused: set it back to on/)).toBeTruthy();
   });
 
+  it('say that something still needs them, with an operator that can remove them', () => {
+    render(<FeaturesPanel cc={off(true)} caps={capabilitiesOf('v0.9.0')} />);
+    expect(line().getByText('On')).toBeTruthy();
+    expect(line().getByText(/not turned off yet: Settings says what needs it/)).toBeTruthy();
+    expect(screen.queryByText(/turning off refused/)).toBeNull();
+  });
+
   it('are off when nothing holds them, whatever the old status says', () => {
     render(<FeaturesPanel cc={off(false)} caps={capabilitiesOf('v0.7.5')} />);
     expect(line().getByText('Off')).toBeTruthy();
