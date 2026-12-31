@@ -11,6 +11,7 @@ writes how its pods really are, so nothing has to be taken back.
 """
 
 import json
+import os
 
 import pytest
 
@@ -158,6 +159,18 @@ def test_a_single_node_does_not_wait(make_host):
     assert at(host, "sh", "-c", ku.STOP_PODS_SCRIPT)[1] == \
         at(host, "systemctl", "stop", "kubelet")[1]
     assert not why_not(host)
+
+
+def test_a_bootstrap_node_without_its_admin_conf_does_it_too(make_host):
+    """Its kubelet.conf may not list the Nodes, so it does not ask for them."""
+    host = cluster(make_host, "bootstrap")
+    os.unlink(host.path(ku.ADMIN_KUBECONFIG))
+    host.write(ku.KUBELET_KUBECONFIG, "")
+    host.kubelet_running = False
+    ku.Upgrader(host, ku.load_config(host)).leave_services()
+    assert ready(host) == {"kube-apiserver-" + ME, "traefik-ddddd"}
+    assert not why_not(host)
+    assert not [cmd for cmd, _, _ in host.seen if "nodes" in cmd]
 
 
 @pytest.mark.parametrize("role", ["bootstrap", "control"])

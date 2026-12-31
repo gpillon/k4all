@@ -5679,7 +5679,8 @@ class Upgrader:
         ready endpoints until Kubernetes counted the node as lost, about
         50 s later. It then writes that they are not ready; this writes the
         same, earlier. Nobody has to take it back: a kubelet that starts, in
-        either image or because the reboot failed, writes how its pods are.
+        either image or because the reboot failed, writes how its pods are (a
+        pod with a readiness probe after the probe's first success).
         While it runs it does so at once, so this comes after its stop.
 
         Best effort, as all of stop_pods: it never stops the reboot."""
@@ -5703,8 +5704,10 @@ class Upgrader:
             return json.loads(kubectl(
                 host, kc, ["get"] + list(what)
                 + ["-o", "json", "--request-timeout=5s"], timeout=15).stdout)["items"]
-        # Only a bootstrap node can be alone (_single_node).
-        if self._role() == "bootstrap" and len(read("nodes")) <= 1:
+        # Only a bootstrap node can be alone (_single_node). One whose
+        # admin.conf is gone may not list the Nodes, and does not look.
+        if self._role() == "bootstrap" and kc == ADMIN_KUBECONFIG \
+                and len(read("nodes")) <= 1:
             return None
         pods = ready_pods_of_services(read(
             "pods", "-A", "--field-selector", "spec.nodeName=" + self._node_name()))
