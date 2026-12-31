@@ -1,0 +1,38 @@
+{
+ "format": 1,
+ "id": "releases/v2.8.4/tested-53017215147-1",
+ "kind": "release-tested",
+ "time": "2026-12-31T18:56:54Z",
+ "release": "v2.8.4",
+ "by": null,
+ "proof": "https://github.com/gpillon/k4all/actions/runs/53017215147",
+ "recorded": "2026-12-31T18:57:54Z",
+ "later": false,
+ "data": {
+  "result": "passed",
+  "tests": [
+   {
+    "name": "code",
+    "from": null,
+    "result": "passed"
+   },
+   {
+    "name": "sync",
+    "from": "v2.8.3",
+    "result": "passed"
+   },
+   {
+    "name": "published-kind-e2e",
+    "from": null,
+    "result": "passed"
+   },
+   {
+    "name": "published-vm-sync",
+    "from": null,
+    "result": "passed"
+   }
+  ],
+  "at": null
+ },
+ "ai": null
+}
