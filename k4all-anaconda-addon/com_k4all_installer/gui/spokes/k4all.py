@@ -358,7 +358,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             if self._ingress_traefik_ip:
                 self._k4all_module.SetIngressTraefikDedicatedIP(self._ingress_traefik_ip.get_text().strip())
             if self._ingress_cilium_ip:
-                self._k4all_module.SetIngressCiliumDedicatedIP(self._ingress_cilium_ip.get_text().strip())
+                self._k4all_module.SetIngressCiliumDedicatedIP(
+                    self._ingress_cilium_ip.get_text().strip() if cilium_on else "")
 
         except Exception:
             log.error("K4All spoke: error during apply", exc_info=True)

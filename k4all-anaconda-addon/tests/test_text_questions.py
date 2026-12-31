@@ -66,3 +66,27 @@ def test_a_network_has_the_length_of_its_prefix(value, right):
 def test_the_devices_are_taken_as_the_service_takes_them(value):
     from com_k4all_installer.tui import questions
     assert questions.devices(value) == ""
+
+
+@pytest.mark.parametrize("cni, on, written", [
+    ("cilium", True, "192.0.2.12"),
+    ("cilium", False, ""),
+    ("calico", True, ""),
+])
+def test_the_address_of_an_ingress_that_is_off_is_not_written(spoke, cni, on, written):
+    """The address alone turns Cilium's ingress on in the ClusterConfig, and
+    the operator sets MetalLB up for it."""
+    class Module:
+        def __init__(self):
+            self.seen = {}
+
+        def __getattr__(self, name):
+            return lambda value: self.seen.__setitem__(name, value)
+
+    spoke.__init__(None, None, None)
+    spoke._k4all_module = module = Module()
+    spoke._cni, spoke._ingress_cilium, spoke._ingress_cilium_ip = cni, on, "192.0.2.12"
+    spoke.apply()
+    assert module.seen["SetIngressCiliumDedicatedIP"] == written
+    assert module.seen["SetIngressCiliumEnabled"] == (written != "")
+    assert module.seen["SetIngressCiliumDefault"] is False      # the last call: nothing failed before it

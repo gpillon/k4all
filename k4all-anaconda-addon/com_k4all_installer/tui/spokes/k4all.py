@@ -229,8 +229,12 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             # Ingress
             self._k4all_module.SetIngressTraefikEnabled(self._ingress_traefik)
             self._k4all_module.SetIngressTraefikDedicatedIP(self._ingress_traefik_ip)
-            self._k4all_module.SetIngressCiliumEnabled(self._ingress_cilium)
-            self._k4all_module.SetIngressCiliumDedicatedIP(self._ingress_cilium_ip)
+            # The address of an ingress that is off is not written: the operator
+            # would set MetalLB up for it.
+            cilium_on = self._ingress_cilium and self._cni == "cilium"
+            self._k4all_module.SetIngressCiliumDedicatedIP(
+                self._ingress_cilium_ip if cilium_on else "")
+            self._k4all_module.SetIngressCiliumEnabled(cilium_on)
             is_cilium_default = self._ingress_default == "cilium"
             self._k4all_module.SetIngressTraefikDefault(not is_cilium_default)
             self._k4all_module.SetIngressCiliumDefault(is_cilium_default)
