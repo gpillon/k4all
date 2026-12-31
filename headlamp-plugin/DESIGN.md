@@ -330,9 +330,11 @@ Every row carries an apply badge: **Live** (the operator applies it),
   that key is still missing (before the operator's migration, v0.4.2 and
   later, which runs in the v2.4.0 sync) it
   shows the values Traefik inherited and the first change saves them to
-  `spec.ingress.traefik`. Ingress domain (`spec.ingress.domain`, from
-  operator v0.9.0, hidden before; empty removes the key). Cilium ingress IP
-  (only shown on Cilium clusters, or when set).
+  `spec.ingress.traefik`. As long as `spec.ingress.nginx` is there, alone or
+  next to the new key, a warning says that v2.9.0 does not have it any more
+  and that a file, for example in Git, has to change before. Ingress domain
+  (`spec.ingress.domain`, from operator v0.9.0, hidden before; empty removes
+  the key). Cilium ingress IP (only shown on Cilium clusters, or when set).
 - **Ingresses still on the nginx class** (Ingress tab, Traefik releases): the
   cluster's Ingresses with `ingressClassName: nginx` or the
   `kubernetes.io/ingress.class: nginx` annotation, which Traefik serves

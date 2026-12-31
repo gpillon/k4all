@@ -138,7 +138,8 @@ describe('IngressSection', () => {
     const update = vi.fn();
     render(<IngressSection {...sectionProps(legacy, update)} base={legacy} />);
     expect(screen.queryByRole('button', { name: /Move to/ })).toBeNull();
-    expect(screen.getByText(/settings it inherited/)).toBeTruthy();
+    expect(screen.getByText(/still runs on the old key/)).toBeTruthy();
+    expect(screen.getByText(/and so does the update to v2\.9\.0/)).toBeTruthy();
     expect((screen.getByLabelText('Traefik dedicated IP') as HTMLInputElement).value).toBe(
       '192.168.1.240'
     );
@@ -151,6 +152,31 @@ describe('IngressSection', () => {
     // what is saved does not name the old key, which k4all v2.9.0 does not have
     const ops = buildSpecPatch({ metadata: { generation: 1 }, spec: legacy }, next);
     expect(ops.map(op => op.path)).toEqual(['/metadata/generation', '/spec/ingress/traefik']);
+  });
+
+  it('says that the old key needs a new Service with kube-vip and a dedicated IP', () => {
+    const old: Draft = {
+      cluster: { ha: { type: 'kubevip' } },
+      ingress: { nginx: { dedicatedIP: '192.168.1.240', isDefault: true } },
+    };
+    render(<IngressSection {...sectionProps(old)} base={old} />);
+    expect(screen.getByText(/new Service of Traefik/)).toBeTruthy();
+    expect(screen.queryByText(/and so does the update/)).toBeNull();
+  });
+
+  it('warns about the old key next to the new one, and only then', () => {
+    const both: Draft = {
+      ingress: {
+        nginx: { dedicatedIP: '', isDefault: true },
+        traefik: { dedicatedIP: '192.168.1.240', isDefault: true },
+      },
+    };
+    const { unmount } = render(<IngressSection {...sectionProps(both)} base={both} />);
+    expect(screen.getByText(/also has the old key/)).toBeTruthy();
+    unmount();
+    const now: Draft = { ingress: { traefik: { dedicatedIP: '', isDefault: true } } };
+    render(<IngressSection {...sectionProps(now)} base={now} />);
+    expect(screen.queryByText(/old key/)).toBeNull();
   });
 });
 
