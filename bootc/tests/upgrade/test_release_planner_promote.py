@@ -19,8 +19,8 @@ import yaml
 from conftest import REPO, release
 from older_stream_repo import Repository
 from planner import UPGRADE, run
+from release_planner import lab_gate, status
 from release_planner import promotion as rules
-from release_planner import status
 from release_planner.commands import promoted as promoted_command
 from release_planner.facts import Facts
 from release_planner.release_text import candidate as candidate_text
@@ -84,6 +84,7 @@ class World:
         self.records = {}       # {tag: {name: (when it was uploaded, what is in it)}}
         self.manifests = {}     # {tag: its k4all-release.yaml}
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
+        self.lab_sizes = "options: [lab-2node, lab-3node, lab-3control]"        # of lab.yaml on main
         self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
         # GitHub's comparisons of the operator of a release, and fields of those of its image,
         # by {tag}, or by {(an older release, tag)} for the one with that release only
@@ -186,6 +187,11 @@ class World:
     def passed(self, tag, check, /, **fields):
         if check == "lab":
             self.lab_run(tag, **fields)
+            newest = [entry["tagName"] for entry in self.releases if entry["isLatest"]]
+            if newest and lab_gate.is_minor(tag, newest[0]) and not fields:
+                self.lab_run(tag, after=80, cilium=True)        # a minor needs all three (#265)
+                self.lab_run(tag, after=140, title=lab_gate.title_of(lab_gate.inputs_of(
+                    "node", tag, lab_gate.CONTROLS)), result={"size": lab_gate.THREE_CONTROL, "start": ""})
             return
         self.results.setdefault(tag, {})[check] = dict(
             {"check": check, "version": tag, "result": "passed", "assets": dict(self.assets[tag]),
@@ -242,6 +248,8 @@ class World:
         """The facts, as files. A result that is a text is written as it is."""
         (self.repo / "bootc" / "upgrade").mkdir(parents=True, exist_ok=True)
         (self.repo / "bootc" / "upgrade" / "releases.yaml").write_text(yaml.safe_dump(self.graph))
+        (self.repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".github" / "workflows" / "lab.yaml").write_text(self.lab_sizes)
         self.facts.mkdir(exist_ok=True)
         (self.facts / "releases.json").write_text(json.dumps(self.releases))
         (self.facts / "tags.json").write_text(json.dumps(self.tags))

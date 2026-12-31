@@ -1,5 +1,5 @@
 #!/bin/bash
-# cut-facts.sh DIR [notes] [node] [packages] [pull] [build] [commit SHA] [merge SHA]
+# cut-facts.sh DIR [notes] [node] [minor] [packages] [pull] [build] [commit SHA] [merge SHA]
 #
 # The facts of "release-planner.py cut", "entry", "in-flight" and "node-track" in the directory
 # DIR (release_planner/cut.py and node_track.py say what each file has): GitHub's releases and tags, the
@@ -15,6 +15,8 @@
 #               image, the last builds of main, what each patch of the newest stream changed
 #               before the reboot, and the release manifests of that stream. And advisories.json,
 #               the list of the security advisories in the environment ADVISORIES, "CVE-..., CVE-..."
+#   minor       also what a minor needs (release_planner/minor_release.py): upstream's versions of
+#               every pin of the policy, and when Kubernetes and Fedora reach their end of life
 #   packages    also the packages of the image of the last release and of main's newest one.
 #               It pulls both with podman, some GB, and starts no service of them
 #   pull        also the release bot's open release pull request, in DIR/pull
@@ -47,7 +49,7 @@ status=0
 
 # As in promote-facts.sh. That one and classify.sh take away what they write themselves.
 rm -rf "$facts"/{head,tag-dates,branches,branch-dates,draft-dates,pulls,written-by}.json \
-  "$facts"/{listed-since,sources,upstream,platforms,commit}.json \
+  "$facts"/{listed-since,sources,upstream,platforms,commit,policy-upstream,eol-kubernetes,eol-fedora}.json \
   "$facts"/{latest.yaml,images.txt,pulls,charts,pull,commit} || exit 1
 
 # save NAME COMMAND...
@@ -241,6 +243,13 @@ node() {
     grep -E "^${stream//./\\.}\\.[0-9]+\$")
 }
 
+minor() {
+  mkdir -p "$facts/watch"
+  bash "$UPGRADE/watch-facts/upstream.sh" "$facts/watch" &&
+    mv "$facts/watch/upstream.json" "$facts/policy-upstream.json" || status=1
+  bash "$UPGRADE/watch-facts/eol.sh" "$facts" || status=1
+}
+
 # side NAME IMAGE: {image, created, packages} of the image, of which only rpm runs
 side() {
   local packages created had=true
@@ -334,6 +343,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     notes) notes ;;
     node) node ;;
+    minor) minor ;;
     packages) save packages.json packages_json; rm -f "$facts/sides.part" ;;
     pull) pull ;;
     build) build ;;

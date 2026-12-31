@@ -16,7 +16,7 @@ Releases make themselves, as far as the switches allow it. You look at one page,
 | ship an urgent fix while v2.9.0 waits for its click | Approve v2.9.0 and ship the fix as v2.9.1, or [give v2.9.0 up](#giving-up-a-minor) and ship it as v2.8.4 |
 | ship an urgent fix for v2.8 when v2.9.0 is bad | [Giving up a minor](#giving-up-a-minor) |
 | go on after the build of a tag failed | [When the build of a tag failed](#when-the-build-of-a-tag-failed) |
-| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor), [the pull request of a node patch from the bot](#the-node-track-prepares-a-node-patch) |
+| cut a release | [Cutting a cluster patch](#cutting-a-cluster-patch), [Cutting a node patch or a minor](#cutting-a-node-patch-or-a-minor), [the pull request of a node patch from the bot](#the-node-track-prepares-a-node-patch), [the one of a minor](#the-bot-prepares-a-minor) |
 | make a release Latest | [Promoting a candidate](#promoting-a-candidate), [Approving a minor](#approving-a-minor) |
 | say yes or no to a bigger update of a component | [Updates that need the maintainer](#updates-that-need-the-maintainer) |
 | go on holiday | [When the maintainer is away](#when-the-maintainer-is-away) |
@@ -505,7 +505,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
 
 1. On main, in one pull request: the entry in `releases` of `releases.yaml`, and
    `docs/release-notes/v2.8.2.md`. For a node patch
-   [the node track](#the-node-track-prepares-a-node-patch) writes it. When another candidate waits, the same pull
+   [the node track](#the-node-track-prepares-a-node-patch) writes it, and for a minor
+   [the bot](#the-bot-prepares-a-minor) does. When another candidate waits, the same pull
    request takes it over: see
    ["One candidate at a time"](#one-candidate-at-a-time). The pages in `docs/` say "from vX.Y.Z"
    for what comes with a release. Look whether that number is the one of this release:
@@ -632,7 +633,7 @@ Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release 
 | A release is on its way: a candidate, a rehearsal, a draft, an entry without a tag, a release pull request, or a branch `release/…` | it waits: [one candidate at a time](#one-candidate-at-a-time) |
 | The newest build of `main` that passed or failed is one that failed | it waits for a green one |
 | A version that would move is held in `holds.yaml` | it waits for the end of the hold, or for a newer patch. The pull request and the summary have only the `public` sentence of a hold, never its reason |
-| `main` has a change of class `minor` | it waits: a person cuts the minor |
+| `main` has a change of class `minor` | it waits: [the bot prepares the minor](#the-bot-prepares-a-minor) or a person does, and a person releases it |
 | A fact cannot be read, a change of a person has no fragment, `main` has another minor of Kubernetes, or another major of Fedora | **red**. What it cannot read never counts as "nothing new" |
 | It still waits on the last Monday of the month | **red**, because no later run of the quarter comes by itself. Start it by hand when the way is free |
 
@@ -715,6 +716,64 @@ that works or waits, its open pull request, or a release with a new system image
   the lab's second one with Cilium when the cluster patch moved that;
 - what else is in the way is red at once, because no later run comes by itself. The reason has the command to start it
   again. That goes for a cluster patch that waits for more than 8 days: first say whether it failed.
+
+## The bot prepares a minor
+
+A minor is a mandatory stop, so a person decides about it. The bot does the work before that: `minor-release.yaml`
+opens the pull request of the next minor and starts all its tests. **It never merges, tags or publishes one**, and no
+switch gives that to it.
+
+**The switch** is `minorRelease` in `bootc/upgrade/bump-policy.yaml`.
+
+| Value | What the bot does |
+|---|---|
+| `report-only` | each run only shows the version, the entry and the notes in its summary |
+| `pull-request` | it opens the pull request, starts the build of its image, and after a green build the lab |
+
+A start by hand is a dry run, unless you turn that off:
+
+```bash
+gh workflow run minor-release.yaml --repo gpillon/k4all                      # a dry run
+gh workflow run minor-release.yaml --repo gpillon/k4all -f dry_run=false     # for real, on any day
+```
+
+By itself it runs on the second day of each month, and does something only when Kubernetes or Fedora, as `main` pins
+them, reach their end of life within four months. That is when the watch is red for the same reason. It then opens a pull
+request, and never writes an open one new, because each new one starts a build and three lab runs. A start by hand does.
+
+What the pull request, from `bot/minor-release`, changes:
+
+| It changes | How |
+|---|---|
+| `bootc/Containerfile` and `kubernetes.repo` | the next minor of Kubernetes with CRI-O, **or** the next major of Fedora: the one whose pinned line ends first. Never both, and never two minors of Kubernetes ([ADR-0001](adr/0001-minor-releases-are-mandatory-stops.md)). The new version is seven days old |
+| the entry in `releases` | `kind: minor`, and `minFrom` and `syncManifest` as for a node patch. It has no `automatic` |
+| `docs/release-notes/<version>.md` | what the nodes and the cluster get, and that the stream before gets no more automatic patches. The short notes of the entry, which the page Upgrades of Headlamp shows, and the table in [upgrades.md](upgrades.md#versions-minor-and-patch) say that too |
+| `acceptances.yaml` | [the CRD changes accepted for this minor](../CONTRIBUTING.md#crd-changes-in-a-minor) go from there into the notes |
+| the [change fragments](../CONTRIBUTING.md#change-fragments) | those that this release ships go |
+
+**What it did not make** is a list in the pull request: the other one of the two moves, each update of a component outside
+its line that nobody decided about, what could not be read, and the pins in workflows, which the bot may not
+change. A decision about an update is its own merged pull request. What is on `main` is in the release.
+
+**What you do:**
+
+1. Read the notes and that list. Correct the text on the branch: with a commit of a person on it, the bot does not write it
+   again.
+2. Wait for the checks, the build and the lab. All are among the checks of the last commit. The lab makes a hop with Calico,
+   one with Cilium, and one on three control planes. To start one again, use the branch:
+   `gh workflow run build.yaml --ref bot/minor-release -f version=v2.9.0 -f build_iso=true`, and for the lab `lab.yaml` with
+   `--ref bot/minor-release` and the inputs in the summary of the job `lab`.
+3. Merge it, tag the merge, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
+   The lab then tests the published files, and [the promotion waits for your yes](#approving-a-minor).
+
+The lab runs of the pull request do not count for the promotion. A minor becomes Latest only after
+[three green lab tests](lab-tests.md#what-a-minor-needs) of its published files, also when you start `promotion.yaml` by hand.
+
+While the pull request is open, no cluster patch and no node patch is cut, as with
+[any release pull request](#one-candidate-at-a-time), and after eight days the tracks are red for that. Close it when the
+minor has to wait. It is not opened when a release is on its way or `main` is red: the summary says "Waits", with the
+reason. It is **red** when a fact cannot be read, a change of a person has no fragment, `main` moves more than one of the
+two at once, or a minor was given up and [the next one](#the-next-minor) has to take its place: a person prepares that one.
 
 ## Cutting a cluster patch
 

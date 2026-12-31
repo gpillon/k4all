@@ -26,7 +26,8 @@ Hold = collections.namedtuple("Hold", "why hangs since")
 # The branch of the release bot's own release pull request.
 BRANCH = "bot/release"          # or bot/release.2 and so on: bot_branches.py
 # {track: the branch of its own release pull request}
-BRANCHES = {"cluster": BRANCH, "node": "bot/node-track"}
+# "minor" is no track: a person merges that one, and tags the merge (k4all#265)
+BRANCHES = {"cluster": BRANCH, "node": "bot/node-track", "minor": "bot/minor-release"}
 # A branch with one of these names and a version is somebody's release: release/v2.8.3,
 # release-v2.8.3. One without a version (release-notes-typo) is not.
 OF_A_RELEASE = ("release/", "release-")

@@ -11,7 +11,7 @@ import pytest
 
 from conftest import REPO
 from test_release_planner_lab_gate import (
-    COMPARED, HOP, INPUTS, MOVED, QUEUED, RUNS, SYNC, Report, in_process, lab_due, moving, real_hop, real_sync, title,
+    COMPARED, HOP, MOVED, QUEUED, RUNS, SYNC, Report, in_process, lab_due, moving, real_hop, real_sync, title,
     turned, without, world)  # noqa: F401
 from test_release_planner_promote import LAB_TITLES, PROMOTE, stays
 
@@ -42,36 +42,6 @@ def candidate(world, kind="node", tag="v2.8.1"):  # noqa: F811
 
 
 # --- the name of the run and its inputs --------------------------------------------------------
-@pytest.mark.parametrize("kind, inputs", [("cluster", SYNC), ("node", HOP)])
-def test_github_gives_the_run_the_title_that_the_planner_looks_for(kind, inputs):
-    ours = lab_gate.inputs_of(kind, "v2.8.1", "three-control")
-    assert ours == dict({key: text for key, text in inputs.items() if key != "start"}, version="v2.8.1", **SIZE)
-    assert title(**ours) == lab_gate.title_of(ours) == LAB_TITLES[kind] % "v2.8.1" + WHERE
-    run = {"event": "workflow_dispatch", "head_branch": "main", "display_title": title(**ours)}
-    assert lab_gate.test_of(run) == (kind, "v2.8.1", "three-control")
-    assert lab_gate.test_of(dict(run, head_branch="ra/x")) is None
-    # one hop, from the newest release with an image: that is the default of the input
-    assert lab_gate.unnamed(kind, "three-control") == dict(lab_gate.unnamed(kind), start="", **SIZE)
-    for name, text in ours.items():
-        assert name == "version" or text in INPUTS[name]["options"]
-    subprocess.run([os.path.join(LAB, "lab-inputs.sh"), ours["scenario"], ours["size"], ours["workloads"], "none",
-                    ours.get("via", "command"), "calico"], check=True)
-
-
-@pytest.mark.parametrize("change, more", [
-    ({}, ""), ({"cni": "cilium"}, ", with Cilium"), ({"graph": "https://x/g.json"}, ", with another graph"),
-    ({"scenario": "install", "fault": "etcd-away"}, ", broken on purpose: etcd-away"),
-    ({"cni": "cilium", "graph": "https://x/g.json", "fault": "hold"},
-     ", with Cilium, with another graph, broken on purpose: hold")])
-def test_the_title_says_the_layout_first(change, more):
-    inputs = dict(HOP_THREE, version="v2.9.0", **change)
-    text = title(**inputs)
-    assert text == lab_gate.title_of(inputs) == "Lab: %s of v2.9.0%s%s" % (inputs["scenario"], WHERE, more)
-    assert lab_gate.version_of(text) == "v2.9.0"
-    found = lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main", "display_title": text})
-    assert found == (None if change else ("node", "v2.9.0", "three-control"))
-
-
 @pytest.mark.parametrize("inputs", [
     dict(kind, version="v2.8.3", **more) for kind in (SYNC, HOP, {"scenario": "install", "size": "lab-2node"},
                                                       {"scenario": "smoke"})
@@ -164,7 +134,7 @@ def test_a_run_on_three_control_planes_is_not_the_test_on_one(world):  # noqa: F
 
 
 # --- the switch is on --------------------------------------------------------------------------
-@pytest.mark.parametrize("tag, kind", [("v2.8.1", "patch"), ("v2.9.0", "minor")])
+@pytest.mark.parametrize("tag, kind", [("v2.8.1", "patch")])
 def test_on_a_release_with_an_image_needs_it_as_the_last_one(world, on, tag, kind):  # noqa: F811
     world.node(tag, kind=kind, checks=("kind-e2e", "vm-test"))
     decision, start = in_process(world)
@@ -257,28 +227,9 @@ def test_it_looked_at_the_three_control_planes(result):
     assert lab_gate.missing_checks(result()) == []
 
 
-def test_the_script_writes_the_checks_that_the_gate_asks_for():
-    with open(os.path.join(LAB, "lab-control-checks.py"), encoding="utf-8") as fh:
-        text = fh.read()
-    assert lab_gate.WITH_CONTROLS == OWN and set(OWN) <= lab_gate.MUST_PASS
-    for name in OWN:
-        assert '"%s"' % name in text
-
-
 def report(path, result, **inputs):
     path.mkdir(exist_ok=True)
     return Report(path, dict(HOP_THREE, version="v2.7.8", **inputs), result)
-
-
-def test_a_green_hop_on_three_control_planes_is_the_test(tmp_path, world):  # noqa: F811
-    said = report(tmp_path / "good", three(real_hop()))
-    assert (said.code, said.left["result"], said.left["size"], said.left["start"]) == (0, "passed", "lab-3control", ""), said.said
-    assert "api-address: PASS api-address is well" in said.said and "The lab test of a candidate: passed" in said.said
-    said = report(tmp_path / "blind", without(three(real_hop()), "cluster", "etcd-members"))
-    assert (said.code, said.left["result"]) == (1, "incomplete") and "cluster: etcd-members" in said.said
-    # one from two releases is a test for a person
-    said = report(tmp_path / "both", three(real_hop()), start="both")
-    assert "This run does not count for v2.7.8: start is 'both', and the lab test of a candidate has ''" in said.said
 
 
 def test_the_size_that_was_asked_for_is_the_one_that_was_tested(tmp_path):

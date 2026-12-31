@@ -15,7 +15,8 @@ are too small for that, so it runs on a machine that somebody lends
 | after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` when that is another one |
 | after that, with the published files | kind again, and the sync in a VM again | kind again, and the VM tests again |
 | the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, which can be [a cluster patch](#a-hop-from-a-cluster-patch), and one from its `minFrom` when that is another one |
-| the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule |
+| the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule; for a minor always |
+| the lab, on three control planes | no | the hop from the newest release with an image before it: [for a minor](#what-a-minor-needs) |
 
 The promotion makes no release Latest before all that applies to it is green. Nobody has to start any
 of it: see [The lab test of a candidate](#the-lab-test-of-a-candidate). Every Sunday a VM test looks
@@ -301,6 +302,16 @@ starts by itself.
 | `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration, and is a WARN when there are more of them than nodes. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
+
+### What a minor needs
+
+Every node of every cluster goes through a minor, so it needs three green lab tests of its published files, whatever it
+changes: the hops with Calico, the same with Cilium, and a hop on a cluster with three control planes (size
+`lab-3control`). They run one after the other, and each starts by itself. Without one of them the promotion is red,
+also when a person starts it by hand.
+
+The third one needs a `lab.yaml` that has that size. Without it nothing starts the test, the promotion says so, and no
+minor can become Latest ([#437](https://github.com/gpillon/k4all/issues/437)).
 
 ### A release that moves Cilium is tested twice
 

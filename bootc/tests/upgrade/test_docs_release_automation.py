@@ -33,7 +33,9 @@ def row(name):
 def in_words(cron):
     """How the page says a schedule."""
     minute, hour, day, month, weekday = cron.split()
-    assert day == "*"
+    if day != "*":
+        assert (day, month, weekday) == ("2", "*", "*")
+        return ["the 2nd of each month", "%02d:%02d" % (int(hour), int(minute))]
     if hour.startswith("*/"):
         return ["every %s hours at :%02d" % (hour[2:], int(minute))]
     months = [] if month == "*" else [calendar.month_name[int(each)] for each in month.split(",")]

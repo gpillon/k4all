@@ -25,6 +25,8 @@ AUTO_CUT = {"report-only": False, "cluster-patch": True}
 # patch, and whether it also merges that and tags the merge.
 NODE_TRACK = {"report-only": False, "pull-request": True, "node-patch": True}
 NODE_PATCHES = {"report-only": False, "pull-request": False, "node-patch": True}
+# Whether the bot opens the pull request of a minor. A person merges and tags it.
+MINOR_RELEASE = {"report-only": False, "pull-request": True}
 # Whether the watch starts the node track for a critical security advisory.
 CRITICAL_ADVISORIES = {"report-only": False, "node-track": True}
 # Whether the release bot opens a pull request for each update that needs the maintainer.
@@ -206,6 +208,12 @@ def load_node_patches(path):
     """Whether the node track merges that pull request and tags the merge by itself: the same
     switch (k4all#263). PolicyError."""
     return _switch(path, "nodeTrack", NODE_PATCHES)
+
+
+def load_minor_release(path):
+    """Whether the bot opens the pull request of a minor: the switch ``minorRelease``
+    (k4all#265). It has no value with which the bot merges or tags one. PolicyError."""
+    return _switch(path, "minorRelease", MINOR_RELEASE)
 
 
 def load_critical_advisories(path):

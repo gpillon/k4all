@@ -24,7 +24,7 @@ green.
 A release that changes something about Cilium needs two tests, one on a cluster with
 Calico and then the same one on a cluster with Cilium (tests_of() below). Every other
 one needs the first. A class in CONTROLS_FOR needs one more, the last: on three control
-planes behind kube-vip. What a release changes about Cilium depends on where a cluster comes from: v2.8.2 can
+planes behind kube-vip. A minor needs all three (tests_for() below). What a release changes about Cilium depends on where a cluster comes from: v2.8.2 can
 follow v2.8.0, and then a cluster gets what v2.8.1 changed too. So it is counted from the
 oldest release that takes the candidate in one step, and from Latest (steps_to() below).
 
@@ -82,6 +82,8 @@ WITH = {CALICO: "", CILIUM: " with Cilium", CONTROLS: " on three control planes"
 # of them reboots one control plane after the other. A cluster patch reboots none, and
 # k4all-upgrade refuses one that moves kube-vip or Kubernetes.
 CONTROLS_FOR = ()
+# A minor needs all of WITH, whatever is said above: each node of every cluster goes through
+# it (ADR-0001), and it brings another Kubernetes minor or another Fedora (k4all#265).
 THREE_CONTROL = "lab-3control"      # the size of lab.yaml
 # A release that moves one of these is tested on a cluster with Cilium too. What else the
 # lab does not have (Multus, Argo CD, ...) is only listed as NOT TESTED.
@@ -231,17 +233,34 @@ def by_hand(kind, version, cni):
         " -f %s=%s" % item for item in inputs_of(kind, version, cni).items())
 
 
-def tests_for(kind):
+def is_minor(version, latest):
+    """Whether ``version`` is of a newer stream than ``latest``. The numbers decide, as they do
+    for the nodes, and not the `kind` that somebody wrote."""
+    new, old = versions.release_key(version), versions.release_key(latest)
+    return bool(new and old) and new[:2] > old[:2]
+
+
+def tests_for(kind, minor=False):
     """The tests that count for a candidate of this class: the keys of WITH, without the one
-    on three control planes while the switch is off."""
-    return [cni for cni in WITH if cni != CONTROLS or kind in CONTROLS_FOR]
+    on three control planes while the switch is off. A minor needs that one always."""
+    return [cni for cni in WITH if cni != CONTROLS or minor or kind in CONTROLS_FOR]
 
 
-def _is_spare(run, kind):
+def _is_spare(run, kind, minor):
     """Whether the run is on three control planes and no release of this class waits for that.
     It holds no other test back."""
     match = TITLE_RE.fullmatch(run["display_title"])
-    return bool(match and match["controls"]) and CONTROLS not in tests_for(kind)
+    return bool(match and match["controls"]) and CONTROLS not in tests_for(kind, minor)
+
+
+def can_run(repo_path, cni):
+    """Whether lab.yaml of this tree can run that test: it has the size with three control
+    planes, or the test needs none (k4all#437)."""
+    try:
+        with open(repo_path(".github/workflows/lab.yaml"), encoding="utf-8") as fh:
+            return cni != CONTROLS or THREE_CONTROL in fh.read()
+    except OSError:
+        return cni != CONTROLS
 
 
 def version_of(title):
@@ -439,14 +458,14 @@ def _how_it_ended(run, result, files):
     return word if word in (FAILED, NO_START, INCOMPLETE) else ERROR
 
 
-def look(facts, version, kind, cni=CALICO):
+def look(facts, version, kind, cni=CALICO, minor=False):
     """What the lab says of the candidate, in that test (a key of WITH): a Look. Of
     several answers the newest one counts. A run that began before the files of the
     release were uploaded is about other files. FactError."""
     runs, this = _read_runs(facts, version), (kind, version, cni)
     files, uploaded = _files(facts, version, kind)
     # One whose title says nothing may be for this version too.
-    unfinished = next((run for run in runs if run["status"] != "completed" and not _is_spare(run, kind)
+    unfinished = next((run for run in runs if run["status"] != "completed" and not _is_spare(run, kind, minor)
                        and version_of(run["display_title"]) in (None, version)), None)
     tests = [run for run in runs if run["status"] != "completed" and test_of(run) == this]
     again = next(iter(tests), None)
@@ -474,10 +493,16 @@ HOW = {NO_LAB: "no lab took it",
        ERROR: "it left no clear answer"}
 
 
-def _why_waiting(found, kind, version, cni, turn=True):
-    """``turn``: whether the tests before this one are green."""
+NO_CONTROLS = ("lab.yaml on main has no size %s, so nothing can run it. Merge the change that brings that "
+               "size first (k4all#437)" % THREE_CONTROL)
+
+
+def _why_waiting(found, kind, version, cni, turn=True, can=True):
+    """``turn``: whether the tests before this one are green. ``can``: whether lab.yaml can run it."""
     if found.open:
         return "a lab run did not end yet (%s)" % found.open["html_url"]
+    if not can:
+        return NO_CONTROLS
     if found.run is None:
         return "no lab run of it began yet. " + (
             "lab-candidate.yaml starts one" if turn else
@@ -586,6 +611,9 @@ def _moves_cilium(facts, version, since, image):
 def tests_of(facts, version, latest):
     """({cni} of the networks that the lab tests the candidate with, why Cilium is one of
     them, or None). FactError."""
+    if is_minor(version, latest):
+        return [CALICO, CILIUM], ("%s is a minor: it needs a lab test with each of the two networks, and one on "
+                                  "three control planes" % version)
     for since, image in _steps(facts, version, latest):
         whys = _moves_cilium(facts, version, since, image)
         if whys:
@@ -600,7 +628,7 @@ def tests_of(facts, version, latest):
 Said = collections.namedtuple("Said", "cni state run person why")
 
 
-def _say(found, kind, version, cni, since, turn):
+def _say(found, kind, version, cni, since, turn, can=True):
     name = CHECK[CALICO] + WITH[cni]
     # The run of the other test is not the one that says something of this one.
     own = found.open if found.open and (test_of(found.open) or (kind, version, cni))[2] == cni else None
@@ -619,15 +647,15 @@ def _say(found, kind, version, cni, since, turn):
     if found.word == PASSED:
         return Said(cni, GREEN, found.run, False, None)
     return Said(cni, RUNNING if found.at_work else WAITING, found.at_work or own or found.run,
-                not found.open and found.tries >= TRIES,
-                "%s: %s" % (waits, _why_waiting(found, kind, version, cni, turn)))
+                not found.open and (found.tries >= TRIES or not can),
+                "%s: %s" % (waits, _why_waiting(found, kind, version, cni, turn, can)))
 
 
-def _spare(facts, version, kind):
+def _spare(facts, version, kind, minor):
     """(the green Look of the test on three control planes, or None; [what to say of it]),
     while no release of this class waits for it: a red one holds nothing. Nor does a fact
     about it that is missing."""
-    if CONTROLS in tests_for(kind):
+    if CONTROLS in tests_for(kind, minor):
         return None, []
     try:
         found = look(facts, version, kind, CONTROLS)
@@ -661,15 +689,16 @@ def verdict(facts, version, latest, kind, since):
     try:
         needed, why = need(facts, version, latest, kind)
         tests, second = tests_of(facts, version, latest)
-        tests = tests + [CONTROLS] * (kind in CONTROLS_FOR)
-        found = {cni: look(facts, version, kind, cni) for cni in tests_for(kind)}
+        minor = is_minor(version, latest)
+        tests = tests + [CONTROLS] * (minor or kind in CONTROLS_FOR)
+        found = {cni: look(facts, version, kind, cni, minor) for cni in tests_for(kind, minor)}
     except FactError as exc:
         return Verdict(["could not check: %s" % exc], [], [], [], None)
-    spare, spare_lines = _spare(facts, version, kind)
+    spare, spare_lines = _spare(facts, version, kind, minor)
     said, turn = [], True
     for cni, one in found.items():
         if (needed and cni in tests) or one.word or (one.again and cni not in tests):
-            said.append(_say(one, kind, version, cni, since, turn))
+            said.append(_say(one, kind, version, cni, since, turn, can_run(facts.repo_path, cni)))
             turn = turn and one.word == PASSED
     lines = ([second] if second else []) + spare_lines
 
@@ -704,8 +733,9 @@ def due(facts, version, latest, kind):
     gone = [name for name in FILES[kind] if name not in files]
     if gone:
         return None, "%s has no asset %s" % (version, " and no ".join(gone))
-    tests = tests_of(facts, version, latest)[0] + [CONTROLS] * (kind in CONTROLS_FOR)
-    found = {cni: look(facts, version, kind, cni) for cni in tests_for(kind)}
+    minor = is_minor(version, latest)
+    tests = tests_of(facts, version, latest)[0] + [CONTROLS] * (minor or kind in CONTROLS_FOR)
+    found = {cni: look(facts, version, kind, cni, minor) for cni in tests_for(kind, minor)}
     for cni, one in found.items():
         if one.word == FAILED:
             return None, ("the lab test%s of %s failed (%s), and a test that failed never starts again by "
@@ -714,9 +744,12 @@ def due(facts, version, latest, kind):
         one = found[cni]
         if one.word == PASSED:
             continue
-        why = "%s%s: %s" % (version, WITH[cni], _why_waiting(one, kind, version, cni))
+        can = can_run(facts.repo_path, cni)
+        why = "%s%s: %s" % (version, WITH[cni], _why_waiting(one, kind, version, cni, can=can))
         if one.open:
             return None, why + ", and one is enough"
+        if not can:
+            return None, why
         return cni if one.tries < TRIES else None, why
     return None, "%s has a green lab test of its files (%s)" % (
         version, " and ".join(found[cni].run["html_url"] for cni in tests))
