@@ -514,33 +514,6 @@ def test_every_pin_of_the_real_manifest_can_move(tmp_path):
     assert "e" * 64 in new                                          # TopoLVM's digest
 
 
-def test_a_new_calico_waits_and_keeps_nothing_else_back(tmp_path):
-    """The real policy and holds, with one more patch of everything: as long as
-    Calico has `line: none`, a person reads why, and nothing is red for it.
-    Delete this test with that line."""
-    moves, policy = everything_moves(tmp_path)[2:]
-    if policy["components"]["calico"].get("line") != "none":
-        return
-    pins = {move["pin"] for move in moves}
-    assert "metallb.version" in pins and not [pin for pin in pins if pin.startswith("calico")]
-    repo, facts = tmp_path / "repo", tmp_path / "facts"
-    shutil.copy(os.path.join(REPO, HOLDS), repo / HOLDS)
-    (facts / "charts").mkdir()
-    (facts / "charts" / "plan.json").write_text('{"renders": [], "changes": []}')
-    args = ["--today", TODAY, "--facts", facts, "--repo", repo, "--verdict", facts / "red.json"]
-    pull = run("cluster-bump", "decide", *args, "--output", tmp_path, "--run-url", RUN_URL).stdout
-    red = json.loads((facts / "red.json").read_text())["red"]
-    run("watch", *args)
-    [updates] = [section for section in json.loads((facts / "red.json").read_text())["sections"]
-                 if section["title"] == "Component updates"]
-    assert not [reason for reason in red + updates["red"] if "calico" in reason]
-    for lines in (pull.splitlines(), updates["lines"],
-                  json.loads((tmp_path / "bump.json").read_text())["body"].splitlines()):
-        [line] = [line for line in lines if re.search(r"\bcalico v", line)]
-        assert "held until" in line.lower()
-        assert "gpillon/k4all-operator#213" in line and "gpillon/k4all-operator#214" in line
-
-
 # --- the pull request ------------------------------------------------------------
 WEB_FLOW = "noreply@github.com"       # the committer of what GitHub itself commits
 
