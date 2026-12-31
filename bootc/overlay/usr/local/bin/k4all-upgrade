@@ -37,13 +37,19 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 
 TOOL_VERSION = "1"
+# This tool, taken from a staged image, does the work on Kubernetes for the
+# older tool of a node that enters its release (ADR-0030). The word, the two
+# commands that go with it and what they answer are a contract with published
+# releases: what changes it gets another word.
+KUBERNETES_WORK = "kubernetes-work"
 CAPABILITIES = ["stage-download-only", "kubeadm-from-staged", "sync-manifest",
-                "node-annotation", "upgrade-target"]
+                "node-annotation", "upgrade-target", KUBERNETES_WORK]
 
 STATE_DIR = "/var/lib/k4all/upgrade"
 CONFIG_FILE = "/etc/k4all-upgrade.yaml"
@@ -59,6 +65,7 @@ KUBELET_FLAG_FILES = ("/var/lib/kubelet/kubeadm-flags.env",
                       "/etc/sysconfig/kubelet")
 OSTREE_REPO = "/sysroot/ostree/repo"
 IMAGE_CACHE_DIR = "/usr/local/share/k4all-images"
+TOOL_IN_IMAGE = "/usr/local/bin/k4all-upgrade"
 
 ANNOTATION_IN_PROGRESS = "k4all.magesgate.com/upgrade-in-progress"
 # The ClusterUpgrade protocol (contract with the k4all-operator, which holds
@@ -184,6 +191,9 @@ KUBEADM_ETCD_MINUTES = 10
 # more, KUBEADM_ETCD_MINUTES and 15 s each: 3 h 45 min on one control plane. A
 # kubeadm that is killed before that leaves etcd without its data put back.
 KUBEADM_TIMEOUT = 4 * 3600
+# For the staged tool's answer to `capabilities`: it starts and reads its
+# settings, nothing more.
+CAPABILITIES_TIMEOUT = 60
 # Seconds between two preflight checks of /readyz and of the nodes.
 READY_POLL_SECONDS = 10
 # What kubectl prints when no API server answered, or none that has its etcd.
@@ -1188,6 +1198,8 @@ class Host:
 
     def __init__(self, root="/"):
         self.root = root
+        # The open file of the node's Lock while this tool holds it.
+        self.lock_fd = None
 
     # --- files -----------------------------------------------------------
     def path(self, p):
@@ -1289,6 +1301,19 @@ class Host:
         except (subprocess.TimeoutExpired, OSError):
             return b""
         return proc.stdout if proc.returncode == 0 else b""
+
+    def run_tool(self, argv):
+        """Run another k4all-upgrade that works for this one, and return its
+        exit code. It writes its own lines to the terminal or the journal,
+        as the work takes minutes. It gets the open lock file: when this
+        tool is killed, the node stays locked until the other one is done."""
+        held = () if self.lock_fd is None else (self.lock_fd,)
+        try:
+            return subprocess.run(argv, check=False, stdin=subprocess.DEVNULL,
+                                  pass_fds=held).returncode
+        except OSError as exc:
+            self.log("cannot start %s: %s" % (" ".join(argv), exc))
+            return 127
 
     def now(self):
         return datetime.datetime.now()
@@ -2776,6 +2801,12 @@ def start_next_hop(state):
     }
     state["phase"] = "PREFLIGHT"
     state["rollbacks"] = 0
+
+
+# In a hop: which release's tool does the work on Kubernetes before the reboot,
+# and how it ended: {"tool": "v2.9.0", "result": "done" or "failed",
+# "reason": "..."}. No result: it is at work, or it was stopped.
+WORK_KEY = "kubernetesWork"
 
 
 def put_on_hold(host, state, reason, code=None, recheck=False,
@@ -5381,6 +5412,96 @@ class Upgrader:
         # (check_staged_hop).
         hop["clusterChanged"] = True
         save_state(host, state)
+        tool = None if hop.get("ownTool") else self._staged_tool(hop)
+        if tool:
+            self._hand_over(state, tool)
+            return
+        hop[WORK_KEY] = {"tool": hop["from"]}
+        self.kubernetes_work(state, current)
+        hop[WORK_KEY]["result"] = "done"
+
+    @staticmethod
+    def _tool_argv(host, path, *args):
+        """The k4all-upgrade at ``path``, with the Python that runs this one:
+        nothing in /var has to be executable. -I: no module from beside the
+        file, or from the environment, takes the place of Python's own."""
+        root = [] if host.root in ("", "/") else ["--root", host.root]
+        return [sys.executable or "/usr/bin/python3", "-I", host.path(path)] \
+            + root + list(args)
+
+    def _staged_tool(self, hop):
+        """The path of the k4all-upgrade of the release that the node enters,
+        when that one can do the work on Kubernetes here (ADR-0030). None
+        when it cannot, for whatever reason: nothing is changed yet, so this
+        tool does the work itself, as it did before there was a choice."""
+        host = self.host
+        path = "%s/bin/k4all-upgrade-%s" % (STATE_DIR, hop["to"])
+        try:
+            staged = _deployment(bootc_status(host), "staged")
+            if not staged or not _same_image(staged, hop["image"]):
+                raise UpgradeError("the staged image is not the one of the hop")
+            data = host.run_bytes(
+                ["ostree", "--repo=" + host.path(OSTREE_REPO), "cat",
+                 str((staged.get("ostree") or {}).get("checksum")),
+                 TOOL_IN_IMAGE], timeout=300)
+            if not data:
+                raise UpgradeError("not readable from the staged image")
+            self._write_binary(path, data)
+            answer = host.run(self._tool_argv(host, path, "capabilities"),
+                              check=False, timeout=CAPABILITIES_TIMEOUT)
+            if answer.returncode != 0:
+                raise UpgradeError("it does not say what it can: %s"
+                                   % (short_message(answer.stderr)[-300:]
+                                      or "exit code %d" % answer.returncode))
+            if KUBERNETES_WORK not in json.loads(
+                    answer.stdout.splitlines()[-1])["capabilities"]:
+                raise UpgradeError("it does not know %s" % KUBERNETES_WORK)
+        except Exception as exc:  # pylint: disable=broad-except
+            host.log("the k4all-upgrade of %s cannot do the work on Kubernetes "
+                     "here (%s): the one of %s does it"
+                     % (hop["to"], str(exc) or type(exc).__name__, hop["from"]))
+            return None
+        return path
+
+    def _hand_over(self, state, tool):
+        """Let the ``tool`` of the release that the node enters do the work on
+        Kubernetes, and wait for it. While it works it alone writes the state
+        file. Its answer is in the hop; phase, plan and HOLD stay this
+        tool's. Without a "done" the hop goes to HOLD: from here on the
+        cluster may be half way, so nobody else goes on by itself."""
+        host, hop = self.host, state["hop"]
+        hop[WORK_KEY] = {"tool": hop["to"]}
+        save_state(host, state)
+        host.log("the k4all-upgrade of %s does the work on Kubernetes"
+                 % hop["to"])
+        code = host.run_tool(self._tool_argv(host, tool, KUBERNETES_WORK,
+                                             "--to", hop["to"]))
+        try:
+            answer = load_state(host)["hop"]
+            if all(answer.get(k) == hop.get(k)
+                   for k in ("from", "to", "startedAt")):
+                hop.update(answer)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            host.log("cannot read what it wrote into %s: %s"
+                     % (state_path(), exc))
+        work = hop[WORK_KEY] if isinstance(hop[WORK_KEY], dict) else {}
+        if code != 0 or work.get("result") != "done":
+            raise UpgradeError("the k4all-upgrade of %s, before the reboot: %s"
+                               % (hop["to"], work.get("reason") or
+                                  "it stopped without an answer (exit code %d). "
+                                  "After `k4all-upgrade clear-hold`, `k4all-"
+                                  "upgrade resume --own-tool` does this step "
+                                  "with the one of %s" % (code, hop["from"])))
+        host.log("the work on Kubernetes is done: the k4all-upgrade of %s goes "
+                 "on" % hop["from"])
+
+    def kubernetes_work(self, state, current):
+        """The hooks for the Kubernetes minors after ``current`` and kubeadm.
+        The tool of the release that the node enters runs this, on the system
+        of the one that it leaves: only what that system has may be used
+        here (ADR-0030). It can run again after it stopped half way."""
+        host, hop = self.host, state["hop"]
+        target = hop["kubernetes"]
         role = self._role()
         self._run_hooks(current, target, role)
         kubeadm = self.kubeadm_from_staged(target)
@@ -7258,6 +7379,9 @@ class Upgrader:
         state["history"].append({"from": hop["from"], "to": hop["to"],
                                  "result": "ok",
                                  "at": host.now().isoformat(timespec="seconds")})
+        work = hop.get(WORK_KEY)
+        if work:
+            state["history"][-1]["kubernetesBy"] = work.get("tool")
         # Only what is still true after the hop: the preflight's advice
         # ("Stop them before the hop") is over once the hop is (#119).
         warning = history_warning(hop)
@@ -8772,6 +8896,10 @@ def _print_upgrade(state, version):
     if state.get("hop"):
         print("Hop:       %s -> %s (%s)" % (state["hop"]["from"], state["hop"]["to"],
                                            state["hop"]["kind"]))
+    work = (state.get("hop") or {}).get(WORK_KEY)
+    if work:
+        print("Kubernetes: %s, by the k4all-upgrade of %s"
+              % (state["hop"].get("kubernetes"), work.get("tool")))
     if state.get("pending"):
         print("Then:      %s" % " -> ".join(r["version"] for r in state["pending"]))
     warnings = hop_warnings(state.get("hop"))
@@ -9287,11 +9415,44 @@ def cmd_resume(host, cfg, args, upgrader):
             return 0
     elif not args.boot:
         upgrader.report(state)      # the agent may have said Stopped
+    if args.own_tool and state.get("hop"):
+        state["hop"]["ownTool"] = True      # for the rest of this hop
+        host.log("the k4all-upgrade of %s does the work on Kubernetes in this "
+                 "hop" % state["hop"]["from"])
+        save_state(host, state)
     upgrader.by_hand = not args.boot
     upgrader.drive(state)
     if state.get("waiting") and state.get("mode") == "run":
         host.log("the hop still waits%s" % how_it_goes_on(state))
     return 1 if state.get("hold") else 0
+
+
+def cmd_kubernetes_work(host, cfg, args, upgrader):
+    """The work on Kubernetes before the reboot, for the k4all-upgrade of the
+    release that the node leaves (Upgrader._hand_over), which holds the lock
+    and waits. The hop comes from the state file, and the answer goes into
+    it. Everything else in there is the other tool's."""
+    state = load_state(host) or {}
+    hop = state.get("hop") or {}
+    if tool_running(host) is not True or state.get("phase") != "PRE_REBOOT" \
+            or hop.get("to") != args.to or not hop.get(WORK_KEY):
+        raise UpgradeError("%s is a step of a hop: only the k4all-upgrade that "
+                           "runs the hop starts it" % KUBERNETES_WORK)
+    try:
+        upgrader.kubernetes_work(state, upgrader._kubernetes_now(hop))
+    except Exception as exc:  # pylint: disable=broad-except
+        # Also an error of this tool: the reason is on the Node then, and not
+        # only in this node's journal.
+        known = isinstance(exc, UpgradeError)
+        hop[WORK_KEY].update(result="failed", reason=str(exc) if known else
+                             "%s: %s" % (type(exc).__name__, exc))
+        save_state(host, state)
+        if not known:
+            traceback.print_exc()
+        return 1
+    hop[WORK_KEY]["result"] = "done"
+    save_state(host, state)
+    return 0
 
 
 def _may_retry_parked(host, cfg, upgrader, state):
@@ -10317,6 +10478,9 @@ def build_parser():
     p = sub.add_parser("resume", help="continue an upgrade (used at boot); "
                        "a hop that waits gets one try now")
     p.add_argument("--boot", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--own-tool", action="store_true",
+                   help="do the work on Kubernetes before the reboot with this "
+                   "tool, not with the one of the release that the node enters")
     sub.add_parser("agent", help="follow the k4all-operator's upgrade-target "
                    "(used by k4all-upgrade-agent.timer)")
     p = sub.add_parser("clear-hold", help="clear a HOLD after fixing its cause")
@@ -10356,6 +10520,11 @@ def build_parser():
                    % KUBEADM_CONFIG_FILE)
     p.add_argument("--wait", type=int, default=0, metavar="SECONDS",
                    help="wait up to SECONDS for it (default: 0)")
+    # For the tool of an older release, which starts this one from its staged
+    # image (ADR-0030). No help text: nobody types them.
+    sub.add_parser("capabilities")
+    p = sub.add_parser(KUBERNETES_WORK)
+    p.add_argument("--to", required=True)
     return parser
 
 
@@ -10374,6 +10543,12 @@ def main(argv=None, host=None):
         if args.command == "check-endpoint":
             # no lock: before the node is in a cluster, nothing else runs
             return cmd_check_endpoint(host, cfg, args, upgrader)
+        if args.command == "capabilities":
+            print(json.dumps({"capabilities": CAPABILITIES}))
+            return 0
+        if args.command == KUBERNETES_WORK:
+            # no lock: the tool that calls this one holds it
+            return cmd_kubernetes_work(host, cfg, args, upgrader)
         handlers = {"plan": cmd_plan, "run": cmd_run, "auto": cmd_auto,
                     "resume": cmd_resume, "clear-hold": cmd_clear_hold,
                     "sync-manifest": cmd_sync_manifest, "agent": cmd_agent}
@@ -10383,7 +10558,8 @@ def main(argv=None, host=None):
             # Every minute: when a hop or a resume is running, it is the one
             # publishing the phases. Skip this pass.
             try:
-                with Lock(host):
+                with Lock(host) as lock:
+                    host.lock_fd = lock.fh.fileno()
                     return cmd_agent(host, cfg, args, upgrader)
             except LockBusy:
                 host.log("agent: another k4all-upgrade is running; skipped")
@@ -10392,7 +10568,8 @@ def main(argv=None, host=None):
         if args.command in OUTLIVES_ITS_TERMINAL:
             outlive_the_terminal()
         try:
-            with Lock(host, wait):
+            with Lock(host, wait) as lock:
+                host.lock_fd = lock.fh.fileno()
                 return handlers[args.command](host, cfg, args, upgrader)
         except LockBusy:
             if args.command != "auto":

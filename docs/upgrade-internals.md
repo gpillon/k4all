@@ -5,7 +5,9 @@ Nobody needs this page to upgrade a cluster. It says what `k4all-upgrade` and th
 ## What a hop does
 
 The tool of the release that the node **leaves** makes the hop up to the reboot, and the one of the new release goes on after
-it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)).
+it ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)). In a hop that leaves v2.8.7 or a later release, the new tool
+also does the work on Kubernetes before the reboot ([ADR-0030](adr/0030-the-new-tool-does-the-kubernetes-work-before-the-reboot.md)):
+step 4 below.
 
 **In a ClusterUpgrade a node that runs v2.8.6 or later downloads the image before the operator cordons and drains it**, so that
 it is away for the reboot only. The k4all-operator (v0.9.0 or later) asks one node at a time, once nothing of the node before
@@ -38,6 +40,12 @@ it is waited for. The node makes the checks that the hop makes before its own do
 4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
    the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
    supports that. After a HOLD here, `kubeadm` runs again, unless it had ended well.
+   - From v2.8.7 the tool of the **new** release does this step. The old one takes it from the staged image, asks it whether
+     it can, starts it and waits. So a new release can repair a fault in this step for the nodes that go to it. When the new
+     tool cannot, for example because its release is older than v2.8.7, the old one does the step itself. The log and
+     `k4all-upgrade status` say which one it was: `Kubernetes: 1.37.1, by the k4all-upgrade of v2.9.0`.
+   - When the new tool fails, the node stops in HOLD, and no other tool goes on by itself: see
+     [the message](upgrade-stopped.md#the-k4all-upgrade-of--before-the-reboot).
    - `kubeadm` restarts etcd. From v2.8.5 it waits 10 minutes for it, not 2: with many PVCs on the node etcd comes back late.
      The tool writes this into `/var/lib/k4all/upgrade/kubeadm-upgrade.yaml`, and tries a `kubeadm` that failed once more.
    - From v2.8.5 the tool then asks the API server of this node for its version, not the API address of the cluster, where
