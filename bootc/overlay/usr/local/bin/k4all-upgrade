@@ -308,6 +308,8 @@ VALID_ALLOW = ("patch", "minor")
 # that asked for the turn in the same moment steps back.
 TURN_LOOKS = 4
 TURN_SECONDS = 5
+NO_NODES = ("cannot list the Nodes, to see whether another control plane is in a "
+            "hop")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
@@ -4895,16 +4897,20 @@ class Upgrader:
         if self._role() not in ("bootstrap", "control") \
                 or not self._kubeconfig():
             return
-        nodes, forbidden = self._list_nodes()
-        others = turns_of_others(nodes, me)
-        mine = next((n for n in nodes or [] if _name_of(n) == me), None)
-        if hop.get("turn") and not others and (
-                forbidden or _annotations_of(mine).get(ANNOTATION_TURN)):
-            return
+        for _ in range(TURN_LOOKS + 1):
+            problem, (nodes, forbidden) = self._nodes_listed()
+            if problem:
+                raise NotYet(problem)
+            others = turns_of_others(nodes, me)
+            mine = next((n for n in nodes or [] if _name_of(n) == me), None)
+            if not hop.get("turn") or not (
+                    forbidden or _annotations_of(mine).get(ANNOTATION_TURN)):
+                break
+            if not others:
+                return
+            # It asked in the moment this one got it, and steps back.
+            host.sleep(TURN_SECONDS)
         hop.pop("turn", None)
-        if nodes is None and not forbidden:
-            raise NotYet("cannot list the Nodes, to see whether another control "
-                         "plane is in a hop")
         if others:
             raise NotYet(turn_message(others[0]))
         if not self.patch_annotations({ANNOTATION_TURN: hop["to"]}):
@@ -4925,9 +4931,13 @@ class Upgrader:
             if others and _name_of(others[0]) < me:
                 break
         self.patch_annotations({ANNOTATION_TURN: None})
-        raise NotYet(turn_message(others[0]) if others else
-                     "cannot list the Nodes, to see whether another control "
-                     "plane is in a hop")
+        raise NotYet(turn_message(others[0]) if others else NO_NODES)
+
+    def _nodes_listed(self):
+        """(problem, _list_nodes()), for _wait_for."""
+        nodes, forbidden = self._list_nodes()
+        return (NO_NODES if nodes is None and not forbidden else None,
+                (nodes, forbidden))
 
     def _turn_before_kubeadm(self, state):
         """The turn, right before the cluster changes. The hop has it since its
@@ -4935,11 +4945,15 @@ class Upgrader:
         another control plane has it now, the hop goes back to its start and
         waits there: nothing changed yet."""
         hop = state["hop"]
+        if self._role() in ("bootstrap", "control") and self._kubeconfig():
+            # it can be starting, after a reboot in the middle of this phase
+            self._wait_for(self._nodes_listed)
         try:
             self.take_turn(state)
         except NotYet as exc:
             if hop.get("clusterChanged"):
                 raise UpgradeError(str(exc)) from exc
+            hop.pop("turn", None)
             self.resume_operator(hop)
             self.annotate(None)
             state["phase"] = "PREFLIGHT"
@@ -8771,9 +8785,9 @@ def cmd_status(host, cfg, args, upgrader):
     # Outside a plan, any verdict for a release after the one booted. After a
     # cluster patch, any for a release after that one: this node has no hop to
     # it. A newer release of the cluster can also be the one of a hop that
-    # another control plane does first: it syncs the manifest before it reports the
-    # release. A patch is synced only when every node runs the same release and
-    # none is at work, so until then the verdict stays as it is.
+    # another control plane does first: it syncs the manifest before it reports
+    # the release. A patch is synced only when every node runs the same release
+    # and none is at work, so until then the verdict stays as it is.
     done, ahead = version, ""
     runs = (cluster or {}).get("release")
     if is_version(str(runs or "")) and is_version(version) \

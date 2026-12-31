@@ -121,8 +121,8 @@ When `kubeadm upgrade apply` did not end on the first one, the next control plan
 
 ### The hop into v2.9.0
 
-Up to its reboot a hop runs with the `k4all-upgrade` of the release that the node leaves. That of v2.8.x and older knows no turn,
-and runs `kubeadm upgrade apply` on the bootstrap node only. So for the hop into v2.9.0, which brings Kubernetes 1.37, and for
+The `k4all-upgrade` of the release that a node leaves decides whether its hop starts. That of v2.8.x and older knows no turn,
+and lets only the bootstrap node take the cluster to a new Kubernetes. So for the hop into v2.9.0, which brings Kubernetes 1.37, and for
 every hop before it:
 
 - the bootstrap node goes first, with a ClusterUpgrade too;

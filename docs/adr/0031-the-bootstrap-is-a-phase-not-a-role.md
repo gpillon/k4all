@@ -80,10 +80,11 @@ command does on this node all that `kubeadm upgrade node` does.
 
 - An upgrade of Kubernetes needs no node that created the cluster. A cluster that
   lost it needs its Node deleted, and nothing else.
-- The work before the reboot runs with the tool of the release that a node leaves
-  ([ADR-0004](0004-one-upgrade-tool-in-every-release.md)). So the hop **into**
-  v2.9.0, which brings a new Kubernetes minor, still needs the bootstrap node.
-  The operator keeps it first as long as a control plane runs an older release.
+- The PREFLIGHT, which says who may start, is the one of the release that a node
+  leaves ([ADR-0004](0004-one-upgrade-tool-in-every-release.md)). So the hop
+  **into** v2.9.0, which brings a new Kubernetes minor, still needs the bootstrap
+  node. The operator keeps it first as long as a control plane runs an older
+  release.
 - A control plane that is off, or that stopped in its hop, holds the hops of all
   others until a person decides. That is wanted: with three control planes, the
   second one that breaks takes etcd with it.

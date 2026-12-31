@@ -226,7 +226,7 @@ def interleave(schedule, dies=None):
             patch_annotations=lambda changes: call(lambda: patch(changes)))
         me._cluster_nodes = lambda: call(lambda: [
             {"metadata": {"name": n, "annotations": dict(notes[n])}} for n in notes])
-        me._list_nodes = lambda: (me._cluster_nodes(), False)
+        me._nodes_listed = lambda: (None, (me._cluster_nodes(), False))
         return me
 
     def run(name):
@@ -357,6 +357,22 @@ def test_a_hold_that_changed_nothing_gives_the_turn_back(cluster, monkeypatch):
     assert kubeadm(c.c1) == ["node"]
 
 
+def test_who_has_the_turn_keeps_it_while_another_one_asks(cluster, monkeypatch):
+    # c1 looked before c2 wrote its turn, and wrote its own after c2 looked
+    c = cluster(c1="control", c2="control")
+    real, slept = ku.Upgrader.pre_reboot, []
+
+    def meanwhile(self, state):
+        c.c1.annotations[TURN] = NEW_KUBERNETES
+        self.host.sleep = lambda seconds: (
+            slept.append(seconds), c.c1.annotations.pop(TURN, None))
+        return real(self, state)
+    monkeypatch.setattr(ku.Upgrader, "pre_reboot", meanwhile)
+    st = start(c.c2, NEW_KUBERNETES)
+    assert (st["phase"], slept[0]) == ("REBOOT", ku.TURN_SECONDS)
+    assert kubeadm(c.c2) == ["apply"] and c.c2.annotations[TURN] == NEW_KUBERNETES
+
+
 def test_a_node_that_lost_its_turn_after_kubeadm_does_not_go_on(cluster):
     # its Node was deleted and made again, and another one took over
     c = cluster(c1="control", c2="control")
@@ -374,6 +390,37 @@ def test_a_node_that_lost_its_turn_after_kubeadm_does_not_go_on(cluster):
     end(c.c2)
     run_cli(c.c1, "clear-hold")
     assert run_cli(c.c1, "resume") == 0 and kubeadm(c.c1) == ["node"]
+
+
+def test_a_silent_api_costs_no_turn(cluster):
+    """`resume` in the middle of kubeadm, while the API server is away."""
+    c = cluster(c1="control", c2="control")
+    heal = kubeadm_fails(c.c1, True)
+    start_on_hold(c.c1)
+    real, asked = ku.Upgrader._list_nodes, []
+
+    def list_nodes(self):
+        asked.append(self.host.name)
+        return (None, False) if silent(len(asked)) else real(self)
+    ku.Upgrader._list_nodes = list_nodes
+    try:
+        silent = bool                           # it does not come back
+        run_cli(c.c1, "clear-hold")
+        assert run_cli(c.c1, "resume") == 1
+        st = ku.load_state(c.c1)
+        assert st["hold"]["reason"].startswith(ku.NO_NODES + " (still after ")
+        assert st["hop"]["turn"] and c.c1.annotations[TURN] == NEW_KUBERNETES
+        asked.clear()
+        silent = lambda times: times < 3        # noqa: E731  it was starting
+        heal()
+        run_cli(c.c1, "clear-hold")
+        assert run_cli(c.c1, "resume") == 0
+    finally:
+        ku.Upgrader._list_nodes = real
+    waits(c.c2)
+    end(c.c1)
+    hop(c.c2, NEW_KUBERNETES)
+    assert kubeadm(c.c2) == ["node"]
 
 
 def test_the_first_one_goes_back_to_the_image_before(cluster):
