@@ -143,6 +143,23 @@ compare_releases() {
     fi
 }
 
+# The CRD of k4all v2.9.0 has no spec.ingress.nginx: once it is applied the API
+# server drops that key. So its settings move to spec.ingress.traefik before,
+# as in an upgrade (k4all-operator#267). The CRD of a cluster from before v2.4.0
+# has no spec.ingress.traefik that could take them: the log keeps the address.
+move_ingress_settings() {
+    local address
+    if [ "$(compare_releases "$CLUSTER_RELEASE" v2.4.0)" != older ]; then
+        /usr/local/bin/k4all-upgrade sync-manifest --settings-only \
+            || die "the cluster did not go forward from $CLUSTER_RELEASE to $1: spec.ingress.nginx of its ClusterConfig did not move to spec.ingress.traefik"
+        return 0
+    fi
+    address=$(kubectl get clusterconfigs -o jsonpath='{.items[*].spec.ingress.nginx.dedicatedIP}') \
+        || die "cannot read the ClusterConfig of the restored cluster"
+    [ -z "$address" ] \
+        || echo "WARNING: the ingress controller of this cluster had the dedicated IP $address. When spec.ingress.traefik.dedicatedIP of the ClusterConfig does not have it at the end, set it there"
+}
+
 # The ClusterConfig stays in every case. A release that is older than this
 # node's goes forward: first the operator with its CRDs, from this image, then
 # the ReleaseManifest, by the tool that does it in an upgrade. It keeps what is
@@ -154,6 +171,7 @@ continue_restored_cluster() {
     case "$(compare_releases "$CLUSTER_RELEASE" "$release")" in
         older)
             echo "Its release goes forward: $CLUSTER_RELEASE -> $release"
+            move_ingress_settings "$release"
             deploy_operator
             update_topolvm_after_pool_rename
             /usr/local/bin/k4all-upgrade sync-manifest --no-wait \

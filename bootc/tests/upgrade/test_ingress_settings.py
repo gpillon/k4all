@@ -145,6 +145,20 @@ def test_a_second_run_writes_nothing(cluster):
     assert len(written(host)) == commands and ingress_of(host) == MOVED
 
 
+def test_the_settings_alone_for_a_restored_cluster(cluster):
+    """deploy-operator.sh applies the new CRDs itself, before the sync."""
+    host = cluster()
+    assert run_cli(host, "sync-manifest", "--settings-only") == 0
+    assert ingress_of(host) == MOVED and operator_of(host) == "v0.8.0"
+    assert host.rm_patches == [] and host.applied_manifests == []
+
+
+def test_the_settings_alone_say_when_they_do_not_move(cluster):
+    host = cluster()
+    host.config_patch_fails = REFUSED
+    assert run_cli(host, "sync-manifest", "--settings-only") == 2
+
+
 def test_an_edit_made_meanwhile_is_not_lost(cluster):
     host = cluster()
 

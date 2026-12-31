@@ -185,10 +185,36 @@ def test_an_older_restored_cluster_goes_forward_and_keeps_its_settings(node, rel
     assert proc.returncode == 0, proc.stdout + proc.stderr
     # The CRDs come with the operator, before the objects of the new release.
     changes = [c for c in node.ran() if c.startswith(("kubectl apply", "k4all-upgrade"))]
-    assert len(changes) == 2 and changes[0].endswith("k4all-operator-install.yaml")
-    assert changes[1] == "k4all-upgrade sync-manifest --no-wait"
+    # The settings that the new CRDs do not have move before them.
+    assert len(changes) == 3 and changes[1].endswith("k4all-operator-install.yaml")
+    assert changes[0] == "k4all-upgrade sync-manifest --settings-only"
+    assert changes[2] == "k4all-upgrade sync-manifest --no-wait"
     assert "goes forward: %s -> %s" % (release, image) in proc.stdout
     assert done(node) and node.stopped() is None
+
+
+def test_the_new_crds_wait_for_the_settings_that_they_drop(node):
+    """The CRD of k4all v2.9.0 has no spec.ingress.nginx (k4all-operator#267)."""
+    cluster(node, "v2.8.5", image="v2.9.0")
+    tool(node, 2)
+    assert node.run(DEPLOY).returncode == 1
+    assert "spec.ingress.nginx of its ClusterConfig did not move" in node.stopped()
+    assert applied(node) == [] and not done(node)
+    assert synced(node) == ["k4all-upgrade sync-manifest --settings-only"]
+
+
+@pytest.mark.parametrize("address", ["198.51.100.40", ""])
+def test_a_cluster_from_before_traefik_gets_its_dedicated_ip_in_the_log(node, address):
+    """Its CRD has no spec.ingress.traefik: a copy there would be dropped."""
+    cluster(node, "v2.3.1", image="v2.9.0")
+    path = node.bin / "kubectl"
+    path.write_text(path.read_text().replace('case "$*" in', """case "$*" in
+            "get clusterconfigs "*dedicatedIP*) printf '%%s' "%s" ;;""" % address, 1))
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0 and done(node), proc.stdout + proc.stderr
+    assert synced(node) == ["k4all-upgrade sync-manifest --no-wait"]
+    assert ("WARNING: the ingress controller of this cluster had the dedicated IP "
+            "198.51.100.40." in proc.stdout) is bool(address)
 
 
 def test_a_restored_cluster_that_does_not_go_forward_says_so_and_tries_again(node):
