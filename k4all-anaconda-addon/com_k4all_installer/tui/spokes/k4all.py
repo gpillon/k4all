@@ -4,13 +4,12 @@
 
 """K4All configuration spoke for Anaconda's text user interface."""
 
-import logging
-
 from simpleline.render.prompt import Prompt
 from simpleline.render.screen import InputState
 from simpleline.render.containers import ListColumnContainer
 from simpleline.render.widgets import CheckboxWidget, EntryWidget, TextWidget
 
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.ui.tui.spokes import NormalTUISpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 
@@ -18,16 +17,21 @@ from com_k4all_installer.api_endpoint import (
     API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
 )
 from com_k4all_installer.categories.k4all import K4AllCategory
+from com_k4all_installer.completeness import missing_settings, nobody_is_there, report
 from com_k4all_installer.constants import K4ALL, VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES
+from com_k4all_installer.tui import questions
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 __all__ = ["K4AllSpoke"]
 
 _ = lambda x: x
 N_ = lambda x: x
 
+TITLE = N_("K4All Kubernetes")
 _API_HOST_VALUES = ("false", "true", "short")
+_POD_NETWORK = "10.100.0.1/18"
+_SERVICE_NETWORK = "10.96.0.0/16"
 
 
 class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
@@ -37,7 +41,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.title = N_("K4All Kubernetes")
+        self.title = TITLE
         self._k4all_module = None
         try:
             self._k4all_module = K4ALL.get_proxy()
@@ -55,9 +59,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         self._api_hostname = "false"
         self._custom_endpoint = ""
         self._api_control_ep = ""
-        self._api_control_subnet = ""
-        self._pod_network = "10.100.0.1/18"
-        self._service_network = "10.96.0.0/16"
+        self._pod_network = _POD_NETWORK
+        self._service_network = _SERVICE_NETWORK
         self._cilium_devices = ""
         self._cilium_gateway = False
         self._cilium_l2 = False
@@ -87,7 +90,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._api_hostname = self._k4all_module.ApiEndPointUseHostName
             self._custom_endpoint = self._k4all_module.CustomApiEndPoint
             self._api_control_ep = self._k4all_module.ApiControlEndpoint
-            self._api_control_subnet = self._k4all_module.ApiControlEndpointSubnetSize
             self._pod_network = self._k4all_module.PodNetwork
             self._service_network = self._k4all_module.ServiceNetwork
             self._cilium_devices = self._k4all_module.CiliumAdditionalDevices
@@ -125,10 +127,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                 EntryWidget(title=_("Control Plane VIP"),
                             value=self._api_control_ep if self._api_control_ep else _("(required!)")),
                 callback=self._change_api_control_ep)
-            self._container.add(
-                EntryWidget(title=_("VIP Subnet Size"),
-                            value=self._api_control_subnet if self._api_control_subnet else _("(required!)")),
-                callback=self._change_api_control_subnet)
 
         if self._role == "bootstrap":
             self._container.add(
@@ -171,7 +169,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                 if self._ingress_cilium:
                     self._container.add(
                         EntryWidget(title=_("  Cilium Dedicated IP"),
-                                    value=self._ingress_cilium_ip if self._ingress_cilium_ip else _("(cluster IP)")),
+                                    value=self._ingress_cilium_ip if self._ingress_cilium_ip else _("(required!)")),
                         callback=self._change_ingress_cilium_ip)
 
             if self._ingress_traefik and self._ingress_cilium:
@@ -222,7 +220,6 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._k4all_module.SetApiEndPointUseHostName(self._api_hostname)
             self._k4all_module.SetCustomApiEndPoint(self._custom_endpoint)
             self._k4all_module.SetApiControlEndpoint(self._api_control_ep)
-            self._k4all_module.SetApiControlEndpointSubnetSize(self._api_control_subnet)
             self._k4all_module.SetPodNetwork(self._pod_network)
             self._k4all_module.SetServiceNetwork(self._service_network)
             self._k4all_module.SetCiliumAdditionalDevices(self._cilium_devices)
@@ -232,8 +229,12 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             # Ingress
             self._k4all_module.SetIngressTraefikEnabled(self._ingress_traefik)
             self._k4all_module.SetIngressTraefikDedicatedIP(self._ingress_traefik_ip)
-            self._k4all_module.SetIngressCiliumEnabled(self._ingress_cilium)
-            self._k4all_module.SetIngressCiliumDedicatedIP(self._ingress_cilium_ip)
+            # The address of an ingress that is off is not written: the operator
+            # would set MetalLB up for it.
+            cilium_on = self._ingress_cilium and self._cni == "cilium"
+            self._k4all_module.SetIngressCiliumDedicatedIP(
+                self._ingress_cilium_ip if cilium_on else "")
+            self._k4all_module.SetIngressCiliumEnabled(cilium_on)
             is_cilium_default = self._ingress_default == "cilium"
             self._k4all_module.SetIngressTraefikDefault(not is_cilium_default)
             self._k4all_module.SetIngressCiliumDefault(is_cilium_default)
@@ -245,30 +246,11 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     @property
     def completed(self):
-        role = self._get_role()
-        if role not in ("bootstrap", "control", "worker"):
-            return False
-        if self._k4all_module:
-            try:
-                ha = self._k4all_module.HaType
-                if ha != "none":
-                    if not self._k4all_module.ApiControlEndpoint or not self._k4all_module.ApiControlEndpointSubnetSize:
-                        return False
-                if role == "bootstrap":
-                    traefik_on = self._k4all_module.IngressTraefikEnabled
-                    cilium_on = self._k4all_module.IngressCiliumEnabled
-                    if not traefik_on and not cilium_on:
-                        return False
-                    if traefik_on and cilium_on:
-                        n_ip = self._k4all_module.IngressTraefikDedicatedIP
-                        c_ip = self._k4all_module.IngressCiliumDedicatedIP
-                        if not n_ip and not c_ip:
-                            return False
-                        if n_ip and c_ip and n_ip == c_ip:
-                            return False
-            except Exception:
-                pass
-        return True
+        missing = missing_settings(self._k4all_module)
+        if missing and nobody_is_there():
+            # Anaconda stops now. Its last words are the titles of such pages.
+            self.title = f"{TITLE}: {report(missing)}"
+        return not missing
 
     def _get_role(self):
         if self._k4all_module is None:
@@ -289,9 +271,8 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             status = f"Role: {role}, CNI: {cni}"
             if ha != "none":
                 vip = self._k4all_module.ApiControlEndpoint
-                subnet = self._k4all_module.ApiControlEndpointSubnetSize
-                if vip and subnet:
-                    status += f", HA: {ha} (VIP: {vip}/{subnet})"
+                if vip:
+                    status += f", HA: {ha} (VIP: {vip})"
                 else:
                     status += f", HA: {ha} — VIP required!"
             if uses_node_name(role, self._k4all_module.ApiEndPointUseHostName, ha,
@@ -348,22 +329,24 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._api_hostname = vals[0]
 
     def _change_custom_endpoint(self, data):
-        self._custom_endpoint = ""
+        self._custom_endpoint = questions.ask(
+            _("Custom API endpoint"), questions.endpoint, _("found by k4all"))
 
     def _change_api_control_ep(self, data):
-        self._api_control_ep = ""
-
-    def _change_api_control_subnet(self, data):
-        self._api_control_subnet = ""
+        self._api_control_ep = questions.ask(
+            _("Control Plane VIP"), questions.address, _("no address"))
 
     def _change_pod_network(self, data):
-        self._pod_network = "10.100.0.1/18"
+        self._pod_network = questions.ask(
+            _("Pod Network CIDR"), questions.network, _POD_NETWORK) or _POD_NETWORK
 
     def _change_service_network(self, data):
-        self._service_network = "10.96.0.0/16"
+        self._service_network = questions.ask(
+            _("Service Network CIDR"), questions.network, _SERVICE_NETWORK) or _SERVICE_NETWORK
 
     def _change_cilium_devices(self, data):
-        self._cilium_devices = ""
+        self._cilium_devices = questions.ask(
+            _("Cilium Additional Devices, with commas between them"), questions.devices, _("none"))
 
     def _toggle_cilium_gateway(self, data):
         self._cilium_gateway = not self._cilium_gateway
@@ -378,13 +361,15 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         self._ingress_traefik = not self._ingress_traefik
 
     def _change_ingress_traefik_ip(self, data):
-        self._ingress_traefik_ip = ""
+        self._ingress_traefik_ip = questions.ask(
+            _("Traefik Dedicated IP"), questions.address, _("the cluster's address"))
 
     def _toggle_ingress_cilium(self, data):
         self._ingress_cilium = not self._ingress_cilium
 
     def _change_ingress_cilium_ip(self, data):
-        self._ingress_cilium_ip = ""
+        self._ingress_cilium_ip = questions.ask(
+            _("Cilium Dedicated IP"), questions.address, _("Cilium's ingress is off"))
 
     def _change_ingress_default(self, data):
         self._ingress_default = "cilium" if self._ingress_default == "traefik" else "traefik"

@@ -38,16 +38,36 @@ see [Before you upgrade](upgrade-checks.md).
 - **A node takes only the hop that `k4all-upgrade plan` shows next.** For another target it is on HOLD with
   `upgrade-reason: TargetRejected`, and nothing starts. Set a right one, and the node goes on within a minute.
 - **A HOLD in a hop** is repaired on the node: see [When an upgrade stops](upgrade-stopped.md). Then the ClusterUpgrade goes on
-  by itself. After `clear-hold --abandon` it does not: retry it, on the page or with
+  by itself. After `clear-hold --abandon` it does not: see [A step that you gave up](#a-step-that-you-gave-up).
+- **New [node settings](node-settings.md) and an upgrade never change a node at the same time.** The one that starts later
+  waits.
+
+What each node says about its hop is in [its annotations](upgrade-internals.md#what-a-node-says).
+
+### A step that you gave up
+
+After `sudo k4all-upgrade clear-hold --abandon` on one node, the operator does not ask that node again by itself. From
+v2.8.4 that stops the whole upgrade: no other node starts, and the cluster patch is not asked for. The ClusterUpgrade
+says `Failed`, and its message names the node. It goes on when you do one of these:
+
+- **Retry**, on the page or with the command below: the operator asks the node for the same step again.
 
   ```bash
   kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite
   ```
 
-- **New [node settings](node-settings.md) and an upgrade never change a node at the same time.** The one that starts later
-  waits.
+- **Choose another `spec.targetRelease`.** That is a new request: what was given up before does not count for it.
+- **Stop**: empty `spec.targetRelease`. The next request starts from the beginning.
+- **Do the step by hand** on the node. The operator then sees that it is done, uncordons the node and goes on.
 
-What each node says about its hop is in [its annotations](upgrade-internals.md#what-a-node-says).
+**The last hop can be given up on the bootstrap node after its reboot and before the end of its sync.** Every node then
+runs the new release, and the components of the cluster are still those of the one before, or one of them has failed.
+From v2.8.4 the ClusterUpgrade says `Failed` with the reason `NotSynced`; up to v2.8.3 it says `Succeeded`. A retry does
+not help, because no node has a hop left. Run `sudo k4all-upgrade sync-manifest` on the bootstrap node, and the upgrade is
+`Succeeded`. Until then the node takes no other hop, and the operator does not drain it for one.
+
+From v2.8.4 `status.currentRelease` names a cluster patch once its sync is done. While a node syncs, it still names the
+release before.
 
 ### The node that runs the operator
 

@@ -28,6 +28,11 @@ START_TIMEOUT="${START_TIMEOUT:-1800}"          # seconds, until the hop may sta
 READINESS_TIMEOUT="${READINESS_TIMEOUT:-300}"   # to a report without blockers
 HOP_TIMEOUT="${HOP_TIMEOUT:-7200}"              # from targetRelease to the end
 BLOCKED_LIMIT="${BLOCKED_LIMIT:-900}"           # without a break; nobody answers
+# With LAB_FAULT=etcd-stays-away a hop that holds for ever is the good one. It ends when the operator
+# says the same for this long, and every wait of a hop that goes on is shorter: 10 minutes for a
+# component, 20 for a node after its boot. 5400 s when the words change all the time.
+STILL_LIMIT="${STILL_LIMIT:-1800}"
+[ "${LAB_FAULT:-}" != etcd-stays-away ] || HOP_TIMEOUT=$((HOP_TIMEOUT < 5400 ? HOP_TIMEOUT : 5400))
 POLL="${POLL:-10}"
 ON_PATCH="${CLUSTER_RELEASE:-}"
 [ "$ON_PATCH" != "${INSTALLED_RELEASE:-}" ] || ON_PATCH=""
@@ -130,7 +135,7 @@ looked() { # the hop is over, good or bad: one more look, which has the last nod
 }
 
 hop() {
-    local name start rc=0 deadline text last="" blocked=""
+    local name start rc=0 deadline text last="" blocked="" still
     until_done "$START_TIMEOUT" can_start || rc=$?
     if [ "$rc" != 0 ]; then
         verdict FAIL can-start "$(can_start || true)"
@@ -145,9 +150,11 @@ hop() {
     done <"$CLUSTER_DIR/nodes" >"$FACTS/old-image-nodes.txt"
     # For lab-cluster.sh logs: a hop that changes etcd's manifest ends this pod, and its log.
     # With a limit: a node that hangs must not cost the hop.
-    timeout 30 "$HERE/lab-cluster.sh" ssh control sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
+    for name in $(grep ^control "$CLUSTER_DIR/nodes"); do
+        timeout 30 "$HERE/lab-cluster.sh" ssh "$name" sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
+    done
 
-    start=$SECONDS
+    start=$SECONDS still=$SECONDS
     "$HERE/lab-old-image.sh" "$FACTS" >"$CLUSTER_DIR/old-image.log" 2>&1 </dev/null &
     LOOKER=$!
     trap 'spell_over WARN ", still so at the end of the hop,"; looked' EXIT
@@ -157,7 +164,7 @@ hop() {
         || { verdict FAIL hop "the API server refused targetRelease $VERSION"; return 1; }
     while :; do
         rc=0; text=$(state) || rc=$?
-        [ "$text" = "$last" ] || say "$text"
+        [ "$text" = "$last" ] || { say "$text"; still=$SECONDS; }
         last=$text
         case "$rc" in 0 | 10 | 11) spell "$rc" "$text" ;; esac
         [ "$rc" = 11 ] || blocked=""
@@ -171,6 +178,10 @@ hop() {
                 fi ;;
             *) verdict FAIL hop "$text"; return 1 ;;
         esac
+        if [ "${LAB_FAULT:-}" = etcd-stays-away ] && [ $((SECONDS - still)) -ge "$STILL_LIMIT" ]; then
+            verdict FAIL hop "says the same since ${STILL_LIMIT}s: $text"
+            return 1
+        fi
         if [ "$SECONDS" -ge "$deadline" ]; then
             verdict FAIL hop "not over after ${HOP_TIMEOUT}s: $text"
             return 1

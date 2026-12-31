@@ -5,7 +5,7 @@
 # release manifest pins a newer k4all-operator: then copy the new one here
 #   git -C <k4all-operator clone> show <tag>:config/crd/bases/k4all.magesgate.com_clusterconfigs.yaml
 # and set the version.
-# k4all-operator: v0.8.2
+# k4all-operator: v0.8.4
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -96,7 +96,9 @@ spec:
                         type: string
                     type: object
                   podNetwork:
-                    description: 'Pod network CIDR (default: "10.100.0.1/18")'
+                    description: |-
+                      Pod network CIDR (default: "10.100.0.1/18"). It is read when the CNI is
+                      installed: a later change does not move the pods.
                     type: string
                   serviceNetwork:
                     description: 'Service network CIDR (default: "10.96.0.0/16")'
@@ -755,6 +757,8 @@ spec:
                           planes only, no LoadBalancer address (a dedicated ingress IP included)
                           answers from the network. Left out, k4all decides from the nodes: on
                           when no node outside the control plane can run pods, off when one can.
+                          A node that k4all drains, or that restarts, still counts; one that is
+                          cordoned by hand, or not Ready for 15 minutes, does not.
                           The node label is not changed. MetalLB only: Cilium's L2 announcements
                           are not concerned.
                         type: boolean
@@ -867,6 +871,15 @@ spec:
                                 Apply runs the remediation. Accept goes on without it: the disruption
                                 happens; for a finding that blocks, the node is cordoned and drained
                                 anyway. Left out: Apply.
+
+                                An Accept counts for the whole finding: one of its remediations in mode
+                                auto does not run either. An Apply of any remediation of the finding wins
+                                over an Accept, unless its mode is off or it has failed. A change that is
+                                made already stays while the node waits and is updated; rollout.paused
+                                puts it back before the node is cordoned.
+
+                                For acknowledge every decision means Accept. A pod that declares no
+                                controller is then deleted by the drain, and nothing makes it again.
                               enum:
                               - Apply
                               - Accept

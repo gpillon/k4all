@@ -1422,6 +1422,40 @@ def test_resume_waits_for_the_components_again(cluster):
     assert PHASE not in host.annotations and MESSAGE not in host.annotations
 
 
+def operator_is_behind(host):
+    """Every component Installed, from the manifest before (#643)."""
+    host.components_after_sync = "Installed"
+    host._refresh_status()
+    host.release_manifest["metadata"]["generation"] = 8
+    host.release_manifest["status"]["conditions"] = [{
+        "type": "Ready", "status": "True", "observedGeneration": 7,
+        "reason": "AllComponentsReconciled"}]
+
+
+def test_resume_waits_for_the_operators_look_too(cluster):
+    host = cluster()
+    held(host)
+    operator_is_behind(host)
+    assert run_cli(host, "resume") == 1
+    assert "has not looked at this ReleaseManifest yet" in str(sync_of(host)["hold"])
+    host.release_manifest["status"]["conditions"][0]["observedGeneration"] = 8
+    assert run_cli(host, "resume") == 0
+    assert sync_of(host)["phase"] == "DONE"
+
+
+def test_a_pause_adds_its_own_time_to_the_wait_for_the_look(cluster, monkeypatch):
+    """Half an hour of another node's hop: 45 minutes and that half hour."""
+    host = cluster()
+    held(host)
+    operator_is_behind(host)
+    start = host.now()
+    paused = lambda self, told, state=None: "worker-1" if (
+        host.now() - start).total_seconds() < 1800 else None
+    monkeypatch.setattr(ku.Upgrader, "_operator_paused", paused)
+    assert run_cli(host, "resume") == 1
+    assert 74 <= (host.now() - start).total_seconds() / 60 <= 77
+
+
 def test_resume_tries_a_sync_again_that_held_before_the_manifest_was_written(cluster):
     host = cluster()
     held(host, before_step_2=True)

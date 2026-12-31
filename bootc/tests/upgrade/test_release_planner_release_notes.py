@@ -14,6 +14,7 @@ import yaml
 
 from conftest import HANG, REPO
 from planner import DATA, UPGRADE, run
+from release_planner import rehearsal_pins
 from test_graph import missing_tag
 
 FIXTURES = os.path.join(DATA, "release-notes")
@@ -534,13 +535,21 @@ def test_what_upstream_did_not_tell_is_a_warning(case):
     assert "cilium" not in proc.stderr and "metallb" not in proc.stderr
 
 
+def released_manifest(tmp_path):
+    """The manifest of this checkout. The test build of a rehearsal counts as the final
+    version that it tests."""
+    file = tmp_path / "released.yaml"
+    file.write_text(rehearsal_pins.released_manifest(REPO), encoding="utf-8")
+    return file
+
+
 def test_the_real_policy_has_a_link_for_every_component(tmp_path):
     """From nothing to the manifest of this checkout: every entry gets a row."""
     old = tmp_path / "old.yaml"
     old.write_text("spec: {components: {none: {type: binary, version: v1.0.0, "
                    "source: 'https://example.org/x'}}}\n")
     proc = run("release-notes", "changes", "--old", old, "--since", "v0.0.0", "--facts", tmp_path,
-               "--new", os.path.join(REPO, "bootc/overlay/usr/local/share/k4all-release.yaml"))
+               "--new", released_manifest(tmp_path))
     assert proc.returncode == 1 and "Traceback" not in proc.stderr      # no facts here
     rows = [line for line in section(proc.stdout, "Component versions").splitlines()
             if line.startswith("| ")][1:]
@@ -557,20 +566,25 @@ def test_every_pinned_version_has_its_text_in_more_images(tmp_path):
     """Red here: the release manifest pins a new version, and nobody looked up
     which images its operator starts by itself. The failure says what to add to
     bump-policy.yaml: a text for the minor, or for this one version where the
-    other texts are for one version."""
+    other texts are for one version. For the test build of a rehearsal nobody has
+    to: its images can still change, and the release pins the published version."""
     old = tmp_path / "old.yaml"
     old.write_text("spec: {components: {none: {type: binary, version: v1.0.0, "
                    "source: 'https://example.org/x'}}}\n")
-    manifest = os.path.join(REPO, "bootc/overlay/usr/local/share/k4all-release.yaml")
+    manifest = released_manifest(tmp_path)
     proc = run("release-notes", "changes", "--old", old, "--since", "v0.0.0", "--facts", tmp_path,
                "--new", manifest)
+    tested = tuple("%s %s: " % (build.component, rehearsal_pins.final_version(
+        REPO, build.component, build.version)) for build in rehearsal_pins.load(REPO))
     missing = [line.partition(": ")[2] for line in proc.stderr.splitlines()
                if "moreImages" in line]
+    missing = [line for line in missing if not line.startswith(tested)]
     if missing:
         pytest.fail("\n".join(missing), pytrace=False)
     gaps = [line for line in section(proc.stdout, "New component images").splitlines()
             if line.startswith("- ") and "could not be read" not in line]
-    assert not [line for line in gaps if "{" in line or "nobody looked up" in line]
+    assert not [line for line in gaps if "{" in line
+                or "nobody looked up" in line and not line[len("- "):].startswith(tested)]
 
     policy = yaml.safe_load(open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8"))
     components = yaml.safe_load(open(manifest, encoding="utf-8"))["spec"]["components"]

@@ -177,7 +177,7 @@ While the upgrade runs, a node that waits shows **what holds it now**, with
 the drain, the node is drained anyway, up to the drain timeout; a pod that
 declares no controller is deleted by the drain). An approval that you wrote
 by hand for something that stops the drain counts only with
-`decision: Accept` (from vNEXT). Without it, or when the pod was made after
+`decision: Accept` (from v2.8.5). Without it, or when the pod was made after
 the Accept, the card says so and has **Accept** again. **Accept** is for the pod
 that the card shows, and for no later one of its name (from v2.8.6), and a VM
 that nothing makes again has a card of its own. **What k4all changed**
@@ -596,6 +596,9 @@ everything.
   gateway. The gateway is never used as a node's default route.
 - **Node access**: none, **Static addresses** (type one per node the
   bridge is on, or give a start address and press **Fill**), or **DHCP**.
+  Two networks cannot give a node the same address (from v2.8.4): it stays
+  with the one that has it on the node, else with the older one, and the other
+  says so on that node.
 - **VMs and pods can attach**: makes an attachment named after the
   network, in `default` (usable from every namespace) or in the namespaces
   you list. It needs *OVS secondary networks* in Settings → Features; the
@@ -646,8 +649,21 @@ When the change stops before every node has it (a node failed, or it waits
 for Cilium with some nodes done), you have 15 minutes to repair the cause, or
 the time you picked if it is longer. The banner says where it stopped and
 counts down to when it is undone. If it goes on, the countdown stops, and the
-time to confirm starts when the change is on every node. When the undo fails on
-a node, see [A node that cannot be taken back](#a-node-that-cannot-be-taken-back).
+time to confirm starts when the change is on every node. From v2.8.4 the 15
+minutes start again only when one more node has the change.
+
+An undo does not wait for a cluster patch that a node was asked for and has
+not started (from v2.8.4): the change can be what cut that node off. When the
+undo fails on a node, see [A node that cannot be taken
+back](#a-node-that-cannot-be-taken-back).
+
+**What the state of a node says** (from v2.8.4), with the reason in words:
+
+| State | The node's network |
+|---|---|
+| Rolled back | nmstate refused the change, or a check failed after it, and the node has the network it had before |
+| Failed | the node did not get the change. When the message says to look at the node's network, the way back may have failed too: do that first |
+| Applying, with a number of failed tries | nmstate tries the change again by itself. The message says how to end that sooner: correct the change, or undo it |
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
@@ -715,12 +731,18 @@ you make them again.** The VM still shows `Running` and `Ready`. When the
 bridge and the network are back, restart the VM (`virtctl restart <vm>`) or
 delete the pod so that its controller makes a new one.
 
+**Taking a namespace out of "VMs and pods can attach", or turning it off,** is
+not refused. From v2.8.4 the attachment there stays while a pod or a virtual
+machine uses it, running or not, and the network's message names them. It goes
+when the last one is gone. To end the wait at once, delete the attachment by
+hand. Up to v2.8.3 it goes at once, and what uses it cannot start again.
+
 An edit of a bridge's nodes or uplink has no such check: a node that leaves
 the bridge loses it, also under the VMs and pods attached there.
 
 ### A node that cannot be taken back
 
-From vNEXT the banner says when a change could not be undone on every node. The
+From v2.8.5 the banner says when a change could not be undone on every node. The
 message has the node, the reason, and what the node has. The other nodes
 have the settings of before. Upgrades and changes of the node settings
 wait, because a node with a change that nobody confirmed may not be reached
@@ -745,6 +767,11 @@ For a network it is `clusternetwork` in place of `networkbridge`. When the API
 server refuses the undo, there is no button: k4all tries again by itself, and
 an upgrade waits until the undo is written.
 
+The hop of a control plane that runs a release before v2.8.5 does not wait for
+such a node. So on a cluster with several control planes, make no change with a
+time to confirm while an upgrade to v2.8.5 is on its way, until every control
+plane runs it.
+
 ### The bridge on the main interface
 
 The **main bridge**, `ovs-bridge`, is on the nodes' main interface and
@@ -753,7 +780,10 @@ carries their main address.
 **The main bridge that the installation made cannot be edited or removed.**
 It is listed as Adopted, read only; networks can go on it. A NetworkBridge
 `ovs-bridge` that you make by hand for it is only shown as `Adopted`, and an
-edit of it changes nothing on the nodes.
+edit of it changes nothing on the nodes. Its `spec.mtu` is only for the
+networks on it that have no MTU of their own. From v2.8.4 the bridge's message
+says when it is more than the bridge's uplink has, and which value to set:
+larger packets are lost until then.
 
 On a cluster installed without the main bridge you can add it here, and it is
 then a bridge like the others:

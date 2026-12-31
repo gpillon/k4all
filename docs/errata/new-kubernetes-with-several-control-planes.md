@@ -17,6 +17,20 @@ nothing is wrong on the node:
 HOLD: apiserver reports 1.36.7 after kubeadm upgrade apply v1.36.8
 ```
 
-The other nodes are not touched. The upgrade goes on once the address is on the node that stopped.
-[Another control plane answers](https://github.com/gpillon/k4all/blob/main/docs/old-releases.md#another-control-plane-answers-hops-into-v278-and-older)
-has the steps.
+The other nodes are not touched. The upgrade goes on once the address is on the node that stopped. With kube-vip, this shows
+which node has it:
+
+```bash
+kubectl -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}{"\n"}'
+```
+
+When it is the node with the HOLD, go on, on that node. **This reboots the node:**
+
+```bash
+sudo k4all-upgrade clear-hold
+sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade resume
+```
+
+When it is another node, the upgrade would stop again at the same place, and k4all has no command that moves the address:
+[Back to normal work first](https://github.com/gpillon/k4all/blob/main/docs/old-releases.md#back-to-normal-work-first) has the
+steps. With a load balancer of your own in front of the control planes each try can reach another one: go on as above, again.

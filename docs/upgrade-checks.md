@@ -39,7 +39,8 @@ A node that is held is looked at again every 30 seconds. When you have removed t
 
 A dry-run eviction asks the API server whether an eviction would pass, and evicts nothing. Every pod keeps running.
 
-What it found is in `status.readiness` of the ClusterUpgrade `k4all`, new at each check:
+What it found is in `status.readiness` of the ClusterUpgrade `k4all`, new at each check. When the upgrade is over and no
+other release is ahead, it is empty (from v2.8.4). A check that you ask for then has no `release`, and stays.
 
 | Field | What it has |
 |---|---|
@@ -59,9 +60,9 @@ Each finding has a `severity`, a `kind`, the `object` it is about, a `message`, 
 
 | Severity | What it means | Kinds |
 |---|---|---|
-| **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `RemediationFailed`; while a node drains, `EvictionRefused` |
+| **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `EtcdMemberAway` (from v2.8.4), `RemediationFailed`; while a node drains, `EvictionRefused` |
 | **Disrupts** | something goes down for the reboot, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
-| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget` |
+| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget`, `RookUpdateStalls` (from v2.8.4) |
 
 Two of them can have either of the two lower severities:
 
@@ -73,6 +74,14 @@ With more nodes, a VM with `VMShutdown` is often one that could move live. It sh
 `evictionStrategy`: see [VMs in an upgrade](virtualization.md#vms-in-an-upgrade). On a single node every VM shuts down,
 whatever its `evictionStrategy` is. `VMShutdown` blocks for one kind of VM: one that nothing would make again (from v2.8.6), see
 [A VM without a VirtualMachine](upgrade-drains.md#a-vm-without-a-virtualmachine).
+
+`EtcdMemberAway` is only for control planes. A member of etcd is away on another node, and with this node down too etcd
+would lose its quorum: the Kubernetes API would stop. Bring the member back, or accept the finding with an Accept that
+names the node: one without a node counts for nothing. The check needs three control planes or more. With two, every
+reboot takes the quorum.
+
+`RookUpdateStalls` is about the update of Ceph's OSDs, not about a reboot: a pool keeps one copy, and Rook waits for
+ever before it updates an OSD. See [Pools of one copy](rook.md#pools-of-one-copy).
 
 ### Ceph
 
@@ -120,8 +129,9 @@ These are no findings. `status.nodes[].blockers` is empty, `Blocked` is False, a
 | a hop that a node runs on its own, or a step of the node settings | `waiting for the hop … runs on its own`, `waiting for the node-settings step on …` | when that is over |
 | the node settings, which put something back | `waiting for the node-settings rollout to put back what it changed` | when it is back |
 | a change of the node network, or a CNI switch (from v2.8.0) | `an upgrade waits until the network change is over`, `a CNI switch is in work` | when it is over, or confirmed |
-| a network change that could not be undone on a node (from vNEXT) | `was not taken back (confirmation RevertFailed)` | when you repair the node or accept it: see [A node that cannot be taken back](headlamp-plugin.md#a-node-that-cannot-be-taken-back) |
-| Ceph's daemons, which Rook replaces after a hop or a cluster patch (from v2.8.3; on a single node from vNEXT) | `waiting for Rook` | 10 minutes after the last daemon, and at most 60 minutes after the last hop |
+| a Cilium agent that k4all restarts after a change of the node network (from v2.8.4) | `k4all restarts the Cilium agent of node w-0` | when the agent is ready, at most 5 minutes later |
+| a network change that could not be undone on a node (from v2.8.5) | `was not taken back (confirmation RevertFailed)` | when you repair the node or accept it: see [A node that cannot be taken back](headlamp-plugin.md#a-node-that-cannot-be-taken-back) |
+| Ceph's daemons, which Rook replaces after a hop or a cluster patch (from v2.8.3; on a single node from v2.8.5) | `waiting for Rook` | 10 minutes after the last daemon, and at most 60 minutes after the last hop |
 
 `spec.paused: true` also starts no node.
 
@@ -214,10 +224,10 @@ spec:
   `spec.drain.continueOnTimeout: true` it does not stop: the hop goes on.
 - **An Accept and a fix in mode `auto`:** from v2.8.3 the Accept wins, and the fix is not applied. Up to v2.8.2 the fix is
   applied all the same: there, set its [mode](#what-runs-without-asking-the-modes) to `ask` or `"off"` first.
-- **`acknowledge` needs `decision: Accept` for a finding that blocks** (from vNEXT). An entry with `Apply` or without a
+- **`acknowledge` needs `decision: Accept` for a finding that blocks** (from v2.8.5). An entry with `Apply` or without a
   decision does not count there: it holds the node, and the message of the finding says so. An old entry of that kind,
   which let the drain go on before, holds its node again. For a finding that only disrupts, any decision is the answer.
-- **An Accept of a pod is for the pod that is there** (from vNEXT). When a pod with the same name is made later, it needs
+- **An Accept of a pod is for the pod that is there** (from v2.8.5). When a pod with the same name is made later, it needs
   an Accept of its own, because the drain would delete that one too. k4all compares the pod with the last change of the
   approvals, so accept again in the addon, or take the old entry out and write it once more: saving the same list again
   changes nothing. Take an entry out when its pod is gone.

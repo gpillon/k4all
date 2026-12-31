@@ -26,7 +26,8 @@ The exact paths are in
 pull request needs no fragment.
 
 Open the pull request first, then add `bootc/upgrade/changes/<number>.yaml`,
-named after its number:
+named after its number. Until the file is there, the check `change-fragment` is
+red:
 
 ```yaml
 class: node
@@ -43,6 +44,26 @@ preReboot: false
 the reboot: planning, the agent, and the steps from the preflight to the drain,
 `k4all-backup.sh` included. The release after such a change accepts no older
 release. Otherwise it is `false`.
+
+Two more lines are optional. They are only for
+[the status page](https://gpillon.github.io/k4all/releases.html), which shows
+under "In preparation" the changes that wait for a release. They change no check
+and no release:
+
+```yaml
+class: node
+preReboot: false
+summary: "The installer no longer takes a data partition that is not empty."
+hideUntilRelease: true
+```
+
+- `summary` is one sentence for people who run a cluster, in plain text on one
+  line, with 160 characters at most. Say what is different for a cluster, not
+  what the code does, and use no "you" and no "we": the page speaks to nobody.
+  Without it the page shows the title of the pull request.
+- `hideUntilRelease: true` is for a security repair. Until its release is out the
+  page says only that there is one more change. The pull request is public all the
+  same. Leave the line out for any other change.
 
 A pull request that fits two classes takes the later one in the table. To get
 the release manifest part out sooner, split the pull request.
@@ -85,16 +106,25 @@ For whoever cuts the releases:
 - A script uses the exit code of `classify` (0: a cluster patch may be cut), not
   the file of `--verdict`: that looks green when the track only waits.
 
-The `change-fragment` check says what is missing or does not match the diff:
-`class: cluster` with a host change, or `preReboot: true` without one. It
-only warns.
+The `change-fragment` check fails when the fragment is missing, is not valid, or
+does not match the diff: `class: cluster` with a host change, or `preReboot: true`
+without one. The summary of its run says which, and has a file to copy.
+
+No label turns the check off, because the release needs the same answer. When the
+author cannot add the file, a maintainer does: in the branch of the pull request,
+or in a separate pull request that brings the file with the first one's number to
+`main`. After the second, close and reopen the pull request, and the check runs
+again.
 
 If a pull request was merged without a fragment, or with a wrong one, add or
 fix the file with its number in a new pull request.
 
 Do not delete fragments. The release commit of a node patch or a minor release
-deletes those of the changes it ships; a cluster patch keeps them, because the
-next node patch still reads them.
+deletes those of the changes it ships, but not the one of its own pull request, in the
+pull request that adds the release to `releases.yaml`; a cluster patch keeps them all,
+because the next node patch still reads them. Until that release is the Latest one,
+`classify` names those changes as part of it and asks for no file. No cluster patch is
+cut from `main` in that time when one of them touches the release manifest.
 
 ## Run the tests on your machine
 
@@ -179,8 +209,8 @@ down in [`bootc/upgrade/acceptances.yaml`](bootc/upgrade/acceptances.yaml).
 In the pull request that moves the version:
 
 1. Give it a change fragment with `class: minor`. With another class, or
-   without a fragment, the entry is refused. Only the pull request that adds
-   the minor to `releases.yaml` needs none (see below).
+   without a fragment, the entry is refused. Only in the pull request that adds
+   the minor to `releases.yaml` the entry does not depend on it (see below).
 2. Copy the entry that the red check prints in its summary into
    `acceptances.yaml`. It lists every such change of the move.
 3. Look at each change: who uses the field, and what happens to objects that
@@ -387,7 +417,10 @@ moment of the merge counts.
 After the merge the same run can cut a cluster patch, with a second pull request of
 the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
 the same ways to stop it:
-[docs/releasing.md](docs/releasing.md#the-cluster-track-cuts-a-cluster-patch).
+[docs/releasing.md](docs/releasing.md#the-cluster-track-cuts-a-cluster-patch). The pull request
+of a node patch, from the branch `bot/node-track`, is merged by the bot only with
+`nodeTrack: node-patch`:
+[docs/releasing.md](docs/releasing.md#the-bot-merges-and-tags-a-node-patch).
 
 The bot has two more kinds of pull requests:
 

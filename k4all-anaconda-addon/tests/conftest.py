@@ -5,6 +5,7 @@
 # so the addon code can be tested without a full Anaconda environment.
 # =============================================================================
 
+import logging
 import os
 import sys
 import types
@@ -277,6 +278,32 @@ class MockFirstbootSpokeMixIn:
 
 pyanaconda.ui.common.FirstbootSpokeMixIn = MockFirstbootSpokeMixIn
 
+pyanaconda.ui.tui.tuiobject = types.ModuleType("pyanaconda.ui.tui.tuiobject")
+
+
+class MockDialog:
+    """Anaconda's question: asks again until every condition accepts."""
+    answers, refusals, titles = [], [], []
+
+    def __init__(self, title, conditions=None):
+        self.titles.append(title)
+        self._conditions = conditions or []
+
+    def run(self):
+        while True:
+            answer = self.answers.pop(0)
+            if all(accepts(answer, self.refusals.append) for accepts in self._conditions):
+                return answer
+
+
+pyanaconda.ui.tui.tuiobject.Dialog = MockDialog
+
+# The flags of Anaconda, as they are with a person at the installer.
+pyanaconda.anaconda_loggers = types.ModuleType("pyanaconda.anaconda_loggers")
+pyanaconda.anaconda_loggers.get_module_logger = lambda name: logging.getLogger("anaconda." + name)
+pyanaconda.flags = types.ModuleType("pyanaconda.flags")
+pyanaconda.flags.flags = types.SimpleNamespace(automatedInstall=False, ksprompt=True)
+
 # Register all modules
 for mod_name, mod in [
     ("pyanaconda", pyanaconda),
@@ -294,12 +321,15 @@ for mod_name, mod in [
     ("pyanaconda.modules.common.containers", pyanaconda.modules.common.containers),
     ("pyanaconda.modules.common.constants", pyanaconda.modules.common.constants),
     ("pyanaconda.modules.common.constants.namespaces", pyanaconda.modules.common.constants.namespaces),
+    ("pyanaconda.anaconda_loggers", pyanaconda.anaconda_loggers),
+    ("pyanaconda.flags", pyanaconda.flags),
     ("pyanaconda.ui", pyanaconda.ui),
     ("pyanaconda.ui.categories", pyanaconda.ui.categories),
     ("pyanaconda.ui.gui", pyanaconda.ui.gui),
     ("pyanaconda.ui.gui.spokes", pyanaconda.ui.gui.spokes),
     ("pyanaconda.ui.tui", pyanaconda.ui.tui),
     ("pyanaconda.ui.tui.spokes", pyanaconda.ui.tui.spokes),
+    ("pyanaconda.ui.tui.tuiobject", pyanaconda.ui.tui.tuiobject),
     ("pyanaconda.ui.common", pyanaconda.ui.common),
 ]:
     sys.modules[mod_name] = mod
