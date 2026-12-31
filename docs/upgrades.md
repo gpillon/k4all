@@ -151,6 +151,7 @@ What changes in each release, in a few words. The [notes](https://github.com/gpi
 | v2.8.1 | the first cluster patch: Cilium, Rook and Ceph, cert-manager, Headlamp, metrics-server |
 | v2.8.2 | cluster patch: fixes for Calico, MetalLB, network changes and upgrades |
 | v2.8.3 | patch: Fedora packages, fixes for restores, joins and disks; an upgrade waits for Ceph |
+| v2.8.4 | cluster patch: fixes for upgrades, etcd, networks and uninstalls; Galleria 0.1.3 |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support them |
 
 ## Moved
