@@ -226,8 +226,12 @@ not have it any more:
 - The upgrade moves an old key that is still there to `spec.ingress.traefik`, or only
   removes it when `spec.ingress.traefik` is set. Traefik keeps its dedicated IP.
   With kube-vip and a dedicated IP that MetalLB still announces, the upgrade stops
-  before it changes the cluster, and names two commands to run by hand: Traefik's
+  before it changes the cluster, and says what to do by hand: Traefik's
   Service has to be made again, and no Ingress answers on that address until then.
+- The upgrade also stops there when the ClusterConfig has the old key and the component
+  `ingress-nginx` of the ReleaseManifest is not `Removed`: ingress-nginx then still
+  serves with these settings, and Traefik has to take over first. The message has the
+  command. No Ingress answers until Traefik is `Installed`.
 - `kubectl` refuses a file that has the old key. When your ClusterConfig comes from a
   Git repository, change the key there before the upgrade to v2.9.0.
 

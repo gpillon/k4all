@@ -8,6 +8,7 @@ The script runs for real below a temporary root (the Node of
 test_no_keepalived.py), with a kubectl that refuses what a test tells it to.
 """
 
+import json
 import os
 import re
 
@@ -203,18 +204,122 @@ def test_the_new_crds_wait_for_the_settings_that_they_drop(node):
     assert synced(node) == ["k4all-upgrade sync-manifest --settings-only"]
 
 
-@pytest.mark.parametrize("address", ["198.51.100.40", ""])
-def test_a_cluster_from_before_traefik_gets_its_dedicated_ip_in_the_log(node, address):
-    """Its CRD has no spec.ingress.traefik: a copy there would be dropped."""
+def before_traefik(node, ingress, operator="v0.10.0", late=0, stop="nothing"):
+    """A cluster of v2.3.1, on a node of v2.9.0 with this k4all-operator. Its
+    CRD has ingress.nginx and drops ingress.traefik, until the CRD of the
+    operator does the opposite: ``late`` writes after that are still handled
+    with the old one. The kubectl command ``stop`` fails."""
     cluster(node, "v2.3.1", image="v2.9.0")
+    path = node.root / "etc/k4all-release.yaml"
+    path.write_text(path.read_text().replace("v0.8.0", operator))
+    (node.root / "config.json").write_text(json.dumps({"items": [
+        {"metadata": {"name": "a-config"}, "spec": {"ingress": ingress}}]}))
+    old = (node.bin / "kubectl").read_text()
+    fake(node.bin, "kubectl", """\
+        cd "%s"
+        change() { jq -c "$@" config.json > new.json && mv -f new.json config.json; }
+        case "$*" in
+            *"%s"*) echo "kubectl $*" >> "%s"; echo "it is gone" >&2; exit 1 ;;
+            "get clusterconfigs -o json") cat config.json; exit ;;
+            "patch clusterconfigs a-config --type merge -p "*)
+                change --argjson p "$7" '.items[0].spec *= $p.spec'
+                late=$(cat late)
+                if [ "$late" -gt 0 ]; then
+                    echo $((late - 1)) > late
+                    change 'del(.items[0].spec.ingress.traefik)'
+                fi ;;
+            "apply "*k4all-operator-install.yaml)
+                case %s in v0.9.*) ;; *)
+                    change 'del(.items[0].spec.ingress.nginx)' ;; esac ;;
+        esac
+        """ % (node.root, stop, node.calls, operator))
     path = node.bin / "kubectl"
-    path.write_text(path.read_text().replace('case "$*" in', """case "$*" in
-            "get clusterconfigs "*dedicatedIP*) printf '%%s' "%s" ;;""" % address, 1))
+    path.write_text(path.read_text() + old.split("\n", 1)[1])
+    (node.root / "late").write_text("%d\n" % late)
+
+
+def ingress_of(node):
+    return json.loads((node.root / "config.json").read_text())["items"][0]["spec"]["ingress"]
+
+
+def patches(node):
+    return [c for c in node.ran() if c.startswith("kubectl patch clusterconfigs")]
+
+
+KEPT = "opt/k4all/old-ingress-settings"
+IP = "198.51.100.40"
+
+
+@pytest.mark.parametrize("nginx, traefik", [
+    ({"dedicatedIP": IP, "isDefault": False}, {"dedicatedIP": IP, "isDefault": False}),
+    ({"dedicatedIP": IP}, {"dedicatedIP": IP, "isDefault": True}),
+    # Without them Traefik is not the default class and has no ports on the node.
+    ({"dedicatedIP": "", "isDefault": True}, {"dedicatedIP": "", "isDefault": True}),
+    ({}, {"dedicatedIP": "", "isDefault": True})])
+@pytest.mark.parametrize("operator", ["v0.10.0", "v0.10.0-rc.1", "main-0a1b2c3"])
+def test_a_cluster_from_before_traefik_keeps_its_ingress_settings(
+        node, operator, nginx, traefik):
+    """Its CRD has no spec.ingress.traefik, and the one of the new operator no
+    spec.ingress.nginx (k4all-operator#267)."""
+    cilium = {"dedicatedIP": ""}
+    before_traefik(node, {"nginx": nginx, "cilium": cilium}, operator)
     proc = node.run(DEPLOY)
     assert proc.returncode == 0 and done(node), proc.stdout + proc.stderr
+    assert ingress_of(node) == {"traefik": traefik, "cilium": cilium}
+    changes = [c.split()[:3] for c in node.ran()
+               if c.startswith(("kubectl apply", "kubectl patch", "k4all-upgrade"))]
+    assert [c[1] for c in changes] == ["apply", "patch", "sync-manifest"]
     assert synced(node) == ["k4all-upgrade sync-manifest --no-wait"]
-    assert ("WARNING: the ingress controller of this cluster had the dedicated IP "
-            "198.51.100.40." in proc.stdout) is bool(address)
+    assert "spec.ingress.traefik has the settings" in proc.stdout
+    assert not (node.root / KEPT).exists()
+
+
+@pytest.mark.parametrize("ingress, operator", [
+    ({"nginx": {"dedicatedIP": IP}}, "v0.9.0"),     # it moves them itself
+    ({"nginx": {"dedicatedIP": IP}}, "v0.9.1-rc.1"),
+    ({"cilium": {"dedicatedIP": ""}}, "v0.10.0"), ({}, "v0.10.0")])
+def test_ingress_settings_that_need_no_move_stay(node, ingress, operator):
+    before_traefik(node, ingress, operator)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0 and done(node), proc.stdout + proc.stderr
+    assert ingress_of(node) == ingress and patches(node) == []
+    assert not (node.root / KEPT).exists()
+
+
+@pytest.mark.parametrize("stop", ["patch clusterconfigs", "k4all-operator-install.yaml"])
+def test_the_ingress_settings_survive_a_stop_in_between(node, stop):
+    """After the new CRD the old key is gone: the settings are in a file."""
+    before_traefik(node, {"nginx": {"dedicatedIP": IP}}, stop=stop)
+    assert node.run(DEPLOY).returncode == 1
+    assert node.stopped() and not done(node) and synced(node) == []
+    gone = {} if stop.startswith("patch") else {"nginx": {"dedicatedIP": IP}}
+    before_traefik(node, gone)
+    proc = node.run(DEPLOY)
+    assert proc.returncode == 0 and done(node), proc.stdout + proc.stderr
+    assert ingress_of(node) == {"traefik": {"dedicatedIP": IP, "isDefault": True}}
+    assert not (node.root / KEPT).exists()
+
+
+def test_a_traefik_key_that_is_set_before_the_second_run_stays(node):
+    before_traefik(node, {"traefik": {"dedicatedIP": "198.51.100.60"}})
+    (node.root / KEPT).write_text('{"dedicatedIP":"%s","isDefault":true}\n' % IP)
+    assert node.run(DEPLOY).returncode == 0
+    assert ingress_of(node) == {"traefik": {"dedicatedIP": "198.51.100.60"}}
+    assert patches(node) == [] and not (node.root / KEPT).exists()
+
+
+@pytest.mark.parametrize("late, rc", [(2, 0), (99, 1)])
+def test_an_api_server_that_still_has_the_old_crd_is_asked_again(node, late, rc):
+    """It drops the key that its CRD does not have, without an error."""
+    before_traefik(node, {"nginx": {"dedicatedIP": IP}}, late=late)
+    assert node.run(DEPLOY).returncode == rc
+    if rc == 0:
+        assert len(patches(node)) == 3 and done(node)
+        assert ingress_of(node)["traefik"]["dedicatedIP"] == IP
+    else:
+        assert "does not keep spec.ingress.traefik" in node.stopped()
+        assert IP in node.stopped() and synced(node) == []
+        assert IP in (node.root / KEPT).read_text()
 
 
 def test_a_restored_cluster_that_does_not_go_forward_says_so_and_tries_again(node):

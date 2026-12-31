@@ -201,7 +201,8 @@ def test_the_upgrade_does_the_same_in_the_cluster(migrate, make_host, ingress):
     host = make_host()
     host.k4all_config = doc
     ku.Upgrader(host, ku.load_config(host)).move_ingress_settings(
-        ku.ADMIN_KUBECONFIG)
+        ku.ADMIN_KUBECONFIG,
+        {"spec": {"components": {"k4all-operator": {"version": "v0.10.0"}}}})
     run(yaml.safe_dump(doc))
     assert host.k4all_config["spec"]["ingress"] == \
         yaml.safe_load(config.read_text())["spec"]["ingress"]

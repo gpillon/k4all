@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from conftest import Proc, ku, publish_graph, release, run_cli, write_graph
-from test_cluster_sync import manifest, patch, patch_manifest
+from test_cluster_sync import manifest, patch
 
 R, C, NEXT = "v2.8.0", "v2.8.1", "v2.9.0"
 GRAPH = [
@@ -23,6 +23,7 @@ GRAPH = [
     release(NEXT, "minor", R, "1.36.8", "1.36", 45, syncManifest=True),
 ]
 IP = "198.51.100.40"
+GONE = "v0.10.0"        # the k4all-operator whose CRD has no ingress.nginx
 OLD = {"nginx": {"dedicatedIP": IP, "isDefault": False},
        "cilium": {"dedicatedIP": "198.51.100.41"}}
 MOVED = {"traefik": OLD["nginx"], "cilium": OLD["cilium"]}
@@ -51,7 +52,7 @@ def cluster(make_host):
 
         def update_manifest(kind, body):
             update(kind, body)
-            if operator_of(host) != "v0.8.0":
+            if operator_of(host).startswith("v0.10.0"):
                 host.ingress_keys = {"traefik", "cilium"}
                 ingress_of(host).pop("nginx", None)
         host._update_manifest = update_manifest
@@ -67,28 +68,35 @@ def ingress_of(host):
     return host.k4all_config["spec"]["ingress"]
 
 
+def move(host, operator=GONE):
+    ku.Upgrader(host, ku.load_config(host)).move_ingress_settings(
+        ku.ADMIN_KUBECONFIG, manifest(NEXT, operator=operator))
+
+
 def written(host):
     """The kubectl commands that write the ClusterConfig, the dry runs too."""
     return [c for c in host.calls if "clusterconfigs" in c and "get" not in c]
 
 
-def hop(host):
+def hop(host, operator=GONE):
     """The hop into v2.9.0, with the tool of the new image after the reboot."""
     run_cli(host, "run", "--to", NEXT, "--yes")
     host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(
-        manifest(NEXT, operator="v0.9.0", traefik="39.0.1")))
+        manifest(NEXT, operator=operator, traefik="39.0.1")))
     run_cli(host, "resume", "--boot")
     return ku.load_state(host)
 
 
-def cluster_patch(host):
-    publish_graph(host, GRAPH[:2], [patch(host, C, image=R)])
+def cluster_patch(host, operator=GONE):
+    publish_graph(host, GRAPH[:2], [patch(host, C, image=R, doc=manifest(
+        C, operator=operator, traefik="39.0.1"))])
     run_cli(host, "auto")
     return ku.load_state(host)
 
 
-def by_hand(host):
-    host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(patch_manifest(C)))
+def by_hand(host, operator=GONE):
+    host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(
+        manifest(C, operator=operator, traefik="39.0.1")))
     host.cli = run_cli(host, "sync-manifest")
     return {}
 
@@ -122,7 +130,7 @@ def test_without_the_old_key_nothing_is_written(cluster, ingress):
     host = cluster(ingress)
     hop(host)
     assert ingress_of(host) == ingress and written(host) == []
-    assert operator_of(host) == "v0.9.0"
+    assert operator_of(host) == GONE
 
 
 @pytest.mark.parametrize("config", [None, {"metadata": {"name": "a"}},
@@ -132,22 +140,22 @@ def test_a_cluster_without_ingress_settings_is_no_error(cluster, config):
     host._update_manifest = type(host)._update_manifest.__get__(host)
     host.k4all_config = config
     hop(host)
-    assert written(host) == [] and operator_of(host) == "v0.9.0"
+    assert written(host) == [] and operator_of(host) == GONE
 
 
 def test_a_second_run_writes_nothing(cluster):
     host = cluster()
-    tool = ku.Upgrader(host, ku.load_config(host))
-    tool.move_ingress_settings(ku.ADMIN_KUBECONFIG)
+    move(host)
     assert ingress_of(host) == MOVED
     commands = len(written(host))
-    tool.move_ingress_settings(ku.ADMIN_KUBECONFIG)
+    move(host)
     assert len(written(host)) == commands and ingress_of(host) == MOVED
 
 
 def test_the_settings_alone_for_a_restored_cluster(cluster):
     """deploy-operator.sh applies the new CRDs itself, before the sync."""
     host = cluster()
+    image_operator(host, GONE)
     assert run_cli(host, "sync-manifest", "--settings-only") == 0
     assert ingress_of(host) == MOVED and operator_of(host) == "v0.8.0"
     assert host.rm_patches == [] and host.applied_manifests == []
@@ -155,8 +163,79 @@ def test_the_settings_alone_for_a_restored_cluster(cluster):
 
 def test_the_settings_alone_say_when_they_do_not_move(cluster):
     host = cluster()
+    image_operator(host, GONE)
     host.config_patch_fails = REFUSED
     assert run_cli(host, "sync-manifest", "--settings-only") == 2
+
+
+def image_operator(host, version):
+    host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(
+        manifest(NEXT, operator=version)))
+
+
+# --- which k4all-operator ------------------------------------------------------
+@pytest.mark.parametrize("sync", [hop, cluster_patch, by_hand])
+def test_an_operator_that_still_has_the_key_leaves_it(cluster, sync):
+    """k4all v2.8.6 brings operator v0.9.0. Not even a cluster in which the
+    move would stop is held: with ingress-nginx, or a Service without a class."""
+    host = with_ha(cluster(), "kubevip", OF_METALLB)
+    component(host, "ingress-nginx", {"version": "4.13.0"})
+    host.config_patch_fails = REFUSED
+    st = sync(host, "v0.9.0")
+    assert operator_of(host) == "v0.9.0" and not st.get("hold")
+    assert ingress_of(host) == OLD and written(host) == []
+
+
+@pytest.mark.parametrize("version, moves", [
+    ("v0.8.3", False), ("v0.9.0", False), ("v0.9.12", False), ("0.9.1", False),
+    ("v0.9.1-rc.1", False),
+    ("v0.10.0-alpha.12.1", True), ("v0.10.0-rc.1", True), ("v0.10.0", True),
+    ("0.10.0", True), ("v0.10.1", True), ("v1.0.0", True),
+    # No release: the settings move, for a copy loses nothing.
+    ("latest", True), ("main-0a1b2c3", True), ("sha256:0a1b", True), (None, True)])
+def test_the_settings_move_for_an_operator_without_the_key(cluster, version, moves):
+    host = cluster()
+    image_operator(host, version)
+    before = len(host.calls)
+    assert run_cli(host, "sync-manifest", "--settings-only") == 0
+    assert ingress_of(host) == (MOVED if moves else OLD)
+    assert moves or not [c for c in host.calls[before:] if "clusterconfigs" in c]
+
+
+# --- ingress-nginx still serves ------------------------------------------------
+def component(host, name, spec):
+    host.release_manifest["spec"]["components"][name] = spec
+
+
+@pytest.mark.parametrize("ingress", [OLD, dict(OLD, traefik=OLD["nginx"])])
+@pytest.mark.parametrize("nginx", [{}, {"management": "Managed"},
+                                   {"management": "Unmanaged"}])
+@pytest.mark.parametrize("sync", [hop, cluster_patch])
+def test_an_ingress_nginx_that_serves_stops_the_sync(cluster, sync, nginx, ingress):
+    host = cluster(ingress)
+    component(host, "ingress-nginx", dict(nginx, version="4.13.0"))
+    st = sync(host)
+    held = (st.get("clusterSync") or st)["hold"]["reason"]
+    assert "ingress-nginx still serves this cluster" in held
+    assert ("kubectl patch releasemanifest k4all --type merge -p '{\"spec\": "
+            '{"components": {"ingress-nginx": {"management": "Removed"}}}}\'') in held
+    assert "Nothing was changed" in held and len(held) < ku.MESSAGE_MAX
+    assert ingress_of(host) == ingress and written(host) == []
+    assert operator_of(host) == "v0.8.0"
+    assert host.applied_manifests == [] and host.rm_patches == []
+
+    # What it says, done.
+    component(host, "ingress-nginx", {"version": "4.13.0", "management": "Removed"})
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    assert ingress_of(host) == MOVED and operator_of(host) == GONE
+
+
+def test_an_ingress_nginx_without_settings_does_not_stop_the_sync(cluster):
+    host = cluster({"traefik": dict(OLD["nginx"])})
+    component(host, "ingress-nginx", {"version": "4.13.0"})
+    hop(host)
+    assert operator_of(host) == GONE and written(host) == []
 
 
 def test_an_edit_made_meanwhile_is_not_lost(cluster):
@@ -266,6 +345,19 @@ def test_a_service_that_cannot_get_kube_vips_class_stops_the_sync(cluster, sync)
     assert ingress_of(host) == MOVED and operator_of(host) != "v0.8.0"
 
 
+def test_the_service_of_an_unmanaged_traefik_is_not_to_be_deleted(cluster):
+    """The operator would not make it again."""
+    host = with_ha(cluster(), "kubevip", OF_METALLB)
+    component(host, "traefik", {"version": "39.0.0", "management": "Unmanaged"})
+    held = hop(host)["hold"]["reason"]
+    assert "Traefik is Unmanaged" in held and "delete" not in held
+    assert ('kubectl patch clusterconfig k4all-cluster-config --type merge -p '
+            '\'{"spec": {"ingress": {"traefik": {"dedicatedIP": "%s"' % IP) in held
+    assert "your own Service with loadBalancerClass " + ku.KUBE_VIP_CLASS in held
+    assert len(held) < ku.MESSAGE_MAX
+    assert ingress_of(host) == OLD and written(host) == []
+
+
 @pytest.mark.parametrize("ha, services", [
     ("kubevip", []), ("kubevip", [OF_KUBE_VIP]),
     ("kubevip", [{"type": "ClusterIP"}]),       # it may get type and class at once
@@ -273,8 +365,7 @@ def test_a_service_that_cannot_get_kube_vips_class_stops_the_sync(cluster, sync)
 def test_the_settings_move_where_the_service_can_follow(cluster, ha, services):
     # Not a hop: its preflight refuses keepalived before it gets here.
     host = with_ha(cluster(), ha, *services)
-    ku.Upgrader(host, ku.load_config(host)).move_ingress_settings(
-        ku.ADMIN_KUBECONFIG)
+    move(host)
     assert ingress_of(host) == MOVED and len(host.config_patches) == 1
 
 
@@ -284,7 +375,7 @@ def test_the_settings_move_where_the_service_can_follow(cluster, ha, services):
 def test_without_an_address_to_move_the_service_does_not_matter(cluster, ingress):
     host = with_ha(cluster(ingress), "kubevip", OF_METALLB)
     hop(host)
-    assert "nginx" not in ingress_of(host) and operator_of(host) == "v0.9.0"
+    assert "nginx" not in ingress_of(host) and operator_of(host) == GONE
 
 
 def test_a_service_that_cannot_be_read_stops_the_sync(cluster):

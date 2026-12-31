@@ -143,21 +143,61 @@ compare_releases() {
     fi
 }
 
-# The CRD of k4all v2.9.0 has no spec.ingress.nginx: once it is applied the API
-# server drops that key. So its settings move to spec.ingress.traefik before,
+# From this k4all-operator on the CRD of the ClusterConfig has no
+# spec.ingress.nginx: once it is applied the API server drops that key.
+# k4all-upgrade has the same number.
+INGRESS_NGINX_GONE="v0.10.0"
+# dedicatedIP and isDefault of the old key, from before the new CRD until they
+# are in spec.ingress.traefik: a run after a stop in between finds them here.
+OLD_INGRESS_FILE="${OLD_INGRESS_FILE:-/opt/k4all/old-ingress-settings}"
+
+# The settings of the old key move to spec.ingress.traefik before the new CRD,
 # as in an upgrade (k4all-operator#267). The CRD of a cluster from before v2.4.0
-# has no spec.ingress.traefik that could take them: the log keeps the address.
+# has no spec.ingress.traefik that could take them: they wait in a file, and
+# restore_ingress_settings writes them after the new CRD.
 move_ingress_settings() {
-    local address
+    local operator settings
     if [ "$(compare_releases "$CLUSTER_RELEASE" v2.4.0)" != older ]; then
         /usr/local/bin/k4all-upgrade sync-manifest --settings-only \
             || die "the cluster did not go forward from $CLUSTER_RELEASE to $1: spec.ingress.nginx of its ClusterConfig did not move to spec.ingress.traefik"
         return 0
     fi
-    address=$(kubectl get clusterconfigs -o jsonpath='{.items[*].spec.ingress.nginx.dedicatedIP}') \
+    # An older operator moves them itself. A prerelease counts as its release,
+    # and a version that is no release as one without the key.
+    operator="$(yq -r '.spec.components.k4all-operator.version // ""' "$RELEASE_MANIFEST")"
+    [ "$(compare_releases "${operator%%-*}" "$INGRESS_NGINX_GONE")" != older ] || return 0
+    settings=$(kubectl get clusterconfigs -o json) \
         || die "cannot read the ClusterConfig of the restored cluster"
-    [ -z "$address" ] \
-        || echo "WARNING: the ingress controller of this cluster had the dedicated IP $address. When spec.ingress.traefik.dedicatedIP of the ClusterConfig does not have it at the end, set it there"
+    # isDefault left out: the controller is the default class.
+    settings=$(jq -c '.items[0].spec.ingress // {} | select(has("nginx")) | .nginx |
+        {dedicatedIP: (.dedicatedIP // ""), isDefault: (.isDefault != false)}' <<<"$settings")
+    [ -n "$settings" ] || return 0
+    echo "$settings" > "$OLD_INGRESS_FILE"
+    sync "$OLD_INGRESS_FILE"
+}
+
+# Without spec.ingress.traefik Traefik is not the default class, has no ports on
+# the node and no dedicated IP. For a moment the API server may still have the
+# old CRD, which drops the new key without an error: so read it again.
+restore_ingress_settings() {
+    local settings config tries=0
+    [ -s "$OLD_INGRESS_FILE" ] || return 0
+    settings="$(cat "$OLD_INGRESS_FILE")"
+    while true; do
+        config=$(kubectl get clusterconfigs -o json) \
+            || die "cannot read the ClusterConfig of the restored cluster"
+        ! jq -e '.items[0].spec.ingress.traefik' <<<"$config" >/dev/null || break
+        [ "$tries" -lt 12 ] \
+            || die "the ClusterConfig does not keep spec.ingress.traefik, which takes the settings of spec.ingress.nginx: $settings"
+        [ "$tries" -eq 0 ] || sleep "$INTERVAL"
+        tries=$((tries + 1))
+        kubectl patch clusterconfigs "$(jq -r '.items[0].metadata.name' <<<"$config")" \
+            --type merge -p '{"spec":{"ingress":{"traefik":'"$settings"'}}}' \
+            || die "cannot write spec.ingress.traefik of the ClusterConfig, which takes the settings of spec.ingress.nginx: $settings"
+    done
+    [ "$tries" -eq 0 ] \
+        || echo "ClusterConfig: spec.ingress.traefik has the settings that spec.ingress.nginx had: $settings"
+    rm -f "$OLD_INGRESS_FILE"
 }
 
 # The ClusterConfig stays in every case. A release that is older than this
@@ -173,6 +213,7 @@ continue_restored_cluster() {
             echo "Its release goes forward: $CLUSTER_RELEASE -> $release"
             move_ingress_settings "$release"
             deploy_operator
+            restore_ingress_settings
             update_topolvm_after_pool_rename
             /usr/local/bin/k4all-upgrade sync-manifest --no-wait \
                 || die "the cluster did not go forward from $CLUSTER_RELEASE to $release"
