@@ -314,10 +314,11 @@ def listed(reasons):
     return "\n".join("- " + one_line(reason) for reason in short(reasons))
 
 
-def waits(reasons, on_the_way, stopped, merges):
+def waits(reasons, on_the_way, stopped, merges, again=AGAIN):
     """The comment that says why the pull request waits. on_the_way: the
     releases that it waits for, when nothing is wrong. stopped: how a person
-    stopped it. merges: whether the bot merges anything by itself."""
+    stopped it. merges: whether the bot merges anything by itself. again: how a person starts
+    the track again."""
     only_a_release, reasons = not reasons, reasons + on_the_way
     if stopped:
         text = ("Somebody stopped this:\n\n%s\n\nThe release bot leaves it open, keeps it up to "
@@ -330,7 +331,7 @@ def waits(reasons, on_the_way, stopped, merges):
     elif merges:
         text = ("This waits for a human. The release bot did not merge it:\n\n%s\n\nMerge it by "
                 "hand, or %s: it makes a new commit and looks again. Close it when somebody else's "
-                "work is in it: the next run then opens a new one." % (listed(reasons), AGAIN))
+                "work is in it: the next run then opens a new one." % (listed(reasons), again))
     elif reasons:
         text = REPORT_ONLY + "Otherwise it would not merge it now either:\n\n" + listed(reasons)
     else:

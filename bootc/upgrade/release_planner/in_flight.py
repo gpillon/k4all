@@ -112,8 +112,9 @@ def entry(version, begun, when, now):
 
 def of_a_track(version, track, when, now):
     """The Hold of an entry on main without a tag that the release bot wrote, for the one of
-    another track, or of the node track itself. ValueError, TypeError."""
-    who = ("the node track prepared that release, and a person tags the merge of its pull request"
+    another track, or of a node track that does not tag. ValueError, TypeError."""
+    who = ("the node track prepared that release, and a person tags the merge of its pull request, or its "
+           "next run does when `nodeTrack` is `node-patch`"
            if track == "node" else "the cluster track began that release, and its next run tags it")
     return Hold("releases.yaml on main lists %s, which has no tag: %s" % (version, who),
                 too_old(when, now), when)

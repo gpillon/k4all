@@ -107,14 +107,18 @@ autoMerge: report-only
 # Change the line itself: with a second one nothing is cut, and the run is red.
 autoCut: report-only
 
-# nodeTrack: whether the node track opens the pull request of a node patch
+# nodeTrack: whether the node track makes the node patch of the quarter
 # (docs/releasing.md, "The node track prepares a node patch"):
 #   report-only   never: each run says which node patch it would prepare, with its
 #                 entry in releases.yaml and its notes, and changes nothing
 #   pull-request  when nothing is in the way, the release bot opens the pull
 #                 request, keeps it up to date, and starts the build of its image. A
 #                 person merges it, whatever autoMerge says, and tags the merge
-# What counts is the value on main at the moment of the change.
+#   node-patch    the bot also merges it, when the required checks and that build with its
+#                 VM tests are green, and tags the merge. It needs neither autoMerge nor
+#                 autoCut
+# What counts is the value on main: the bot reads it there again right before the merge and
+# before the tag. Change the line itself: with a second one the run is red.
 nodeTrack: report-only
 
 # readyUpdates: whether the release bot opens a pull request for each update that needs

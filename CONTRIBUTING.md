@@ -417,7 +417,10 @@ moment of the merge counts.
 After the merge the same run can cut a cluster patch, with a second pull request of
 the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
 the same ways to stop it:
-[docs/releasing.md](docs/releasing.md#the-cluster-track-cuts-a-cluster-patch).
+[docs/releasing.md](docs/releasing.md#the-cluster-track-cuts-a-cluster-patch). The pull request
+of a node patch, from the branch `bot/node-track`, is merged by the bot only with
+`nodeTrack: node-patch`:
+[docs/releasing.md](docs/releasing.md#the-bot-merges-and-tags-a-node-patch).
 
 The bot has two more kinds of pull requests:
 
