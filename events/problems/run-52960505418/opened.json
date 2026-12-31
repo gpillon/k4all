@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "id": "problems/run-52960505418/opened",
+ "kind": "problem-opened",
+ "time": "2026-12-31T12:02:13Z",
+ "release": null,
+ "by": null,
+ "proof": "https://github.com/gpillon/k4all/actions/runs/52960505418",
+ "recorded": "2026-12-31T12:03:14Z",
+ "later": false,
+ "data": {
+  "job": "cluster",
+  "about": {}
+ },
+ "ai": null
+}
