@@ -1006,7 +1006,10 @@ spec:
         # drive is skipped, k4all#390).
         # k4all v2.8.4: the k4all addon 0.7.3 (texts for an older Kubernetes,
         # and for the etcd and Rook findings of k4all-operator v0.8.4; how to go
-        # on without a fix that is applied already, k4all#521).
+        # on without a fix that is applied already, k4all#521), and Galleria
+        # 0.1.3 (removing an old Helm release no longer deletes what another
+        # release or Argo CD runs by now; a Git repository with its own app of
+        # apps). Its hub is not k4all's: an admin updates it on its Setup page.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.3
@@ -1144,7 +1147,7 @@ spec:
               - name: cloister-plugin
                 mountPath: /cloister-plugin
           - name: galleria-plugin
-            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.1
+            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.3
             imagePullPolicy: IfNotPresent
             command:
               - sh
