@@ -137,6 +137,8 @@ def test_the_bootstrap_runs_kubeadm_upgrade_apply_before_its_reboot(
 
 
 # --- a hop resumed after kubeadm (k4all#167) -------------------------------------
+# The tool of v2.7.2 does the work on Kubernetes (ADR-0030, test_staged_tool.py)
+BY_THE_NEW_TOOL = "the k4all-upgrade of v2.7.2, before the reboot: "
 OLD_PROXY = "registry.k8s.io/kube-proxy:v1.36.6"
 # `kubectl version` in apiserverReadyTimeoutMinutes, the first look included
 LOOKS = 5 * 60 // ku.READY_POLL_SECONDS + 1
@@ -329,7 +331,8 @@ def test_an_api_server_that_never_gets_there_is_a_hold_that_names_it(
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
     st = state(host)
     assert st["phase"] == "PRE_REBOOT"
-    assert st["hold"]["reason"] == "%s %s (still after 5 minutes)" % (OWN, says)
+    assert st["hold"]["reason"] == "%s%s %s (still after 5 minutes)" % (
+        BY_THE_NEW_TOOL, OWN, says)
     assert (host.clock - began).total_seconds() == 5 * 60
     assert not commands(host, ["bootc", "upgrade"])
 
@@ -394,7 +397,7 @@ def test_a_static_pod_that_names_no_address_leaves_the_one_in_admin_conf(
     host.address_elsewhere = "1.36.6"
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
     assert asked_for_its_version(host)[0] == ["--request-timeout=20s"]
-    assert state(host)["hold"]["reason"] == (
+    assert state(host)["hold"]["reason"] == BY_THE_NEW_TOOL + (
         "the apiserver at the address in /etc/kubernetes/admin.conf reports 1.36.6 "
         "after kubeadm upgrade apply v1.36.7 (still after 5 minutes)")
 

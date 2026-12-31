@@ -5,13 +5,16 @@ bootc node and its cluster, so the phase driver can be exercised end to end:
 staging, kubeadm, reboots, rollbacks and the ReleaseManifest sync.
 """
 
+import contextlib
 import datetime
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
+import sys
 import time
 
 import pytest
@@ -204,6 +207,9 @@ class FakeHost(ku.Host):
         self.booted = {"version": version, "kubernetes": kubernetes}
         # {"version", "kubernetes", "image" (the ref), "digest" (imageDigest)}
         self.staged = None
+        # The k4all-upgrade in the staged image, as a module; None: the image
+        # has none
+        self.staged_tool = ku
         self.cleanup_fails = False          # rpm-ostree cleanup --pending
         self.rollback_target = None
         self.apiserver = kubernetes
@@ -428,6 +434,9 @@ class FakeHost(ku.Host):
     # --- commands --------------------------------------------------------
     def run_bytes(self, argv, timeout=None):
         self.calls.append(list(argv))
+        if argv[0] == "ostree" and argv[-1] == ku.TOOL_IN_IMAGE:
+            return b"k4all-upgrade of " + self.staged["version"].encode() \
+                if self.staged and self.staged_tool else b""
         if argv[0] == "ostree" and argv[2] == "cat" and self.staged:
             return ("#!kubeadm v%s\n" % self.staged["kubernetes"]).encode()
         return b""
@@ -447,8 +456,28 @@ class FakeHost(ku.Host):
             raise ku.UpgradeError("%s failed: %s" % (" ".join(argv), proc.stderr))
         return proc
 
+    def run_tool(self, argv):
+        """Another k4all-upgrade, from its file: the tool that the staged image
+        has. It works on this same host."""
+        self.calls.append(list(argv))
+        return self._start_tool(argv)
+
+    def _start_tool(self, argv):
+        assert argv[:2] == [sys.executable, "-I"]
+        with open(argv[2], encoding="utf-8") as fh:
+            assert fh.read() == "k4all-upgrade of " + self.staged["version"]
+        try:
+            return self.staged_tool.main(argv[3:], host=self)
+        except SystemExit as exc:       # argparse, of a tool without the command
+            return exc.code
+
     def _dispatch(self, argv, input_text):
         cmd = argv[0]
+        if cmd == sys.executable:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = self._start_tool(argv)
+            return Proc(out.getvalue(), code)
         if cmd == "bootc":
             return self._bootc(argv[1:])
         if argv == ["rpm-ostree", "cleanup", "--pending"]:

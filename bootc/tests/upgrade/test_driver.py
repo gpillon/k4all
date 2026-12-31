@@ -141,7 +141,9 @@ def test_kubeadm_is_read_from_the_staged_commit(make_host):
     write_graph(host, STREAM_23)
     run_cli(host, "run", "--to", "v2.3.0", "--yes")
     cat = [c for c in host.calls if c[:1] == ["ostree"]]
-    assert cat and cat[0][2:] == ["cat", "c-v2.3.0", "/usr/bin/kubeadm"]
+    # the tool that runs it is read first, from the same commit
+    assert [c[2:] for c in cat] == [["cat", "c-v2.3.0", ku.TOOL_IN_IMAGE],
+                                    ["cat", "c-v2.3.0", "/usr/bin/kubeadm"]]
 
 
 V1BETA3_CONFIG = """apiVersion: kubeadm.k8s.io/v1beta3

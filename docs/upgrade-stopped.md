@@ -13,6 +13,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `HOLD:      rolled back to …` | the node was not healthy on the new release, and went back | [The node went back](#the-node-went-back-to-the-release-before) |
 | `HOLD:      cluster patch …` | the components of a cluster patch did not get ready | [A cluster patch sync on HOLD](upgrade-cluster-patches.md#a-cluster-patch-sync-on-hold) |
 | `HOLD:      the node already runs …, but the hop stopped before its step with kubeadm was over` | somebody booted the new release too early | [The new release booted before kubeadm was over](#the-new-release-booted-before-kubeadm-was-over) |
+| `HOLD:      the k4all-upgrade of …, before the reboot: …` | the tool of the new release did the work on Kubernetes, and it failed. After the colon is why | look for the rest of the message in this table, then [the part about it](#the-k4all-upgrade-of--before-the-reboot) |
 | `HOLD:      … fatal error creating etcd client …` | etcd came back later than kubeadm waits | [`fatal error creating etcd client`](#fatal-error-creating-etcd-client) |
 | `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the tool of v2.8.4 or older asked the API address, and that is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
 | `HOLD:      the apiserver of this node (…) … after kubeadm upgrade apply …` | from v2.8.5: the API server of this node did not come back with the new version | [the same part](#apiserver-reports--after-kubeadm-upgrade-apply) |
@@ -166,6 +167,24 @@ Only a hop that changes Kubernetes can stop with this message. Which one it is d
 
   When it is back: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`. That asks the same API server again, and
   does not run `kubeadm` a second time.
+
+## `the k4all-upgrade of …, before the reboot`
+
+In a hop that leaves v2.8.7 or a later release, the tool of the release that the node goes to does the work on Kubernetes before
+the reboot. The message names that release. The node still runs its old one, and nothing was rebooted.
+
+- **It is about the cluster**, such as `kubeadm upgrade` or the API server: repair the cause, then `sudo k4all-upgrade
+  clear-hold` and `sudo k4all-upgrade resume`. The new tool does the step again, and a `kubeadm` that ended well does not
+  run twice.
+- **It is an error of the tool**, such as `KeyError: …`, or `it stopped without an answer`: the log has more, with `sudo
+  journalctl -t k4all-upgrade -u k4all-upgrade -u k4all-upgrade-agent -u k4all-upgrade-resume`. When it comes again, let the
+  tool of the release that the node runs do the step in this hop, and please open an
+  [issue](https://github.com/gpillon/k4all/issues):
+
+  ```bash
+  sudo k4all-upgrade clear-hold
+  sudo k4all-upgrade resume --own-tool
+  ```
 
 ## The control plane is older than the kubelet
 

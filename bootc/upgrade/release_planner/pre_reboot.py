@@ -44,6 +44,10 @@ STOPS = (
     "Upgrader.rollback", "cmd_resume", "cmd_sync_manifest",
     # the sync of a cluster patch: no hop, no reboot (k4all#300)
     "Upgrader._run_cluster_sync",
+    # called in the hop into this tool's own release, by the tool of the
+    # release that the node leaves (ADR-0030). A node that skips this release
+    # misses nothing of it. The work itself counts: Upgrader.pre_reboot has it
+    "cmd_kubernetes_work",
     # the node's settings, which the agent applies between hops
     "node_settings_pass",
     # they start no hop
