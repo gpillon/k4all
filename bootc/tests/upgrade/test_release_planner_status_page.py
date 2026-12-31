@@ -1639,6 +1639,9 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
         "inputs.scenario": lambda given: given["scenario"],
         "inputs.version || 'the newest release'":
             lambda given: given["version"] or "the newest release",
+        "inputs.size == 'lab-3control' && inputs.scenario != 'smoke' && ', on three control planes' || ''":
+            lambda given: ", on three control planes"
+            if (given["size"], given["scenario"] != "smoke") == ("lab-3control", True) else "",
         "inputs.cni == 'cilium' && ', with Cilium' || ''":
             lambda given: ", with Cilium" if given["cni"] == "cilium" else "",
         "inputs.graph && ', with another graph' || ''":
@@ -1649,7 +1652,7 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
     found = re.search(r"^lab_test='(.*?)'$", facts_script(), re.M | re.S).group(1)
 
     def read(**given):
-        given = {"scenario": "sync", "version": "", "graph": "", "fault": "none", "cni": "calico", **given}
+        given = {"scenario": "sync", "version": "", "graph": "", "fault": "none", "cni": "calico", "size": "lab-3node", **given}
         title = re.sub(r"\$\{\{ (.*?) \}\}", lambda each: pieces[each.group(1)](given), name)
         proc = subprocess.run(["jq", "-cn", "--arg", "title", title, "$title | " + found],
                               capture_output=True, text=True, check=True)
@@ -1661,6 +1664,11 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
     assert read(version="v2.8.1", cni="cilium") == dict(read(version="v2.8.1"), cni="cilium")
     assert read(version="v2.8.1", cni="cilium", graph="https://x/y", fault="hold") == {
         "scenario": "sync", "version": "v2.8.1", "graph": True, "fault": "hold", "cni": "cilium"}
+    # and one with three control planes. For every other one the page reads what it always read
+    assert read(version="v2.8.1", size="lab-3control") == dict(read(version="v2.8.1"), controls=True)
+    assert read(version="v2.8.1", size="lab-3control", cni="cilium", graph="https://x/y", fault="hold") == {
+        "scenario": "sync", "version": "v2.8.1", "graph": True, "fault": "hold", "cni": "cilium", "controls": True}
+    assert read(scenario="smoke", size="lab-3control") == read(scenario="smoke")
     assert read(scenario="smoke") == {
         "scenario": "smoke", "version": "latest", "graph": False, "fault": None, "cni": "calico"}
     assert read(version="v2.9.0-rc.1", graph="https://x/y", fault="wrong-sha256") == {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # lab-sync.sh VERSION SIZE GRAPH OUT: the sync scenario of the lab workflow.
-# Installs a cluster of SIZE (lab-3node, lab-2node) from the ISOs of START, and
+# Installs a cluster of SIZE (lab-3node, lab-2node, lab-3control) from the ISOs of START, and
 # syncs it to the cluster patch VERSION: a new release manifest, no new image, no
 # reboot. LAB_VIA is who asks for the sync: command (default: `k4all-upgrade run` on
 # the control plane), operator or timer (lab-cluster-sync.sh). When START is not the
@@ -26,7 +26,7 @@
 #                    cluster patch is synced; null when it was not
 #   hop              the hop's result.json; null when there was none
 #
-# LAB_WORKLOADS=ceph-vm (lab-3node only): before the sync, and after a hop, the
+# LAB_WORKLOADS=ceph-vm (three nodes only): before the sync, and after a hop, the
 # cluster gets Rook/Ceph and a guest on it (lab-workloads.sh), which the sync must not
 # hurt. From then on lab-sampler.sh writes down Ceph, the guest's console and this
 # machine's free memory. Default none: then none of this runs.
@@ -34,6 +34,11 @@
 # LAB_CNI=cilium: the cluster runs Cilium in place of Calico, the default. From before the
 # sync until Cilium runs whole again after it, lab-cni.sh looks how long what a user has
 # stands still on each node. Its result.json then has the field cni: cilium.
+#
+# SIZE=lab-3control: three control planes, no worker, and kube-vip. From before the sync until
+# the cluster is whole after it, lab-control.sh looks from this machine how long the API's
+# address, each member of etcd and the ingress of each node are away. There are no golden disks
+# of it.
 #
 # When the lab has golden disks of START with this size, these workloads and this CNI, the
 # cluster starts from them and nothing is installed (lab-golden.sh), as in a hop.
@@ -44,7 +49,7 @@
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
 # manifest; the tool must refuse it. hold (with LAB_WORKLOADS=ceph-vm) = an OSD stops
 # before the sync; the operator's check must hold the sync (lab-cluster-sync.sh).
-# cilium-agent (with LAB_CNI=cilium) = the agent of the last worker cannot start again
+# cilium-agent (with LAB_CNI=cilium) = the agent of the last node cannot start again
 # once the sync has restarted it: "cni" is red.
 #
 # Every step has its limit, and none goes past SCENARIO_TIMEOUT, which leaves
@@ -121,10 +126,11 @@ workloads() { # Ceph and the guest, on the image release
         && within "$GUEST_START_TIMEOUT" workloads guest "$OUT"
 }
 
-sync_it() { # and what it did to Cilium, also when it did not end well
+sync_it() { # and what it did to Cilium and to the control planes, also when it did not end well
     local rc=0
     within "$SYNC_STEP_TIMEOUT" cluster-sync sync "$VERSION" "$IMAGE" "$OUT" || rc=1
     with_cilium within 2700 cni after "$OUT" || RC=1
+    with_controls within 2700 control after "$OUT" || RC=1
     return "$rc"
 }
 
@@ -133,10 +139,12 @@ sync_it() { # and what it did to Cilium, also when it did not end well
 RC=0 HOP_RC=0 BEGAN=""
 if within "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_controls within 600 control first "$OUT" \
         && { [ "$START" = "$IMAGE" ] || hop; } \
         && within 300 cluster-sync serve "$FACTS/sync-graph.json" \
         && workloads \
         && with_cilium within 900 cni before "$OUT" \
+        && with_controls within 900 control before "$OUT" \
         && with_cilium within 300 cni break "$OUT" \
         && sync_it; then
     # Ceph first: until Rook is done with it, the operator's report has a blocker.

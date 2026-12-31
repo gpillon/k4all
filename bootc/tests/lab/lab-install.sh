@@ -1,11 +1,15 @@
 #!/bin/bash
 # lab-install.sh VERSION SIZE GRAPH OUT: the install scenario of the lab
-# workflow. Installs a cluster of SIZE (lab-3node, lab-2node) from the ISOs of
+# workflow. Installs a cluster of SIZE (lab-3node, lab-2node, lab-3control) from the ISOs of
 # the release VERSION and runs the node checks on every node: lab-cluster.sh
 # does the work.
 #
 # LAB_CNI=cilium: the cluster runs Cilium in place of Calico, the default. Then lab-cni.sh
 # also looks whether a user's traffic gets through on each node.
+#
+# With lab-3control lab-control.sh looks at kube-vip, at etcd and at the ingress of each of the
+# three control planes. LAB_FAULT, to see that red: etcd-away = etcd goes away on two of them;
+# address-away = the API's address goes away and does not come back.
 #
 # GRAPH: the published upgrade graph. OUT gets what may leave the lab once
 # lab-redact.py has been over it: nodes/NAME (logs and consoles),
@@ -28,12 +32,20 @@ START=$SECONDS
 . "$HERE/scenario.sh"
 
 cni() { limited "$CNI_START_TIMEOUT" cni before "$OUT" && limited "$CNI_TIMEOUT" cni after "$OUT"; }
+# It has the time that the steps before it left over, and adds nothing to the sum of the limits.
+controls() {
+    # shellcheck disable=SC2034 # `within` reads it
+    local SCENARIO_TIMEOUT=$((UP_TIMEOUT + CHECK_TIMEOUT + CNI_START_TIMEOUT + CNI_TIMEOUT))
+    within 900 control before "$OUT" && within 600 control break "$OUT" && within 2700 control after "$OUT"
+}
 
 RC=0
 if limited "$UP_TIMEOUT" cluster up "$VERSION" "$SIZE" \
-        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT"; then
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_controls within 600 control first "$OUT"; then
     limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" || RC=1
     with_cilium cni || RC=1
+    with_controls controls || RC=1
 else
     RC=1
 fi

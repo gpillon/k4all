@@ -18,13 +18,17 @@ This page is for lab owners. The recipe is in
 | Label | Nodes | vCPU | RAM | Disk |
 |---|---|---|---|---|
 | `lab-3node` | 3 | about 12 | about 48 GiB | about 400 GB |
+| `lab-3node`, for a cluster of [three control planes](lab-tests.md#three-control-planes) | 3 | the same | the same | the same |
 | `lab-2node` | 2 | about 8 | about 32 GiB, or less with [smaller nodes](#smaller-nodes) | about 80 GB |
 
 The label says which jobs your lab takes. Each nested node of a cluster gets 4
 vCPU, 12 GiB and a thin disk of 100 GB; the rest is for the VM itself, which
 keeps the nodes' disks in its cache. Two nodes never have Ceph, and fill little
 of their disks: a fresh install and a hop wrote 26 GB. The smoke job asks for
-no size: every lab takes it. A job that asks for a size no lab offers waits,
+no size: every lab takes it. A test with three control planes (`size` = `lab-3control`)
+asks for the label `lab-3node`: its nodes are as large, so your lab has no other label to
+offer. Each of them runs an API server and etcd in its own memory, and all three
+write etcd to the same disk of your machine. A job that asks for a size no lab offers waits,
 and ends after 24 hours as [no-lab](lab-tests.md#the-result-of-a-run).
 
 The VM needs nested virtualization: turn it on in the hypervisor and give
@@ -306,7 +310,8 @@ release or an older one. To download and install it takes
 about 25 minutes of each job, and Ceph and KubeVirt take more. **Golden disks**
 save that: the disks of such a cluster, installed, joined, settled and shut down
 cleanly. They are optional. `hop` and `sync` look for the set of their start release,
-size and workloads. One that finds none installs the release, and says so. A set is a
+size and workloads. One that finds none installs the release, and says so. A cluster with three control
+planes is always installed. A set is a
 cluster and knows nothing of scenarios: the same one serves a hop and a sync.
 
 You make them, not the jobs. A job's VM is thrown away with its disks, and what
