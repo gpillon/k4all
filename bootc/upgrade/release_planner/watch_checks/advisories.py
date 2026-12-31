@@ -454,6 +454,13 @@ def package(packages, pattern):
 
 
 def check(facts):
+    red, lines, _, _ = look(facts)
+    return red, lines
+
+
+def look(facts):
+    """(red reasons, other lines, the red advisories of what a node patch brings, as {identifier:
+    what it affects}, the names of what could not be checked). FactError."""
     shipped = facts.json("advisories-shipped.json")
     release, packages = shipped["release"], shipped["packages"]
     red, lines = [], []
@@ -464,6 +471,7 @@ def check(facts):
     except EntryError as exc:
         red.append("could not check the acknowledgements: %s" % exc)
     unread = []     # what could not be checked
+    nodes = {}
     told = set()    # (what, advisory) of the red reasons: two feeds can have one
 
     def in_image(pattern):
@@ -474,8 +482,9 @@ def check(facts):
             return build.split("-")[0], release, build
         return shipped_build
 
-    def report(name, shipped_build, feed, advisories, verb="is affected by"):
-        """Adds what ``advisories`` finds, or that it could not look."""
+    def report(name, shipped_build, feed, advisories, verb="is affected by", in_nodes=True):
+        """Adds what ``advisories`` finds, or that it could not look. in_nodes: whether it is
+        of the system image."""
         try:
             version, ships_it, build = shipped_build()
             found = advisories(build)
@@ -512,6 +521,8 @@ def check(facts):
                     text, matches[0].decided_by, matches[0].reason))
             elif advisory.red and (name, advisory.name) not in told:
                 told.add((name, advisory.name))
+                if in_nodes and not advisory.component:
+                    nodes[advisory.ids[0]] = name
                 # the issue shows it alone, so it says what to do too
                 red.append("%s. Ship the fix, or, if it does not matter for k4all, acknowledge "
                            "it in `%s`: `{advisory: %s, reason: ..., decidedBy: ...}`" % (
@@ -547,7 +558,7 @@ def check(facts):
         lines.extend(others)
         return border_advisories(found, red_hat_link)
     report("the QEMU of KubeVirt", launcher,
-           "the vulnerabilities in Red Hat's list that cross a security border", qemu)
+           "the vulnerabilities in Red Hat's list that cross a security border", qemu, in_nodes=False)
     for name, repository, pattern in GITHUB:
         report(name, in_image(pattern), "the advisories of " + repository,
                lambda build, repository=repository: github_advisories(
@@ -564,4 +575,4 @@ def check(facts):
         lines += ["The acknowledgement of %s is stale: no such advisory affects %s. Remove it from `%s`"
                   % (advisory, release, ACKNOWLEDGEMENTS)
                   for advisory in acknowledged if advisory not in used]
-    return red, lines
+    return red, lines, nodes, unread

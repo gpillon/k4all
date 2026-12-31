@@ -256,7 +256,8 @@ class Events:
             self._add("lab-tested", "releases/%s/lab-%d-%d" % (
                 tag, int(run["id"]), int(run["attempt"])), run["ended"],
                       _run(run["id"], run["attempt"]), release=tag, result=result,
-                      scenario=test["scenario"], network=test["network"])
+                      scenario=test["scenario"] + ("-three-control" if test.get("controls") else ""),
+                      network=test["network"])
 
     # --- what main says ---
     def _changes(self):
@@ -407,7 +408,7 @@ class Events:
         # one that failed and passed when it was started again is a red of the history alone
         began, passed = self._red_runs(job), []
         for created, number, run in runs:
-            if job == "cluster" and not last_runs.cluster_track_is_due(run["event"], created.date()):
+            if not last_runs.is_due(job, run["event"], created.date()):
                 continue
             ended = status.read_time(run["ended"])
             if run["conclusion"] == "success":

@@ -14,5 +14,5 @@ kubectl get nodenetworkconfigurationpolicies
 kubectl get nodenetworkstates
 ```
 
-[Network](../headlamp-plugin.md#network-v277) explains the page. Its own documentation:
+[Network](../headlamp-plugin.md#network) explains the page. Its own documentation:
 [nmstate.io](https://nmstate.io/kubernetes-nmstate/).

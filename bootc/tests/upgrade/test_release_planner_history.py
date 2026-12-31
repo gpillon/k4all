@@ -444,6 +444,12 @@ def test_a_test_in_the_lab_belongs_to_its_release(world):
     assert event["data"] == {"result": "passed", "scenario": "sync", "network": "cilium"}
 
 
+def test_a_test_with_three_control_planes_has_a_name_of_its_own(world):
+    run = a_lab_run()
+    world.lab = [dict(run, test=dict(run["test"], controls=True))]
+    assert world.make().one("lab-tested")["data"]["scenario"] == "sync-three-control"
+
+
 @pytest.mark.parametrize("run", [
     a_lab_run(fault="hold"), a_lab_run(graph=True), a_lab_run(named=False),
     a_lab_run(status="in_progress", conclusion=None), a_lab_run(version="v2.8.1-rc.1"),
