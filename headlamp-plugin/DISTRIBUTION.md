@@ -84,9 +84,10 @@ podman build -f Containerfile --build-arg PLUGIN_VERSION=0.1.2 \
 
 **A candidate** (`0.7.0-rc.1` was the first) goes the same way: bump
 `package.json` to `X.Y.Z-rc.N`, tag `headlamp-plugin-vX.Y.Z-rc.N`, and pin it
-only in a k4all release candidate: a final k4all release refuses a prerelease
-pin. Then bump to `X.Y.Z` and tag again, also when nothing else changed: the
-tag must match `package.json`.
+only on the branch of a rehearsal
+([a rehearsal with a test build](../docs/releasing.md#a-rehearsal-with-a-test-build)):
+a k4all release refuses a prerelease pin. Then bump to `X.Y.Z` and tag again, also
+when nothing else changed: the tag must match `package.json`.
 
 Release ladder: a plugin bump is a component change of headlamp with no
 migration, so it fits a patch release (`v2.Y.z`). A plugin that needs new

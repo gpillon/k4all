@@ -12,6 +12,7 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
+from release_planner import rehearsal_pins
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
 from test_release_planner_holds import HOLDS
 
@@ -458,11 +459,13 @@ def next_patch(version):
 
 def everything_moves(tmp_path):
     """The real manifest and policy, and an upstream with one more patch of
-    everything: (the repository, the new manifest, its moves)."""
+    everything: (the repository, the new manifest, its moves). The track moves final
+    versions only: the test build of a rehearsal counts as the one that it tests."""
     repo, facts = tmp_path / "repo", tmp_path / "facts"
     for path in (MANIFEST, POLICY, "bootc/Containerfile"):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(os.path.join(REPO, path), repo / path)
+    (repo / MANIFEST).write_text(rehearsal_pins.released_manifest(REPO), encoding="utf-8")
     policy = yaml.safe_load((repo / POLICY).read_text())
     for entry in policy["components"].values():
         entry.pop("byHand", None)

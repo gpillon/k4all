@@ -127,6 +127,10 @@ _Avoid_: rolled back (a node's rollback is something else), withdrawn, demoted
 A run of a release's build and tests before the release, which no cluster takes by itself: a dispatch on the branch `test/vX.Y.Z` for a release with an image, or a prerelease with a suffix for a **Rehearsal cluster patch**. Its image has a name of its own, `rehearsal-vX.Y.Z`. It is never a candidate and never promoted.
 _Avoid_: release candidate, dry run (a workflow that decides and changes nothing), trial (of an approval request)
 
+**Test build**:
+A version of a component that is published only to be tried, for example k4all-operator `v0.8.3-alpha.1`. Only a rehearsal pins one, and its branch names it in `test-pins.yaml`. A release pins final versions.
+_Avoid_: release candidate, prerelease (that is how GitHub shows a candidate of k4all), test pin
+
 ## Moving a node
 
 **Host**:
