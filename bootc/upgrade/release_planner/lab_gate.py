@@ -169,7 +169,7 @@ MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-lab
 WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod", "cni-agents")
 MUST_PASS |= set(WITH_CILIUM[:-2])
 # What three control planes have too (lab-control-checks.py). etcd-members is a WARN when a
-# member went away and no hop asked it to.
+# member went away and no hop asked it to, or when nobody saw one go away in a hop.
 WITH_CONTROLS = ("controls", "api-address", "etcd-members", "ingress-nodes")
 MUST_PASS |= set(WITH_CONTROLS)
 

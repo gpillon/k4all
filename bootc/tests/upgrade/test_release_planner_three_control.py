@@ -9,11 +9,13 @@ import subprocess
 
 import pytest
 
+import test_lab_three_control as layout
 from conftest import REPO
+from test_lab_workflow import WORKFLOWS
 from test_release_planner_lab_gate import (
-    COMPARED, HOP, MOVED, QUEUED, RUNS, SYNC, Report, in_process, lab_due, moving, real_hop, real_sync, title,
+    COMPARED, HOP, INPUTS, MOVED, QUEUED, RUNS, SYNC, Report, in_process, lab_due, moving, real_hop, real_sync, title,
     turned, without, world)  # noqa: F401
-from test_release_planner_promote import LAB_TITLES, PROMOTE, stays
+from test_release_planner_promote import GRAPH, LAB_TITLES, PROMOTE, STAY, stays
 
 from release_planner import history, history_texts, lab_gate, results, status     # planner.py has put it on the path
 
@@ -42,6 +44,36 @@ def candidate(world, kind="node", tag="v2.8.1"):  # noqa: F811
 
 
 # --- the name of the run and its inputs --------------------------------------------------------
+@pytest.mark.parametrize("kind, inputs", [("cluster", SYNC), ("node", HOP)])
+def test_github_gives_the_run_the_title_that_the_planner_looks_for(kind, inputs):
+    ours = lab_gate.inputs_of(kind, "v2.8.1", "three-control")
+    assert ours == dict({key: text for key, text in inputs.items() if key != "start"}, version="v2.8.1", **SIZE)
+    assert title(**ours) == lab_gate.title_of(ours) == LAB_TITLES[kind] % "v2.8.1" + WHERE
+    run = {"event": "workflow_dispatch", "head_branch": "main", "display_title": title(**ours)}
+    assert lab_gate.test_of(run) == (kind, "v2.8.1", "three-control")
+    assert lab_gate.test_of(dict(run, head_branch="ra/x")) is None
+    # one hop, from the newest release with an image: that is the default of the input
+    assert lab_gate.unnamed(kind, "three-control") == dict(lab_gate.unnamed(kind), start="", **SIZE)
+    for name, text in ours.items():
+        assert name == "version" or text in INPUTS[name]["options"]
+    subprocess.run([os.path.join(LAB, "lab-inputs.sh"), ours["scenario"], ours["size"], ours["workloads"], "none",
+                    ours.get("via", "command"), "calico"], check=True)
+
+
+@pytest.mark.parametrize("change, more", [
+    ({}, ""), ({"cni": "cilium"}, ", with Cilium"), ({"graph": "https://x/g.json"}, ", with another graph"),
+    ({"scenario": "install", "fault": "etcd-away"}, ", broken on purpose: etcd-away"),
+    ({"cni": "cilium", "graph": "https://x/g.json", "fault": "hold"},
+     ", with Cilium, with another graph, broken on purpose: hold")])
+def test_the_title_says_the_layout_first(change, more):
+    inputs = dict(HOP_THREE, version="v2.9.0", **change)
+    text = title(**inputs)
+    assert text == lab_gate.title_of(inputs) == "Lab: %s of v2.9.0%s%s" % (inputs["scenario"], WHERE, more)
+    assert lab_gate.version_of(text) == "v2.9.0"
+    found = lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main", "display_title": text})
+    assert found == (None if change else ("node", "v2.9.0", "three-control"))
+
+
 @pytest.mark.parametrize("inputs", [
     dict(kind, version="v2.8.3", **more) for kind in (SYNC, HOP, {"scenario": "install", "size": "lab-2node"},
                                                       {"scenario": "smoke"})
@@ -227,14 +259,95 @@ def test_it_looked_at_the_three_control_planes(result):
     assert lab_gate.missing_checks(result()) == []
 
 
+def test_the_script_writes_the_checks_that_the_gate_asks_for():
+    with open(os.path.join(LAB, "lab-control-checks.py"), encoding="utf-8") as fh:
+        text = fh.read()
+    assert lab_gate.WITH_CONTROLS == OWN and set(OWN) <= lab_gate.MUST_PASS
+    for name in OWN:
+        assert '"%s"' % name in text
+
+
 def report(path, result, **inputs):
     path.mkdir(exist_ok=True)
     return Report(path, dict(HOP_THREE, version="v2.7.8", **inputs), result)
 
 
+def test_a_green_hop_on_three_control_planes_is_the_test(tmp_path, world):  # noqa: F811
+    said = report(tmp_path / "good", three(real_hop()))
+    assert (said.code, said.left["result"], said.left["size"], said.left["start"]) == (0, "passed", "lab-3control", ""), said.said
+    assert "api-address: PASS api-address is well" in said.said and "The lab test of a candidate: passed" in said.said
+    said = report(tmp_path / "blind", without(three(real_hop()), "cluster", "etcd-members"))
+    assert (said.code, said.left["result"]) == (1, "incomplete") and "cluster: etcd-members" in said.said
+    # one from two releases is a test for a person
+    said = report(tmp_path / "both", three(real_hop()), start="both")
+    assert "This run does not count for v2.7.8: start is 'both', and the lab test of a candidate has ''" in said.said
+
+
+# --- a minor, from the start of the run to the promotion ----------------------------------------------
+def seen_in_a_hop(path, stops):
+    """The checks that lab-control-checks.py itself writes about a hop with these stops"""
+    found = dict(layout.seen(path / "looks", stops)[1])
+    layout.base.write(path / "whole", layout.whole_cluster())
+    found.update(layout.said(layout.checks("cluster", path / "whole", "--api", layout.API)))
+    return [{"node": "cluster", "name": name, "result": level, "text": text} for name, (level, text) in found.items()]
+
+
+@pytest.mark.parametrize("stayed, word", [(None, "passed"), ("control3", "incomplete")])
+def test_a_green_run_of_this_size_is_the_last_thing_that_a_minor_waits_for(world, tmp_path, stayed, word):  # noqa: F811
+    # The rule, lab.yaml, the scripts of the lab and the report each have the size, the title and the checks
+    # by themselves. Here each one gets them from the one before it.
+    assert lab_gate.CONTROLS_FOR == ()
+    world.lab_sizes = WORKFLOWS["lab.yaml"]
+    world.node("v2.9.0", kind="minor", min_from="v2.8.0", checks=("vm-test", "kind-e2e", "lab"))
+    world.lab["v2.9.0"].pop()
+    code, decision, _ = world.ask("v2.9.0", kind="dispatch")
+    assert code == STAY and [red for red in decision["red"] if "is waiting for a lab on three control planes" in red] == decision["red"]
+    asked = lab_due(world)[1]
+    assert asked["start"] and asked["inputs"] == dict(HOP_THREE, version="v2.9.0")
+    given = {name: asked["inputs"].get(name, INPUTS[name]["default"]) for name in ("scenario", "size", "workloads", "fault", "via", "cni")}
+    assert all(text in INPUTS[name]["options"] for name, text in given.items())
+    subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *given.values()], check=True)
+
+    result = three(real_hop(start="v2.8.0"))
+    result["checks"] = [check for check in result["checks"] if check["name"] not in OWN] + seen_in_a_hop(
+        tmp_path, {key: spells for key, spells in layout.GOOD_HOP.items() if key[0] != stayed})
+    (tmp_path / "run").mkdir()
+    ran = Report(tmp_path / "run", asked["inputs"], dict(result, version="v2.9.0"))
+    assert ran.left["result"] == word and ran.run["display_title"] == asked["title"], ran.said
+    world.lab_run("v2.9.0", title=ran.run["display_title"], after=200, conclusion="success" if ran.code == 0 else "failure")
+    run, _ = world.lab["v2.9.0"].pop()
+    world.lab["v2.9.0"].append((run, dict(ran.left, assets={GRAPH: world.assets["v2.9.0"][GRAPH]})))
+    code, decision, _ = world.ask("v2.9.0", kind="dispatch")
+    assert code == (STAY if stayed else PROMOTE), decision["red"]
+    assert ("lab-three-control" in [one["check"] for one in decision["results"]]) is not bool(stayed)
+
+
 def test_the_size_that_was_asked_for_is_the_one_that_was_tested(tmp_path):
     said = report(tmp_path / "x", dict(three(real_hop()), size="lab-3node"))
     assert said.code == 1 and "The result is of another test: size lab-3node, not lab-3control" in said.said
+
+
+@pytest.mark.parametrize("fault, word", [("etcd-away", "etcd-members"), ("address-away", "api-address")])
+def test_the_report_says_what_a_fault_has_to_turn_red(tmp_path, fault, word):
+    result = turned(three(real_hop()), "cluster", word, "FAIL")
+    result = dict(result, scenario="install", passed=False, fault=fault, failures=["cluster: FAIL %s" % word])
+    result = {key: text for key, text in result.items() if key not in ("workloads", "image", "start", "hop_seconds", "path")}
+    said = Report(tmp_path, {"scenario": "install", "version": "v2.7.8", "size": "lab-3control", "fault": fault},
+                  {("install", ""): result}, files={})
+    assert said.code == 1 and said.outcome == "outcome=failed" and said.left is None
+    assert "Broken on purpose: fault %s. It must turn red: %s" % (fault, word) in said.said, said.said
+
+
+@pytest.mark.parametrize("level, text", [("FAIL", "the hop WENT ON: x"), ("PASS", "the hop HELD: x")])
+def test_the_report_says_what_the_hop_did_without_an_etcd_and_the_run_never_counts(tmp_path, level, text):
+    result = turned(three(real_hop()), "cluster", "etcd-members", "FAIL")
+    result["checks"] = result["checks"] + [{"node": "cluster", "name": "etcd-pods", "result": "WARN", "text": "two"},
+                                           {"node": "cluster", "name": "etcd-next", "result": level, "text": text}]
+    result = dict(result, passed=False, fault="etcd-stays-away", workloads="none", failures=["cluster: FAIL etcd-members"])
+    said = report(tmp_path, result, fault="etcd-stays-away", workloads="none")
+    assert said.code == 1 and said.outcome == "outcome=failed" and said.left is None
+    assert "Broken on purpose: fault etcd-stays-away. It must turn red: etcd-members" in said.said
+    assert "etcd-next: %s %s" % (level, text) in said.said and "etcd-pods: WARN two" in said.said
 
 
 # --- the pages -----------------------------------------------------------------------------------

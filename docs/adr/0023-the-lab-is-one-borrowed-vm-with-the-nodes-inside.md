@@ -27,7 +27,7 @@ publish one.
 - Real hardware: virtual functions of a GPU, old CPUs, RAID controllers, real NICs.
 - KubeVirt guests at native speed: inside a nested node they run in emulation.
 - arm64.
-- What the tests do not build: more than one control plane, Multus, Argo CD.
+- What the tests do not build: more than three control planes, Multus, Argo CD.
 
 The report of a lab test names the components that it did not test. A test by hand of what is
 in this list is a decision for each release, and no gate. arm64 relies on the reports of its
