@@ -514,7 +514,9 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
    failed jobs": the new result replaces the old one. A result with
    `refused download: ADDRESS (ANSWER)` says nothing about the release: the test
-   stopped there. Re-run the failed jobs. Any other red result needs a look. GitHub
+   stopped there. Re-run the failed jobs. The same is true when the job of the VM
+   test says `the installer stood still`: what is known of that installer is in
+   `evidence/install-stall` of the job's artifact. Any other red result needs a look. GitHub
    runs a job again for 30 days only, so a minor that waits longer keeps the
    results that it has.
 6. The lab tests the published files, at the same time as step 5

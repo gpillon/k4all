@@ -62,6 +62,7 @@ while True:
 # and stands still.
 FAKES = {
     "test-iso-install.sh": r"""
+[ "${INSTALL_STALL_SECONDS:-}" = 0 ] || exit 3      # the lab itself looks for a stall
 echo "install $NODE_ROLE $NET_TAP $SSH_HOST $(basename "$1")" >>"$C/calls"
 echo "console of $SSH_HOST" >"$WORK_DIR/boot-serial.log"
 [ ! -e "$C/vm-$SSH_HOST" ] || ! kill -0 "$(cat "$C/vm-$SSH_HOST")" 2>/dev/null || echo "$SSH_HOST" >>"$C/tap-is-busy"
