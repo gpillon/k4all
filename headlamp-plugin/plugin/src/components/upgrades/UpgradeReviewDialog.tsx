@@ -216,7 +216,7 @@ function NodesPlan(
       <Section icon="mdi:server-outline" title="Node order">
         <NodeOrder order={order} />
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          One node at a time: the bootstrap node, then the other control planes, then the workers.
+          One node at a time: the control planes, then the workers.
         </Typography>
       </Section>
 

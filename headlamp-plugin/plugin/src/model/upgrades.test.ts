@@ -50,6 +50,23 @@ describe('upgradeOrder', () => {
     expect(order.map(n => n.name)).toEqual(['cp-1', 'cp-2', 'w-1']);
   });
 
+  it('puts the bootstrap node among the control planes from v2.9.0 on', () => {
+    const names = (release: string, last = release) =>
+      upgradeOrder(
+        [
+          { name: 'cp-1', role: 'control', phase: 'Pending', release },
+          { name: 'cp-2', role: 'bootstrap', phase: 'Pending', release },
+          { name: 'cp-3', role: 'control', phase: 'Pending', release: last },
+          { name: 'w-1', role: 'worker', phase: 'Pending', release: 'v2.8.9' },
+        ],
+        []
+      ).map(n => n.name);
+    expect(names('v2.9.0')).toEqual(['cp-1', 'cp-2', 'cp-3', 'w-1']);
+    expect(names('v2.10.0-rc.1')).toEqual(['cp-1', 'cp-2', 'cp-3', 'w-1']);
+    expect(names('v2.8.9')).toEqual(['cp-2', 'cp-1', 'cp-3', 'w-1']);
+    expect(names('v2.9.0', 'v2.8.9')).toEqual(['cp-2', 'cp-1', 'cp-3', 'w-1']);
+  });
+
   it('falls back to the Nodes: node-type annotation, NodeConfig, control-plane label', () => {
     const boot = node('z-boot', { annotations: { 'k4all.magesgate.com/node-type': 'bootstrap' } });
     const cp = node('a-cp');

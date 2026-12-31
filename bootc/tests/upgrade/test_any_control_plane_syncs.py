@@ -36,12 +36,21 @@ def of(version):
     return manifest(version, operator=operator, traefik=traefik)
 
 
+def kubernetes(name):
+    """What the nodes have in common of Kubernetes: the first one says it."""
+    def write(self, value):
+        if not self.starting or name not in self.cluster.kubernetes:
+            self.cluster.kubernetes[name] = value
+    return property(lambda self: self.cluster.kubernetes[name], write)
+
+
 class Member(FakeHost):
     """A node of a Cluster."""
 
     def __init__(self, cluster, name, root, **kwargs):
-        self.cluster, self.name = cluster, name
+        self.cluster, self.name, self.starting = cluster, name, True
         super().__init__(root, **kwargs)
+        self.starting = False
         self.on_sleep = None                # called at each sleep
         self.resume_unit = "inactive"
 
@@ -56,6 +65,10 @@ class Member(FakeHost):
         lambda self, value: value and setattr(self.cluster, "owners", value))
     apiserver_up = property(
         lambda self: self.cluster.up, lambda self, value: None)
+    cluster_config = kubernetes("cluster_config")
+    cluster_version = kubernetes("cluster_version")
+    kube_proxy = kubernetes("kube_proxy")
+    kubeadm_config_annotations = kubernetes("kubeadm_config_annotations")
     operator_running = property(
         lambda self: self.cluster.operator,
         lambda self, value: setattr(self.cluster, "operator", value))
@@ -84,7 +97,7 @@ class Cluster:
     def __init__(self, path, **nodes):
         self.path, self.nodes, self.up = path, [], True
         self.manifest, self.owners, self.strangers = of(X), None, []
-        self.operator = "v0.8.0"
+        self.operator, self.kubernetes = "v0.8.0", {}
         for name, role in nodes.items():
             self.add(name, role)
         self.nodes[0]._refresh_status()
@@ -193,19 +206,17 @@ def test_who_applies_the_manifest_with_mixed_releases(cluster, old, row):
         assert comps["k4all-operator"]["version"] == "v0.9.0"
         assert comps["traefik"]["version"] == "39.0.6"
     elif row == 9:
-        # Every tool of this stream: a control plane runs no kubeadm apply
-        for tool in (old, ku):
-            c = cluster(c1="control", c2="control")
-            assert not (start(c.c1, NEW_KUBERNETES, tool) or {}).get("hop")
-            assert any("run the upgrade on the bootstrap node first" in line
-                       for line in c.c1.logs)
-            assert c.applied() == [] and c.c1.reboots == 0
+        # The tool that the node leaves decides: before v2.9.0 only the
+        # bootstrap node runs kubeadm apply
+        c = cluster(c1="control", c2="control")
+        assert not (start(c.c1, NEW_KUBERNETES, old) or {}).get("hop")
+        assert any("run the upgrade on the bootstrap node first" in line
+                   for line in c.c1.logs)
+        assert c.applied() == [] and c.c1.reboots == 0
     elif row == 10:
-        # Its half after the reboot: kubeadm is done, whoever did it
+        # What each of them does with kubeadm: test_any_control_plane_first.py
         c = cluster(c1="control", c2="control")
         for node in c.nodes:
-            node.apiserver = node.cluster_version = "1.36.9"
-            node.cluster_config["kubernetesVersion"] = "v1.36.9"
             hop(node, NEW_KUBERNETES)
         assert c.applied() == [("c1", NEW_KUBERNETES)]
     elif row == 11:
@@ -258,15 +269,16 @@ def test_a_release_that_cannot_be_compared_is_the_bootstrap_nodes(cluster, tag):
 
 
 # --- two at the same moment ----------------------------------------------------
-def both_booted(cluster, first=Y, second=Y):
+def both_booted(cluster, old, first=Y, second=Y):
+    """The tool of a release before v2.9.0 knows no turn of the control planes."""
     c = cluster(c1="control", c2="control")
-    start(c.c1, first)
-    start(c.c2, second)
+    start(c.c1, first, old)
+    start(c.c2, second, old)
     return c
 
 
-def test_the_second_one_waits_and_applies_nothing(cluster):
-    c = both_booted(cluster)
+def test_the_second_one_waits_and_applies_nothing(cluster, old):
+    c = both_booted(cluster, old)
     seen = []
 
     def c2_meanwhile():
@@ -300,10 +312,10 @@ def test_the_second_one_waits_and_applies_nothing(cluster):
     assert c.applied() == [("c1", Y)]
 
 
-def test_two_that_start_in_the_same_moment_do_no_harm(cluster, monkeypatch):
+def test_two_that_start_in_the_same_moment_do_no_harm(cluster, old, monkeypatch):
     alone = cluster(c0="control")
     hop(alone.c0, Y)
-    c = both_booted(cluster)
+    c = both_booted(cluster, old)
     # neither saw the other one
     monkeypatch.setattr(ku, "sync_turn", lambda *args: None)
     wait = ku.Upgrader._wait_operator
@@ -321,8 +333,8 @@ def test_two_that_start_in_the_same_moment_do_no_harm(cluster, monkeypatch):
 
 @pytest.mark.parametrize("moment", ["before step 1", "before step 2",
                                     "between the look and the write"])
-def test_an_older_manifest_is_never_put_back(cluster, monkeypatch, moment):
-    c = both_booted(cluster, BEFORE, Y)
+def test_an_older_manifest_is_never_put_back(cluster, old, monkeypatch, moment):
+    c = both_booted(cluster, old, BEFORE, Y)
     monkeypatch.setattr(ku, "sync_turn", lambda *args: None)
 
     def c2_meanwhile():

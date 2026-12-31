@@ -336,8 +336,8 @@ afterwards.
 
 Think of these before you begin:
 
-- **The bootstrap node** runs `kubeadm upgrade apply` in an upgrade, which no other node does. Another control plane has to
-  take that over: see [When the bootstrap node is lost](upgrade-several-nodes.md#when-the-bootstrap-node-is-lost), steps 2 and 3.
+- **The bootstrap node** is a control plane like the others from v2.9.0 on. While nodes run an older release, an upgrade of
+  Kubernetes needs it, and another control plane has to take its place: see [When the bootstrap node is lost](upgrade-several-nodes.md#when-the-bootstrap-node-is-lost), steps 2 and 3.
 - **From three control planes to two** the cluster has no control plane to spare. Add the new one soon.
 - **Disks of Ceph** on the node have to leave Ceph first. Rook's guide for it is
   [Ceph OSD Management](https://rook.io/docs/rook/latest-release/Storage-Configuration/Advanced/ceph-osd-mgmt/).

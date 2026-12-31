@@ -35,8 +35,9 @@ it is waited for. The node makes the checks that the hop makes before its own do
    settings, on a worker the settings of the kubelet.
 3. **Stage.** The node downloads the image, or finds the one that it downloaded before its drain. It gets the annotation `k4all.magesgate.com/upgrade-in-progress`, which pauses
    the k4all-operator. From v2.8.3 the tool then [reads the graph again](upgrade-settings.md#saved-plans).
-4. **Pre-reboot**, only with a new Kubernetes. `kubeadm upgrade apply` runs on the bootstrap node, `kubeadm upgrade node` on
-   the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
+4. **Pre-reboot**, only with a new Kubernetes. The first control plane that finds the cluster on the older one runs `kubeadm
+   upgrade apply`, the others run `kubeadm upgrade node`, with the kubeadm of the new image. On a node that leaves a release
+   before v2.9.0 only the bootstrap node runs the first. The kubelet stays on the old version until the reboot. Kubernetes
    supports that. After a HOLD here, `kubeadm` runs again, unless it had ended well.
    - `kubeadm` restarts etcd. From v2.8.5 it waits 10 minutes for it, not 2: with many PVCs on the node etcd comes back late.
      The tool writes this into `/var/lib/k4all/upgrade/kubeadm-upgrade.yaml`, and tries a `kubeadm` that failed once more.
@@ -58,7 +59,7 @@ it is waited for. The node makes the checks that the hop makes before its own do
 6. **Post-boot.** The kubelet has to run the new version, the node to be Ready, and the API server to answer. If not, the node
    goes back to the image before, once, and stops in HOLD.
 7. **Sync**, only for a release that changes components, and only on a control plane that finds an older release in the
-   cluster. That is the bootstrap node, which goes first, or without one the first control plane that comes here. The tool
+   cluster: the first one that comes here. The tool
    writes the new ReleaseManifest and waits for the operator, then for the components. What fails here is a HOLD, and the node
    stays on the new release.
    - An API server that does not answer is no failure: the node waits for it, and `status` says so as `Waiting:`.
@@ -93,6 +94,7 @@ sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the nod
 | `upgrade-download-state` | node | the answer: `<release> Downloading`, `<release> Done` or `<release> Failed: <why>` |
 | `upgrade-cordoned` | operator | who cordoned the node: the operator uncordons only what it cordoned |
 | `draining` (a label) | operator, node | `true` from the cordon to the uncordon. The operator's own pod prefers other nodes |
+| `upgrade-turn` | node | on a control plane: it has [the turn](upgrade-several-nodes.md#one-control-plane-at-a-time), for the hop to this release. No other control plane starts a hop |
 | `upgrade-in-progress` | node | the operator changes no component while a node has it |
 | `upgrade-phase` | node | the step of the hop, from `PREFLIGHT` to `COMMIT`, or `HOLD` or `ABANDONED`. Not there when nothing is in work |
 | `upgrade-message` | node | why it waits, is on HOLD, has stopped or was abandoned |
@@ -112,19 +114,19 @@ The sync of a release writes the ReleaseManifest, and the operator moves the com
 - **No component goes back.** When a release pins a lower version than the one that is installed, the component stays as
   it runs. It is Failed with `not downgrading: …`, and the ReleaseManifest has the condition `DowngradeRefused`, which
   names it. The ReleaseManifest is not Ready then, and after 45 minutes a hop stops in
-  [HOLD](upgrade-stopped.md) on the bootstrap node. To allow it, for exactly that version:
+  [HOLD](upgrade-stopped.md) on the control plane that syncs. To allow it, for exactly that version:
 
   ```bash
   kubectl annotate --overwrite releasemanifest k4all k4all.magesgate.com/allow-downgrade="<component>=<version>"
   ```
 
   The annotation is one value for all components: write every entry that you still want, with commas between them. After
-  a HOLD go on with `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the bootstrap node.
+  a HOLD go on with `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on that control plane.
 
   A pin that is no version, such as `latest`, is never refused.
 - **An older operator does nothing.** When the cluster has seen a newer operator, whose migrations it does not know, it
   leaves every component as it is, itself too. The ClusterConfig and the ReleaseManifest have the condition
-  `MigrationsAhead`, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the bootstrap node. The newer
+  `MigrationsAhead`, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the control plane that syncs. The newer
   operator has to come back, and there is no tried way to do that by hand: open an
   [issue](https://github.com/gpillon/k4all/issues). A change of the ReleaseManifest does not help, because nobody acts on
   it.

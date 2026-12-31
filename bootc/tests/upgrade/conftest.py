@@ -274,6 +274,7 @@ class FakeHost(ku.Host):
                 {"name": "flex-volume-plugin-dir",
                  "value": "/opt/libexec/kubernetes/kubelet-plugins/volume/exec/"}]},
         }
+        self.kubeadm_config_annotations = {}    # of kube-system/kubeadm-config
         self.release_manifest = None
         self.applied_manifests = []  # server-side applies, in order
         self.rm_patches = []        # kubectl patch of the ReleaseManifest
@@ -345,6 +346,13 @@ class FakeHost(ku.Host):
         self.static_pods(version)
 
     # --- environment ---------------------------------------------------
+    def applied_elsewhere(self, version):
+        """`kubeadm upgrade apply` went through on another control plane."""
+        self.apiserver = self.cluster_version = version
+        self.cluster_config["kubernetesVersion"] = "v" + version
+        self.kube_proxy = "registry.k8s.io/kube-proxy:v" + version
+        self.kubeadm_config_annotations = {ku.ANNOTATION_KUBEADM_APPLIED: version}
+
     def now(self):
         return self.clock
 
@@ -591,6 +599,7 @@ class FakeHost(ku.Host):
             self.static_pods(target)
             self.cluster_version = target
             self.cluster_config["kubernetesVersion"] = "v" + target
+            self.kubeadm_config_annotations = {}    # kubeadm writes it anew
             if self.kube_proxy:
                 self.kube_proxy = "registry.k8s.io/kube-proxy:v" + target
             return Proc()
@@ -681,6 +690,7 @@ class FakeHost(ku.Host):
             for i in range(1, self.node_count):
                 other = self._node()
                 other["metadata"]["name"] = "k4all-node-%d" % (i + 1)
+                other["metadata"]["annotations"].pop(ku.ANNOTATION_TURN, None)
                 items.append(other)
             items += json.loads(json.dumps(self.extra_nodes))
             return Proc(json.dumps({"items": items}))
@@ -710,6 +720,12 @@ class FakeHost(ku.Host):
                 k, v = key.split("=", 1)
                 self.annotations[k] = v
             self.node_rv += 1
+            return Proc()
+        if args[:5] == ["-n", "kube-system", "annotate", "configmap",
+                        "kubeadm-config"]:
+            key, value = args[5].split("=", 1)
+            self.kubeadm_config_annotations = {
+                **self.kubeadm_config_annotations, key: value}
             return Proc()
         if args[:5] == ["-n", "kube-system", "get", "daemonset", "kube-proxy"]:
             if not self.kube_proxy:
@@ -749,7 +765,8 @@ class FakeHost(ku.Host):
             return Proc(json.dumps({
                 "apiVersion": "v1", "kind": "ConfigMap",
                 "metadata": {"name": "kubeadm-config", "namespace": "kube-system",
-                             "resourceVersion": "1"},
+                             "resourceVersion": "1",
+                             "annotations": dict(self.kubeadm_config_annotations)},
                 "data": {"ClusterConfiguration": json.dumps(self.cluster_config)}}))
         if args[:1] == ["replace"]:
             cm = json.loads(input_text)

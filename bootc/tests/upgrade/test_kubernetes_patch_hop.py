@@ -188,8 +188,8 @@ def test_a_resume_after_a_failed_apply_runs_it_again(make_host):
     assert len(kubeadm_calls(host, "apply")) == 3, \
         "kubeadm-config at 1.36.7 alone does not skip the apply"
     assert "control plane already at 1.36.7" not in host.logs
-    assert ("kubeadm-config names 1.36.7, but no kubeadm upgrade apply "
-            "finished in this hop: it runs again") in host.logs
+    assert ("kubeadm-config names 1.36.7, but nobody says that a kubeadm "
+            "upgrade apply went through: it runs again") in host.logs
     assert host.kube_proxy == "registry.k8s.io/kube-proxy:v1.36.7"
     st = state(host)
     assert st["phase"] == "REBOOT" and st["hop"]["kubeadmApplied"] == "1.36.7"
@@ -259,9 +259,20 @@ def test_a_control_plane_ahead_of_the_hop_is_left_alone(make_host):
     host = on_271(make_host)
     host.cluster_config["kubernetesVersion"] = "v1.36.8"
     host.apiserver = host.cluster_version = "1.36.8"
+    host.static_pods("1.36.8")
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    assert not kubeadm_calls(host, "apply") and not kubeadm_calls(host, "node")
+    assert "control plane already at 1.36.8" in host.logs
+
+
+def test_an_old_control_plane_follows_a_cluster_that_is_ahead_of_the_hop(make_host):
+    # another one took it there; this one has the old static pods
+    host = on_271(make_host)
+    host.cluster_config["kubernetesVersion"] = "v1.36.8"
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
     assert not kubeadm_calls(host, "apply")
-    assert "control plane already at 1.36.8" in host.logs
+    assert len(kubeadm_calls(host, "node")) == 1
+    assert ku.own_control_plane_version(host) == "1.36.8"
 
 
 @pytest.mark.parametrize("image, version", [
@@ -502,24 +513,26 @@ def bootstrap_node(release, kubelet):
 def control_plane(make_host, bootstrap_done):
     host = on_271(make_host, role="control", nodes=3)
     if bootstrap_done:
-        host.apiserver = host.cluster_version = "1.36.7"
-        host.cluster_config["kubernetesVersion"] = "v1.36.7"
+        host.applied_elsewhere("1.36.7")
         host.extra_nodes = [bootstrap_node("v2.7.2", "v1.36.7")]
     else:
         host.extra_nodes = [bootstrap_node("v2.7.1", "v1.36.6")]
     return host
 
 
-def test_a_control_plane_waits_until_the_cluster_runs_1_36_7(make_host):
+def test_a_control_plane_without_admin_conf_waits_until_the_cluster_runs_1_36_7(
+        make_host):
     host = control_plane(make_host, bootstrap_done=False)
+    os.rename(host.path(ku.ADMIN_KUBECONFIG), host.path(ku.KUBELET_KUBECONFIG))
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 3
     assert state(host) is None, "not yet: no plan, no HOLD"
-    assert ("not yet: the cluster is at 1.36.6; run the upgrade on the "
-            "bootstrap node first") in host.logs
+    assert ("not yet: the cluster is at 1.36.6, and this node has no "
+            "/etc/kubernetes/admin.conf to take it to 1.36.7: a control plane "
+            "that has one goes first") in host.logs
     assert not commands(host, ["bootc", "switch"])
 
 
-def test_a_control_plane_runs_kubeadm_upgrade_node(make_host, no_hooks):
+def test_a_control_plane_runs_kubeadm_upgrade_node_after_an_apply(make_host, no_hooks):
     host = control_plane(make_host, bootstrap_done=True)
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
     assert not kubeadm_calls(host, "apply")

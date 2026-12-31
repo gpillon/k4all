@@ -96,7 +96,8 @@ def test_parse_target_refuses_anything_else(value):
 def test_node_report_when_idle():
     want = ku.node_report(None, "worker", "v2.4.0")
     assert want == {RELEASE: "v2.4.0", NODE_TYPE: "worker", PHASE: None,
-                    MESSAGE: None, REASON: None, DONE: None}
+                    MESSAGE: None, REASON: None, DONE: None,
+                    ku.ANNOTATION_TURN: None}
 
 
 def test_node_report_during_a_hop_and_in_hold():
@@ -463,7 +464,8 @@ def test_every_phase_is_published_and_done_comes_with_release(node):
                                       "PRE_REBOOT", "DRAIN", "REBOOT", "SYNC",
                                       "COMMIT"]
     done = [p for p in host.patches if p.get(DONE)]
-    assert done[0] == {DONE: "v2.5.0", RELEASE: "v2.5.0", PHASE: None}
+    assert done[0] == {DONE: "v2.5.0", RELEASE: "v2.5.0", PHASE: None,
+                       ku.ANNOTATION_TURN: None}, "and the turn goes with it"
     assert host.patches.index(done[0]) > max(
         i for i, p in enumerate(host.patches) if p.get(PHASE) == "COMMIT")
 
@@ -521,19 +523,31 @@ def test_a_patch_hop_on_a_worker_also_needs_a_drain(node):
     assert any("needs a drain" in m for m in host.logs)
 
 
+def another_control_plane(*annotation):
+    """c0, which has the turn of the control planes."""
+    return {"metadata": {"name": "c0", "annotations": {
+        RELEASE: "v2.4.0", NODE_TYPE: "control", PHASE: "STAGE",
+        **dict([annotation])}},
+        "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+
+
+def its_hop_ends(host):
+    annotations = host.extra_nodes[0]["metadata"]["annotations"]
+    annotations[RELEASE] = "v2.5.0"
+    del annotations[PHASE], annotations[ku.ANNOTATION_TURN]
+
+
 def waiting_operator_plan(node):
     host = node(version="v2.4.0", role="control", mode="managed")
-    host.extra_nodes = [{"metadata": {"name": "kube-bootstrap-1", "annotations": {
-        RELEASE: "v2.4.0", NODE_TYPE: "bootstrap"}},
-        "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]
+    host.extra_nodes = [another_control_plane(ku.ANNOTATION_TURN, "v2.5.0")]
     host.annotations[TARGET] = "v2.5.0"
     assert agent(host) == 0
     assert state(host)["waiting"]
     return host
 
 
-# Review 2: a ClusterUpgrade cancelled while the hop waited for the
-# bootstrap node; the next boot started it, without a drain.
+# Review 2: a ClusterUpgrade cancelled while the hop waited for another
+# control plane; the next boot started it, without a drain.
 def test_a_waiting_operator_hop_is_closed_when_the_target_goes(node):
     host = waiting_operator_plan(node)
     del host.annotations[TARGET]
@@ -541,7 +555,7 @@ def test_a_waiting_operator_hop_is_closed_when_the_target_goes(node):
     st = state(host)
     assert st["phase"] == "DONE" and st["history"][-1]["result"] == "target removed"
     assert PHASE not in host.annotations
-    host.extra_nodes[0]["metadata"]["annotations"][RELEASE] = "v2.5.0"
+    its_hop_ends(host)
     assert run_cli(host, "resume", "--boot") == 0
     assert not commands(host, ["bootc", "switch"])
 
@@ -549,7 +563,7 @@ def test_a_waiting_operator_hop_is_closed_when_the_target_goes(node):
 def test_resume_by_hand_closes_a_waiting_operator_hop_without_target(node):
     host = waiting_operator_plan(node)
     del host.annotations[TARGET]
-    host.extra_nodes[0]["metadata"]["annotations"][RELEASE] = "v2.5.0"
+    its_hop_ends(host)
     assert run_cli(host, "resume") == 0
     assert state(host)["phase"] == "DONE"
     assert not commands(host, ["bootc", "switch"])
@@ -558,33 +572,32 @@ def test_resume_by_hand_closes_a_waiting_operator_hop_without_target(node):
 
 def test_resume_by_hand_tries_a_waiting_operator_hop_still_asked_for(node):
     host = waiting_operator_plan(node)
-    host.extra_nodes[0]["metadata"]["annotations"][RELEASE] = "v2.5.0"
+    its_hop_ends(host)
     assert run_cli(host, "resume", "--boot") == 0
     assert state(host)["phase"] == "PREFLIGHT", "not at boot"
     assert run_cli(host, "resume") == 0
     assert state(host)["phase"] == "REBOOT"
 
 
-# Review: "bootstrap behind" and "not cordoned" pass by themselves; as a HOLD
+# Review: "another one first" and "not cordoned" pass by themselves; as a HOLD
 # a plan in auto mode never started again.
-def test_an_operator_hop_waits_for_the_bootstrap_node_without_a_hold(node):
+def test_an_operator_hop_waits_for_another_control_plane_without_a_hold(node):
     host = node(version="v2.4.0", role="control", mode="managed")
-    host.extra_nodes = [{"metadata": {"name": "kube-bootstrap-1", "annotations": {
-        RELEASE: "v2.4.0", NODE_TYPE: "bootstrap"}},
-        "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]
+    host.extra_nodes = [another_control_plane(ku.ANNOTATION_TURN, "v2.5.0")]
     host.annotations[TARGET] = "v2.5.0"
     assert agent(host) == 0
     st = state(host)
     assert st["phase"] == "PREFLIGHT" and st["hold"] is None
-    assert "the bootstrap node kube-bootstrap-1 runs v2.4.0" in st["waiting"]
+    assert st["waiting"] == ("one control plane at a time: c0 makes its hop to "
+                             "v2.5.0 (STAGE)")
     assert host.annotations[PHASE] == "PREFLIGHT"
     # Review 2: the reason is on the Node too, without a HOLD
-    assert host.annotations[MESSAGE].startswith(
-        "waiting: the bootstrap node kube-bootstrap-1 runs v2.4.0")
+    assert host.annotations[MESSAGE] == "waiting: " + st["waiting"]
+    assert ku.ANNOTATION_TURN not in host.annotations
     assert REASON not in host.annotations
     assert not commands(host, ["bootc", "switch"])
 
-    host.extra_nodes[0]["metadata"]["annotations"][RELEASE] = "v2.5.0"
+    its_hop_ends(host)
     assert agent(host) == 0
     st = state(host)
     assert st["phase"] == "REBOOT" and "waiting" not in st

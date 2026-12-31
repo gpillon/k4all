@@ -190,14 +190,13 @@ def test_136_hop_cleans_the_kubeadm_config_file_on_every_control_plane(make_host
     host = make_host(version="v2.5.0", kubernetes="1.35.10", role="control")
     write_graph(host, TO_136)
     host.node_count = 2
-    host.apiserver = "1.36.6"           # the bootstrap node went first
-    host.cluster_config["kubernetesVersion"] = "v1.36.6"
+    host.applied_elsewhere("1.36.6")    # another one went first
     host.write(ku.KUBEADM_CONFIG_FILE, V1BETA3_CONFIG)
     assert run_cli(host, "run", "--yes") == 0
     docs = list(yaml.safe_load_all(host.read(ku.KUBEADM_CONFIG_FILE)))
     assert docs[0]["controllerManager"]["extraArgs"] == {}
     assert not [c for c in host.calls if "replace" in c], \
-        "only the bootstrap node changes kubeadm-config"
+        "only the node that runs kubeadm upgrade apply changes kubeadm-config"
 
 
 def test_a_clean_kubeadm_config_file_is_left_alone(make_host):
@@ -286,96 +285,6 @@ def test_worker_upgrades_once_the_control_plane_is_ahead(make_host):
                                                    "--from-downloaded"])
     assert node_at < reboot_at
     assert finish(host)["current"] == "v2.6.0"
-
-
-# --- the bootstrap node goes first --------------------------------------------
-# Lab: a cluster installed with kubeadm's stable-1.35 already ran apiserver
-# 1.35.10, so the Kubernetes checks let the v2.3.0 hop start on a node before
-# the bootstrap one. A control plane reads the bootstrap node's Node.
-def bootstrap_node(name="kube-bootstrap-3e0pg", release=None, kubelet="v1.35.6",
-                   node_type=None):
-    annotations = {}
-    if release:
-        annotations[ku.ANNOTATION_RELEASE] = release
-    if node_type:
-        annotations[ku.ANNOTATION_NODE_TYPE] = node_type
-    return {"metadata": {"name": name, "annotations": annotations},
-            "status": {"nodeInfo": {"kubeletVersion": kubelet},
-                       "conditions": [{"type": "Ready", "status": "True"}]}}
-
-
-def control_on(make_host, version, kubernetes):
-    host = make_host(version=version, kubernetes=kubernetes, role="control")
-    host.kubelet_name = "kube-control-oqb53"
-    write_graph(host, STREAM_23 + LADDER_UP)
-    host.apiserver = host.cluster_version = "1.35.10"
-    host.cluster_config["kubernetesVersion"] = "v1.35.10"
-    return host
-
-
-LADDER_UP = [
-    release("v2.5.0", "minor", "v2.4.0", "1.35.10", "1.35", 45),
-]
-
-
-def test_a_control_plane_waits_for_the_bootstrap_kubelet(make_host):
-    host = control_on(make_host, "v2.2.4", "1.35.6")
-    host.extra_nodes = [bootstrap_node(kubelet="v1.35.6")]
-
-    assert run_cli(host, "run", "--to", "v2.3.0", "--yes") == 3
-    assert state(host) is None
-    assert ("not yet: the bootstrap node kube-bootstrap-3e0pg runs kubelet "
-            "v1.35.6, the hop to v2.3.0 brings 1.35.10: run it there first") \
-        in host.logs
-    assert not commands(host, ["bootc", "switch"])
-
-    host.extra_nodes = [bootstrap_node(kubelet="v1.35.10")]
-    assert run_cli(host, "run", "--to", "v2.3.0", "--yes") == 0
-    assert state(host)["phase"] == "REBOOT"
-
-
-def test_a_control_plane_waits_for_the_bootstrap_release(make_host):
-    # v2.4.0 -> v2.5.0 changes no Kubernetes: only the release annotation
-    # that v2.4.0's k4all-upgrade publishes shows where the bootstrap is.
-    host = control_on(make_host, "v2.4.0", "1.35.10")
-    host.extra_nodes = [bootstrap_node(name="b1", release="v2.4.0",
-                                       kubelet="v1.35.10", node_type="bootstrap")]
-
-    assert run_cli(host, "run", "--to", "v2.5.0", "--yes") == 3
-    assert any(m.startswith("not yet: the bootstrap node b1 runs v2.4.0: run "
-                            "the hop to v2.5.0 there first") for m in host.logs)
-
-    host.extra_nodes[0]["metadata"]["annotations"][ku.ANNOTATION_RELEASE] = "v2.5.0"
-    assert run_cli(host, "run", "--to", "v2.5.0", "--yes") == 0
-
-
-def test_without_a_known_bootstrap_node_the_order_is_not_checked(make_host):
-    host = control_on(make_host, "v2.2.4", "1.35.6")
-    host.extra_nodes = [bootstrap_node(name="node-a", kubelet="v1.35.6")]
-    assert run_cli(host, "run", "--to", "v2.3.0", "--yes") == 0
-    assert any("no bootstrap Node found" in m for m in host.logs)
-
-
-@pytest.mark.parametrize("nodes,expected", [
-    # the annotation wins over the name
-    ([bootstrap_node(name="kube-bootstrap-a"),
-      bootstrap_node(name="x", node_type="bootstrap")], "x"),
-    ([bootstrap_node(name="kube-bootstrap-a")], "kube-bootstrap-a"),
-    ([bootstrap_node(name="kube-bootstrap-a"),
-      bootstrap_node(name="kube-bootstrap-b")], None),
-    ([bootstrap_node(name="me", node_type="bootstrap")], None),
-    ([], None),
-])
-def test_find_bootstrap_node(nodes, expected):
-    found = ku.find_bootstrap_node(nodes, "me")
-    assert (found["metadata"]["name"] if found else None) == expected
-
-
-def test_bootstrap_behind_ignores_what_it_cannot_parse():
-    hop = {"to": "v2.3.0", "kubernetes": "1.35.10"}
-    assert ku.bootstrap_behind([bootstrap_node(kubelet="")], "me", hop) is None
-    assert ku.bootstrap_behind([bootstrap_node(release="v2.3.0")], "me", hop) is None
-    assert ku.bootstrap_behind([bootstrap_node(release="v2.4.0")], "me", hop) is None
 
 
 # --- drain: who does it ------------------------------------------------------
@@ -579,12 +488,12 @@ def test_a_control_plane_drains_itself(make_host):
     assert not host.unschedulable, "uncordoned after the reboot"
 
 
-def test_a_lone_control_plane_is_still_drained(make_host):
-    # Only a bootstrap node can be the whole cluster.
+def test_a_control_plane_that_is_left_alone_is_not_drained(make_host):
+    # The others are gone, the bootstrap node too: its pods have nowhere to go.
     host = make_host(version="v2.3.0", kubernetes="1.35.10", role="control")
     write_graph(host, STREAM_23)
     assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 0
-    assert [c for c in host.calls if c[3:4] == ["drain"]]
+    assert not [c for c in host.calls if c[3:4] == ["drain"]]
 
 
 def test_a_bootstrap_that_cannot_list_the_nodes_drains(make_host):

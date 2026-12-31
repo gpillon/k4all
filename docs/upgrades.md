@@ -55,7 +55,7 @@ The way for every cluster, and the best one for more than one node:
 3. Follow it on the same page. **Pause** stops before the next node. **Stop** ends the upgrade after the node that is in
    work.
 
-The nodes go one after the other: the bootstrap node, the other control planes, the workers. While the node that runs
+The nodes go one after the other: the control planes, then the workers. While the node that runs
 Headlamp reboots, the page loses its connection, and comes back. On a single node, everything is down until it is back.
 More about the page: [headlamp-plugin.md](headlamp-plugin.md#upgrading-the-cluster).
 

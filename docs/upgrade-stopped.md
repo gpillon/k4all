@@ -175,7 +175,7 @@ newer minor, so do not leave it like that for long. From v2.8.5 `status`, and th
 say so as long as it lasts.
 
 - **The next hop to a node release brings it up**, before its reboot and like any new Kubernetes, also when that release has the
-  Kubernetes that the kubelet runs already. The bootstrap node goes first, then the other control planes. A cluster patch
+  Kubernetes that the kubelet runs already. The control planes go one after the other. A cluster patch
   does not do it.
 - **No command does it at once.** Do not run `kubeadm upgrade apply` by hand: the tool first takes settings out of the cluster
   that the new Kubernetes does not have.
