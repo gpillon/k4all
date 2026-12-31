@@ -122,10 +122,21 @@ see [`NodeRefused`](#when-it-does-not-go-on).
 
 ### Settings that leave too little room
 
-**The operator does not check whether the pods that run now fit the new settings**
-([k4all-operator#245](https://github.com/gpillon/k4all-operator/issues/245)). When kubelet starts again, it stops the pods
-that do not fit any more, with the reason `OutOfpods` or `OutOfcpu`. A pod of a Deployment gets a new one, which waits
-for room. A pod without a controller is gone. Look before you save:
+**From v2.8.4 the operator refuses settings that the running pods do not fit.** No node changes then. The condition
+`NodeSettingsRollout` has the reason `Invalid`, and its message says which setting it is, on which node, and which value
+fits:
+
+- `maxPods` has to be at least 10 more than the pods of each node, because an update starts new pods beside the old ones.
+  The same holds when you clear the field, and the value before was lower.
+- The CPUs that `reservedSystemCPUs` leaves, and the memory that hugepages leave, have to be enough for what the pods
+  request. On a cluster of one node all its pods count. On a larger one the node is drained first, so only its static and
+  DaemonSet pods count.
+
+A node that has the settings already is not checked.
+
+**Up to v2.8.3 nothing checks this.** When kubelet starts again, it stops the pods that do not fit any more, with the
+reason `OutOfpods` or `OutOfcpu`. A pod of a Deployment gets a new one, which waits for room. A pod without a controller
+is gone. Look before you save:
 
 - **`maxPods`, on a cluster of any size:** keep it well above the number of pods on the fullest node. An update starts new
   pods beside the old ones. The same holds when you clear the field, and the value before was lower.
