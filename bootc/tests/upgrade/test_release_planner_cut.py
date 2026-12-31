@@ -16,11 +16,13 @@ from conftest import REPO, ku
 from planner import run
 from release_planner import bot_owned, cluster_patches, cut, entry, in_flight
 from release_planner.manifest_edit import EditError
-from release_planner.policy import MANIFEST, POLICY, PolicyError, load_auto_cut
+from release_planner.policy import (MANIFEST, POLICY, PolicyError, load_auto_cut,
+                                    load_auto_merge)
 from release_planner.releases_edit import put_cluster_patch
 from test_graph import missing_tag, rp
 from test_release_planner_candidates import RECORD, RELEASES
-from test_release_planner_classify import AREAS, BOT, change, fragment
+from test_release_planner_classify import (AREAS, BOT, carried, change, fragment, tagged,
+                                           takes_away)
 from test_release_planner_cluster_track import on_github
 
 LADDER, NOTES = "docs/upgrades.md", "docs/release-notes/v2.8.2.md"
@@ -143,9 +145,9 @@ class World:
         for pull, releases in self.pulls:
             if releases is not None:
                 self.json("pulls/%d.yaml" % pull["number"], releases)
-        self.json("classify-cluster.json", {"since": self.since or self.latest,
+        self.json("classify-cluster.json", {"since": self.since or self.latest, "tags": sorted(self.tags),
                                             "changes": self.changes})
-        self.json("classify-node.json", {"since": "v2.8.0",
+        self.json("classify-node.json", {"since": "v2.8.0", "tags": sorted(self.tags),
                                          "changes": self.before + self.changes})
         self.json("classify-pre-reboot.json", {"since": "v2.8.0", "changed": False, "changes": []})
         self.json("written-by.json", self.written_by)
@@ -316,6 +318,13 @@ def test_an_entry_is_written_once_and_again():
 def test_the_switch_is_off_in_this_repository():
     # The first release that the track cuts is the maintainer's word (#260).
     assert load_auto_cut(os.path.join(REPO, POLICY)) is False
+
+
+def test_nobody_turns_it_on_without_the_other_switch():
+    path = os.path.join(REPO, POLICY)
+    assert load_auto_merge(path) or not load_auto_cut(path), (
+        "`autoCut: cluster-patch` needs `autoMerge: bot-owned`: the track does not wait for its own open "
+        "pull request with the new versions, and cuts a release without them")
 
 
 def test_with_the_switch_off_it_only_says_what_it_would_do(world):
@@ -767,11 +776,36 @@ def test_an_entry_without_a_tag_keeps_its_number_too(world):
     assert "v2.8.2 is listed before v2.8.3 and has no tag" in why and "A person has to take" in why
 
 
-def test_a_node_patch_is_the_next_image_release(world):
+def list_node_patch(world):
+    """v2.8.2, a node patch, is listed."""
     text = world.files[RELEASES]
     last = text[text.index("  - version: v2.8.0\n"):]
     world.files[RELEASES] = text + "\n" + last.replace("v2.8.0", "v2.8.2", 1).replace(
         "kind: minor", "kind: patch").replace("minFrom: v2.7.8", "minFrom: v2.8.0")
+
+
+@pytest.mark.parametrize("now, action, why", [
+    ("2027-01-04T10:00:00Z", "wait", "the release v2.8.2 is on its way"),
+    ("2027-01-12T10:00:00Z", "stop", "the release v2.8.2 was tagged more than 8 days ago"),
+    ("2027-01-04T10:00:00Z", "wait", "releases.yaml on main lists v2.8.2, which has no tag")])
+def test_a_node_patch_that_waits_is_the_one_reason(world, now, action, why):
+    # its release commit deleted the file of #801, which it ships
+    list_node_patch(world)
+    release = takes_away(802, 801)
+    if "no tag" not in why:
+        world.tag("v2.8.2", published=True)
+        release = tagged(release, "v2.8.2")
+    shipped = [change(801, MANIFEST, carried(801)), release]
+    for after in ([], [change(431, MANIFEST, author=BOT)]):
+        world.changes = shipped + after
+        decision, said, red = world.plan(now=now)
+        assert (decision["action"], decision["go"]) == (action, "")
+        [found] = red + [each["why"] for each in decision["waits"]]
+        assert why in found and "#801" not in found and len(red) == (action == "stop")
+
+
+def test_a_node_patch_is_the_next_image_release(world):
+    list_node_patch(world)
     world.tags["v2.8.2"], world.releases["v2.8.2"] = "2027-01-01T00:00:00Z", (False, False)
     world.latest = "v2.8.2"
     decision, _, red = world.plan()

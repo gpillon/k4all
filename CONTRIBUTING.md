@@ -93,8 +93,11 @@ If a pull request was merged without a fragment, or with a wrong one, add or
 fix the file with its number in a new pull request.
 
 Do not delete fragments. The release commit of a node patch or a minor release
-deletes those of the changes it ships; a cluster patch keeps them, because the
-next node patch still reads them.
+deletes those of the changes it ships, in the pull request that adds the release to
+`releases.yaml`; a cluster patch keeps them, because the next node patch still reads
+them. Until that release is the Latest one, `classify` names those changes as part of
+it and asks for no file. No cluster patch is cut from `main` in that time when one of
+them touches the release manifest.
 
 ## Run the tests on your machine
 
