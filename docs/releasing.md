@@ -593,7 +593,10 @@ Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release 
    again, and its next run is red with that reason.
 2. Wait for the build of the branch. The track starts it, as [a rehearsal](#rehearsing-a-release): it builds the image
    and the ISOs, and tests a fresh install and the hops in VMs. Its jobs are among the checks of the pull request.
-3. Merge it, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
+3. Look at what came to `main` after the bot wrote it. The tag ships that too, and with a change of the nodes or of
+   the release manifest the notes are not complete, and `syncManifest` can be wrong. Then start the track again, with
+   `dry_run=false`, and go back to step 1.
+4. Merge it, and go on with step 2 of ["Cutting a node patch or a minor"](#cutting-a-node-patch-or-a-minor).
 
 **When it opens none.** The summary of the run has the reason, and the status page shows the run:
 

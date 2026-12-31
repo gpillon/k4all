@@ -273,23 +273,27 @@ def changed_since(repo, tag):
 
 
 def _fragments_of(repo, old, new):
-    """[N] of the change fragments that say `preReboot: true` and that main lost between the
-    tags ``old`` and ``new``: the pull request of a release takes out the ones that it ships."""
+    """[N] of the change fragments that say `preReboot: true` and that main got or lost between
+    the tags ``old`` and ``new``. The pull request of a release takes out the ones that it ships,
+    but not the one of a change that was merged after it was written: that one stays on main."""
     def git(*args):
         return subprocess.run(("git", "-C", repo) + args, capture_output=True,
                               encoding="utf-8", check=True).stdout
-    between, found = "refs/tags/%s..refs/tags/%s" % (old, new), set()
-    for commit in git("log", "--first-parent", "-m", "--format=%H", "--diff-filter=D", between, "--",
-                      fragments.CHANGES).split():
-        for path in git("diff", "--name-only", "--no-renames", "--diff-filter=D", commit + "^", commit,
+    old, new, found = "refs/tags/" + old, "refs/tags/" + new, set()
+
+    def look(which, before, after, tree):
+        for path in git("diff", "--name-only", "--no-renames", "--diff-filter=" + which, before, after,
                         "--", fragments.CHANGES).splitlines():
             number = fragments.number_of(path)
             try:
-                if number and fragments.parse(git("show", "%s^:%s" % (commit, path)),
-                                              path).pre_reboot:
+                if number and fragments.parse(git("show", "%s:%s" % (tree, path)), path).pre_reboot:
                     found.add(number)
             except fragments.FragmentError:
                 found.add(number)       # nobody knows what it said
+    for commit in git("log", "--first-parent", "-m", "--format=%H", "--diff-filter=D",
+                      "%s..%s" % (old, new), "--", fragments.CHANGES).split():
+        look("D", commit + "^", commit, commit + "^")
+    look("AM", old, new, new)
     return sorted(found)
 
 

@@ -23,8 +23,8 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule
 #                 release and of main, and leaves the files of the pull request as an
 #                 artifact. It has no secret
 #   pull-request  has the App's token. The environment release-bot gives the key to main
-#                 alone. It makes the files again from main, all but the notes, and takes no
-#                 other ones
+#                 alone. It makes the files again from main and takes no other ones. The notes,
+#                 minFrom and syncManifest are as plan says: the person who merges reads them
 #   candidate     starts the build of the branch that the job before it wrote. It has the right
 #                 to start a run, and nothing else
 #   report        the issue of the track
@@ -242,10 +242,10 @@ jobs:
             VERDICTS+=("$RUNNER_TEMP/verdicts/verdict-pull-request.json")
           fi
           if [ "$CANDIDATE" = failure ]; then
-            jq -n '"the build of the pull request of the node track did not start: start it by hand, \
-          as docs/releasing.md says in \"Rehearsing a release\"" as $why |
-              {track: "node", red: [$why], person: [],
-               sections: [{title: "Build of the candidate", red: [$why], lines: []}]}' \
+            WHY="the build of the pull request of the node track did not start: start it by hand, \
+          as docs/releasing.md says in \"Rehearsing a release\""
+            jq -n --arg why "$WHY" '{track: "node", red: [$why], person: [],
+              sections: [{title: "Build of the candidate", red: [$why], lines: []}]}' \
               > "$RUNNER_TEMP/verdict-candidate.json"
             VERDICTS+=("$RUNNER_TEMP/verdict-candidate.json")
           fi

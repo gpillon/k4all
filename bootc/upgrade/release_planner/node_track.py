@@ -381,10 +381,13 @@ def body(patch, lines, run_url):
         "The bot started a build of this branch: it makes the image and the ISOs, and tests a fresh "
         "install and the hops in VMs. It publishes no release. Look at it among the checks.\n\n"
         "**A person merges this**, when the checks and that build are green, and then tags `%s` on the "
-        "merge. The next run of the track writes this pull request new, from `main` as it is then. To "
+        "merge. The tag ships all that `main` has then. When a change of the nodes or of the release "
+        "manifest came to `main` after this was written, the notes do not have it, and `syncManifest` can "
+        "be wrong: start the track again first, with %s.\n\n"
+        "The next run of the track writes this pull request new, from `main` as it is then. To "
         "keep it as it is, add the label `hold`, make it a draft, or ask for changes in a review.\n\n"
         "[How the node track prepares a node patch](%s) · [The run](%s)\n"
-        % (patch.version, "\n".join("- " + line for line in said), patch.version, DOCS, run_url))
+        % (patch.version, "\n".join("- " + line for line in said), patch.version, START, DOCS, run_url))
 
 
 def closing(run_url):
@@ -419,8 +422,8 @@ def wrong_version(world, version, doc):
 
 def wrong_plan(texts, written, version, moves, gone, policy, pinned):
     """Why ``written``, {path: text} of a job that ran other people's programs, is not what
-    the node track makes of main's ``texts``, as texts. Only the notes are taken as they are:
-    they are for people, and a person merges them."""
+    the node track makes of main's ``texts``, as texts. Taken as they are, because a person
+    reads and merges them: the notes, the short ones of the entry, `minFrom` and `syncManifest`."""
     import yaml
     notes_path, wrong = entry.NOTES % version, []
     expected = {cluster_patches.RELEASES, ladder.DOCS, notes_path} | ({CONTAINERFILE} if moves else set())
@@ -456,23 +459,27 @@ def decide(facts, now, event, sections):
     try:
         world = cut.read_world(facts, now, "node")
         plan = plan._replace(pull=world.pull, lines=list(world.left_out))
-        red = red_main(facts.json("main-runs.json"), now)
+        failed = red_main(facts.json("main-runs.json"), now)
         ships = classifier.classify("node", facts)
         moves, unread, lines = _updates(facts)
-        holds = world.holds + [hold for hold in (red, _a_minor(ships, facts)) if hold] \
+        holds = world.holds + [hold for hold in (failed, _a_minor(ships, facts)) if hold] \
             + _held(moves, facts, {each.name for each in load_policy(facts.repo_path(POLICY))})
         done = of_the_quarter(world.doc, facts.json("tag-dates.json"), now.date())
         plan = plan._replace(waits=[hold.why for hold in holds],
                              since={hold.why: hold.since for hold in holds},
                              lines=plan.lines + lines + classifier.lines(ships))
+        red = ships["red"] + unread
+        key = versions.release_key
+        if done or world.holds and key(_images(world.doc)[-1]) > key(world.latest):
+            # The pull request of a release takes the fragments out: until it is the Latest one,
+            # its changes look like ones that nobody classified.
+            red = [why for why in red if why.startswith("could not check")]
         if done:
             said = "This quarter has a new OS image already: %s, of %s" % done
-            return plan._replace(action=cut.NOTHING, lines=[said] + plan.lines,
-                                 red=[why for why in ships["red"] + unread
-                                      if why.startswith("could not check")]), None
+            return plan._replace(action=cut.NOTHING, lines=[said] + plan.lines, red=red), None
         hanging = [hold for hold in holds if hold.hangs or last_chance(event, now.date())]
         plan = plan._replace(
-            red=ships["red"] + unread + [hold.why + cut.since(hold.since) + (
+            red=red + [hold.why + cut.since(hold.since) + (
                 "" if hold.hangs else ". No later run of this quarter comes by itself: when that is "
                 "over, start %s" % START) for hold in hanging],
             waits=[hold.why for hold in holds if hold not in hanging])

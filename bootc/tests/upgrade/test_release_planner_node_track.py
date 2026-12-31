@@ -116,6 +116,7 @@ def test_the_plan_has_the_node_patch(node):
     assert {name: row[name] for name in node_track.FIELDS} == {
         "version": "v2.8.2", "kind": "patch", "minFrom": "v2.8.0", "kubernetes": NEW, "crio": "1.36",
         "fedora": 45, "syncManifest": True, "automatic": True}
+    assert node_track.START in decision["body"]
     assert "operator v0.8.1" in row["notes"] and "metallb " + node.new in row["notes"]
     # only its lines are new
     assert files[RELEASES].startswith(node.files[RELEASES].rstrip("\n") + "\n\n  - version: v2.8.2\n")
@@ -253,8 +254,13 @@ def test_a_fragment_that_a_release_took_out_still_counts(tmp_path):
         (tmp_path / fragments.path_of(number)).write_text(fragment("node", early))
     git("add", "."), git("commit", "-q", "-m", "x"), git("tag", "v1.0.0")
     git("rm", "-q", fragments.path_of(1), fragments.path_of(2)), git("commit", "-q", "-m", "x")
-    git("tag", "v1.0.1")
-    assert pre_reboot._fragments_of(str(tmp_path), "v1.0.0", "v1.0.1") == [1]
+    # merged after the pull request of the release was written: v1.0.1 ships it, and it stays
+    (tmp_path / fragments.path_of(4)).write_text(fragment("node", True))
+    (tmp_path / fragments.path_of(5)).write_text(fragment("node", False))
+    git("add", "."), git("commit", "-q", "-m", "x"), git("tag", "v1.0.1")
+    assert pre_reboot._fragments_of(str(tmp_path), "v1.0.0", "v1.0.1") == [1, 4]
+    git("commit", "-q", "--allow-empty", "-m", "x"), git("tag", "v1.0.2")
+    assert pre_reboot._fragments_of(str(tmp_path), "v1.0.1", "v1.0.2") == []
 
 
 # --- the fragments of people -----------------------------------------------------------------------
@@ -291,6 +297,12 @@ def an_entry(node):
         "v2.8.2", "patch", "v2.8.0", node.old_kubernetes, "1.36", 45, True, True))), "operator v0.8.1")
 
 
+def a_merged_one(node):
+    """Its pull request took the fragment of what it ships out, and nobody tagged it yet."""
+    an_entry(node)
+    del node.files[fragments.path_of(440)]
+
+
 NO = {
     "a candidate": (lambda n: n.tag("v2.8.2", published=True), "v2.8.2"),
     "a rehearsal": (lambda n: n.tag("v2.8.2-rc.1"), "the rehearsal v2.8.2-rc.1 is tagged"),
@@ -300,6 +312,7 @@ NO = {
         "\nreleases:\n", "\n  - version: v2.8.2\n    imageRelease: v2.8.0\n    notes: x\n\nreleases:\n", 1)),
         "#500 is an open release pull request (it lists v2.8.2)"),
     "an entry of its own": (an_entry, "a person tags the merge of its pull request"),
+    "a merged one without its tag": (a_merged_one, "a person tags the merge of its pull request"),
     "a red main": (lambda n: n.builds.append(("failure", "2027-01-04T05:00:00Z")),
                    "main is red: [its newest build](https://github.com/gpillon/k4all/actions/runs/71) failed"),
     "a hold": (a_hold, "kubernetes %s is held until 2027-02-28 in holds.yaml: kubeadm of this" % NEW),
@@ -648,6 +661,20 @@ def test_the_build_that_it_starts_is_a_rehearsal():
     # on a branch of the bot, which is no tag: the job that publishes does not start
     assert build["jobs"]["release"]["if"] == "needs.version.outputs.is_tag == 'true'"
     assert in_flight.BRANCHES["node"] == "bot/node-track"
+
+
+def test_a_build_that_did_not_start_is_in_the_issue_of_the_track(tmp_path):
+    [step] = [step for step in WORKFLOW["jobs"]["report"]["steps"] if "CANDIDATE" in step.get("env", {})]
+    script = tmp_path / "bootc/upgrade/track-issue.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text('echo "$1 $#"\ncat "${@: -1}"\n')
+    proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+                          check=False, timeout=60, env=dict(os.environ, RUNNER_TEMP=str(tmp_path),
+                                                            PULL_REQUEST="success", CANDIDATE="failure"))
+    assert proc.returncode == 0, proc.stderr
+    first, verdict = proc.stdout.split("\n", 1)
+    [why] = json.loads(verdict)["red"]
+    assert first == "node 4" and why.endswith('by hand, as docs/releasing.md says in "Rehearsing a release"')
 
 
 def test_the_images_run_nothing_but_rpm():
