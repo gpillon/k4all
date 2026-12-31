@@ -72,6 +72,14 @@ describe('IngressSection', () => {
     expect(screen.getByText(/Host ports 80 and 443/)).toBeTruthy();
   });
 
+  it('does not promise that every rule of an nginx Ingress works with Traefik', () => {
+    render(<IngressSection {...sectionProps(defaultClusterConfig().spec!)} />);
+    expect(
+      screen.getByText(/understands only a part of their nginx annotations: check the rules/)
+    ).toBeTruthy();
+    expect(screen.queryByText(/keep working/)).toBeNull();
+  });
+
   it('edits spec.ingress.nginx on clusters that kept ingress-nginx', () => {
     const draft = clusterConfigNginx().spec!;
     const update = vi.fn();

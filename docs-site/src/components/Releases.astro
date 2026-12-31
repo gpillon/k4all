@@ -1,0 +1,125 @@
+---
+// What the pages know of the other releases, and the elements that show it. A page of an old
+// release is not built again when a new one comes: it reads versions.js, which every
+// publication writes new, next to the folders of the releases. It is read before the page is
+// drawn, so nothing moves. Without it, or without JavaScript, the menu is a link to the list
+// of all releases and the rest is not there.
+import release from '../made/release.json';
+
+const names = {
+	latest: 'Latest',
+	next: 'Next, in test',
+	before: 'Older',
+	back: 'Taken back',
+};
+---
+
+<script is:inline src={`${release.base}/versions.js`}></script>
+<script is:inline define:vars={{ tag: release.tag, base: release.base, repository: release.repository, names }}>
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+</script>

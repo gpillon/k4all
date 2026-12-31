@@ -1,0 +1,15 @@
+---
+// The start page opens with the number of the release and the line of the releases, as the
+// status page does.
+import release from '../made/release.json';
+
+const { entry, id } = Astro.locals.starlightRoute;
+const start = id === '' || id === 'index';
+---
+
+{start ? (
+	<div class="k4-start">
+		<h1 id="_top"><span>k4all</span> {release.tag}</h1>
+		<k4-line data-pagefind-ignore></k4-line>
+	</div>
+) : <h1 id="_top" class="k4-title">{entry.data.title}</h1>}

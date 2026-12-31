@@ -1,0 +1,56 @@
+# The words of the page "What is in this release" (bootc/upgrade/docs_site/contents.py). The
+# versions come from the manifest at the tag of the release, and what a release does not have is
+# not on its page.
+#
+# id: the name in bootc/overlay/usr/local/share/k4all-release.yaml. image: the image that has the
+# version, for what is no component there. for: what it does. page: its page in docs/, when the
+# release has it.
+
+components:
+  - {id: k4all-operator, name: k4all operator, for: Installs the components and keeps them in order}
+  - {image: ghcr.io/gpillon/k4all-headlamp-plugin, name: k4all in Headlamp, for: The k4all pages of the web console, page: headlamp-plugin}
+  - {id: headlamp, name: Headlamp, for: Web console, page: addons/headlamp}
+  - {id: hangar, name: Hangar, for: Console for virtual machines, page: addons/hangar}
+  - {id: cairn, name: Cairn, for: Console for Ceph storage, page: addons/cairn}
+  - {id: cellar, name: Cellar, for: Console for backups, page: addons/cellar}
+  - {id: cloister, name: Cloister, for: Kubernetes clusters inside the cluster, page: addons/cloister}
+  - {image: ghcr.io/kalik1/galleria-headlamp-plugin, name: Galleria, for: Application store, page: addons/galleria, gate: galleria}
+  - {id: calico, name: Calico, for: Network of the pods, page: addons/calico}
+  - {id: cilium, name: Cilium, for: Network of the pods, page: addons/cilium}
+  - {id: kube-vip, name: kube-vip, for: One address for several control planes, page: addons/kube-vip}
+  - {id: metallb, name: MetalLB, for: Addresses for Services of type LoadBalancer, page: addons/metallb}
+  - {id: traefik, name: Traefik, for: Ingress controller, page: addons/traefik}
+  - {id: gateway-api, name: Gateway API, for: The kinds of the Gateway API, page: addons/gateway-api}
+  - {id: cert-manager, name: cert-manager, for: TLS certificates, page: addons/cert-manager}
+  - {id: nmstate, name: nmstate, for: Network settings of the nodes, page: addons/nmstate}
+  - {id: multus-cni, name: Multus, for: More than one network for a pod, page: addons/multus-cni}
+  - {id: ovs-cni, name: OVS-CNI, for: Pods on an Open vSwitch bridge, page: addons/ovs-cni}
+  - {id: topolvm, name: TopoLVM, for: Volumes on the disk of a node, page: addons/topolvm}
+  - {id: snapshot-controller, name: Snapshot controller, for: Snapshots of volumes, page: addons/snapshot-controller}
+  - {id: rook-ceph, name: Rook, for: Runs Ceph in the cluster, page: addons/rook-ceph}
+  - {image: quay.io/ceph/ceph, name: Ceph, for: Storage across the nodes, page: addons/rook-ceph, gate: rook}
+  - {id: ceph-csi-drivers, name: Ceph CSI drivers, for: Volumes on Ceph, page: addons/rook-ceph}
+  - {id: csi-driver-nfs, name: NFS CSI driver, for: Volumes on an NFS server, page: addons/csi-driver-nfs}
+  - {id: velero, name: Velero, for: Backups of the cluster, page: addons/velero}
+  - {id: kubevirt, name: KubeVirt, for: Virtual machines, page: addons/kubevirt}
+  - {id: cdi, name: CDI, for: Disk images of virtual machines, page: addons/kubevirt}
+  - {id: k4all-metadata, name: k4all metadata, for: Metadata service for virtual machines}
+  - {id: argocd, name: Argo CD, for: Applications from Git, page: addons/argocd}
+  - {id: metrics-server, name: metrics-server, for: Use of CPU and memory, page: addons/metrics-server}
+
+# When a component is there, by its feature gate or by its name. Any other one always is.
+when:
+  calico: With Calico as the CNI
+  cilium: With Cilium as the CNI
+  kube-vip: With several control planes and one address
+  metallb: With Calico, or with an ingress address of its own
+  virt: "`features.virt`"
+  virtMetadata: "`features.virt.metadata`"
+  rook: "`features.rook`"
+  nfs: "`features.nfs`"
+  velero: "`features.velero`"
+  snapshots: "`features.virt`, `rook`, `nfs` or `velero`"
+  cloister: "`features.cloister`"
+  galleria: "`features.galleria`"
+  argocd: "`features.argocd`"
+  ovsCni: "`features.ovsCni`"

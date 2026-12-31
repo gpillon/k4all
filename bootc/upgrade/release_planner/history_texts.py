@@ -77,7 +77,10 @@ EN = {
     # what a build passed, or where it ended
     "at": {None: "build and tests", "build": "build", "tests": "tests", "publication": "publication"},
     "scenario": {"smoke": "Installation of one node", "install": "Installation of a cluster",
-                 "hop": "Upgrade of a cluster", "sync": "Cluster update"},
+                 "hop": "Upgrade of a cluster", "sync": "Cluster update",
+                 "install-three-control": "Installation with three control planes",
+                 "hop-three-control": "Upgrade with three control planes",
+                 "sync-three-control": "Cluster update with three control planes"},
     "network": {"calico": "Network: Calico", "cilium": "Network: Cilium"},
     "prepared": {"automation": "Prepared automatically", "maintainer": "Prepared by hand"},
     # how a red began, and how it ended: a person can close a ticket without a repair

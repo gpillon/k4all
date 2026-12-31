@@ -94,9 +94,10 @@ pulls() {
 # other word of the name is kept: somebody wrote the version by hand.
 lab_test='(capture("^Lab: (?<scenario>smoke|install|hop|sync) of "
   + "(?<version>v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?|the newest release)"
-  + "(?<cilium>, with Cilium)?(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
+  + "(?<controls>, on three control planes)?(?<cilium>, with Cilium)?(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
   | {scenario, version: (if .version == "the newest release" then "latest" else .version end),
-     graph: (.graph != null), fault, cni: (if .cilium then "cilium" else "calico" end)}) // null'
+     graph: (.graph != null), fault, cni: (if .cilium then "cilium" else "calico" end)}
+    + (if .controls then {controls: true} else {} end)) // null'
 
 # reached RUNS: whether a lab took the last runs of the lab that failed. One that
 # was refused, or for which no lab was on, tested nothing. Not more than 10 are
@@ -116,6 +117,24 @@ reached() {
   jq . <<< "${runs}"
 }
 
+# failed_jobs RUNS: the names of the jobs that failed in the newest build of main with a result,
+# when that one is red. null: not known. The events are the ones that a fork cannot have. main has
+# builds, so a list without any is no answer.
+failed_jobs() {
+  local runs id jobs
+  runs="$(cat)"
+  id="$(jq -r '[.runs[] | select((.event | IN("push", "schedule", "workflow_dispatch"))
+                 and (.conclusion | IN("success", "failure")))]
+               | max_by(.created_at, .id) | select(.conclusion == "failure") | .id' <<< "${runs}")" || return 1
+  if [ -n "${id}" ]; then
+    jobs="$(get "actions/runs/${id}/jobs?per_page=100" | jq -e '[.jobs[]
+      | select(.conclusion | IN("failure", "timed_out")) | .name]')" || jobs=null
+    runs="$(jq --argjson id "${id}" --argjson jobs "${jobs}" \
+      '.runs |= map(if .id == $id then .jobs = $jobs else . end)' <<< "${runs}")" || return 1
+  fi
+  jq -e 'select(.runs != [])' <<< "${runs}"
+}
+
 # The runs of a list that are no dry run: the name of a dry run says it.
 real='select((.display_title // "") | endswith(", dry run") | not)'
 
@@ -124,15 +143,17 @@ real='select((.display_title // "") | endswith(", dry run") | not)'
 # none of its work. As many as GitHub gives at once: every new issue is a run of
 # "Update answers", and the one of the morning must not fall out of the list.
 runs() {
-  local since test=''
+  local since test='' real="${real}" more=cat
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
   [ -n "${since}" ] || return 1
-  if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
+  case "$1" in
+    lab.yaml) test="+ {test: (.display_title | ${lab_test})}" more=reached ;;
+    build.yaml) real=. more=failed_jobs ;;    # it has no dry run, and its title is a commit's
+  esac
   get "actions/workflows/$1/runs?branch=main&per_page=100" | jq -e --arg since "${since}" \
     "{since: \$since,
       runs: [.workflow_runs[] | ${real}
-             | {id, created_at, event, status, conclusion} ${test}]}" |
-    if [ "$1" = lab.yaml ]; then reached; else cat; fi
+             | {id, created_at, event, status, conclusion} ${test}]}" | "${more}"
 }
 
 # build TAG: the newest build that the push of the tag started
@@ -191,18 +212,34 @@ advisories() {
     | select(.) | {run: $run.id, day: $run.created_at[:10], lines}' <<< "${verdict}"
 }
 
-# What the promotion would do with the release that waits, on its next Thursday
-# at 07:37 (k4all#254). Its own programs say it, and they only read.
+# What the cluster track waited for in its last real run: its own plan says it (cut.py). A run of
+# a week that is not the track's has no plan, so the one before it counts. null: none has one.
+cluster_waits() {
+  local id plan
+  for id in $(jq -r '[.runs[] | select(.conclusion | IN("success", "failure")) | .id][:4][]' \
+    "${facts}/runs-cluster.json"); do
+    plan="$(packed "${id}" release decision.json)" || return 1
+    if [ -n "${plan}" ]; then
+      jq -e '{day: .judged[:10], action, waits: [.waits[].why]}' <<< "${plan}"
+      return
+    fi
+  done
+  [ -e "${facts}/runs-cluster.json" ] && echo null
+}
+
+# What the promotion would do with the release that waits, at the last time of its next
+# Thursday (k4all#254). Its own programs say it, and they only read.
 promotion() {
   local at
-  at="$(date -u -d 'thursday 07:37' +%s)" || return 1
+  at="$(date -u -d 'thursday 12:37' +%s)" || return 1
   [ "${at}" -gt "$(date +%s)" ] || at=$((at + 7 * 24 * 3600))
   bash bootc/upgrade/promote-facts.sh "${work}/promote" >&2 || true
   # its red reasons are no error of this run: no annotation for them
   env -u GITHUB_ACTIONS \
     python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
     --now "$(date -u -d "@${at}" +%FT%TZ)" --output "${work}/decision.json" >&2
-  jq -e '{action, version, red, lab} + {approval: (.approval // {} | {state, run, since})}' \
+  jq -e '{action, version, red, lab} + {approval: (.approval // {} | {state, run, since})}
+    + with_entries(select(.key == "unseen"))' \
     "${work}/decision.json"
 }
 
@@ -218,6 +255,29 @@ merged() {
       echo "${date}"
       at=$((at + 1))
     done | jq -Rn '[inputs]'
+}
+
+# The numbers of the change fragments that a release has in its tree. One without the
+# folder has none, and one that git does not know is no answer.
+fragments() {
+  git ls-tree --name-only "$1" bootc/upgrade/changes/ |
+    jq -Rn '[inputs | capture("/(?<number>[1-9][0-9]*)[.]yaml$").number | tonumber]'
+}
+
+# The titles of the pull requests that have a change fragment on main, the newest first and
+# not more than 40: a request for each. null: not known.
+titles() {
+  local number title found='[]'
+  for number in $(git ls-tree --name-only HEAD bootc/upgrade/changes/ |
+    sed -nE 's|.*/([1-9][0-9]*)\.yaml$|\1|p' | sort -rn | sed 40q); do
+    if ! title="$(get "pulls/${number}" | jq -e '.title | strings')"; then
+      echo "status-facts: no title of #${number}" >&2
+      title=null status=1
+    fi
+    found="$(jq --argjson number "${number}" --argjson title "${title}" \
+      '. + [{$number, $title}]' <<< "${found}")" || return 1
+  done
+  jq . <<< "${found}"
 }
 
 pins=(bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml)
@@ -244,7 +304,9 @@ node node-track.yaml
 promotion promotion.yaml
 vm-weekly vm-test-weekly.yaml
 lab lab.yaml
+build build.yaml
 MACHINES
+keep cluster-waits.json cluster_waits
 
 # The releases that the page shows, since HISTORY_FROM of release_planner/status.py,
 # the one before them to compare the oldest with, and what is tagged above the
@@ -273,6 +335,7 @@ if [ -e "${facts}/releases.json" ]; then
     for path in "${pins[@]}"; do
       keep "tags/${tag}/${path}" git show "${tag}:${path}"
     done
+    keep "tags/${tag}/fragments.json" fragments "${tag}"
   done
 fi
 
@@ -293,4 +356,7 @@ choices() {
       --facts "${work}/ready" --web "https://github.com/${GITHUB_REPOSITORY}"
 }
 if [ -e "${facts}/upstream.json" ]; then keep choices.json choices; fi
+
+# The last one: the page needs all the others more.
+keep titles.json titles
 exit "${status}"

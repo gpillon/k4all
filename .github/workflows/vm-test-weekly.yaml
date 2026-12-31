@@ -12,7 +12,10 @@ name: VM test (weekly)
 
 on:
   schedule:
-    - cron: "17 3 * * 0"   # Sundays, 03:17 UTC
+    # Sundays, UTC. GitHub starts it at this time at the earliest, as a rule hours later. One
+    # time only: it takes several runners for half an hour, and when a run is left out, the
+    # status page calls the test overdue after eight days.
+    - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
       lineage_from:

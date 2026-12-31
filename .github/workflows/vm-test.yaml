@@ -248,6 +248,7 @@ jobs:
         env:
           CANDIDATE: ${{ inputs.candidate_version }}
           DIGEST: ${{ inputs.candidate_digest }}
+          GH_TOKEN: ${{ github.token }}   # release-checks.py: is the release out?
           HOP_FROM: ${{ inputs.hop_from }}
           LINEAGE_FROM: ${{ inputs.lineage_from || '[]' }}
           ISO_SOURCE: ${{ inputs.iso_source }}
@@ -277,28 +278,34 @@ jobs:
               fi ;;
           esac
           mkdir -p vm-test
-          # The index the candidate's tag names now. A digest given (build.yaml:
-          # the one it pushed) wins; a different tag means a later push of
-          # the same version.
-          tagged() {
-            bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
+          named() {   # the index that a tag of the image names now
+            bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:$1" \
               --format '{{json .Manifest}}' | jq -r .digest
           }
           if [ "$GRAPH_SOURCE" = release ]; then
-            TAGGED=$(tagged)    # compared below: without it the test ends here
+            TAGGED=$(named "$CANDIDATE")    # compared below: without it the test ends here
+          elif [ -z "$DIGEST" ]; then
+            # it may be no release yet
+            TAGGED=$(bootc/tests/download.sh python3 bootc/upgrade/release-checks.py image \
+              "$IMAGE" "$CANDIDATE" --rehearsal)
+            DIGEST=$TAGGED
           else
-            TAGGED=$(DOWNLOAD_FAILED= tagged) || TAGGED=""
+            # The one that build.yaml pushed, a release's or a rehearsal's. It wins:
+            # when no tag names it, the same version was pushed again.
+            for NAME in "$CANDIDATE" "rehearsal-${CANDIDATE}"; do
+              TAGGED=$(DOWNLOAD_FAILED= named "$NAME") || TAGGED=""
+              echo "${IMAGE}:${NAME} names ${TAGGED:-nothing}"
+              if [ "$TAGGED" = "$DIGEST" ]; then break; fi
+            done
+            if [ "$TAGGED" != "$DIGEST" ]; then
+              echo "::warning::neither ${IMAGE}:${CANDIDATE} nor its rehearsal names ${DIGEST}: the test uses ${DIGEST}"
+            fi
           fi
-          echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
+          echo "index digest of ${IMAGE}:${CANDIDATE}: ${DIGEST:-$TAGGED}"
           case "$GRAPH_SOURCE" in
             latest)
               bootc/tests/download.sh curl -fsSL -o vm-test/published-graph.json \
                 "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
-              if [ -z "$DIGEST" ]; then
-                DIGEST=$TAGGED
-              elif [ "$DIGEST" != "$TAGGED" ]; then
-                echo "::warning::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, not ${DIGEST}: the test uses ${DIGEST}"
-              fi
               ENTRIES=bootc/upgrade/releases.yaml
               PUBLISHED=vm-test/published-graph.json ;;
             release)

@@ -179,6 +179,28 @@ def test_a_release_with_an_image_is_tested_by_a_hop(world):
     assert code == PROMOTE and "hop from v2.8.0 and from v2.7.0" in report
 
 
+@pytest.mark.parametrize("ran", [
+    lambda world: None,
+    lambda world: world.lab_run("v2.8.2", "failed", result={"starts": ["v2.8.1", "v2.8.0"]}),
+    lambda world: world.lab_run("v2.8.2", None),
+    # the green one is of the release before it, also when it has the name of this one
+    lambda world: world.lab_run("v2.8.1", result={"starts": ["v2.8.0"]}),
+    lambda world: world.lab_run("v2.8.2", result={"version": "v2.8.1", "starts": ["v2.8.0"]}),
+    # somebody asked for a hop from the release before it alone, and not from `minFrom` too
+    lambda world: world.lab_run("v2.8.2", result={"start": "previous", "starts": ["v2.8.1"]})])
+def test_a_node_patch_without_a_green_lab_test_of_its_own_is_never_promoted(world, ran):
+    world.cluster("v2.8.1", checks=OTHERS["cluster"])
+    world.latest("v2.8.1")
+    world.node("v2.8.2", min_from="v2.8.0", checks=OTHERS["node"])
+    ran(world)
+    code, decision, report = world.ask()
+    assert code != PROMOTE and "lab" in " ".join(decision["red"]), report
+    # and nothing else is in the way
+    world.lab["v2.8.2"] = []
+    world.lab_run("v2.8.2", result={"starts": ["v2.8.1", "v2.8.0"]})
+    assert world.ask()[0] == PROMOTE
+
+
 @pytest.mark.parametrize("starts", [["v2.8.0"], ["v2.8.1", "v2.8.0"]])
 def test_after_a_cluster_patch_the_hops_that_the_lab_made_count(world, starts):
     # The planner names no release to hop from: the lab reads them in the graph with this
@@ -608,6 +630,19 @@ def test_what_a_release_took_over_is_moved_by_it(world):
     assert (code, decision["version"]) == (PROMOTE, "v2.8.3")
 
 
+@pytest.mark.parametrize("without", [None, "calico", "cilium", *OTHERS["node"]])
+def test_a_node_patch_that_took_a_cluster_patch_over_passes_the_gates_of_both(world, without):
+    # the cluster patch moved Cilium, which needs the lab with it. The node patch needs its hop, always
+    moving(world, lab=None, cilium=MOVED)
+    world.block("v2.8.1", takenOverBy="v2.8.2")
+    moving(world, "v2.8.2", kind="node", lab=None, checks=[each for each in OTHERS["node"] if each != without])
+    for number, cni in enumerate(("calico", "cilium")):
+        if cni != without:
+            world.lab_run("v2.8.2", after=20 + 60 * number, cilium=cni == "cilium")
+    code, decision, _ = world.ask()
+    assert decision["version"] == "v2.8.2" and code == (STAY if without else PROMOTE), decision
+
+
 # (what the run with Calico left, what the one with Cilium left): whether one starts, and with what
 @pytest.mark.parametrize("calico, cilium, start, states, person", [
     # one after the other, and Calico first: every release needs that one
@@ -664,7 +699,7 @@ def test_a_test_with_cilium_from_before_the_files_were_uploaded_is_none(world):
 
 
 def test_the_thursday_that_has_no_result_yet_says_when_the_release_goes_out(world):
-    later = ("the promotion of the next Thursday takes v2.8.1 when all is green. Sooner: gh workflow run "
+    later = ("the first run of the promotion on a Thursday that finds all green takes v2.8.1. Sooner: gh workflow run "
              "promotion.yaml -f version=v2.8.1 -f dry_run=false")
     moving(world, cilium=MOVED)
     assert len(stays(world, "with Cilium since", later)["red"]) == 1
@@ -2081,7 +2116,7 @@ def test_the_script_guesses_no_kind(waiting, kind):
 
 
 CANDIDATE = yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])
-[START] = CANDIDATE["jobs"].values()
+START, WAIT, NEXT = (CANDIDATE["jobs"][name] for name in ("start", "wait", "next"))
 
 
 @pytest.mark.parametrize("facts, kind", [
@@ -2097,9 +2132,9 @@ CANDIDATE = yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])
 def test_only_main_starts_a_lab_run(facts, kind):
     [step] = [step for step in START["steps"] if "run" in step]
     assert value(step["env"]["KIND"], **facts) == kind
-    group = value(CANDIDATE["concurrency"]["group"], **facts)
+    group = value(START["concurrency"]["group"], **facts)
     assert group == ("lab-candidate" if kind == "start" else "lab-candidate-dry-run")
-    assert CANDIDATE["concurrency"]["cancel-in-progress"] is False
+    assert START["concurrency"]["cancel-in-progress"] is False
     assert 'lab-start.sh "$KIND"' in step["run"] and "${{" not in step["run"]
 
 

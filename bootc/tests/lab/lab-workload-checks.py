@@ -39,7 +39,8 @@ before the hop behind it. The guest must have moved, not started again:
     that no drain had to move, because the update had moved it before; and one that
     failed before a good one, as KubeVirt's roll-out may end it without harm;
   - it was never silent for more than SILENCE seconds, from T until now. Lines
-    that reached the node's log late are told, and are no silence (begun);
+    that reached the node's log late are told, and are no silence (begun). Exit 10 until
+    the line that ended it is CATCH_UP seconds old: late lines can still come;
   - it read back from its disk on Ceph all that it wrote.
 
 guest-log: only when the guest's console reached the node's log late, or was silent for
@@ -181,6 +182,11 @@ PACE, SILENCE = 10, 45
 # told. In 20 of 22 lab runs no line took one second; in run 51992221113 one took 4, and in
 # run 51985466077 nine took 4 to 63.
 LOG_DELAY = 3
+# Seconds after the line that ended a silence until that silence counts. A log that was held
+# comes back with its oldest line, and only the later ones say that the guest did not stop. Who
+# reads the log just then has a part of them, until the sampler's next round is over: a pause of
+# 10 s and two looks of 17 s at most. The rest is margin.
+CATCH_UP = 60
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
 # nothing may touch Ceph at all. PROPOSED and untested: how long one daemon of a kind
@@ -522,10 +528,14 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     if bad:
         return NEVER, "FAIL", ("the guest did not read back from Ceph what it wrote: %d of %d times"
                                % (bad, said[-1]["n"]))
-    quiet, log = heard(heard_since(said, since), until)
+    lines = heard_since(said, since)
+    quiet, log = heard(lines, until)
     longest, start = max(quiet, default=(0, None))
-    if not sync and quiet and longest > SILENCE and quiet[-1][0] != longest:
-        return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
+    ended = longest > SILENCE and quiet[-1][0] != longest
+    # one silence for each line, until the next one
+    fresh = ended and seconds(lines[quiet.index((longest, start)) + 1]["at"], until) <= CATCH_UP
+    if not sync and ended:
+        return LATER if fresh else NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
     moved = moves(moved_since(vmims, since), vmi["metadata"]["name"], refused)
     failed = [move["text"] for move in moved if move["phase"] == "Failed"]
     known = [move["text"] for move in moved
@@ -534,7 +544,7 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
     cut = sum(1 for move in moved if move["phase"] in ("Succeeded", "Failed")) >= KEPT
     problems = []
     if sync:
-        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut, log)
+        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims, cut, log, fresh)
     if phase != "Running":
         problems.append("the guest is %s" % phase)
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -569,8 +579,9 @@ def judge_guest(before, words_before, vmis, vmims, said, until, nodes, sync=Fals
                           said[-1]["n"] - len({line["n"] for line in said}), log))
 
 
-def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log):
-    """The end of judge_guest for a sync: the same guest, the same boot, no bad round."""
+def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log, fresh):
+    """The end of judge_guest for a sync: the same guest, the same boot, no bad round. FRESH:
+    the longest silence ended less than CATCH_UP seconds ago."""
     if phase != "Running" or not said or quiet[-1][0] > SILENCE:
         return LATER, "FAIL", "the guest is %s" % phase if phase != "Running" else MUTE
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -587,7 +598,7 @@ def judge_guest_sync(phase, moved, failed, said, quiet, longest, known, cut, log
     good = [move["text"] for move in moved if move["phase"] == "Succeeded"]
     text = "%s and never stopped; up for %s s, wrote and read back %d times, silent for %d s at most" % (
         "migrated live (%s)" % ", ".join(good) if good else "never moved", said[-1]["up"], said[-1]["n"], longest)
-    return 0, "WARN" if notes else "PASS", "; ".join(notes + [text]) + log
+    return LATER if fresh else 0, "WARN" if notes else "PASS", "; ".join(notes + [text]) + log
 
 
 def cmd_guest(args):

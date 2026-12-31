@@ -326,9 +326,8 @@ def test_each_version_the_image_build_takes_from_the_manifest_is_marked():
 
 
 # The first operator that may have the fixes of gpillon/k4all-operator#213 and #214.
-# v0.8.2 has the one of #213. If the one of #214 comes before v0.9.0, whoever pins
-# that operator lowers this number, and nothing else here.
-CALICO_FIXED = "v0.9.0"
+# v0.8.2 has the one of #213, v0.8.3 has both.
+CALICO_FIXED = "v0.8.3"
 WHY_CALICO_WAITS = (
     "When Calico's entry in the release manifest changes, the operator applies Calico again, and "
     "the pinned %s lacks a fix for that:\n"
@@ -350,9 +349,9 @@ def operator_without_the_fixes(manifest):
 
 
 @pytest.mark.parametrize("operator, lacks_one", [
-    ("v0.8.1", True), ("v0.8.2-rc.1", True), ("v0.8.2", True), ("v0.8.3", True),
-    ("v0.9.0-rc.1", True), ("v0.9.0", False), ("v0.9.1-rc.1", False), ("v0.10.0", False)])
-def test_an_operator_before_v0_9_0_lacks_a_fix_for_calico(operator, lacks_one):
+    ("v0.8.1", True), ("v0.8.2-rc.1", True), ("v0.8.2", True), ("v0.8.3-rc.1", True),
+    ("v0.8.3", False), ("v0.8.4-rc.1", False), ("v0.9.0", False), ("v0.10.0", False)])
+def test_an_operator_before_v0_8_3_lacks_a_fix_for_calico(operator, lacks_one):
     manifest = {"spec": {"components": {"k4all-operator": {"version": operator}}}}
     assert operator_without_the_fixes(manifest) == (operator if lacks_one else None)
 

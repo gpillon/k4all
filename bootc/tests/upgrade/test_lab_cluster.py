@@ -62,6 +62,7 @@ while True:
 # and stands still.
 FAKES = {
     "test-iso-install.sh": r"""
+[ "${INSTALL_STALL_SECONDS:-}" = 0 ] || exit 3      # the lab itself looks for a stall
 echo "install $NODE_ROLE $NET_TAP $SSH_HOST $(basename "$1")" >>"$C/calls"
 echo "console of $SSH_HOST" >"$WORK_DIR/boot-serial.log"
 [ ! -e "$C/vm-$SSH_HOST" ] || ! kill -0 "$(cat "$C/vm-$SSH_HOST")" 2>/dev/null || echo "$SSH_HOST" >>"$C/tap-is-busy"
@@ -268,6 +269,15 @@ kill() {
 """
 # `timeout -k 30 6` ends its command once the hop has been asked for, not after 6 s.
 TIMEOUT = r"""#!/bin/bash
+# lab-sampler.sh is a program of its own, and a whole hop takes seconds here: one that starts late
+# would see nothing of it. So lab-hop.sh's hop begins once the sampler has written a line. After
+# two minutes, or with $C/no-samples, it begins without one: the scripts must say what is missing.
+if [ "${4##*/} ${5:-} ${7:-}" = "lab-cluster-upgrade.sh hop $C/out" ]; then
+    for ((try = 0; try < 2400; try++)); do
+        if [ -s "$7/evidence/cluster/samples.jsonl" ] || [ -e "$C/no-samples" ]; then break; fi
+        command sleep 0.05
+    done
+fi
 [ "$3" = 6 ] || exec /usr/bin/timeout "$@"
 shift 3
 setsid "$@" &

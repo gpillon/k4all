@@ -85,8 +85,8 @@ def test_what_a_pull_request_starts_never_has_the_key():
                for on in triggers(workflow)):
             environments = [job["environment"] for job in workflow["jobs"].values()
                             if "environment" in job]
-            pages = [{"name": "github-pages", "url": "${{ steps.deploy.outputs.page_url }}"}]
-            assert environments == (pages if name == "status-page.yaml" else []), name
+            assert [each["name"] for each in environments] == (
+                ["github-pages"] if name == "status-page.yaml" else []), name
 
 
 def steps_with(job, text):
@@ -114,9 +114,11 @@ def test_upstreams_charts_are_never_rendered_next_to_the_key():
     # what these jobs run asks cut-facts.sh for no notes, and only `notes` renders them. The
     # commit is of another job: it stays one word, which cannot ask for more.
     texts = texts_of_the_bot()
-    for name, asks in (("bot-merge.sh", "pull"), ("cut-release.sh", '\\\n    ${commit:+commit "$commit"}')):
+    for name, asks in (("bot-merge.sh", ["pull", "node pull build"]), ("cut-release.sh", ['"${parts[@]}"'])):
         assert re.findall(r'cut-facts\.sh" (.*(?:\\\n.*)?) \|\| true$', texts[name], re.M) == [
-            '"$WORK/facts" ' + asks], name
+            '"$WORK/facts" ' + each for each in asks], name
+    assert re.findall(r"\bparts\+?=\((.*)\)", texts["cut-release.sh"]) == [
+        "", "node", 'merge "$commit"', 'commit "$commit"']
     assert re.findall(r"^(\w+)\(\)(?=.*\n(?:  .*\n|\n)*?.*chart-facts)", texts["cut-facts.sh"], re.M) == \
         ["notes"]
 
@@ -144,9 +146,11 @@ def test_the_scripts_that_judge_and_merge_are_never_the_ones_of_the_pull_request
     # and of their scripts, only those that write a pull request change their
     # work tree, before anybody can have pushed to it
     texts = texts_of_the_bot()
-    # after the merge a second work tree has main, and nothing else
-    main = ("  git fetch --quiet --no-tags origin main\n"
-            '  git worktree add --quiet --detach "$WORK/main" FETCH_HEAD\n')
+    # after the merge a second work tree has main, and nothing else: for a node patch the one
+    # right before a merge that git found on main
+    assert re.findall(r"\bat=(\S+?);?(?:\s|$)", texts["cut-release.sh"]) == ["FETCH_HEAD", '"${commit}^1"']
+    assert 'if is_on_main "$commit"; then at="${commit}^1"; fi' in texts["cut-release.sh"]
+    main = '  git worktree add --quiet --detach "$WORK/main" "$at"\n'
     assert main in texts["cut-release.sh"]
     texts["cut-release.sh"] = texts["cut-release.sh"].replace(main, "").replace(
         'git worktree remove --force "$WORK/main"', "")
@@ -283,6 +287,7 @@ def test_the_facts_are_of_the_branch_that_the_planner_names():
 
 def test_the_scripts_know_the_names_that_the_planner_gives():
     kinds = {"CLUSTER_BRANCHES": BRANCH, "RELEASE_BRANCHES": in_flight.BRANCH,
+             "NODE_BRANCHES": in_flight.BRANCHES["node"],
              "ANSWER_BRANCHES": answers.BRANCH, "UPDATE_BRANCHES": ready.PREFIX + "metallb"}
     assert BRANCH == bot_owned.BRANCH
     for name, first in kinds.items():
@@ -304,11 +309,21 @@ def test_no_push_of_the_bot_goes_over_a_commit_that_it_did_not_see():
         with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
             text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", fh.read()))
         pushes += [(name, push) for push in re.findall(r"\bgit push .*", text)]
-    # push of bot-lib.sh is the one for the branches of the bot; the other one, of the history,
-    # only adds commits
-    assert [name for name, _ in pushes] == ["bot-lib.sh", "history-write.sh"]
+    # push of bot-lib.sh is the one for the branches of the bot. docs-site-write.sh replaces the
+    # branch with the built documentation. The one of the history only adds commits
+    assert [name for name, _ in pushes] == ["bot-lib.sh", "docs-site-write.sh", "history-write.sh"]
     lease = '--force-with-lease="refs/heads/${branch}:${head}"'
     assert pushes[0][1].count(lease) == 1 and '"$3:refs/heads/${branch}"' in pushes[0][1]
+    # its one branch, by name, and only over the commit that this run has read
+    with open(os.path.join(UPGRADE, "docs-site-write.sh"), encoding="utf-8") as fh:
+        docs = fh.read()
+    assert re.findall(r"(?m)^\s*(?:export |local )?branch=(\S+)", docs) == ["docs-site"]
+    assert re.findall(r"(?m)^\s*tip=(.*)$", docs) == [
+        '"$(bash bootc/upgrade/docs-site-read.sh "${work}/before")"']
+    assert pushes[1][1].split() == [
+        "git", "push", "--quiet", '--force-with-lease="refs/heads/${branch}:${tip}"', "origin",
+        '"${commit}:refs/heads/${branch}"']
+    pushes[1] = (pushes[1][0], pushes[1][1].replace("${tip}", "${head}"))
     for name, push in pushes:
         assert not re.search(r"--force|--mirror|--delete| -\w*[fd]\b| \W?\+| \W?:",
                              push.replace(lease, "")), (name, push)
@@ -332,10 +347,9 @@ def test_the_verdict_never_takes_the_place_of_a_device(tmp_path):
 
 def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():
     # the planner leaves out the odd ISO weeks (cluster-due)
-    crons = {name: yaml.safe_load(WORKFLOWS[name])[True]["schedule"][0]["cron"].split()
-             for name in ("cluster-track.yaml", "release-watch.yaml")}
-    assert crons["cluster-track.yaml"][2:] == ["*", "*", "1"]
-    assert crons["release-watch.yaml"][2:] == ["*", "*", "0"]
+    days = {name: {row["cron"].split(maxsplit=2)[2] for row in yaml.safe_load(WORKFLOWS[name])[True]["schedule"]}
+            for name in ("cluster-track.yaml", "release-watch.yaml")}
+    assert days == {"cluster-track.yaml": {"* * 1"}, "release-watch.yaml": {"* * 0"}}
 
 
 def test_a_second_run_of_the_cluster_track_waits_for_the_first():

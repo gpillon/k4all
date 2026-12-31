@@ -2,12 +2,12 @@
 
 For who runs a cluster and wants to know why a node is held, which fixes the operator can apply, and how to answer
 with `kubectl`. The k4all addon shows and does the same on its Upgrades page: see
-[Before you upgrade](headlamp-plugin.md#before-you-upgrade-from-v272).
+[Before you upgrade](headlamp-plugin.md#before-you-upgrade).
 
 This is about upgrades that the operator drives, from k4all v2.7.2 on. The rollout of the
 [node settings](node-settings.md#what-holds-a-node) makes the same check, with answers of its own. A hop that
 `k4all-upgrade` drives itself reads the operator's verdict and applies no fix: see
-[Drains that never end](upgrades.md#drains-that-never-end).
+[Drains that never end](upgrade-drains.md#drains-that-never-end).
 
 ## In short
 
@@ -39,7 +39,8 @@ A node that is held is looked at again every 30 seconds. When you have removed t
 
 A dry-run eviction asks the API server whether an eviction would pass, and evicts nothing. Every pod keeps running.
 
-What it found is in `status.readiness` of the ClusterUpgrade `k4all`, new at each check:
+What it found is in `status.readiness` of the ClusterUpgrade `k4all`, new at each check. When the upgrade is over and no
+other release is ahead, it is empty (from v2.8.4). A check that you ask for then has no `release`, and stays.
 
 | Field | What it has |
 |---|---|
@@ -59,9 +60,9 @@ Each finding has a `severity`, a `kind`, the `object` it is about, a `message`, 
 
 | Severity | What it means | Kinds |
 |---|---|---|
-| **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `RemediationFailed`; while a node drains, `EvictionRefused` |
+| **Blocks** | the drain cannot end, or must not start: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` and `NodeNotReady` (these two hold every node), `EtcdMemberAway` (from v2.8.4), `RemediationFailed`; while a node drains, `EvictionRefused` |
 | **Disrupts** | something goes down for the reboot, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
-| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget` |
+| **Info** | it moves with at most a restart, or is good to know | `PDBSequential`, `PDBShort`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget`, `RookUpdateStalls` (from v2.8.4) |
 
 Two of them can have either of the two lower severities:
 
@@ -72,6 +73,14 @@ Two of them can have either of the two lower severities:
 With more nodes, a VM with `VMShutdown` is often one that could move live. It shuts down because it has no
 `evictionStrategy`: see [VMs in an upgrade](virtualization.md#vms-in-an-upgrade). On a single node every VM shuts down,
 whatever its `evictionStrategy` is.
+
+`EtcdMemberAway` is only for control planes. A member of etcd is away on another node, and with this node down too etcd
+would lose its quorum: the Kubernetes API would stop. Bring the member back, or accept the finding with an Accept that
+names the node: one without a node counts for nothing. The check needs three control planes or more. With two, every
+reboot takes the quorum.
+
+`RookUpdateStalls` is about the update of Ceph's OSDs, not about a reboot: a pool keeps one copy, and Rook waits for
+ever before it updates an OSD. See [Pools of one copy](rook.md#pools-of-one-copy).
 
 ### Ceph
 
@@ -119,12 +128,13 @@ These are no findings. `status.nodes[].blockers` is empty, `Blocked` is False, a
 | a hop that a node runs on its own, or a step of the node settings | `waiting for the hop … runs on its own`, `waiting for the node-settings step on …` | when that is over |
 | the node settings, which put something back | `waiting for the node-settings rollout to put back what it changed` | when it is back |
 | a change of the node network, or a CNI switch (from v2.8.0) | `an upgrade waits until the network change is over`, `a CNI switch is in work` | when it is over, or confirmed |
+| a Cilium agent that k4all restarts after a change of the node network (from v2.8.4) | `k4all restarts the Cilium agent of node w-0` | when the agent is ready, at most 5 minutes later |
 
 `spec.paused: true` also starts no node.
 
 After the drain the node makes checks of its own, such as the space on its disks. One that fails puts the node on HOLD:
-see [What a hop does](upgrades.md#what-a-hop-does) and
-[When something goes wrong: HOLD](upgrades.md#when-something-goes-wrong-hold).
+see [What a hop does](upgrade-internals.md#what-a-hop-does) and
+[When an upgrade stops](upgrade-stopped.md).
 
 ## The fixes
 
@@ -208,8 +218,8 @@ spec:
 - **Accept** goes on without the fix. The node is cordoned and drained, up to `spec.drain.timeoutMinutes`. When the drain
   still cannot end, the node stops with `DrainTimeout`, and `k4all.magesgate.com/retry` (below) starts the drain again. With
   `spec.drain.continueOnTimeout: true` it does not stop: the hop goes on.
-- **An Accept does not stop a fix in mode `auto`**: the fix is applied all the same. To say no to it, set its
-  [mode](#what-runs-without-asking-the-modes) to `ask` or `"off"` first.
+- **An Accept and a fix in mode `auto`:** from v2.8.3 the Accept wins, and the fix is not applied. Up to v2.8.2 the fix is
+  applied all the same: there, set its [mode](#what-runs-without-asking-the-modes) to `ask` or `"off"` first.
 - **For `acknowledge` the decision makes no difference.** The entry is the answer, also with `Apply` or without a decision.
 - **`NodeNotReady`, and Ceph with `HEALTH_ERR` or without a health, cannot be accepted.** The upgrade waits until that is
   over.
@@ -294,18 +304,18 @@ holds it. The report says what stops at its reboot: each VM (`VMShutdown`), and 
 
 One fix is useful there: `vm-stop-start` stops the VMs cleanly before the hop, and starts them when the node is done. In
 mode `auto` it does that at every hop, for every VM that it is offered for. Without it the reboot gives each VM its own
-grace period, up to `podStopMaxSeconds`: see [VMs on a single node](upgrades.md#vms-on-a-single-node). A database of
+grace period, up to `podStopMaxSeconds`: see [VMs on a single node](upgrade-drains.md#vms-on-a-single-node). A database of
 CloudNativePG with one instance needs nothing.
 
 ## A cluster patch alone
 
-A [cluster patch](upgrades.md#cluster-patches-from-v280) drains and reboots no node. So the check looks only at the cluster:
+A [cluster patch](upgrade-cluster-patches.md) drains and reboots no node. So the check looks only at the cluster:
 every node must be Ready, and Ceph must pass as above. A finding that blocks holds the sync. A pool of one copy, or one
 that needs all of its hosts, is reported because the sync can restart Ceph's daemons. With `confirmDisruptions` it waits
 for your answer.
 
 An answer for Ceph must be an Accept, and name the node that syncs: the bootstrap node, where there is one. What else a
-cluster patch waits for: [Why a cluster patch waits](upgrades.md#why-a-cluster-patch-waits).
+cluster patch waits for: [Why a cluster patch waits](upgrade-cluster-patches.md#why-a-cluster-patch-waits).
 
 ## Events and metrics
 

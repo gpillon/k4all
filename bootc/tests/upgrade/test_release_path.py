@@ -1918,7 +1918,7 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         assert "Every red line comes first" in where
         assert '"is waiting for a lab" means that the lab run did not end, or does not count' in where
         # the workflow does it by itself, and the steps are for when it cannot
-        assert "on Thursday, at 07:37 UTC" in where and "-f dry_run=false" in where
+        assert "Latest on Thursday" in where and "-f dry_run=false" in where
         assert where.index("only when that workflow cannot do it") < where.index(commands[2])
         assert "To take it back" in where[where.index(commands[-1]):]
     # a red lab run: before the steps, and with the way out in the docs

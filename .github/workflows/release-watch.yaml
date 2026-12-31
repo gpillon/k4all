@@ -2,7 +2,8 @@ name: Watch
 
 # The watch of the release automation (k4all#230): once a week it looks for
 # what needs a human before a release can go on, and it changes nothing in
-# the repository. A red run means: read the run's summary, or the one open
+# the repository. For a critical security advisory of what the nodes run it starts the node track
+# (k4all#264), when `criticalAdvisories` in bootc/upgrade/bump-policy.yaml says so. A red run means: read the run's summary, or the one open
 # ready-for-human issue of the watch, which the next green run closes.
 #
 # The rules are in the release planner (bootc/upgrade/release-planner.py
@@ -12,7 +13,10 @@ name: Watch
 
 on:
   schedule:
-    - cron: "43 5 * * 0"   # Sundays, 05:43 UTC
+    # Sundays, UTC. GitHub starts a run at its time at the earliest, as a rule hours later,
+    # and it leaves some out. A second run on one day only looks again.
+    - cron: "43 5 * * 0"
+    - cron: "43 17 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -29,7 +33,9 @@ jobs:
   watch:
     name: watch
     runs-on: ubuntu-24.04
-    timeout-minutes: 30   # a job that runs into this tells nobody: the facts stop before it
+    timeout-minutes: 45   # a job that runs into this tells nobody: the facts stop before it
+    outputs:
+      critical: ${{ steps.critical.outputs.critical }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -74,3 +80,41 @@ jobs:
         # for the track: a run of another branch never touches the issue.
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: bash bootc/upgrade/track-issue.sh watch verdict.json
+
+      - name: Which critical advisories a node patch repairs
+        # The last step: what fails here keeps nothing of the watch from being told.
+        id: critical
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          bash bootc/upgrade/advisory-repairs.sh facts critical.json
+          if [ "$(jq '.advisories | length' critical.json)" -gt 0 ]; then
+            echo "critical=$(jq -c . critical.json)" >> "$GITHUB_OUTPUT"
+          fi
+
+  node-patch:
+    name: node patch
+    needs: watch
+    # Also when the watch is red, as it is with a critical advisory.
+    if: ${{ !cancelled() && needs.watch.outputs.critical != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write   # to start the node track
+    steps:
+      - name: Check out main as it is now
+        # With the switch. On another branch it is that one, and nothing is started.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0   # the tags
+          persist-credentials: false
+
+      - name: Start the node track, once for each advisory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOLD: ${{ needs.watch.outputs.critical }}
+          KIND: ${{ github.ref == 'refs/heads/main' && 'start' || 'say' }}
+        run: bash bootc/upgrade/advisory-start.sh "$KIND"

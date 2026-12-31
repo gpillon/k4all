@@ -17,7 +17,7 @@ from test_release_planner_bot_owned import Merging, Run
 from test_release_planner_candidates import RELEASES
 from test_release_planner_cluster_track import (BOT_EMAIL, LOOK_ALIKES, MOMENTS, WEB_FLOW, look_alike,
                                                 race, refused)
-from release_planner import versions
+from release_planner import given_up, versions
 from release_planner.policy import MANIFEST, POLICY
 
 LADDER = "docs/upgrades.md"
@@ -97,9 +97,10 @@ class Cutting(Merging):
             for name, source in self.MOVES.items()}}))
 
     @staticmethod
-    def release(version, draft=False, prerelease=False):
-        return {"tagName": version, "isDraft": draft, "isPrerelease": prerelease,
-                "publishedAt": "2026-12-01T00:00:00Z"}
+    def release(version, draft=False, prerelease=False, **fields):
+        """changed: when somebody changed it last (default: now)."""
+        return dict({"tagName": version, "isDraft": draft, "isPrerelease": prerelease,
+                     "publishedAt": "2026-12-01T00:00:00Z"}, **fields)
 
     def seed(self, tree):
         super().seed(tree)
@@ -957,6 +958,73 @@ def test_a_release_that_a_person_makes_goes_first(cutting, name):
         assert "Waits: " in track.jobs["release"]["log"]
 
 
+def test_a_draft_that_a_cancelled_build_left_is_told_after_four_weeks(cutting):
+    cutting.ship()
+    cutting.save(releases=cutting.saved("releases") + [
+        cutting.release(cutting.next, draft=True, changed="2026-01-02T03:04:05Z")])
+    track = cutting.cut()
+    assert cutting.tags() == [] and results(track, "cut") == ["failure"], log(track)
+    assert "%s is a draft release on GitHub" % cutting.next in cutting.issue()
+    assert "(since 2026-01-02)" in cutting.issue()
+    # a person deletes it, and the next run ends what this one began
+    cutting.save(releases=cutting.saved("releases")[:-1])
+    cutting.cut()
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
+
+
+def test_nothing_is_cut_after_a_release_that_was_taken_back(cutting):
+    # the newest release was Latest, and the one before it is Latest again
+    bad, before = cutting.latest, sorted(
+        (each["tagName"] for each in cutting.saved("releases") if versions.release_key(each["tagName"])),
+        key=versions.release_key)[-2]
+    cutting.save(latest=before, releases=[dict(each, isPrerelease=each["tagName"] == bad)
+                                          for each in cutting.saved("releases")],
+                 records=[bad])
+    text = cutting.show(RELEASES)
+    cutting.commit_on_main(**{RELEASES: text.replace(
+        "  - version: %s\n" % bad, "  - version: %s\n    blocked: true\n" % bad, 1)})
+    cutting.ship()
+    track = cutting.cut()
+    assert cutting.tags() == [] and cutting.of("bot/release") == [], log(track)
+    assert results(track) == ["failure"] + ["skipped"] * 3
+    # a minor has its own words, and this repository's newest release can be one
+    assert ("%s is published already and is higher" if given_up.is_minor(bad) else
+            "%s was Latest and was taken back") % bad in cutting.issue()
+
+
+def test_the_facts_of_an_earlier_run_are_gone_when_github_does_not_answer(cutting):
+    cutting.cut(jobs=JOBS[:5])      # with an open pull request of the bot
+    cutting.save(releases=cutting.saved("releases") + [
+        cutting.release("v99.0.0", draft=True, changed="2026-0%d-02T03:04:05Z" % month) for month in (3, 1)])
+    tree, facts = cutting.path / "by-hand", cutting.path / "facts"
+    cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
+    commit = cutting.git(tree, "rev-parse", "HEAD").strip()
+
+    def fetch(*parts):
+        return subprocess.run(
+            ["bash", tree / "bootc/upgrade/cut-facts.sh", facts, *parts], cwd=tree,
+            env=dict(cutting.env, GH_TOKEN="app-token"), capture_output=True, text=True,
+            check=False)
+
+    def files():
+        return {str(path.relative_to(facts)) for path in facts.rglob("*") if path.is_file()}
+    fetch("notes", "pull", "commit", commit)
+    assert {"releases.json", "pulls.json", "draft-dates.json", "charts/plan.json", "upstream.json",
+            "platforms.json", "classify-cluster.json", "pull/pull.json", "pull/merged-diff",
+            "commit.json", "commit/" + RELEASES} <= files()
+    # of two drafts with one name the newer change counts
+    assert json.loads((facts / "draft-dates.json").read_text()) == {"v99.0.0": "2026-03-02T03:04:05Z"}
+    for name in files():
+        os.utime(facts / name, (0, 0))
+    (cutting.path / "bin" / "gh").write_text("#!/bin/bash\necho 'HTTP 502' >&2\nexit 1\n")
+    cutting.git(tree, "remote", "set-url", "origin", cutting.path / "nowhere")
+    # without the parts: what this run does not ask for is not there from the last one either
+    assert fetch().returncode == 1
+    assert [name for name in files() if (facts / name).stat().st_mtime == 0] == []
+    assert "head.json" in files() and not files() & {
+        "releases.json", "pulls.json", "draft-dates.json", "tag-dates.json", "upstream.json"}
+
+
 def test_an_old_release_pull_request_is_closed_when_a_person_goes_first(cutting):
     cutting.cut(jobs=JOBS[:5])
     [old] = cutting.of("bot/release")
@@ -1197,3 +1265,89 @@ def test_nothing_of_a_pull_request_is_run(cutting):
     track = cutting.cut()
     assert not (cutting.path / "ran").exists() and cutting.tags() == []
     assert json.loads(track.jobs["release-owned"]["outputs"]["decision"])["merge"] is False
+
+
+# --- a node patch that waits for its promotion -----------------------------------------------------
+def merges(cutting, ref):
+    """A person merges the open pull request of ``ref``."""
+    [pull] = [each for each in cutting.of(ref) if each["state"] == "open"]
+    head, seed = cutting.git(cutting.origin, "rev-parse", ref).strip(), cutting.path / "seed"
+    cutting.pull_seed()
+    cutting.git(seed, "fetch", "--quiet", cutting.origin, head)
+    cutting.git(seed, "-c", "user.name=x", "-c", "user.email=me@example.org", "merge", "--quiet",
+                "--no-ff", "-m", "x", head)
+    cutting.git(seed, "push", "--quiet", cutting.origin, "HEAD:refs/heads/main")
+    cutting.git(cutting.origin, "update-ref", "-d", "refs/heads/" + ref)
+    merged = dict(pull, state="closed", merged=True, sha=head,
+                  merge_commit_sha=cutting.git(seed, "rev-parse", "HEAD").strip())
+    cutting.save(pulls=[merged if each["number"] == pull["number"] else each for each in cutting.pulls()])
+
+
+def node_patch(cutting, prerelease=True):
+    """A person makes the next release, a node patch of two changes of the release manifest.
+    Its release commit deletes the change files, and it is a candidate now."""
+    version, seed = cutting.next, cutting.path / "seed"
+    changes = seed / "bootc/upgrade/changes"
+    for number, release_class in ((801, "node"), (802, "cluster")):
+        cutting.pull_seed()
+        changes.mkdir(exist_ok=True)
+        cutting.commit_on_main(**{"bootc/upgrade/changes/%d.yaml" % number:
+                                  "class: %s\npreReboot: false\n" % release_class})
+        cutting.ship(number, author="gpillon")
+    cutting.pull_seed()
+    shutil.rmtree(changes)
+    text, before = (seed / RELEASES).read_text(), cutting.graph["releases"][-1]["version"]
+    last = text[text.index("  - version: %s\n" % before):]
+    cutting.commit_on_main(**{RELEASES: text + "\n" + re.sub(
+        "(?m)^    minFrom: .*$", "    minFrom: " + before, last.replace(before, version, 1).replace(
+            "kind: minor", "kind: patch"))})
+    sha = cutting.git(cutting.origin, "rev-parse", "main").strip()
+    cutting.save(pulls=cutting.pulls() + [{"number": 803, "ref": "x", "state": "closed", "merged": True,
+                                           "sha": sha, "merge_commit_sha": sha, "user": {"login": "gpillon"}}])
+    cutting.tag(version)
+    cutting.save(releases=cutting.saved("releases") + [cutting.release(version, prerelease=prerelease)])
+    return version
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_while_a_node_patch_waits_the_track_opens_its_pull_request_and_no_more(cutting, on):
+    if not on:
+        cutting.cuts_on_main("report-only")
+        cutting.pull_seed()
+        cutting.switch_on_main("report-only")
+    version = node_patch(cutting)
+    by_hand = {"event": "workflow_dispatch", "dry_run": False}
+    track = cutting.cut(**by_hand)
+    assert results(track, *JOBS) == ["success"] * 4 + ["skipped"] * 3 + ["success"], log(track)
+    # the pull request with the new pins is there, and waits
+    [pull] = cutting.of("bot/cluster-track")
+    assert pull["state"] == "open" and cutting.issue() is None and cutting.tags() == []
+    [said] = cutting.saved("comments")
+    assert "the release %s is on its way" % version in said
+    for text in ("in %s, which is not the Latest release yet: #801, #802",
+                 "Waits: the release %s is on its way"):
+        assert text % version in track.jobs["release"]["log"]
+    # a person merges it: nothing is cut, and nobody has to do anything
+    merges(cutting, "bot/cluster-track")
+    track = cutting.cut(patch=1, **by_hand)
+    assert results(track, "release", "report") == ["success"] * 2 and cutting.issue() is None, log(track)
+    assert "Waits: the release %s is on its way" % version in track.jobs["release"]["log"]
+    assert cutting.tags() == [] and cutting.of("bot/release") == []
+    # the promotion: now the pins go out, on the image of the node patch
+    cutting.save(latest=version, releases=[
+        dict(each, isPrerelease=False) for each in cutting.saved("releases")])
+    track = cutting.cut(patch=1, **by_hand)
+    after = re.sub(r"\d+$", lambda last: str(int(last[0]) + 1), version)
+    assert "The next release: " + after in track.jobs["release"]["log"], log(track)
+    assert cutting.issue() is None and cutting.tags() == ([after] if on else [])
+    if on:
+        entry = yaml.safe_load(cutting.show(RELEASES, after))["clusterPatches"][-1]
+        assert (entry["version"], entry["imageRelease"]) == (after, version)
+
+
+def test_a_change_without_a_file_is_red_while_a_node_patch_waits(cutting):
+    version = node_patch(cutting)
+    cutting.ship(810, author="gpillon")
+    track = cutting.cut()
+    assert "#810 has no change fragment" in cutting.issue() and cutting.tags() == [], log(track)
+    assert "#801" not in cutting.issue() and version not in cutting.issue()

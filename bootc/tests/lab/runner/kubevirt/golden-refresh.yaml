@@ -1,5 +1,5 @@
 # Keeps the golden disks at what the next tests need: refresh-golden.sh, once a
-# day, two hours after the hour of the promotion (promotion.yaml, on Thursday).
+# day. What promotion.yaml makes Latest later on a Thursday is found on the next morning.
 # With nothing new it ends after a few seconds. To switch it off:
 #   kubectl -n k4all-lab patch cronjob k4all-lab-golden -p '{"spec": {"suspend": true}}'
 #

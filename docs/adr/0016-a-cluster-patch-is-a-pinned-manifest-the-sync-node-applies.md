@@ -104,3 +104,11 @@ The numbers are those of #300 and of the release automation (#230).
   URL and the sha256 are only in the published graph. A cluster without
   internet needs its own copy of the graph and of the manifest.
 - The graph is not signed, for cluster patches as for images.
+
+## Amendment, 2026-12-29: two consequences that stay
+
+- One node that is behind still holds a cluster patch for the whole cluster. It is
+  the careful choice: the components do not change while the nodes are on
+  different releases.
+- A new installation still starts at the release of its ISO. It takes the newest
+  cluster patch later, like any upgrade, and not at its first boot.

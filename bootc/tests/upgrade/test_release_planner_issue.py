@@ -107,6 +107,26 @@ def test_a_green_run_closes_it_with_a_comment(tmp_path):
     assert RUN_URL in decision["comment"]
 
 
+def test_a_green_run_that_could_not_see_all_leaves_the_issue_as_it_is(tmp_path):
+    issue = opened(tmp_path, "x")
+    blind = json.dumps(dict(json.loads(verdict()), unseen=["nobody could see y"]))
+    for issues in ([issue], []):
+        assert decide(tmp_path, issues, blind) == {
+            "action": "none", "numbers": [], "title": "", "body": "", "comment": ""}
+    # also when only one of two could not
+    assert decide(tmp_path, [issue], verdict(), blind)["action"] == "none"
+    # what is red is told as always
+    red = json.dumps(dict(json.loads(verdict("z")), unseen=["nobody could see y"]))
+    assert decide(tmp_path, [issue], red) == decide(tmp_path, [issue], verdict("z"))
+    assert decide(tmp_path, [], red)["action"] == "open"
+
+
+@pytest.mark.parametrize("unseen", ['"x"', "{}", "[1]", "null"])
+def test_a_list_of_what_nobody_saw_that_cannot_be_read_is_red(tmp_path, unseen):
+    text = '{"track": "watch", "red": [], "unseen": %s}' % unseen
+    assert "could not check: no verdict in" in decide(tmp_path, [], text)["body"]
+
+
 def test_a_green_run_with_no_open_issue_does_nothing(tmp_path):
     assert decide(tmp_path, OTHERS, verdict())["action"] == "none"
 

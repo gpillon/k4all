@@ -21,9 +21,11 @@ ai-texts.yaml the settings. An AI only adds text to pages that are complete
 without it, so what goes wrong here is a line in the summary and exit 0. SITE is
 written at the end of a step, or not at all.
 
-The texts are kept in the artifact ai-texts of the last run of the page. When the
-runs before have none, this one leaves an empty one and asks nothing. So a store
-that is lost each time costs nothing.
+The texts are kept in the artifact ai-texts of the last run of the page, with the count
+of the month's questions. The first run of all leaves an empty one and asks nothing. When
+a run of the month left a count and it cannot be read, no run asks anything until it can be
+read, or until the next month: the count never starts at 0 again. So a store that is lost
+each time costs nothing.
 """
 
 import datetime
@@ -40,10 +42,10 @@ import yaml
 import ai_services
 import github_api
 from release_planner import REPO, ai_texts, status_texts
+from release_planner.site import place
 
 REPOSITORY = os.environ.get("GITHUB_REPOSITORY") or "gpillon/k4all"
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
-LOOK_BACK = 30          # runs, for the one that has the texts
 MOST = 60_000_000       # bytes of a log or of an artifact
 USES = 2000             # characters of k4all's own settings of a component
 TRIAL = "trial"
@@ -76,7 +78,7 @@ def write(content, *path):
 def put_on(site, state, texts):
     """The pages of SITE again, with ``texts`` at their items."""
     for name, content in (ai_texts.pages(state, texts) if texts else {}).items():
-        write(content, site, name)
+        write(content, site, place(name))
 
 
 # --- GitHub ----------------------------------------------------------------------------
@@ -99,25 +101,37 @@ def download(path):
     return done.stdout
 
 
-def last_kept():
-    """kept.json of the newest run that has one, or None: none of the last ones
-    has, or it is of another format. ApiError: nobody knows. A run that failed
-    counts too: it may have asked. So does one that GitHub does not call finished
-    yet: only one at a time works on main (concurrency in status-page.yaml). The
-    branch of a fork can be named main, but these events are never a fork's."""
-    base = "repos/%s/actions" % REPOSITORY
-    rows = get(base + "/workflows/status-page.yaml/runs?branch=main&per_page=50")
-    runs = [str(row["id"]) for row in rows["workflow_runs"]
-            if row["event"] in ("schedule", "workflow_dispatch", "workflow_run")][:LOOK_BACK]
-    # first this run itself: it can be the second attempt
-    for run in dict.fromkeys([os.environ.get("GITHUB_RUN_ID"), *runs]):
-        found = get("%s/runs/%s/artifacts?name=ai-texts" % (base, run))["artifacts"] if run else ()
-        for artifact in found:
-            if not artifact["expired"]:
-                packed = download("%s/artifacts/%d/zip" % (base, artifact["id"]))
-                with zipfile.ZipFile(io.BytesIO(packed)) as fh:
-                    doc = json.loads(fh.read("kept.json"))
-                return doc if isinstance(doc, dict) and doc.get("format") == 1 else None
+def unpacked(path):
+    """kept.json in the artifact, or None."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(download(path))) as fh:
+            return json.loads(fh.read("kept.json"))
+    except (KeyError, ValueError, zipfile.BadZipFile):
+        return None
+
+
+def last_kept(today):
+    """kept.json of the newest run that left one, however it ended: it may have asked. None:
+    nobody asked anything in this month, so the count starts at 0. Lost: somebody may have.
+    ApiError: nobody knows.
+
+    Without a store that can be read, its age tells the two apart: an older one has no count
+    of this month. Without any store, a run of the page that ended well in this month has
+    left one. The first run of all has none before it."""
+    base, month = "repos/%s/actions" % REPOSITORY, today.isoformat()[:7]
+    # The order of the list is less than an hour off, and no hour has 100 pages. So the first
+    # 100 rows, the most that GitHub gives at once, have the newest one.
+    store = ai_texts.newest_store(get(base + "/artifacts?name=ai-texts&per_page=100")["artifacts"])
+    if store:
+        doc = None if store["expired"] else unpacked("%s/artifacts/%d/zip" % (base, store["id"]))
+        if ai_texts.is_store(doc):
+            return doc
+        lost = store["created_at"][:7] >= month
+    else:
+        lost = get(base + "/workflows/status-page.yaml/runs?branch=main&status=success"
+                          "&created=%%3E%%3D%s-01&per_page=1" % month)["total_count"] > 0
+    if lost:
+        raise ai_texts.Lost()
     return None
 
 
@@ -171,7 +185,13 @@ def find(want, settings):
 # --- the steps -------------------------------------------------------------------------
 def ask(site, folder, today):
     settings, state = ai_texts.settings(), json.loads(read(site, "status.json"))
-    doc = last_kept()
+    try:
+        doc = last_kept(today)
+    except ai_texts.Lost:
+        say("AI texts: nothing is asked, also no trial, until the count of this month's questions can be "
+            "read, or until the next month starts a new one. A run of this month left a count, and this "
+            "run could not read it.")
+        return
     kept = ai_texts.Kept(today, settings["limits"], settings["keepDays"], doc)
     texts, asks = {}, []
     for want in ai_texts.wanted(state):
