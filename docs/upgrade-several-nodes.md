@@ -53,7 +53,46 @@ What each node says about its hop is in [its annotations](upgrade-internals.md#w
 
 The node with the operator's pod goes last among the nodes of its type. When every other pod has left it, the operator evicts its own
 pod, once. The new one starts on another node, and goes on with the upgrade. That needs another node that is Ready and
-schedulable.
+schedulable. On the only control plane it stays, and goes on when the node is back.
+
+### The only control plane
+
+While the only control plane reboots, the cluster has no API: the pods on the other nodes run on, and nothing new starts.
+From vNEXT its drain moves only what another node can take:
+
+| On the node | What happens |
+|---|---|
+| a pod that another node can take | it is evicted and starts there, as in every drain |
+| a pod that no other node can take: its volume is on this node, its node selector or affinity admits no other, the others have a taint that it does not tolerate, or a required anti-affinity keeps it off them | it runs until the reboot, and starts again when the node is back |
+| the cluster's DNS (`k8s-app=kube-dns` in `kube-system`) | one Ready pod stays, also when another node could take it |
+| a pod that declares no controller | it stays, and starts again after the reboot. With `restartPolicy` `Never` or `OnFailure` it [holds the node](upgrade-drains.md#pods-that-declare-no-controller) |
+
+- **A full node counts as one that can take the pod.** The pod is evicted, and waits for room. `NoRoomElsewhere` and `Capacity`
+  in [the check](upgrade-checks.md) say so before. A pod that asks for more than a node has in all, or for a device that it
+  does not have, stays.
+- **A node that is not Ready for 2 minutes takes nothing.** When every other node is lost, the drain ends with what is
+  left on the control plane, and the hop goes on. No budget is waited for then.
+- **A budget still asks before the node is cordoned**, when it allows fewer pods away than stay. A database with one
+  instance is the usual case. Its pod is not evicted, but the reboot stops it all the same:
+  [your answer](upgrade-checks.md#your-answers) lets the node go on.
+- **What stays gets its time to stop.** Before the reboot `k4all-upgrade` stops kubelet and then each pod, with the pod's own
+  `terminationGracePeriodSeconds`, up to `podStopMaxSeconds`. It runs no `preStop` hook,
+  and the pod has no network any more while it stops.
+
+The check lists what stays under `StopsAtReboot`. `DNSElsewhere` says that no Ready DNS pod is on the node: then its pods
+find no name after the reboot until another node answers. To have one there, keep the other nodes closed while a DNS pod
+is made again:
+
+```bash
+kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide
+kubectl cordon <each other node>
+kubectl -n kube-system delete pod <one of the DNS pods>
+kubectl uncordon <each other node>      # when the new one is Running
+```
+
+Every other node is drained whole. So is a control plane when there are several, and the only one when
+`k4all-upgrade run` drains it from the command line. The reasons are in
+[ADR-0032](adr/0032-the-only-control-plane-keeps-what-no-other-node-can-take.md).
 
 ## From the command line
 

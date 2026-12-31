@@ -37,6 +37,9 @@ A change goes to one node at a time, by itself. What a node does depends on its 
 IOMMU reboot it, and its workloads stop for that time. The CPU and topology settings restart kubelet alone: the pods
 keep running, [as long as they fit](#settings-that-leave-too-little-room).
 
+**On the only control plane of several nodes** the drain moves what another node can take, as
+[in an upgrade](upgrade-several-nodes.md#the-only-control-plane). What stays has to fit with the new settings.
+
 ## A field that you leave out
 
 A field that is not in `spec.nodes` is not k4all's. k4all writes nothing for it, and leaves what kubeadm or you set.
