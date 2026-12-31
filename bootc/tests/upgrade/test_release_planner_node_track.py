@@ -519,7 +519,8 @@ class Writing(Cutting):
             (plan / "files" / path).parent.mkdir(parents=True, exist_ok=True)
             (plan / "files" / path).write_text(text)
         (plan / "decision.json").write_text(json.dumps(dict({
-            "go": "write", "version": self.next, "moves": [move], "gone": [440], "body": "what it does",
+            "go": "write", "version": self.next, "moves": [move], "gone": [440], "over": [],
+            "body": "what it does",
             "commit": self.git(self.origin, "rev-parse", "main").strip()}, **decision)))
         output, verdict = self.path / "output", self.path / "verdict.json"
         output.write_text(""), verdict.unlink(missing_ok=True)
@@ -647,7 +648,8 @@ def test_the_jobs_with_the_key_run_only_when_the_run_writes():
     assert [name for name, job in jobs.items() if "environment" in job] == ["pull-request", "cut"]
     for name in ("pull-request", "candidate", "node-owned", "cut", "report"):
         assert jobs[name]["if"].endswith(" && %s }}" % WRITES), name
-    assert WORKFLOW["run-name"] == "${{ %s && 'Node track' || 'Node track, dry run' }}" % WRITES
+    # its other parts are the advisories that it is for (test_critical_advisories.py)
+    assert WORKFLOW["run-name"].endswith("!(%s) && ', dry run' || '') }}" % WRITES)
     for name in ("pull-request", "cut"):
         text = yaml.safe_dump(jobs[name])
         # the token has the rights of the cluster track's, and next to it only main's scripts run
