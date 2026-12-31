@@ -28,6 +28,13 @@ From v2.8.0 no sync takes the cluster back: a manifest older than the
 cluster's release is not applied, whether it comes from a cluster patch, a hop
 or `k4all-upgrade sync-manifest`.
 
+## Amendment, 2026-12-31: the operator applies a cluster patch
+
+For a cluster patch the operator takes the place of the host, in the same two
+steps, with the same merge and the same field manager
+([ADR-0029](0029-the-operator-applies-a-release-and-one-setting-says-when.md)).
+The sync of a hop stays the host's.
+
 ## Considered options
 
 - The operator updates itself and then applies the release, so release N is
