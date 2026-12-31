@@ -6771,7 +6771,9 @@ class Upgrader:
             return False
         text = str(error)
         if text.startswith(("kubectl ", "cannot read the ReleaseManifest",
-                            "cannot write the ReleaseManifest")) \
+                            "cannot write the ReleaseManifest",
+                            "cannot read the ClusterConfig",
+                            "cannot write the ClusterConfig")) \
                 and API_AWAY.search(text) and "x509" not in text:
             return True
         return self._cluster_not_ready(kc, False)[0] is not None
@@ -7433,6 +7435,9 @@ class Upgrader:
            straight to their targets.
         2. Everything else, then wait until the components settle.
 
+        Before step 1 the settings that the new CRDs no longer have move to
+        their new key (``move_ingress_settings``).
+
         Before step 2 the tool always waits for the operator the manifest
         pins, also when step 1 changed nothing: a SYNC resumed after a HOLD
         in step 1, or `k4all-upgrade sync-manifest`, finds the operator
@@ -7473,6 +7478,8 @@ class Upgrader:
             self._load_images(IMAGE_CACHE_DIR)
             # The operator only reconciles once the pause annotation is gone.
             self.annotate(None)
+        # Before step 1, with which the new CRDs come.
+        self.move_ingress_settings(kc)
         operator_step = operator_only_manifest(cluster, merged)
         operator = ((merged.get("spec") or {}).get("components") or {}).get(
             OPERATOR_COMPONENT) or {}
@@ -7588,6 +7595,90 @@ class Upgrader:
         comp["management"] = "Unmanaged"
         self.host.log("kube-vip: management Unmanaged in the ReleaseManifest "
                       "(the host owns its manifest)")
+
+    def move_ingress_settings(self, kc):
+        """spec.ingress.nginx -> spec.ingress.traefik in the cluster's
+        ClusterConfig, as k4all-migrate-config.sh does it in the file: the two
+        settings are copied where there is no ingress.traefik, then the old
+        key goes (k4all-operator#267).
+
+        The CRD of k4all v2.9.0 has no ingress.nginx, and from the moment it
+        is applied the API server drops the key: a ClusterConfig with that key
+        only, from an old file that was written back, would lose the dedicated
+        IP of Traefik. So this comes before the new operator, and a sync that
+        cannot do it stops.
+
+        The patch holds only while spec.ingress is what was read (the "test"
+        operation); after an edit made meanwhile it is read again. The dry run
+        shows that the API server keeps the copy: a CRD from before v2.4.0
+        would drop it without an error."""
+        seen, error = None, ""
+        for _ in range(WRITE_TRIES):
+            name, ingress = self._old_ingress_settings(kc)
+            if name is None:
+                return
+            if ingress == seen:
+                break           # nobody changed it: the write itself fails
+            seen = ingress
+            ops = [{"op": "test", "path": "/spec/ingress", "value": ingress},
+                   {"op": "remove", "path": "/spec/ingress/nginx"}]
+            wanted = ingress.get("traefik")
+            if "traefik" not in ingress:
+                nginx = ingress["nginx"] or {}
+                wanted = {"dedicatedIP": nginx.get("dedicatedIP") or "",
+                          # Left out, the controller is the default class.
+                          "isDefault": nginx.get("isDefault") is not False}
+                ops.insert(1, {"op": "add", "path": "/spec/ingress/traefik",
+                               "value": wanted})
+            for dry_run in (["--dry-run=server"], []):
+                got = kubectl(self.host, kc, [
+                    "patch", "clusterconfigs", name, "--type", "json",
+                    "-p", json.dumps(ops), "-o", "json", KUBECTL_TIMEOUT]
+                    + dry_run, check=False)
+                if got.returncode != 0:
+                    error = (got.stderr or got.stdout or "").strip()
+                    break
+                kept = json.loads(got.stdout)["spec"]["ingress"].get(
+                    "traefik") or {}
+                if dict(kept, **wanted) != kept:
+                    raise UpgradeError(
+                        "cannot write the ClusterConfig: its CRD does not keep "
+                        "spec.ingress.traefik, which takes the settings of "
+                        "spec.ingress.nginx (%s)" % json.dumps(wanted))
+            else:
+                if "traefik" in ingress:
+                    self.host.log("ClusterConfig: removed spec.ingress.nginx "
+                                  "(spec.ingress.traefik already set)")
+                else:
+                    self.host.log("ClusterConfig: moved spec.ingress.nginx to "
+                                  "spec.ingress.traefik (dedicatedIP '%s', "
+                                  "isDefault %s)" % (
+                                      wanted["dedicatedIP"],
+                                      json.dumps(wanted["isDefault"])))
+                return
+        raise UpgradeError("cannot write the ClusterConfig: spec.ingress.nginx "
+                           "does not move to spec.ingress.traefik: %s"
+                           % error[:800])
+
+    def _old_ingress_settings(self, kc):
+        """(name, spec.ingress) of the ClusterConfig that has ingress.nginx,
+        (None, None) when there is none. An error is not "there is none"."""
+        got = kubectl(self.host, kc, ["get", "clusterconfigs", "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        error = (got.stderr or got.stdout or "").strip()
+        if got.returncode != 0:
+            if NO_RESOURCE_TYPE in error:
+                return None, None
+            raise UpgradeError("cannot read the ClusterConfig: %s" % error[-300:])
+        try:
+            items = json.loads(got.stdout).get("items") or []
+        except (ValueError, AttributeError) as exc:
+            raise UpgradeError("cannot read the ClusterConfig: %s" % exc)
+        for item in items:
+            ingress = (item.get("spec") or {}).get("ingress") or {}
+            if "nginx" in ingress:
+                return item["metadata"]["name"], ingress
+        return None, None
 
     def _set_operator(self, kc, cluster, step):
         """Step 1: replace the k4all-operator component, and nothing else.
