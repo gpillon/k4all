@@ -12,12 +12,11 @@ import {
   clusterConfigV270,
   defaultClusterConfig,
   releaseManifest,
-  releaseManifestNginx,
   releaseManifestV270,
   releaseManifestV272,
 } from './fixtures';
 import { setIn } from './objects';
-import { setIngress, setOverride, setTraefik } from './settings';
+import { setOverride, setTraefik } from './settings';
 
 const base = () => defaultClusterConfig().spec!;
 const components = () => releaseManifest().spec!.components!;
@@ -131,16 +130,18 @@ describe('describeChanges', () => {
     });
   });
 
-  it('names ingress-nginx on clusters that still run it', () => {
+  it('names the traefik key on a config that still has the nginx key', () => {
     const spec = clusterConfigNginx().spec!;
+    expect(describeChanges(spec, spec, components())).toEqual([]);
     const items = describeChanges(
       spec,
-      setIngress(spec, 'nginx', { dedicatedIP: '192.168.1.240', isDefault: false }),
-      releaseManifestNginx().spec!.components!
+      setTraefik(spec, { dedicatedIP: '192.168.1.240', isDefault: false }),
+      components()
     );
     expect(items.map(i => [i.key, i.label])).toEqual([
-      ['ingress.nginx.dedicatedIP', 'ingress-nginx address'],
-      ['ingress.nginx.isDefault', 'ingress-nginx is the default IngressClass'],
+      ['ingress.traefik.dedicatedIP', 'Traefik address'],
+      ['ingress.traefik.isDefault', 'Traefik is the default IngressClass'],
+      ['ingress.traefik', 'Traefik settings'],
     ]);
   });
 

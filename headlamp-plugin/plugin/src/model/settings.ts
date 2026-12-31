@@ -34,7 +34,9 @@ export function setField(draft: Draft, path: Path, value: unknown): Draft {
  * this plugin. ingress-nginx is still met where a ReleaseManifest was changed
  * by hand to keep it. The operator's ingress-nginx hook reads
  * spec.ingress.nginx only; the Traefik hook reads spec.ingress.traefik, or
- * spec.ingress.nginx while the traefik key is absent.
+ * spec.ingress.nginx while the traefik key is absent. The ClusterConfig has no
+ * spec.ingress.nginx from k4all v2.9.0: the plugin shows what an older
+ * operator takes from it, and never writes it.
  */
 export type IngressController = 'traefik' | 'nginx';
 
@@ -110,8 +112,7 @@ export function effectiveIngress(
  * Writes Traefik settings, to spec.ingress.traefik only, with both fields
  * explicit (starting from the inherited values when the key is new): an
  * omitted isDefault meant false to k4all-operator v0.3.0 and means true from
- * v0.4.0 (CRD default). The ingress-nginx key is never written on a Traefik
- * release.
+ * v0.4.0 (CRD default). The ingress-nginx key stays as it is.
  */
 export function setTraefik(
   draft: Draft,
@@ -124,29 +125,6 @@ export function setTraefik(
     isDefault: change.isDefault ?? current.isDefault,
   };
   return setIn(draft, ['ingress', 'traefik'], next);
-}
-
-/** Writes ingress-nginx settings (spec.ingress.nginx), both fields explicit. */
-export function setNginx(
-  draft: Draft,
-  change: Partial<Pick<EffectiveTraefik, 'dedicatedIP' | 'isDefault'>>
-): Draft {
-  const current = effectiveIngress(draft, 'nginx');
-  const next = {
-    ...(isPlainObject(draft.ingress?.nginx) ? draft.ingress?.nginx : {}),
-    dedicatedIP: change.dedicatedIP ?? current.dedicatedIP,
-    isDefault: change.isDefault ?? current.isDefault,
-  };
-  return setIn(draft, ['ingress', 'nginx'], next);
-}
-
-/** Writes the settings of the active controller. */
-export function setIngress(
-  draft: Draft,
-  controller: IngressController,
-  change: Partial<Pick<EffectiveTraefik, 'dedicatedIP' | 'isDefault'>>
-): Draft {
-  return controller === 'nginx' ? setNginx(draft, change) : setTraefik(draft, change);
 }
 
 // -------------------------------------------------------------- Overrides

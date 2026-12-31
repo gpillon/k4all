@@ -9,7 +9,7 @@ import {
   IngressController,
   ingressExposure,
   isCilium,
-  setIngress,
+  setTraefik,
 } from '../../model/settings';
 import { ApplyBadge, Mono, Panel, SettingRow } from '../common/ui';
 import { FieldMessages, firstError, isChanged, SectionProps } from './common';
@@ -60,7 +60,9 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
   const exposure = ingressExposure(draft, controller);
   const ciliumIP = draft.ingress?.cilium?.dedicatedIP ?? '';
   const set = (change: { dedicatedIP?: string; isDefault?: boolean }) =>
-    update(d => setIngress(d, controller, change));
+    update(d => setTraefik(d, change));
+  // spec.ingress.nginx is only shown: k4all v2.9.0 has no such key.
+  const locked = disabled || !isTraefik;
 
   return (
     <Stack spacing={2}>
@@ -72,9 +74,9 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
       )}
       {!isTraefik && (
         <Alert severity="info">
-          This cluster runs ingress-nginx, configured by <Mono>spec.ingress.nginx</Mono>. From k4all
-          v2.4.0 the release replaces it with Traefik, which takes over these settings and keeps
-          serving the Ingresses of class <Mono>nginx</Mono>.
+          This cluster runs ingress-nginx, configured by <Mono>spec.ingress.nginx</Mono>, which you
+          cannot change here. From k4all v2.4.0 the release replaces it with Traefik, which takes
+          over these settings and keeps serving the Ingresses of class <Mono>nginx</Mono>.
         </Alert>
       )}
 
@@ -94,7 +96,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
               id="k4all-ingress-ip"
               label={`${name} dedicated IP`}
               value={current.dedicatedIP}
-              disabled={disabled}
+              disabled={locked}
               error={firstError(issues, 'traefikIP')}
               onChange={ip => set({ dedicatedIP: ip })}
             />
@@ -135,7 +137,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
             <Switch
               id="k4all-ingress-default"
               checked={current.isDefault}
-              disabled={disabled}
+              disabled={locked}
               onChange={(_, checked) => set({ isDefault: checked })}
               inputProps={{ 'aria-label': `${name} is the default IngressClass` }}
             />

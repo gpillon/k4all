@@ -18,7 +18,7 @@ import {
 import { dottedPath, getIn, isPlainObject, jsonEqual, Path } from './objects';
 import { catalogEntry, DEFAULT_MODE } from './readiness';
 import { formatLabels, formatStorageNodes } from './rookSettings';
-import { activeIngress, effectiveIngress, INGRESS_LABEL } from './settings';
+import { effectiveTraefik } from './settings';
 import { ClusterConfigSpec, ComponentSpec, NFSClassStatus } from './types';
 import { formatBackupTTL, VOLUME_METHOD_LABEL } from './velero';
 
@@ -316,20 +316,18 @@ export function describeChanges(
 
   const nodeAction = actionFor(changedNodeFields(base.nodes, draft.nodes));
 
-  const controller = activeIngress(components, base);
-  const name = INGRESS_LABEL[controller];
-  const key = controller === 'nginx' ? 'ingress.nginx' : 'ingress.traefik';
-  const tBase = effectiveIngress(base, controller);
-  const tDraft = effectiveIngress(draft, controller);
+  // Traefik's only: the plugin does not write spec.ingress.nginx.
+  const tBase = effectiveTraefik(base);
+  const tDraft = effectiveTraefik(draft);
   if (tBase.dedicatedIP !== tDraft.dedicatedIP) {
     add({
-      key: `${key}.dedicatedIP`,
-      label: `${name} address`,
+      key: 'ingress.traefik.dedicatedIP',
+      label: 'Traefik address',
       from: tBase.dedicatedIP || 'node address',
       to: tDraft.dedicatedIP || 'node address',
       severity: 'warning',
       consequence:
-        `${name} is re-deployed on the new address: routes are down for a few seconds, and DNS records ` +
+        'Traefik is re-deployed on the new address: routes are down for a few seconds, and DNS records ' +
         'pointing at the old address must be updated. The dashboard nip.io route is generated on the nodes ' +
         'from /etc/k4all-config.yaml and keeps the old address: reach Headlamp through its FQDN route or ' +
         'NodePort 32323 afterwards.',
@@ -337,17 +335,17 @@ export function describeChanges(
   }
   if (tBase.isDefault !== tDraft.isDefault) {
     add({
-      key: `${key}.isDefault`,
-      label: `${name} is the default IngressClass`,
+      key: 'ingress.traefik.isDefault',
+      label: 'Traefik is the default IngressClass',
       from: tBase.isDefault ? 'yes' : 'no',
       to: tDraft.isDefault ? 'yes' : 'no',
       severity: 'warning',
       consequence: tDraft.isDefault
-        ? `Ingresses without an ingressClassName are served by ${name}.`
-        : `Ingresses without an ingressClassName are no longer served by ${name}.`,
+        ? 'Ingresses without an ingressClassName are served by Traefik.'
+        : 'Ingresses without an ingressClassName are no longer served by Traefik.',
     });
   }
-  if (controller === 'traefik' && tBase.source !== 'traefik' && tDraft.source === 'traefik') {
+  if (tBase.source !== 'traefik' && tDraft.source === 'traefik') {
     add({
       key: 'ingress.traefik',
       label: 'Traefik settings',
@@ -362,7 +360,6 @@ export function describeChanges(
     const leaf = dottedPath(path);
     if (
       leaf.startsWith('ingress.traefik') ||
-      leaf.startsWith('ingress.nginx') ||
       /^features\.(virt|argocd|ovsCni|rook|nfs|velero|cloister|galleria)\.enabled$/.test(leaf) ||
       /^features\.virt\.kubevirt\.(featureGates|disabledFeatureGates)$/.test(leaf)
     ) {

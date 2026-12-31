@@ -107,7 +107,7 @@ describe('IngressSection', () => {
     expect(screen.queryByText(/keep working/)).toBeNull();
   });
 
-  it('edits spec.ingress.nginx on clusters that kept ingress-nginx', () => {
+  it('shows spec.ingress.nginx read-only on clusters that kept ingress-nginx', () => {
     const draft = clusterConfigNginx().spec!;
     const update = vi.fn();
     render(
@@ -119,13 +119,15 @@ describe('IngressSection', () => {
     );
     expect(screen.queryByRole('button', { name: /Move to spec.ingress.traefik/ })).toBeNull();
     expect(screen.getByText(/replaces it with Traefik/)).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole('checkbox', { name: 'ingress-nginx is the default IngressClass' })
+    expect(screen.getByText(/cannot change here/)).toBeTruthy();
+    const isDefault = screen.getByRole('checkbox', {
+      name: 'ingress-nginx is the default IngressClass',
+    }) as HTMLInputElement;
+    expect(isDefault.checked).toBe(true);
+    expect(isDefault.disabled).toBe(true);
+    expect((screen.getByLabelText('ingress-nginx dedicated IP') as HTMLInputElement).disabled).toBe(
+      true
     );
-    expect(applied(update, draft).ingress).toEqual({
-      nginx: { dedicatedIP: '', isDefault: false },
-      cilium: { dedicatedIP: '' },
-    });
   });
 
   it('shows the inherited values and saves a change straight to spec.ingress.traefik', () => {
@@ -141,10 +143,14 @@ describe('IngressSection', () => {
       '192.168.1.240'
     );
     fireEvent.click(screen.getByRole('checkbox', { name: 'Traefik is the default IngressClass' }));
-    expect(applied(update, legacy).ingress).toEqual({
+    const next = applied(update, legacy);
+    expect(next.ingress).toEqual({
       nginx: { dedicatedIP: '192.168.1.240', isDefault: true },
       traefik: { dedicatedIP: '192.168.1.240', isDefault: false },
     });
+    // what is saved does not name the old key, which k4all v2.9.0 does not have
+    const ops = buildSpecPatch({ metadata: { generation: 1 }, spec: legacy }, next);
+    expect(ops.map(op => op.path)).toEqual(['/metadata/generation', '/spec/ingress/traefik']);
   });
 });
 
