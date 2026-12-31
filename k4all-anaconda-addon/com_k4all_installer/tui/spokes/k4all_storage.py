@@ -4,7 +4,6 @@
 
 """K4All Storage & Backup spoke for Anaconda's text user interface."""
 
-import logging
 import os
 
 from simpleline.render.prompt import Prompt
@@ -12,6 +11,7 @@ from simpleline.render.screen import InputState
 from simpleline.render.containers import ListColumnContainer
 from simpleline.render.widgets import CheckboxWidget, EntryWidget, TextWidget
 
+from pyanaconda.anaconda_loggers import get_module_logger
 from pyanaconda.ui.tui.spokes import NormalTUISpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 from pyanaconda.modules.common.constants.services import STORAGE
@@ -25,7 +25,7 @@ from com_k4all_installer.storage_layout import (
     build_kickstart_layout, existing_biosboot_partitions,
 )
 
-log = logging.getLogger(__name__)
+log = get_module_logger(__name__)
 
 __all__ = ["K4AllStorageSpoke"]
 
