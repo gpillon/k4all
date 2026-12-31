@@ -2858,7 +2858,7 @@ def test_a_kind_of_run_that_the_planner_does_not_know_is_a_red_run(green, monkey
 
 
 def test_real_runs_wait_for_each_other_and_a_dry_run_cancels_none():
-    # GitHub keeps one waiting run of a group: the next one cancels it
+    # in the group of the real ones a dry run would hold them up
     group = yaml.safe_load(WORKFLOW)["concurrency"]["group"]
     real = {value(group, event="schedule"), value(group, event="workflow_dispatch")}
     assert len(real) == 1

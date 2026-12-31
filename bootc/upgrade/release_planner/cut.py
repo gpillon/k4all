@@ -219,7 +219,7 @@ def stands_in_the_way(facts, world, now):
     release pull request, before its merge, and before the tag. FactError."""
     ships = _ships(facts, world)
     red = list(ships["red"])
-    if red or not (ships["class"] or ships["waitsFor"] or world.mine):
+    if red or not (ships["class"] or ships["waitsFor"] or ships["onItsWay"] or world.mine):
         return red, [], ships
     holds = [_for_another_class(held, now) for held in ships["waitsFor"]] + world.holds
     if ships["gaveUp"]:

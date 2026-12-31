@@ -32,6 +32,10 @@ def fragment(release_class, pre_reboot=False):
     return "class: %s\npreReboot: %s\n" % (release_class, str(pre_reboot).lower())
 
 
+def carried(number):
+    return "bootc/upgrade/changes/%d.yaml" % number
+
+
 class Main:
     """A main with ``changes`` since v2.7.6 and ``fragments`` {number: text}.
     With ``patched`` a cluster patch, v2.7.7, shipped before the changes
@@ -62,7 +66,7 @@ class Main:
         proc = run("classify", "--track", track, "--today", "2026-12-22", "--facts", self.facts,
                    "--repo", self.repo, "--verdict", verdict)
         doc = json.loads(proc.stdout)
-        waits = track == "cluster" and (doc["waitsFor"] or doc["gaveUp"])
+        waits = track == "cluster" and (doc["waitsFor"] or doc["gaveUp"] or doc["onItsWay"])
         assert proc.returncode == (1 if doc["red"] else 3 if waits else 0), proc.stderr
         if track == "cluster":
             assert doc["mayCut"] == (proc.returncode == 0)
@@ -97,7 +101,8 @@ def test_a_manifest_change_of_class_cluster_ships_with_the_cluster_track(main):
     cluster, node = repo.classify("cluster"), repo.classify("node")
     assert cluster == {"track": "cluster", "since": "v2.7.6", "class": "cluster",
                        "preReboot": False, "preRebootWhy": [], "included": [290],
-                       "later": [], "waitsFor": [], "gaveUp": None, "mayCut": True, "red": []}
+                       "later": [], "waitsFor": [], "onItsWay": {}, "gaveUp": None, "mayCut": True,
+                       "red": []}
     # a node that skipped the cluster patches gets it with the node patch
     assert node["included"] == [290] and node["class"] == "node" and node["red"] == []
 
@@ -279,11 +284,283 @@ def test_a_bot_bump_whose_fragment_was_deleted_is_not_of_class_cluster(main, pat
     assert "#290" in reason and path in reason and "deleted" in reason
 
 
+# --- a release that is not the Latest one yet -----------------------------------
+# As v2.8.3: a node patch after v2.8.0, while the cluster patch v2.8.2 is Latest. #523 touches
+# only the release manifest, #435 nothing that ships, and the bot moved the pins of #468.
+MANIFESTS, BOTS, NEITHER = (334, 445, 523), (468,), (435,)
+HOSTS = (425, 430, 450, 454, 456, 457, 463, 466, 495, 498, 505, 511, 512)
+SHIPPED = sorted(MANIFESTS + BOTS + NEITHER + HOSTS)
+RELEASES_FILE = "bootc/upgrade/releases.yaml"
+ENTRIES = [{"version": "v2.8.0", "kind": "minor"}, {"version": "v2.8.3", "kind": "patch"}]
+
+
+def tagged(row, tag, prerelease=True, assets=("upgrade-graph.json",)):
+    """``row`` with the tag of a release. prerelease None: its build has not published it."""
+    found = {"tag": tag, "prerelease": prerelease, "assets": [] if prerelease is None else list(assets)}
+    return dict(row, releases=row.get("releases", []) + [found])
+
+
+def takes_away(number, *files, also=(RELEASES_FILE,), **fields):
+    """The release commit of the files ``files``."""
+    return change(number, "docs/release-notes/x.md", *also, *map(carried, files), **fields)
+
+
+class Candidate:
+    """The history up to the release commit, #530, and its tag."""
+
+    def __init__(self, tmp_path):
+        self.path = tmp_path
+        self.before = [change(n, HOST if n in HOSTS else "docs/x.md" if n in NEITHER else MANIFEST,
+                              carried(n), author=BOT if n in BOTS else "gpillon")
+                       for n in reversed(SHIPPED)]      # nobody merges in the order of the numbers
+        self.release = tagged(takes_away(530, *SHIPPED), "v2.8.3")
+        self.after, self.files, self.tags = [], {}, ["v2.8.0", "v2.8.2"]
+        self.entries, self.more = [dict(row) for row in ENTRIES], {}
+
+    def main(self):
+        rows = self.before + [self.release] + self.after
+        repo = Main(self.path, rows, self.files)
+        tags = self.tags + [each["tag"] for row in rows for each in row.get("releases", [])]
+        repo.write("classify-node.json", {"since": "v2.8.0", "tags": tags, "changes": rows})
+        # the Latest one is a cluster patch from the middle of it
+        repo.write("classify-cluster.json", {"since": "v2.8.2", "tags": tags, "changes": rows[4:]})
+        repo.write("classify-pre-reboot.json", {"since": "v2.8.0", "changed": False, "changes": []})
+        (repo.repo / RELEASES_FILE).write_text(json.dumps(dict({"releases": self.entries}, **self.more)))
+        return repo
+
+    def classify(self):
+        repo = self.main()
+        return repo.classify("cluster"), repo.classify("node")
+
+    def nothing_is_known(self):
+        cluster, node = self.classify()
+        assert cluster["onItsWay"] == node["onItsWay"] == {}
+        assert cluster["mayCut"] is False
+        assert len(node["red"]) == len(SHIPPED) - len(NEITHER)
+        assert len(cluster["red"]) == len(MANIFESTS + BOTS)
+        return cluster, node
+
+
+@pytest.fixture
+def candidate(tmp_path):
+    return Candidate(tmp_path)
+
+
+@pytest.mark.parametrize("has_its_tag", [True, False])
+def test_what_a_release_ships_asks_for_no_fragment_before_it_is_latest(candidate, has_its_tag):
+    if not has_its_tag:
+        candidate.release = takes_away(530, *SHIPPED)       # merged a minute ago
+    repo = candidate.main()
+    cluster, node = repo.classify("cluster"), repo.classify("node")
+    assert cluster["red"] == node["red"] == []
+    assert node["onItsWay"] == {"v2.8.3": SHIPPED} and len(SHIPPED) == 18
+    assert (node["class"], node["included"]) == ("node", [])
+    # the cluster track looks at the release manifest only, as always
+    assert cluster["onItsWay"] == {"v2.8.3": sorted(MANIFESTS + BOTS)}
+    assert (cluster["class"], cluster["included"], cluster["waitsFor"]) == (None, [], [])
+    assert cluster["later"] == sorted(HOSTS)
+    text = repo.watch().stdout.split("## What main would ship\n")[1].split("\n## ")[0]
+    assert "RED" not in text
+    assert "Cluster track, in v2.8.3, which is not the Latest release yet: #334, #445, " \
+        "#468, #523\n" in text
+
+
+def test_no_cluster_patch_is_cut_from_main_while_that_release_waits(candidate):
+    # A cluster patch ships main's whole manifest, on the image of the release before: the
+    # build of its tag goes by this exit code.
+    candidate.after = [change(540, MANIFEST, author=BOT)]
+    repo = candidate.main()
+    cluster = repo.classify("cluster")      # it looks at the exit code too
+    assert (cluster["class"], cluster["included"], cluster["red"]) == ("cluster", [540], [])
+    assert cluster["mayCut"] is False
+    said = run("classify", "--track", "cluster", "--today", "2027-01-01", "--facts", repo.facts,
+               "--repo", repo.repo)
+    assert said.returncode == 3
+    assert "no cluster patch may be cut: v2.8.3 is not the Latest release yet" in said.stderr
+    assert "#334, #445, #468, #523" in said.stderr
+
+
+def test_once_it_is_latest_the_cluster_track_goes_on(main):
+    repo = main([change(540, MANIFEST, author=BOT)])
+    cluster = repo.classify("cluster")
+    assert cluster["mayCut"] is True and cluster["onItsWay"] == {} and cluster["included"] == [540]
+
+
+@pytest.mark.parametrize("published", [None, True])
+def test_a_tag_whose_build_still_runs_counts(candidate, published):
+    candidate.release = tagged(takes_away(530, *SHIPPED), "v2.8.3", published)
+    assert candidate.classify()[1]["onItsWay"] == {"v2.8.3": SHIPPED}
+
+
+def test_the_tag_on_a_later_commit_after_a_failed_build(candidate):
+    # as v2.8.0: the release commit took the files away, and a repair got the tag
+    candidate.release = takes_away(530, *SHIPPED)
+    candidate.after = [change(531, "docs/x.md"), tagged(change(532, "docs/y.md"), "v2.8.3")]
+    assert candidate.classify()[1]["onItsWay"] == {"v2.8.3": SHIPPED}
+
+
+def test_the_tag_on_the_last_commit_of_a_rebased_release_pull_request(candidate):
+    candidate.release = takes_away(530, *SHIPPED)
+    candidate.after = [tagged(change(530, "docs/y.md"), "v2.8.3")]
+    assert candidate.classify()[1]["onItsWay"] == {"v2.8.3": SHIPPED}
+
+
+def test_each_of_two_releases_has_its_own_changes(candidate):
+    # not allowed (candidates.py), and nothing here goes wrong for it
+    candidate.entries.append({"version": "v2.8.4", "kind": "patch"})
+    candidate.after = [change(540, HOST, carried(540)), takes_away(541, 540)]
+    assert candidate.classify()[1]["onItsWay"] == {"v2.8.3": SHIPPED, "v2.8.4": [540]}
+
+
+def test_a_minor_counts_too(candidate):
+    candidate.release = tagged(takes_away(530, *SHIPPED), "v2.9.0")
+    candidate.entries[1] = {"version": "v2.9.0", "kind": "minor"}
+    cluster, node = candidate.classify()
+    assert node["onItsWay"] == {"v2.9.0": SHIPPED} and cluster["mayCut"] is False
+
+
+@pytest.mark.parametrize("where", ["before the release commit", "between it and the tag", "after the tag"])
+@pytest.mark.parametrize("path", [HOST, MANIFEST])
+def test_a_change_that_never_had_a_fragment_stays_red(candidate, where, path):
+    new = change(529, path)
+    if where == "before the release commit":
+        candidate.before.append(new)
+    elif where == "after the tag":
+        candidate.after = [new]
+    else:
+        candidate.release = takes_away(530, *SHIPPED)
+        candidate.after = [new, tagged(change(532, "docs/y.md"), "v2.8.3")]
+    cluster, node = candidate.classify()
+    assert node["onItsWay"] == {"v2.8.3": SHIPPED}
+    for doc in (node, cluster) if path == MANIFEST else (node,):
+        [reason] = doc["red"]
+        assert "#529 has no change fragment" in reason
+
+
+def test_a_change_after_the_tag_whose_file_somebody_deletes_is_red(candidate):
+    # no release took it away, and none ships it
+    candidate.after = [change(540, MANIFEST, carried(540)), takes_away(541, 540)]
+    cluster, node = candidate.classify()
+    for doc in (cluster, node):
+        [reason] = doc["red"]
+        assert "#540" in reason
+    assert node["onItsWay"] == {"v2.8.3": SHIPPED}
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_a_fragment_that_another_pull_request_deleted_is_red(candidate, before):
+    # before the tag one that is no release commit, and after it one that no release ships
+    if before:
+        candidate.before.append(takes_away(529, 334, also=()))
+    else:
+        candidate.after = [takes_away(541, 334)]
+    candidate.release = tagged(takes_away(530, *SHIPPED[1:]), "v2.8.3")
+    cluster, node = candidate.classify()
+    for doc in (cluster, node):
+        [reason] = doc["red"]
+        assert "#334" in reason
+    assert node["onItsWay"] == {"v2.8.3": SHIPPED[1:]}
+
+
+def test_a_fragment_that_somebody_corrected_before_the_release_changes_nothing(candidate):
+    candidate.before.append(change(529, carried(334)))
+    assert candidate.classify()[1]["onItsWay"] == {"v2.8.3": SHIPPED}
+
+
+def test_a_fragment_that_is_back_counts(candidate):
+    candidate.after = [change(540, carried(334))]
+    candidate.files = {334: fragment("node")}
+    cluster, node = candidate.classify()
+    assert node["included"] == [334] and node["onItsWay"] == {"v2.8.3": SHIPPED[1:]}
+    assert [held["pullRequest"] for held in cluster["waitsFor"]] == [334]
+
+
+def test_a_fragment_that_came_back_with_the_block_of_its_release_counts(candidate):
+    # the same pull request changes releases.yaml, and it deletes nothing
+    candidate.entries[1].update(blocked=True)
+    candidate.entries.append({"version": "v2.8.4", "kind": "patch"})
+    candidate.after = [change(540, RELEASES_FILE, carried(334)), tagged(change(541, "docs/x.md"), "v2.8.4")]
+    candidate.files = {334: fragment("node")}
+    node = candidate.classify()[1]
+    assert node["included"] == [334] and 334 not in node["onItsWay"].get("v2.8.4", [])
+
+
+# --- a tag that ships nothing to anybody ---
+def test_a_tag_that_is_not_on_main_ships_nothing(candidate):
+    # nobody knows from main what is in it, or what became of it
+    candidate.release = takes_away(530, *SHIPPED)
+    candidate.tags.append("v2.8.3")
+    candidate.nothing_is_known()
+
+
+def test_without_the_tags_nothing_is_known(candidate):
+    candidate.release = takes_away(530, *SHIPPED)
+    repo = candidate.main()
+    for track in ("cluster", "node"):
+        path = os.path.join(repo.facts, "classify-%s.json" % track)
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        del doc["tags"]
+        repo.write("classify-%s.json" % track, doc)
+        [reason] = repo.classify(track)["red"]
+        assert "could not check" in reason and "which release is on its way" in reason
+
+
+@pytest.mark.parametrize("tag, listed", [
+    ("v2.8.3-rc.1", []), ("v2.8.3-rc.1", ["v2.8.3-rc.1"]), ("headlamp-plugin-v0.7.3", []),
+    ("v2.8.3", []), ("v2.8.3", ["v2.7.9"])])
+def test_a_rehearsal_or_another_tag_ships_nothing(candidate, tag, listed):
+    candidate.release = tagged(takes_away(530, *SHIPPED), tag)
+    candidate.entries[1:] = [{"version": version, "kind": "patch"} for version in listed]
+    candidate.nothing_is_known()
+
+
+def test_a_cluster_patch_ships_no_change_of_a_node_patch(candidate):
+    candidate.entries.pop()
+    candidate.more = {"clusterPatches": [{"version": "v2.8.3", "imageRelease": "v2.8.0"}]}
+    candidate.nothing_is_known()
+
+
+@pytest.mark.parametrize("why", ["blocked", "taken over", "given up"])
+def test_a_release_that_never_becomes_latest_ships_nothing(candidate, why):
+    if why == "given up":
+        candidate.entries.pop()
+        candidate.more = {"givenUp": [{"version": "v2.8.3", "date": "2027-01-08", "wasLatest": False,
+                                       "reason": "It loses routes."}]}
+    else:
+        candidate.entries[1].update({"blocked": True}, **{"takenOverBy": "v2.8.4"} if "over" in why else {})
+    _, node = candidate.nothing_is_known()
+    assert "#334 has no change fragment" in node["red"][-1]
+
+
+@pytest.mark.parametrize("prerelease, assets", [
+    (True, ["upgrade-graph.json", "promotion.json"]), (True, ["promotion-20270107T073709Z.json"]),
+    (False, ["upgrade-graph.json"])])
+def test_a_release_that_was_taken_back_ships_nothing(candidate, prerelease, assets):
+    # The block is not on main yet. The next release ships these changes once more.
+    candidate.release = tagged(takes_away(530, *SHIPPED), "v2.8.3", prerelease, assets)
+    candidate.nothing_is_known()
+
+
+def test_what_was_taken_over_is_in_the_release_that_took_it(candidate):
+    candidate.entries[1].update(blocked=True, takenOverBy="v2.8.4")
+    candidate.entries.append({"version": "v2.8.4", "kind": "patch"})
+    candidate.after = [change(540, HOST, carried(540)), tagged(takes_away(541, 540), "v2.8.4")]
+    cluster, node = candidate.classify()
+    assert cluster["red"] == node["red"] == []
+    assert node["onItsWay"] == {"v2.8.4": SHIPPED + [540]}
+
+
+def test_without_the_list_of_releases_nothing_is_known(candidate):
+    repo = candidate.main()
+    for text in ("releases: 7\n", "releases: []\ngivenUp: 7\n"):
+        (repo.repo / RELEASES_FILE).write_text(text)
+        for track in ("cluster", "node"):
+            [reason] = repo.classify(track)["red"]
+            assert "could not check" in reason and "releases.yaml" in reason
+
+
 # --- an integration branch: pull requests that came inside another one ---------
-def carried(number):
-    return "bootc/upgrade/changes/%d.yaml" % number
-
-
 @pytest.mark.parametrize("inner", ["node", "minor"])
 @pytest.mark.parametrize("patched", [None, []])
 def test_a_later_class_inside_a_cluster_pull_request_is_red(main, inner, patched):

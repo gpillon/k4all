@@ -211,6 +211,21 @@ advisories() {
     | select(.) | {run: $run.id, day: $run.created_at[:10], lines}' <<< "${verdict}"
 }
 
+# What the cluster track waited for in its last real run: its own plan says it (cut.py). A run of
+# a week that is not the track's has no plan, so the one before it counts. null: none has one.
+cluster_waits() {
+  local id plan
+  for id in $(jq -r '[.runs[] | select(.conclusion | IN("success", "failure")) | .id][:4][]' \
+    "${facts}/runs-cluster.json"); do
+    plan="$(packed "${id}" release decision.json)" || return 1
+    if [ -n "${plan}" ]; then
+      jq -e '{day: .judged[:10], action, waits: [.waits[].why]}' <<< "${plan}"
+      return
+    fi
+  done
+  [ -e "${facts}/runs-cluster.json" ] && echo null
+}
+
 # What the promotion would do with the release that waits, at the last time of its next
 # Thursday (k4all#254). Its own programs say it, and they only read.
 promotion() {
@@ -290,6 +305,7 @@ vm-weekly vm-test-weekly.yaml
 lab lab.yaml
 build build.yaml
 MACHINES
+keep cluster-waits.json cluster_waits
 
 # The releases that the page shows, since HISTORY_FROM of release_planner/status.py,
 # the one before them to compare the oldest with, and what is tagged above the

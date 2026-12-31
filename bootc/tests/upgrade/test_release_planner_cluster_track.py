@@ -964,6 +964,9 @@ elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["reviews"]:
 elif method == "GET" and parts[0] == "commits" and parts[2:] == ["check-runs"]:
     git("rev-parse", "--verify", parts[1] + "^{commit}")
     out = {"check_runs": runs(parts[1])}
+elif method == "GET" and parts == ["releases"]:
+    out = [{"tag_name": each["tagName"], "draft": each["isDraft"], "prerelease": each["isPrerelease"],
+            "assets": []} for each in state["releases"] if not each["isDraft"] or TOKEN == "app-token"]
 elif method == "GET" and parts == ["releases", "latest"]:
     out = {"tag_name": state["latest"]}
 elif method == "GET" and parts[0] == "compare":

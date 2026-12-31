@@ -97,9 +97,10 @@ to `main` cancels the build before it. Neither does the build of a tag or of ano
 failed for three days, the page says that in red. The history has nothing of these builds.
 
 The page "Releases" also shows what is on `main` and in no release yet, as "In preparation": the pull requests with a
-change fragment, each by its `summary` or else its title, that the newest published release does not have, and for the next cluster patch the
-new versions that need no decision. It is a preview: it makes nothing red or yellow, and what could not be read is
-"Not available" there.
+change fragment, each by its `summary` or else its title, that the newest published release does not have, and for the
+next cluster patch the new versions that need no decision. It also says what the last run of the cluster track waited
+for, for example an open release pull request, and the day of that run. It is a preview: it makes nothing red or yellow,
+and what could not be read is "Not available" there.
 
 A job cannot tell that it did not run. So the watch says it of the cluster track and of the promotion, and the
 cluster track says it of the watch. The status page shows it of these three too, and of the weekly test, the ready

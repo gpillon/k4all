@@ -196,6 +196,17 @@ REASONS = (
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
 )
+# What the cluster track waits for, by the first words of its plan (cut.py, in_flight.py).
+WAITS = (
+    ("release", r"the release v\S+ is on its way"),
+    ("rehearsal", r"the rehearsal v\S+ is tagged"),
+    ("draft", r"v\S+ is a draft release"),
+    ("tag", r"releases\.yaml on main lists v"),
+    ("pull-request", r"#\d+ is an open release pull request"),
+    ("branch", r"the branch \S+ is there: somebody prepares a release"),
+    ("node-change", r"no cluster patch may be cut: #\d+ is `class: "),
+    ("next-minor", r"no cluster patch may be cut: v\S+ was given up"),
+)
 # What the promotion looks at in the Latest release whenever it promotes nothing.
 USERS_READ = ("changed-files", "other-graph")
 # What the promotion says of the test in the lab of the release that waits
@@ -285,7 +296,8 @@ ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
 
 # What a fact raises that is not there, or not in its format.
 BROKEN = (FactError, fragments.FragmentError, PolicyError, PinError, EntryError, AttributeError,
-          IndexError, KeyError, OSError, OverflowError, TypeError, ValueError, yaml.YAMLError)
+          IndexError, KeyError, OSError, OverflowError, StopIteration, TypeError, ValueError,
+          yaml.YAMLError)
 
 # good: True, False, or None when it ended without a result, or runs. test: what
 # a run of the lab tested, or None.
@@ -1733,8 +1745,16 @@ class State:
                       **{key: item["data"][key] for key in ("name", "from", "to", "package")}}
                      for item in self._of(*COMES_BY_ITSELF) if item["data"]["name"] in parts]
             if self.updates_known else None,
-            unread=sorted(self.unknown & parts), nextRun=self._machine_of("cluster")["next"])
+            unread=sorted(self.unknown & parts), nextRun=self._machine_of("cluster")["next"],
+            waits=self._optional(self._cluster_waits))
         return found
+
+    def _cluster_waits(self):
+        """{day, for}: what the last plan of the cluster track waits for, [] for nothing."""
+        plan = self.facts.json("cluster-waits.json")
+        found = {next(kind for kind, words in WAITS if re.match(words, why)) for why in plan["waits"]} \
+            if plan["action"] != "stop" else {"finding"}
+        return {"day": datetime.date.fromisoformat(plan["day"]).isoformat(), "for": sorted(found)}
 
     def _newest(self):
         """The highest version that is published and was not stopped, a candidate too."""

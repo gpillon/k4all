@@ -764,6 +764,10 @@ def _preparation(state, words, texts):
         if kind == "cluster":
             [machine] = [each for each in state["machines"] if each["key"] == "cluster"]
             facts.append((texts["columns"]["next"], _next_run(machine, words, texts)))
+            waits = found["waits"]
+            facts.append((said["waits"], texts["notKnown"] if waits is None else fill(said["asOf"], {
+                "what": " ".join(said["waitsFor"][each] for each in waits["for"] or ["nothing"]),
+                "day": words.day(waits["day"])})))
             parts.append((said["components"], _planned_components(found, state, words, texts)))
         blocks.append(tag("article", tag("h4", said[kind]), _facts(facts), [
             tag("div", tag("h5", name), tag("div", content), class_="part")

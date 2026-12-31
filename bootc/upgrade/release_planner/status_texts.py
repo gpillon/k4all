@@ -666,6 +666,19 @@ EN = {
         "more": ("1 more change is not listed.", "{count} more changes are not listed."),
         "merged": "Merged",         # a word of STATES
         "mergedNotKnown": "Merged versions: not available.",
+        # what the last run of the update preparation waited for
+        "waits": "Waits for", "asOf": "{what} As of {day}.",
+        "waitsFor": {
+            "nothing": "Nothing.",
+            "finding": "The finding of the last run comes first.",
+            "release": "A release that is not the latest one yet comes first.",
+            "rehearsal": "A release in rehearsal comes first.",
+            "draft": "A draft release comes first.",
+            "tag": "A release without its tag comes first.",
+            "pull-request": "An open release pull request comes first.",
+            "branch": "A release branch comes first.",
+            "node-change": "A merged change that needs a node release or a minor release comes first.",
+            "next-minor": "The next minor release comes first."},
     },
 
     # --- the releases ---
