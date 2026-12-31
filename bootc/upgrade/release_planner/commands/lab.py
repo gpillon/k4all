@@ -55,6 +55,10 @@ MUST_BE_RED = {
     "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
     "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
     "cilium-agent": "cni, after the sync has restarted the agents, and what depends on that agent",
+    "etcd-away": "etcd-members: two of the three went away. The API stops too",
+    "address-away": "api-address: no node has it, and it does not come back",
+    "etcd-stays-away": "etcd-members: the one of the first node does not come back. etcd-next says what the hop did then: "
+                       "FAIL, it went on to the next control plane, or PASS, it held",
 }
 
 

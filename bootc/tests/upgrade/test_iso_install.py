@@ -3,6 +3,7 @@ tools and the SSH connection. What it does on a real VM only a real VM shows."""
 
 import json
 import os
+import re
 import subprocess
 
 import pytest
@@ -114,18 +115,53 @@ def alive(host):
             if os.path.exists("/proc/%s/exe" % pid)]
 
 
+@pytest.mark.parametrize("role", ["worker", "control"])
 @pytest.mark.parametrize("ready", [True, False])
-def test_a_worker_is_installed_when_it_can_join_a_cluster(host, ready):
+def test_a_node_that_joins_is_installed_when_it_can_do_so(host, role, ready):
     (host / "work").mkdir()
     if ready:
         (host / "ready").touch()
-    proc = install(host, NODE_ROLE="worker", CLUSTER_TIMEOUT="20",
+    proc = install(host, NODE_ROLE=role, CLUSTER_TIMEOUT="20",
                    AFTER_INSTALL='echo "$INSTALL_RESULT" >"$WORK_DIR/up"')
     assert (proc.returncode == 0) is ready, proc.stdout + proc.stderr
     assert (host / "work" / "up").read_text() == ("0\n" if ready else "1\n")
     # it has no cluster yet: nothing asks it for one
     assert "kubectl" not in (host / "ssh.log").read_text()
     assert alive(host) == []
+
+
+@pytest.mark.parametrize("role", ["worker", "control"])
+def test_the_first_boot_is_over_after_the_last_step_of_that_role(host, role, tmp_path):
+    """The command itself, on a node's files: a worker reboots after phase 3, another control
+    plane does not."""
+    (host / "work").mkdir()
+    (host / "ready").touch()
+    assert install(host, NODE_ROLE=role, CLUSTER_TIMEOUT="20").returncode == 0
+    [command] = {line for line in re.findall(r"^.*?setup-ph3\.done.*?--quiet crio$", (host / "ssh.log").read_text(), re.M | re.S)}
+    command = command[command.index("sudo test"):]
+    k4all, proc_stat, tools = tmp_path / "k4all", tmp_path / "stat", tmp_path / "tools"
+    k4all.mkdir()
+    tools.mkdir()
+    for name, text in (("sudo", 'exec "$@"'), ("systemctl", '[ -e "%s/crio" ]' % tmp_path)):
+        (tools / name).write_text("#!/bin/bash\n%s\n" % text)
+        (tools / name).chmod(0o755)
+
+    def over():
+        text = command.replace("/opt/k4all", str(k4all)).replace("/proc/stat", str(proc_stat))
+        return subprocess.run(["bash", "-c", text], check=False, capture_output=True,
+                              env=dict(os.environ, PATH="%s:%s" % (tools, os.environ["PATH"]))).returncode == 0
+    (tmp_path / "crio").touch()
+    proc_stat.write_text("cpu 1\nbtime 1000\n")
+    assert not over()
+    (k4all / "setup-ph3.done").touch()
+    assert not over()                       # a worker reboots now, a control plane has a step to go
+    if role == "worker":
+        proc_stat.write_text("cpu 1\nbtime 99999999999\n")
+    else:
+        (k4all / "k8s-setup-init.done").touch()
+    assert over()
+    (tmp_path / "crio").unlink()
+    assert not over()
 
 
 def operator(name, ready=True, namespace="kube-system", app="operator", reason="Unschedulable", phase=None, of="7c9"):

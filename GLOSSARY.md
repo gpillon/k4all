@@ -108,7 +108,7 @@ A run of `approval.yaml` that shows a green minor and waits for one of its revie
 _Avoid_: approval alone (also an approval of a fix, on a cluster), deployment, sign-off
 
 **Lab test of a candidate**:
-The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. A release that may change something about Cilium needs two, first with Calico and then with Cilium. Another run in the lab, by hand with other inputs, is a lab run and not this.
+The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. A release that may change something about Cilium needs two, first with Calico and then with Cilium. A hop on three control planes can be one more. Another run in the lab, by hand with other inputs, is a lab run and not this.
 _Avoid_: lab round (the test by hand before it), lab gate
 
 **Check result**:

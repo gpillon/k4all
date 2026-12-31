@@ -132,3 +132,21 @@ patch off the list of what a round by hand is for.
   Cilium: about four hours of the lab, for a class of release that comes once in some weeks.
 - A red sync before the hop says nothing about the release that is tested. It counts as
   a lab that gave no answer.
+
+## Amendment, 2026-12-27: three control planes are a test of their own
+
+With one control plane no lab test sees the address of the API move, etcd lose one of three
+members, or the next control plane wait for the one before it. So the lab can build a cluster of
+three control planes behind kube-vip ([#437](https://github.com/gpillon/k4all/issues/437)), and
+that is a separate test and no change of the others: a cluster of three nodes has either three
+control planes or the workers that most tests are about.
+
+- **It is for every release with an image, and for no cluster patch.** The rule could look for a
+  new Kubernetes, etcd or kube-vip only. But what this test is about is the reboot of one control
+  plane after the other, and every image does that. A cluster patch reboots nothing, and
+  `k4all-upgrade` refuses one that moves kube-vip or Kubernetes.
+- It is one hop, from the newest release with an image before the candidate, and the last test: it
+  takes about two hours of the lab, because there are no golden disks of this layout. A set takes
+  about 40 GiB and more than an hour of the lab for each image, and one hop would use it.
+- No release waits for it until the switch in `lab_gate.py` is turned on. A test that was never
+  green says more about itself than about a release.
