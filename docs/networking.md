@@ -227,13 +227,24 @@ not have it any more:
   removes it when `spec.ingress.traefik` is set. Traefik keeps its dedicated IP.
   With kube-vip and a dedicated IP that MetalLB still announces, the upgrade stops
   before it changes the cluster, and says what to do by hand: Traefik's
-  Service has to be made again, and no Ingress answers on that address until then.
+  Service has to be made again, and no Ingress answers on that address until then,
+  five minutes at most. You can do it before the upgrade, with your own address:
+
+  ```bash
+  kubectl patch clusterconfig k4all-cluster-config --type merge \
+    -p '{"spec":{"ingress":{"traefik":{"dedicatedIP":"192.0.2.20","isDefault":true}}}}'
+  kubectl -n traefik delete service -l k4all-ingress=traefik
+  ```
+
 - The upgrade also stops there when the ClusterConfig has the old key and the component
   `ingress-nginx` of the ReleaseManifest is not `Removed`: ingress-nginx then still
   serves with these settings, and Traefik has to take over first. The message has the
   command. No Ingress answers until Traefik is `Installed`.
 - `kubectl` refuses a file that has the old key. When your ClusterConfig comes from a
   Git repository, change the key there before the upgrade to v2.9.0.
+
+From v2.8.6 the Ingress page of the k4all settings in Headlamp warns as long as the
+ClusterConfig has the old key.
 
 In a kickstart they are `--ingress-traefik-ip`, `--no-ingress-traefik` and
 `--ingress-default=traefik|cilium`. From v2.8.0 the installer refuses the old
