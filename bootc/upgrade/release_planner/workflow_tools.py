@@ -26,6 +26,7 @@ TOOLS = (
     Tool("binfmt", r"docker\.io/tonistiigi/binfmt:qemu-(v[\d.]+-\d+)@", "github:tonistiigi/binfmt",
          r"v(\d+)\.(\d+)\.(\d+)-(\d+)", "deploy/"),
     Tool("kind", r"KIND_VERSION: (v[\d.]+)", "github:kubernetes-sigs/kind"),
+    Tool("Grype", r"GRYPE_VERSION: (v[\d.]+)", "github:anchore/grype"),
     Tool("ruff", r"astral-sh/ruff-pre-commit\s+rev: (v[\d.]+)", "github:astral-sh/ruff-pre-commit"),
     Tool("pytest", r"\bpytest==([\d.]+)", "pypi:pytest"),
     Tool("pytest-xdist", r"\bpytest-xdist==([\d.]+)", "pypi:pytest-xdist"),
