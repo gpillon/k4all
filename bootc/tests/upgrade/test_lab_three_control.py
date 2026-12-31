@@ -937,7 +937,8 @@ def test_the_fault_of_a_hop_is_put_in_and_judged_and_taken_back(three):
     (three / "calls").write_text("")
     proc = control(three, "break", LAB_FAULT="etcd-stays-away", HOLD="600")     # nothing to wait for
     assert proc.returncode == 0 and "on purpose (LAB_FAULT)" in proc.stdout, proc.stdout + proc.stderr
-    assert (three / "calls").read_text() == "control sudo sh -s\n"
+    # beside those of the one that asks the API all the time
+    assert [line for line in (three / "calls").read_text().splitlines() if "jsonpath=" not in line] == ["control sudo sh -s"]
     assert (three / "script-control").read_text() == heredoc("BOOT") + "\n"
     # the hop: etcd stays away on the first node, and the next one goes too
     with (three / "out/evidence/cluster/control-looks.txt").open("a") as fh:
