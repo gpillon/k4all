@@ -176,10 +176,9 @@ the reboot. The message names that release. The node still runs its old one, and
 - **It is about the cluster**, such as `kubeadm upgrade` or the API server: repair the cause, then `sudo k4all-upgrade
   clear-hold` and `sudo k4all-upgrade resume`. The new tool does the step again, and a `kubeadm` that ended well does not
   run twice.
-- **It is an error of the tool**, such as `KeyError: …`, or `it stopped without an answer`: the log has more, with `sudo
-  journalctl -t k4all-upgrade -u k4all-upgrade -u k4all-upgrade-agent -u k4all-upgrade-resume`. When it comes again, let the
-  tool of the release that the node runs do the step in this hop, and please open an
-  [issue](https://github.com/gpillon/k4all/issues):
+- **It is an error of the tool**, such as `KeyError: …`, or `it stopped without an answer`: more is in the terminal
+  where you started the hop, or in `sudo journalctl -t k4all-upgrade`. When it comes again, let the tool of the release that
+  the node runs do the step in this hop, and please open an [issue](https://github.com/gpillon/k4all/issues):
 
   ```bash
   sudo k4all-upgrade clear-hold
