@@ -11,8 +11,11 @@ nobody:
   next step, short and in the present tense.
 - A state is one of the words of STATES, and the same word everywhere. A date or a
   condition can follow it: "On hold until 31 March 2027".
+- A title and a state say what the thing means for the releases, and the label of a
+  date what happens on that day.
 - The usual words of the trade (release, chart, node, cluster), never the internal
-  ones of GLOSSARY.md. What is not known is "Not available".
+  ones of GLOSSARY.md, and in a title, a state or a label none of the repository
+  (merge, pin, main branch). What is not known is "Not available".
 
 Tests refuse a word of address, a question mark, an internal word and a state that
 is not in STATES. The reason of a hold is its field "public" in holds.yaml, as it is there.
@@ -32,7 +35,7 @@ STATES = (
     # a release
     "Withdrawn",
     # an update of a component
-    "Decision open", "On hold", "Merged", "Manual",
+    "Decision open", "On hold", "Too new", "Ready", "Manual",
     # a job
     "Ticket open", "Resolved", "Disabled",
 )
@@ -76,7 +79,12 @@ EN = {
     "counts": {"red": ("1 problem", "{count} problems"),
                "orange": ("1 pending action", "{count} pending actions"),
                "yellow": ("1 notice", "{count} notices"),
-               "updates": ("1 component update", "{count} component updates")},
+               "updates": ("1 component update: {states}", "{count} component updates: {states}")},
+    # how many of them have which state, by its word
+    "countsByState": {"Decision open": ("1 decision open", "{count} decisions open"),
+                      "Scheduled": "{count} scheduled", "Pending": "{count} pending",
+                      "Too new": "{count} too new", "On hold": "{count} on hold",
+                      "Ready": "{count} ready", "Manual": "{count} manual"},
 
     # --- the pages ---
     "pages": {"index.html": "Overview", "releases.html": "Releases",
@@ -180,8 +188,8 @@ EN = {
         # the same for the build of main, where only a run with a result counts
         "late-build": {
             "title": "{machine} overdue",
-            "text": "No build has passed or failed for several days. Errors in the main branch can stay "
-                    "unnoticed.",
+            "text": "No build has passed or failed for several days. Errors in the next release can "
+                    "stay unnoticed.",
             "facts": (("Last result", "{last}"),),
             "next": "A manual start of the workflow."},
         "off": {
@@ -289,7 +297,7 @@ EN = {
         "candidate-big": {
             "title": "{version} awaits approval",
             "text": ("Published, not yet the current release. A minor release always has a manual "
-                     "approval.", "Until the approval or the withdrawal of {version}, no component update "
+                     "approval.", "Until the approval or the withdrawal of {version}, no component release "
                      "and no system image becomes the current release."),
             "facts": (("Approval request", "open since {since}"),),
             "next": "Approval or rejection of the request on GitHub."},
@@ -297,7 +305,7 @@ EN = {
             "title": "{version} rejected",
             "text": ("Published, and not approved as the current release.",
                      "{current} remains the current release.",
-                     "Until its approval or withdrawal, no component update and no system image becomes "
+                     "Until its approval or withdrawal, no component release and no system image becomes "
                      "the current release."),
             "facts": (("Rejected", "{since}"),),
             "next": "A new approval request, or the withdrawal of {version}. After a withdrawal, an "
@@ -312,7 +320,7 @@ EN = {
             "title": "{short}: decision open",
             "state": ("Decision open", (", overdue since {overdueFrom}", ", due {askUntil}")),
             "facts": (("Current version", "{from}"), ("New version", "{to}"),
-                      ("Released", "{released}"), ("First of its line", "{first}"),
+                      ("Released", "{released}"), ("First version of this line", "{first}"),
                       ("Also available", "{also}"), ("Type of change", "{whys}"),
                       ("Hold expired", "{ended}"), ("Decision due", "{askUntil}"),
                       ("Decision overdue", "since {overdueFrom}")),
@@ -323,7 +331,7 @@ EN = {
             "title": "{short}: manual update required",
             "text": "The update is more than a change of version, so automation does not prepare "
                     "it.",
-            "state": ("Manual", (", pull request required",)),
+            "state": ("Manual", (", not prepared yet",)),
             "facts": (("Current version", "{from}"), ("New version", "{to}"),
                       ("Released", "{released}")),
             "next": "A pull request with the new version. The entry {key} in the update policy "
@@ -334,15 +342,15 @@ EN = {
             "text": "Details are not available here: the upstream versions could not be read.",
             "next": "A pull request for each update that the ticket names."},
         "system-due": {
-            "title": "Next system image due",
+            "title": "Next system image overdue",
             "text": "{highs}",
-            "facts": (("Open since", "{skipped}"), ("Merged since", "{sinceReady}"),
+            "facts": (("Updates available since", "{skipped}"), ("Ready since", "{sinceReady}"),
                       ("Content", "{brings}")),
             "next": "A system image release with all of these updates."},
         "merged-long": {
-            "title": ("1 merged component update without a release",
-                      "{count} merged component updates without a release"),
-            "facts": (("Content", "{changes}"), ("Merged since", "{since}")),
+            "title": ("1 component update ready, next release overdue",
+                      "{count} component updates ready, next release overdue"),
+            "facts": (("Content", "{changes}"), ("Ready since", "{since}")),
             "next": "{mergedDo}"},
         "end-of-life": {
             "title": "{product} {version}: end of support on {end}",
@@ -382,7 +390,7 @@ EN = {
                      "waits for its end. If no lab takes it within a day, the first result counts.",
                      "{alsoManual}")},
         "candidate-early": {
-            "title": "{version} scheduled for {later}",
+            "title": "{version} becomes the current release on {later}",
             "text": "All tests passed. The release is less than a day old at the next promotion, so "
                     "the following one includes it."},
         "candidate-overtaken": {
@@ -390,24 +398,24 @@ EN = {
             "text": "Published, never the current release. {newer} takes its place."},
         "candidate-next": {
             "title": "{version} waits for {older}",
-            "text": "Tagged, not published. Only one release is in progress at a time, so the build "
-                    "does not go on while {older} is in progress.",
+            "text": "Not published yet. Only one release is in progress at a time, so the build does "
+                    "not go on while {older} is in progress.",
             "next": "{behindDo}"},
         "pull-waits": {
             "title": "Prepared component updates wait for {release}",
-            "text": "All tests passed. No update is merged while a release is in progress. The next "
+            "text": "All tests passed. No update is added while a release is in progress. The next "
                     "update preparation after {release} includes them.",
             "facts": (("Content", "{what}"),)},
         "system-soon": {
             "title": "{systemTitle}",
             "text": ("{highs}", "{starts}"),
-            "facts": (("Due", "{asks}"), ("Merged since", "{sinceReady}"),
+            "facts": (("Expected in a release by", "{asks}"), ("Ready since", "{sinceReady}"),
                       ("Content", "{brings}"))},
         "merged": {
-            "title": ("1 merged component update without a release",
-                      "{count} merged component updates without a release"),
-            "facts": (("Content", "{changes}"), ("Merged since", "{since}"),
-                      ("Release due", "{asks}"))},
+            "title": ("1 component update ready for the next release",
+                      "{count} component updates ready for the next release"),
+            "facts": (("Content", "{changes}"), ("Ready since", "{since}"),
+                      ("Expected in a release by", "{asks}"))},
         "security-unsure": {
             "title": ("1 security advisory: affected versions not stated",
                       "{count} security advisories: affected versions not stated"),
@@ -423,14 +431,14 @@ EN = {
             "next": "A component release with the fixed version, or a documented exception."},
         "needs-lab": {
             "title": "{short}: scheduled, lab test required",
-            "state": ("Scheduled", (" for {next}", ", lab test required"))},
+            "state": ("Scheduled", (", preparation on {next}", ", lab test required"))},
         "asks-soon": {
-            "title": "{short}: decision from {counts}",
-            "state": ("Pending", (", decision from {counts}",))},
+            "title": "{short}: decision open from {counts}",
+            "state": ("Too new", (" until {counts}, then a decision",))},
         "hold-ends": {
             "title": "{short}: on hold until {until}",
             "state": ("On hold", (" until {until}",)),
-            "facts": (("Reason", "{reason}"), ("First of its line", "{first}"),
+            "facts": (("Reason", "{reason}"), ("First version of this line", "{first}"),
                       ("Also available", "{also}"))},
         "answered": {
             "title": ("{machine}: 1 finding resolved", "{machine}: {count} findings resolved"),
@@ -458,32 +466,35 @@ EN = {
             "text": ("{merges}", "{testing}"),
             "facts": (("Content", "{what}"),)},
         "next-update": {
-            "title": "{short}", "state": ("Scheduled", (" for {next}",))},
+            "title": "{short}", "state": ("Scheduled", (", preparation on {next}",))},
         "security-later": {
-            "title": "Security advisories of {version} not checked yet",
+            "title": "Security check of the current system image pending",
+            # only when the current release has the system image of another one
+            "text": "{current}, the current release, has the system image of {imageOf}.",
             "facts": (("Next check", "{next}"),)},
         "system": {
             "title": "Next system image",
-            "text": "{starts}", "facts": (("Content", "{brings}"), ("Due", "{asks}"))},
+            "text": "{starts}",
+            "facts": (("Content", "{brings}"), ("Expected in a release by", "{asks}"))},
         "together": {
             "title": "{short}", "state": ("Pending", (", together with {with}",))},
         "too-new": {
-            "title": "{short}", "state": ("Pending", (", available from {counts}",)),
-            "facts": (("Reason", "Waiting period of 7 days after the release"),)},
+            "title": "{short}", "state": ("Too new", (" until {counts}",)),
+            "facts": (("Reason", "A new version waits 7 days before it can enter a k4all release."),)},
         "on-hold": {
             "title": "{short}",
             "state": ("On hold", (" until {until}",)),
-            "facts": (("Reason", "{reason}"), ("First of its line", "{first}"),
+            "facts": (("Reason", "{reason}"), ("First version of this line", "{first}"),
                       ("Also available", "{also}"))},
     },
     # an update that is a part of a thing with more of them
-    "parts": {"system": ("Pending", (", next system image",)),
-              "ready": ("Merged", (", next system image",)),
-              "merged": ("Merged", (", next component release",)),
-              "merged-minor": ("Merged", (", next minor release",))},
+    "parts": {"system": ("Pending", (" until the next system image",)),
+              "ready": ("Ready", (" for the next system image",)),
+              "merged": ("Ready", (" for the next release",)),
+              "merged-minor": ("Ready", (" for the next minor release",))},
     # main has the content of a minor that was given up, so no patch brings them
-    "mergedDo": {"component": "A component release with all merged updates.",
-                 "minor": "The next minor release, {minor}. It includes all merged updates."},
+    "mergedDo": {"component": "A component release with all of these updates.",
+                 "minor": "The next minor release, {minor}. It includes all of these updates."},
 
     "never": "Never",
     "noTicket": "The run left no ticket, so the job itself is defective.",
@@ -504,8 +515,8 @@ EN = {
     # why the pull request with the updates is paused, and why it does not move
     "held": {"label": "Label \"hold\"", "draft": "Draft",
              "changes": "Changes requested in the review"},
-    "stuck": {"conflict": "Merge conflict", "tests": "Incomplete test results",
-              "open": "Not merged, although all tests passed"},
+    "stuck": {"conflict": "Conflict with another change", "tests": "Incomplete test results",
+              "open": "Still open, although all tests passed"},
     "stepNow": {"building": "{version}: build running", "testing": "{version}: tests running",
                 "lab": "{version}: lab test running", "lab-waits": "{version} waits for a lab",
                 "waiting": "{version} becomes the current release on {next}"},
@@ -554,9 +565,9 @@ EN = {
                           "release is {minor}, not {version}."},
     "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
     # the updates of the system image, and its advisories that do not make a check red
-    "systemTitle": {"soon": "Next system image due soon",
-                    "ready": ("1 merged system update without a release",
-                              "{count} merged system updates without a release"),
+    "systemTitle": {"soon": "Next system image expected soon",
+                    "ready": ("1 system update ready for the next system image",
+                              "{count} system updates ready for the next system image"),
                     "high": ("1 security advisory for the current system image",
                              "{count} security advisories for the current system image")},
     "starts": {"person": "The next system image is started by hand.",
@@ -570,8 +581,8 @@ EN = {
                "the kernel": ("in the Linux kernel", "{count} in the Linux kernel")},
     "advisory": ("Advisory", "Advisories"),
     "affected": ("{name} {version}", ", fixed in {fixed}"),
-    "merges": "All tests passed. The merge is automatic.",
-    "testing": "The tests are running. The merge follows them.",
+    "merges": "All tests passed. The updates are being added to the next release.",
+    "testing": "The tests are running. After them, the updates are added to the next release.",
     # why a release is stopped: (title, cause, next step)
     "stopped": {
         "build": ("{version}: build failed", "The build did not finish.",
@@ -627,7 +638,7 @@ EN = {
               "blocked": ("cross", "Blocked"), "overdue": ("clock", "Overdue")},
 
     # --- the tables ---
-    "columns": {"component": "Component", "from": "Current", "to": "New", "released": "Released",
+    "columns": {"component": "Component", "from": "From", "to": "To", "released": "Released",
                 "state": "State", "machine": "Job", "last": "Last run", "result": "Result",
                 "next": "Next run", "kind": "Type", "by": "Process",
                 "part": "Component", "old": "From", "new": "To"},
@@ -646,7 +657,7 @@ EN = {
         "promotion": ("Release promotion", "Validated release becomes current, Thursdays"),
         "vm-weekly": ("Weekly test", "Installation and upgrade of the current release"),
         "lab": ("Lab test", "Upgrades on a multi-node cluster"),
-        "build": ("Build of the main branch", "Tests and system image, daily and after each change"),
+        "build": ("Development build", "Tests and system image, daily and after each change"),
     },
     # (a word of STATES, what follows it), as above
     "results": {"fine": ("Passed", None), "asked": ("Ticket open", None),
@@ -665,28 +676,30 @@ EN = {
 
     # --- what is on the main branch and in no release yet ---
     "preparation": {
-        "note": "The content and the day can still change.",
-        "cluster": "Next cluster update", "node": "Next node update", "minor": "Next minor release",
+        "note": "The content and the dates can still change.",
+        "cluster": "Next component release", "node": "Next system image",
+        "minor": "Next minor release",
         "changes": "Changes", "components": "Components",
-        "none": "No change merged yet.",
+        "none": "No change ready yet.",
         "further": ("1 further change", "{count} further changes"),
         "more": ("1 more change is not listed.", "{count} more changes are not listed."),
-        "merged": "Merged",         # a word of STATES
-        "mergedNotKnown": "Merged versions: not available.",
+        "merged": "Ready",          # a word of STATES
+        "mergedNotKnown": "Ready versions: not available.",
+        "next": "Next preparation",
         # what the last run of the update preparation waited for
         "waits": "Waits for", "asOf": "{what} As of {day}.",
         "waitsFor": {
             "nothing": "Nothing.",
-            "finding": "The finding of the last run comes first.",
-            "release": "A release that is not the latest one yet comes first.",
-            "taken-back": "The maintainer's decision on a release comes first.",
-            "rehearsal": "A release in rehearsal comes first.",
-            "draft": "A draft release comes first.",
-            "tag": "A release without its tag comes first.",
-            "pull-request": "An open release pull request comes first.",
-            "branch": "A release branch comes first.",
-            "node-change": "A merged change that needs a node release or a minor release comes first.",
-            "next-minor": "The next minor release comes first."},
+            "finding": "The problem that the last update preparation found.",
+            "release": "A release that is not the current one yet.",
+            "taken-back": "The decision on a release that is no longer the current one.",
+            "rehearsal": "The rehearsal of a release.",
+            "draft": "A release that is still a draft.",
+            "tag": "A release whose build has not started yet.",
+            "pull-request": "A prepared release that is not approved yet.",
+            "branch": "A release that is being prepared.",
+            "node-change": "A change that needs a new system image or a minor release.",
+            "next-minor": "The next minor release."},
     },
 
     # --- the releases ---
@@ -694,7 +707,7 @@ EN = {
     "releaseKinds": {
         "minor": ("Minor release", "restart required, mandatory step"),
         "node": ("System image", "restart required"),
-        "cluster": ("Component update", "no restart"),
+        "cluster": ("Component release", "no restart"),
     },
     # what a release brings: the points of its notes, and its components
     "groups": {"new": "New", "fixed": "Fixed", "changed": "Changed"},
@@ -706,7 +719,7 @@ EN = {
     "changesNotKnown": "Component changes: not available.",
     "by": {"bot": "Automatic", "hand": "Manual"},
     "withdrawn": "Withdrawn",
-    "labNote": "A lab run that names no release cannot be assigned to a release.",
+    "labNote": "A lab test is \"Not available\" when no test run names the release.",
     "otherIssues": ("1 further ticket on GitHub is reserved for manual work.",
                     "{count} further tickets on GitHub are reserved for manual work."),
     "otherTickets": "Tickets",
@@ -730,6 +743,7 @@ EN = {
         "tests 3": "Unit tests, part 3", "tests 4": "Unit tests, part 4",
         "lint": "Linters, and the unit tests of the installer",
         "test": "Unit tests of the web console", "helm-template": "Chart of the web console",
+        "image": "Container image of the web console",
         "version": "Version number", "release-pins": "Availability of the referenced files",
         "build-image (amd64)": "System image for amd64",
         "build-image (arm64)": "System image for arm64",
@@ -751,11 +765,11 @@ EN = {
         "runs-promotion": "runs of the release promotion",
         "promotion": "decision of the next promotion",
         "runs-vm-weekly": "runs of the weekly test", "runs-lab": "runs of the lab test",
-        "merged": "merged updates without a release", "previous": "status data of the last update",
+        "merged": "updates ready for the next release", "previous": "status data of the last update",
         "advisories": "security advisories of the system image",
         "runs-ready-updates": "runs of the decision preparation",
         "runs-update-answers": "runs of the decision processing",
-        "runs-build": "builds of the main branch",
+        "runs-build": "development builds",
         "other": "other data",      # one that has no name here
     },
 

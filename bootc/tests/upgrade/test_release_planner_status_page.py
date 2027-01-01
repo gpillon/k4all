@@ -650,11 +650,21 @@ def test_the_overview_counts_what_is_open(page):
     page.make()
     text = overview(page)
     assert "Problem: 1 security advisory affects the current release 1 problem 2 pending actions " \
-        "2 notices 7 component updates" in text
+        "2 notices 7 component updates: 2 decisions open, 2 ready, 2 scheduled and 1 on hold" in text
     # what is counted is there: the seven are on their own page
     links = Parsed(page.files["index.html"]).links
     assert {"#red", "#orange", "#yellow", "components.html"} <= set(links)
     assert Parsed(page.files["components.html"]).tags.count("tr") == 8
+
+
+def test_the_number_of_updates_says_what_it_adds_up(page):
+    green_on_hold(page)
+    page.make()
+    assert "1 component update: 1 on hold" in overview(page)
+    page.merge("2026-12-20", traefik="42.4.4")
+    page.upstream("cert-manager", "v1.21.4", "2026-12-23T10:00:00Z")
+    page.make()
+    assert "3 component updates: 1 ready, 1 too new and 1 on hold" in overview(page)
 
 
 def test_the_condition_is_the_one_of_the_upcoming_release_when_nothing_is_open(page):
@@ -854,14 +864,14 @@ def test_a_date_next_to_a_version_is_the_one_of_that_version(page, held):
     [item] = page.state["items"]
     assert (item["data"]["released"], item["data"]["first"]) == ("2026-12-10", "2026-08-10")
     text = text_of(page)
-    assert "10 December" in text and "First of its line 10 August" in text
+    assert "10 December" in text and "First version of this line 10 August" in text
 
 
 def test_the_first_version_of_a_line_is_not_told_twice(page):
     orange_decision(page)
     page.make()
     assert page.item("decision")["data"]["first"] is None
-    assert "First of its line" not in text_of(page)
+    assert "First version of this line" not in text_of(page)
 
 
 def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
@@ -893,7 +903,7 @@ def test_a_new_version_counts_when_seven_days_are_over(page):
     page.make()
     # as in bumps.py: seven full days at the start of the day
     assert page.item("too-new")["data"]["counts"] == "2026-12-31"
-    assert "Pending , available from 31 December" in text_of(page)
+    assert "Too new until 31 December" in text_of(page)
     page.now = "2026-12-30T05:00:00Z"
     assert "too-new" in page.make().kinds()
     page.now = "2026-12-31T05:00:00Z"
@@ -918,7 +928,7 @@ def test_an_update_on_hold_says_what_it_is_until_when_and_where_that_is_written(
     data = page.item("on-hold")["data"]
     assert (data["since"], data["until"]) == ("2026-12-02", "2027-02-15")
     text = text_of(page)
-    assert "TopoLVM %s Current" % EN["components"]["topolvm"][1] in text
+    assert "TopoLVM %s From" % EN["components"]["topolvm"][1] in text
     assert "0.43.0 (chart 17.4.0) Released 2 December State On hold until 15 February 2027" in text
     assert EN["holdNote"] in text
     assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
@@ -928,7 +938,7 @@ def test_the_number_of_a_package_is_called_that(page):
     # traefik 43 is the package of Traefik 3
     page.upstream("traefik", "42.4.4", "2026-12-23", APPS["traefik"])
     page.make()
-    assert "New chart 42.4.4" in text_of(page)
+    assert "To chart 42.4.4" in text_of(page)
     assert "TopoLVM From chart 17.3.0 To chart 17.3.1" in text_of(page)
 
 
@@ -939,7 +949,7 @@ def test_what_only_a_person_can_bring_says_what_to_do(page):
     assert page.kinds("orange") == ["by-hand", "system-due"]
     text = overview(page)
     assert "manual update required" in text and "A pull request with the new version." in text
-    assert "Next system image due" in text and "A system image release with all of these" in text
+    assert "Next system image overdue" in text and "A system image release with all of these" in text
     assert is_a_heading(page.item("system-due")["link"])
 
 
@@ -1137,10 +1147,10 @@ def test_each_check_of_a_pull_request_has_words():
         workflow = yaml.safe_load(text)
         if "pull_request" in triggers(workflow):
             for key, job in workflow["jobs"].items():
-                if "refs/tags/" not in job.get("if", ""):       # not for a pull request
-                    for part in job.get("strategy", {}).get("matrix", {}).get("part", [""]):
-                        name = job.get("name", key).replace("${{ matrix.part }}", str(part))
-                        assert name in EN["tests"]
+                # one that is skipped for a pull request is in its list too, as "Not required"
+                for part in job.get("strategy", {}).get("matrix", {}).get("part", [""]):
+                    name = job.get("name", key).replace("${{ matrix.part }}", str(part))
+                    assert name in EN["tests"]
 
 
 # --- a text of an AI ---------------------------------------------------------------------
@@ -1449,7 +1459,7 @@ def test_a_red_build_of_main_is_told_with_its_job_and_its_run(page):
     assert item["tests"] == [{"name": "tests 1", "from": None, "result": "failed"}]
     assert (machine["result"], machine["colour"], machine["last"]) == ("failed", "red", "2026-12-25")
     text = overview(page)
-    assert "Problem: Build of the main branch failed" in text
+    assert "Problem: Development build failed" in text
     assert "Build date 25 December" in text and "Failed : Unit tests, part 1" in text
     # what tests the parts together says nothing more, and no name of GitHub's is shown
     assert "test / " not in text and "lint-and-test" not in text
@@ -1513,7 +1523,7 @@ def test_the_build_of_main_is_late_after_three_days(page, build, day, late):
     assert page.kinds("red") == (["late"] if late else ["main-failed"] if build is a_red_build else [])
     if late:
         text = overview(page)
-        assert "Problem: Build of the main branch overdue" in text and "Last result 22 December" in text
+        assert "Problem: Development build overdue" in text and "Last result 22 December" in text
         assert "No build has passed or failed for several days." in text
 
 
@@ -1896,7 +1906,7 @@ def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):
     page.make()
     assert page.item("candidate-rejected")["colour"] == "orange" and page.kinds("red") == []
     assert "Rejected 24 December" in overview(page)
-    assert "no component update and no system image becomes the current release" in overview(page)
+    assert "no component release and no system image becomes the current release" in overview(page)
     # also when the lab's result is not there any more
     page.promotion["lab"] = {"state": "waiting", "needsPerson": False, "run": None, "why": "x"}
     page.make()
@@ -2502,7 +2512,7 @@ def test_all_updates_of_the_system_are_one_thing(page):
     assert page.state["answer"] == "nothing" and len(page.state["items"]) == 1
     text = text_of(page)
     assert "Kubernetes 1.36.9 and yq 4.55.2" in text
-    assert "Due 1 March 2027" in text     # 90 days after the first of them
+    assert "Expected in a release by 1 March 2027" in text     # 90 days after the first of them
 
 
 @pytest.mark.parametrize("oldest, kind, asks", [
@@ -2527,14 +2537,14 @@ def test_what_the_next_system_image_brings_is_with_the_components(page):
     green_system(page)
     page.make()
     text = Parsed(page.files["components.html"]).text
-    assert "Next system image" in text and EN["starts"]["person"] in text and "Due " in text
+    assert "Next system image" in text and EN["starts"]["person"] in text and "Expected in a release by " in text
 
 
 def test_a_system_release_that_starts_by_itself_asks_nobody(page):
     green_the_system_release_runs_by_itself(page)
     page.make()
     text = text_of(page)
-    assert page.item("system")["data"]["asks"] is None and "Due" not in text
+    assert page.item("system")["data"]["asks"] is None and "Expected in a release by" not in text
     assert EN["starts"]["itself"] in text and "Next step" not in text
 
 
@@ -2701,12 +2711,21 @@ def test_a_verdict_about_another_system_says_that_nobody_looked_yet(page):
     page.make()
     assert page.kinds() == ["security-later"] and page.state["answer"] == "nothing"
     text = text_of(page)
-    assert "Security advisories of v2.8.0 not checked yet" in text
-    assert "Next check 27 December" in text
+    assert "Security check of the current system image pending" in text
+    assert "Next check 27 December" in text and "has the system image of" not in text
     # one line about the right release is enough
     page.advisories["lines"].append("Kubernetes 1.36.8 (v2.8.0): nothing in the Kubernetes CVE feed")
     page.make()
     assert page.kinds() == []
+
+
+def test_the_missing_check_of_a_system_image_names_the_current_release_too(page):
+    # v2.8.1 is current, on the system image of v2.8.0: that number alone looks like a mistake
+    page.the_patch_is_the_newest()
+    green_security_is_looked_up_on_sunday(page)
+    page.make()
+    assert page.item("security-later")["data"]["version"] == "v2.8.0"
+    assert "v2.8.1, the current release, has the system image of v2.8.0." in overview(page)
 
 
 def test_high_security_problems_belong_to_the_system_image_of_a_cluster_patch(page):
@@ -2827,11 +2846,11 @@ def test_updates_that_no_release_has_wait_for_a_person(page):
     page.make()
     item, text = page.item("merged"), text_of(page)
     assert page.state["answer"] == "look" and len(page.state["items"]) == 1
-    assert "2 merged component updates without a release" in text
+    assert "2 component updates ready for the next release" in text
     assert "cert-manager 1.21.4 and Traefik chart 42.4.5" in text
     # since the first of them, also when that part moved again
     assert (item["data"]["since"], item["data"]["asks"]) == ("2026-12-15", "2026-12-29")
-    assert "Release due 29 December" in text
+    assert "Expected in a release by 29 December" in text
     assert is_a_heading(item["link"])
 
 
@@ -2840,7 +2859,7 @@ def test_after_two_weeks_it_is_a_question(page, day, kind):
     page.merge(day, traefik="42.4.4")
     page.make()
     assert page.kinds() == [kind]
-    assert ("A component release with all merged updates." in text_of(page)) is (kind == "merged-long")
+    assert ("A component release with all of these updates." in text_of(page)) is (kind == "merged-long")
 
 
 def test_a_part_with_two_numbers_waits_once(page):
@@ -2855,7 +2874,7 @@ def test_a_part_with_two_numbers_waits_once(page):
     page.make()
     assert len(page.item("merged")["data"]["changes"]) == 2
     text = text_of(page)
-    assert "1 merged component update without a release" in text
+    assert "1 component update ready for the next release" in text
     assert "Content Velero 1.19.0 (chart 12.2.5)" in text
 
 
@@ -2893,8 +2912,9 @@ def test_no_component_release_is_announced_while_a_given_up_minor_has_no_success
     page.make()
     text = text_of(page)
     assert page.kinds() == ["merged-long"] and page.item("merged-long")["data"]["minor"] == "v2.10.0"
-    assert "The next minor release, v2.10.0. It includes all merged updates." in text
-    assert "Merged , next minor release" in text and "component release" not in text
+    assert "The next minor release, v2.10.0. It includes all of these updates." in text
+    assert "Ready for the next minor release" in text
+    assert not any("component release" in Parsed(page.files[name]).text for name in ("index.html", "components.html"))
     # a patch of the older stream changes nothing: it comes from a branch
     page.graph["releases"].append({"version": "v2.8.4", "kind": "patch"})
     page.make()
@@ -2927,7 +2947,7 @@ def test_the_system_release_is_still_due_when_the_change_is_merged(page):
     # a merge gives it to nobody: only a release does
     item, text = page.item("system-due"), text_of(page)
     assert page.kinds() == ["system-due"] and item["data"]["since"] == "2026-09-26"
-    assert "Merged since 24 December Content Kubernetes 1.36.9" in text
+    assert "Ready since 24 December Content Kubernetes 1.36.9" in text
     page.graph["releases"].append({"version": "v2.8.1", "kind": "patch"})
     page.tags.append("v2.8.1")
     page.tag_pins["v2.8.1"] = dict(page.pins)
@@ -2957,10 +2977,10 @@ def test_a_cluster_patch_on_its_way_does_not_bring_a_new_system_either(page):
 def test_a_merged_update_that_is_due_is_not_said_to_be_90_days_old(page):
     orange_a_system_update_is_merged_for_two_weeks(page)
     page.make()
-    assert "Merged since 11 December" in text_of(page) and "Open since" not in text_of(page)
+    assert "Ready since 11 December" in text_of(page) and "Updates available since" not in text_of(page)
     page.sources["github:kubernetes/kubernetes"]["versions"][-1]["date"] = "2026-09-26T06:00:00Z"
     page.make()
-    assert "Open since 26 September" in text_of(page)
+    assert "Updates available since 26 September" in text_of(page)
 
 
 def test_a_newer_version_than_the_merged_one_is_the_one_that_is_named(page):
@@ -2996,8 +3016,8 @@ def test_a_merged_update_of_the_system_does_not_hide_another_one(page):
     assert [each["name"] for each in item["data"]["updates"]] == ["kubernetes", "yq"]
     # the one that is ready is said once
     assert "Content Kubernetes 1.36.9 and yq 4.55.2" in text
-    assert "Merged , next system image" in text and "Pending , next system image" in text
-    assert "Open since" not in text
+    assert "Ready for the next system image" in text and "Pending until the next system image" in text
+    assert "Updates available since" not in text
 
 
 def test_a_release_that_is_ahead_of_main_waits_for_nothing(page):
@@ -3076,7 +3096,7 @@ def test_the_bot_merges_only_while_its_run_lasts(page, run, release, kind):
     found = [item for item in page.state["items"] if item["kind"].startswith("pull")]
     assert [item["kind"] for item in found] == [kind]
     text = text_of(page)
-    assert ("The merge" in text) is (kind == "pull-runs")
+    assert ("added to the next release" in text) is (kind == "pull-runs")
     if kind == "pull-waits":
         assert "Prepared component updates wait for v2.8.1" in text
         assert "closing" not in overview(page)
@@ -3795,7 +3815,7 @@ def test_a_cluster_patch_restarts_nothing(page):
     newest = page.state["history"][0]
     assert newest["kind"] == "cluster" and newest["changes"] == []
     assert [test["name"] for test in newest["tests"]] == ["code", "sync"]
-    assert "Type Component update, no restart" in text_of(page)
+    assert "Type Component release, no restart" in text_of(page)
 
 
 def test_the_unit_tests_of_a_release_are_one_test(page):
@@ -3940,7 +3960,7 @@ def test_a_cluster_change_waits_until_the_newest_release_has_it(page):
     assert numbers(page, "cluster") == [510] and numbers(page, "node") == []
     text = preparation(page)
     assert "The page that waits #510" in text and "the page of the candidate" not in text.lower()
-    assert "Next cluster update" in text and "Component update, no restart" in text
+    assert "Next component release Type Component release, no restart" in text
     assert "Next minor release" not in text
 
 
@@ -3964,7 +3984,7 @@ def test_node_changes_wait_until_the_commit_of_their_release_deletes_them(page):
     page.change(495, title="fix(restore): a backup brings back the network")
     page.make()
     assert numbers(page, "node") == [495, 466] and numbers(page, "cluster") == []
-    assert "Next node update Type System image, restart required" in preparation(page)
+    assert "Next system image Type System image, restart required" in preparation(page)
     # v2.8.1 is a node release: its commit is on main, and it is not published yet
     page.changes.clear()
     page.tags.append("v2.8.1")
@@ -4169,7 +4189,7 @@ def test_a_hidden_change_is_counted_and_not_named(page):
     page.make()
     assert page.state["inPreparation"]["node"] == {"changes": [], "more": 1}
     text = preparation(page)
-    assert "Next node update Type System image, restart required Changes 1 more change is not listed." in text
+    assert "Next system image Type System image, restart required Changes 1 more change is not listed." in text
     page.change(467, title="fix(x): another")
     page.change(468, "minor", lines="hideUntilRelease: true\n")
     page.change(469, "cluster", tags=("v2.8.0",), lines="hideUntilRelease: true\n")    # it is out
@@ -4211,7 +4231,7 @@ def test_the_versions_that_the_next_cluster_update_takes(page):
         ("cert-manager", "next-update", None), ("cilium", "needs-lab", None),
         ("traefik", "too-new", "2026-12-31")]
     text = preparation(page)
-    assert "Traefik" in text and "available from 31 December" in text and "cert-manager" in text
+    assert "Traefik" in text and "Too new until 31 December" in text and "cert-manager" in text
     for name in ("TopoLVM", "Ceph", "metrics-server", "kube-vip", "Kubernetes", "k4all operator"):
         assert name not in text
 
@@ -4221,7 +4241,7 @@ def test_the_versions_that_are_on_main_and_in_no_release(page):
     page.make()
     assert page.state["inPreparation"]["cluster"]["merged"] == [
         {"name": "metrics-server", "from": "v0.9.1", "to": "v0.9.2", "package": False}]
-    assert re.search(r"metrics-server Current 0\.9\.1 New 0\.9\.2 State Merged", preparation(page))
+    assert re.search(r"metrics-server From 0\.9\.1 To 0\.9\.2 State Ready", preparation(page))
     # the release that is on its way has it
     page.a_published_patch()
     page.make()
@@ -4263,10 +4283,10 @@ def test_the_day_is_the_one_of_the_job_that_prepares_it(page):
     following = page.machine("cluster")["next"]
     assert page.state["inPreparation"]["cluster"]["nextRun"] == following == "2027-01-11"
     text = preparation(page)
-    assert "Next run Monday 11 January 2027" in text and text.count("Next run") == 1
+    assert "Next preparation Monday 11 January 2027" in text and text.count("Next preparation") == 1
     page.off.append("cluster-track")
     page.make()
-    assert "Next run –" in preparation(page)
+    assert "Next preparation –" in preparation(page)
 
 
 def what_the_track_says():
@@ -4299,13 +4319,13 @@ def test_the_page_says_what_the_cluster_track_waits_for(page):
         assert page.state["inPreparation"]["cluster"]["waits"] == {"day": "2027-01-04", "for": kinds}
         sentences = " ".join(EN["preparation"]["waitsFor"][kind] for kind in kinds or ["nothing"])
         assert "Waits for %s As of 4 January 2027." % sentences in preparation(page)
-    assert EN["preparation"]["waitsFor"]["pull-request"] == "An open release pull request comes first."
+    assert EN["preparation"]["waitsFor"]["pull-request"] == "A prepared release that is not approved yet."
 
 
 def test_a_red_run_of_the_track_waits_for_its_finding(page):
     page.cluster_waits.update(action="stop", waits=["something else"])
     page.make()
-    assert "Waits for The finding of the last run comes first. As of 14 December" in preparation(page)
+    assert "Waits for The problem that the last update preparation found. As of 14 December" in preparation(page)
 
 
 @pytest.mark.parametrize("doc", [
@@ -4457,6 +4477,8 @@ def test_each_example_shows_what_its_name_says(page):
 # Words that only who works on the release automation knows.
 INTERNAL = re.compile(r"\b(track|planner|candidate|in[- ]line|out[- ]of[- ]line|dark|fragment"
                       r"|L[1-4]|hop|soak\w*|prerelease|verdict)\b", re.I)
+# Who runs a cluster does not know how the repository works.
+REPOSITORY = re.compile(r"\b(merge[sd]?|pin(s|ned)?|main( branch)?|branch(es)?|tagged|commits?)\b", re.I)
 # The pages speak to nobody, and nobody speaks in them.
 ADDRESS = re.compile(r"\b(you|your|yours|yourself|we|our|ours|us|me|my|I|somebody|nobody|person|"
                      r"people|users?)\b", re.I)
@@ -4518,7 +4540,7 @@ def sentences(value, path=()):
     elif isinstance(value, dict):
         for key, each in value.items():
             yield from sentences(each, path + (key,))
-    elif isinstance(value, tuple):
+    elif isinstance(value, (tuple, list)):
         for each in value:
             yield from sentences(each, path)
 
@@ -4534,6 +4556,20 @@ def test_the_texts_speak_to_nobody_and_ask_nothing():
         assert path[0] == "links" or not INTERNAL.search(words), (path, text)
 
 
+def test_a_title_a_state_and_a_label_have_no_word_of_the_repository():
+    kinds = EN["kinds"]
+    found = [text for each in (
+        [kind["title"] for kind in kinds.values()], [kind.get("state", ()) for kind in kinds.values()],
+        [label for kind in kinds.values() for label, _ in kind.get("facts", ())],
+        EN["parts"], EN["systemTitle"], [title for title, _, _ in EN["stopped"].values()], EN["stepNow"],
+        EN["counts"], EN["headings"], EN["columns"], EN["preparation"], EN["releaseKinds"], EN["facts"],
+        [name for name, _ in EN["machines"].values()], [title for title, _ in EN["history"]["events"].values()])
+             for _, text in sentences(each)]
+    assert len(found) > 200
+    for text in found:
+        assert not REPOSITORY.search(re.sub(r"\{\w*\}", "", text)), text
+
+
 def test_a_state_is_one_of_the_fixed_words():
     words = {"colours": list(EN["colours"].values()),
              "results": [word for word, _ in EN["results"].values()],
@@ -4544,6 +4580,8 @@ def test_a_state_is_one_of_the_fixed_words():
              "others": [EN["notKnown"], EN["withdrawn"]]}
     for where, given in words.items():
         assert set(given) <= set(status_texts.STATES), where
+    # the overview counts the updates by their state
+    assert set(EN["countsByState"]) == set(words["kinds"] + words["parts"])
     # and each of them is in use
     assert set(status_texts.STATES) == {word for given in words.values() for word in given}
 
@@ -5132,9 +5170,9 @@ def test_nobody_asks_for_the_jobs_of_a_green_main(tmp_path):
 
 @pytest.mark.parametrize("rows, colour, result, kinds, said", [
     # main has builds, so an answer without one is no answer
-    ([], "yellow", "not-known", ["not-known"], "builds of the main branch"),
+    ([], "yellow", "not-known", ["not-known"], "development builds"),
     ([a_row(number, "2026-12-25", "cancelled", "push") for number in range(1, 101)],
-     "red", "late", ["late", "no-result"], "Build of the main branch of 25 December without a result"),
+     "red", "late", ["late", "no-result"], "Development build of 25 December without a result"),
     ([a_row(1, "2026-12-05", event="push")], "red", "late", ["late"], "Last result 5 December")])
 def test_a_main_without_a_new_build_is_never_green_without_a_word(tmp_path, page, rows, colour, result, kinds, said):
     proc, files, _ = fetch(tmp_path, dict({"build.yaml/runs?branch=main": {"workflow_runs": rows}}, **ANSWERS))

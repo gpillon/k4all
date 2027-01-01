@@ -14,6 +14,7 @@ automation.html   the jobs
 
 history.html and the page of each release are in history_html.py."""
 
+import collections
 import datetime
 import re
 import string
@@ -40,7 +41,7 @@ BEFORE = 3      # so many releases before the current one are on the line
 POINTS = 4      # so many points of a group are in the open on the page of the releases
 TITLE = 120     # characters of a title from outside
 # The sign of an update's state, while nothing about it is out of the ordinary.
-UPDATE_SIGNS = {"Scheduled": "clock", "On hold": "hold", "Merged": "check"}
+UPDATE_SIGNS = {"Scheduled": "clock", "On hold": "hold", "Ready": "check"}
 
 
 # --- sentences -----------------------------------------------------------------------
@@ -170,6 +171,8 @@ class Words:
         if "entries" in data:
             words["lists"] = listed(texts, [texts["listOf"][name] for name in sorted(
                 {entry["name"] for entry in data["entries"]})])
+        if item["kind"] == "security-later" and data["version"] != words["current"]:
+            words["imageOf"] = data["version"]
         if item["kind"] == "pull-stuck":
             words["stuck"] = texts["stuck"][data["why"]]
         if item["kind"] == "pull-held":
@@ -443,11 +446,19 @@ def _section(key, texts, *content):
 
 
 # --- the condition and the release line ---------------------------------------------------
+def _by_state(updates, texts):
+    """"3 ready and 6 on hold": how many of the updates have which state. Their number alone
+    would add up what comes with the next release and what stays out on purpose."""
+    found = collections.Counter(word for _, _, (word, _) in updates)
+    return listed(texts, [fill(texts["countsByState"][word], {"count": count})
+                          for word, count in found.items()])
+
+
 def _condition(state, texts, counted):
     """The sign of the worst colour, the condition, and how much is open. counted:
-    [(what, how many, the section that has them)]."""
-    counts = [tag("li", tag("a", fill(texts["counts"][key], {"count": count}), href=place))
-              for key, count, place in counted if count]
+    [(what, how many, the section that has them, and how many of them have which state)]."""
+    counts = [tag("li", tag("a", fill(texts["counts"][key], {"count": count, "states": states}),
+                            href=place)) for key, count, place, states in counted if count]
     colour = state["colour"]
     return [tag("p", sign(colour), tag("span", texts["colours"][colour] + ": ", class_="word unseen"),
                 tag("span", condition(state, texts), id="answer", data_old=texts["oldAnswer"]),
@@ -734,7 +745,7 @@ def _planned_components(found, state, words, texts):
     if merged is None and not updates:
         return tag("p", texts["notKnown"])
     rows = [[tag("b", name), old or texts["none"], new,
-             _state(UPDATE_SIGNS["Merged"], texts["preparation"]["merged"])]
+             _state(UPDATE_SIGNS["Ready"], texts["preparation"]["merged"])]
             for name, old, new in _changes(merged or (), words)]
     items = {item["id"]: item for item in state["items"]}
     for each in updates or ():
@@ -763,7 +774,7 @@ def _preparation(state, words, texts):
         parts = [(said["changes"], _planned_changes(found, texts))]
         if kind == "cluster":
             [machine] = [each for each in state["machines"] if each["key"] == "cluster"]
-            facts.append((texts["columns"]["next"], _next_run(machine, words, texts)))
+            facts.append((said["next"], _next_run(machine, words, texts)))
             waits = found["waits"]
             facts.append((said["waits"], texts["notKnown"] if waits is None else fill(said["asOf"], {
                 "what": " ".join(said["waitsFor"][each] for each in waits["for"] or ["nothing"]),
@@ -801,8 +812,8 @@ def today(state, texts):
     counted = []
     for key, found in things.items():
         on_line = upcoming is not None and upcoming["colour"] == key
-        counted.append((key, len(found) + on_line, "#" + (key if found else "upcoming")))
-    counted.append(("updates", len(updates), "components.html"))
+        counted.append((key, len(found) + on_line, "#" + (key if found else "upcoming"), None))
+    counted.append(("updates", len(updates), "components.html", _by_state(updates, texts)))
     return _page(state, texts, "index.html", [
         _section(key, texts, tag("div", [_thing(item, words, texts) for item in found],
                                  class_="things" if key in OPEN else "things notes"))
