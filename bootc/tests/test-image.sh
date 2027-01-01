@@ -128,6 +128,8 @@ check "NetworkManager reads the metric of the main bridge's default route" \
     "NetworkManager --print-config | grep -A3 '^\[connection-k4all-main-bridge\]' | grep -qx 'ipv4.route-metric=90'"
 check_command "firewall-cmd" "firewalld is installed"
 check "keepalived is not in the image (gone from v2.8.0)" "! command -v keepalived"
+check "no device trees: ostree would copy them to /boot with every kernel" \
+    "! find /usr/lib/modules/*/dtb -type f 2>/dev/null | grep -q ."
 
 info "3. PACKAGES - Tools"
 for cmd in helm jq yq lvm openssl curl git python3; do
@@ -223,6 +225,10 @@ check_file_contains "$FSTRIM_DROPIN" \
     "the fstrim drop-in trims every mounted filesystem"
 check "systemctl cat fstrim.service shows the k4all drop-in" \
     "systemctl cat fstrim.service | grep -qxF '# $FSTRIM_DROPIN'"
+# rsync copies files to and from a node through ssh (#606). Its server is
+# a package of its own, and a node has none.
+check "rsync works" "rsync --version"
+check "no rsync server is installed" "! rpm -q rsync-daemon"
 # The QEMU guest agent of nodes that run as VMs, without guest-exec: udev
 # starts it on the agent's virtio port, the drop-in blocks the calls that
 # would let the hypervisor run commands on the node.

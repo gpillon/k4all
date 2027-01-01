@@ -10,7 +10,9 @@ is complete: it runs your workloads too. More nodes join it later: see
 ## What you need
 
 - A machine or a VM, x86_64 or aarch64, with at least 2 CPU cores and 4 GB of memory. k4all itself takes about 2 GB of
-  it. Virtual machines, Ceph and hosted clusters need more.
+  it. Virtual machines, Ceph and hosted clusters need more. An aarch64 machine needs UEFI firmware that describes its
+  hardware, with ACPI or with a device tree of its own, as servers and VMs have. From v2.8.5 k4all has no device trees
+  for single boards.
 - A disk of at least 12 GB. Take a larger one: the disk holds two releases during an upgrade, the container images, and
   the volumes of your workloads.
 - A network with DHCP, and access to the internet: the components of the cluster are downloaded at the first boot. When
@@ -82,7 +84,8 @@ k4all's layout gives 80% of the disk to the system and the rest to the LVM volum
 the volumes of your workloads. There is no swap. A `vg_data` of an earlier k4all stays as it is. **Everything else on
 the disk is erased**, with the attended installer too.
 
-If you make a layout of your own, make the volume group `vg_data` in it too. Without it the node has no TopoLVM volumes,
+If you make a layout of your own, give `/boot` 1 GiB, as k4all's layout does: during an upgrade it holds
+[two systems](upgrade-internals.md#room-on-boot). Make the volume group `vg_data` in it too. Without it the node has no TopoLVM volumes,
 unless k4all finds an empty Linux partition for it (number 5, 6, 7 or 4 of the first disk).
 
 ### With a kickstart
@@ -154,8 +157,10 @@ When nothing helps, open an [issue](https://github.com/gpillon/k4all/issues) wit
 
 - Upgrades: patches install themselves on Saturday at 02:30. A new minor release waits for you: see
   [upgrades.md](upgrades.md). Do not run `bootc upgrade` by hand: it leaves out the step for Kubernetes.
-- Backups: make one of the node with `sudo k4all-backup.sh`, and copy the file from `/var/opt/k4all/backups/` to another
-  machine. When you changed settings after the installation, first
+- Backups: make one of the node with `sudo k4all-backup.sh`, and [copy the
+  file](upgrade-reinstall.md#the-backup-during-the-installation-from-v283) from `/var/opt/k4all/backups/` to another
+  machine. A restore with the ISO of v2.8.5 or later keeps the settings that you changed after the installation. With an
+  older one, first
   [write them into the backup](upgrade-reinstall.md#the-settings-of-the-cluster-after-a-restore). For the workloads there
   is [Velero](velero.md).
 - Addresses for your Services: [metallb.md](metallb.md).

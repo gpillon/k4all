@@ -127,8 +127,9 @@ def last_text(repo, path, ref, *others):
     """The file ``path`` at ``ref``, or as its history had it last, or at the first of ``others``."""
     def newest(kind):
         """The newest commit that did this to the file, or None. -c: a merge can do it too, when
-        somebody resolves a conflict. git names each merge, and the file only under those that did."""
-        log = git(repo, "log", "--full-history", "-c", "--name-only", "--format=%x00%H",
+        somebody resolves a conflict. git names each merge, and the file only under those that did.
+        --date-order: a commit is newer than the ones it comes after, also when its clock was late."""
+        log = git(repo, "log", "--date-order", "--full-history", "-c", "--name-only", "--format=%x00%H",
                   "--diff-filter=" + kind, ref, "--", path)
         return next((words[0] for words in map(str.split, log.split("\0")) if len(words) > 1), None)
 

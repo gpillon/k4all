@@ -28,6 +28,16 @@ def add_arguments(parser):
     parser.add_argument("--dir", required=True, metavar="DIR")
 
 
+def write(directory, found):
+    """DIRECTORY/CHECK.json of each result."""
+    os.makedirs(directory, exist_ok=True)
+    for result in found:
+        with open(os.path.join(directory, result["check"] + ".json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump(result, fh, indent=2)
+            fh.write("\n")
+
+
 def run(args):
     try:
         if args.needs == "-":
@@ -39,11 +49,6 @@ def run(args):
     except (OSError, ValueError) as exc:
         error("cannot read %s: %s" % (args.needs, exc))
         return 1
-    os.makedirs(args.dir, exist_ok=True)
-    for result in found:
-        with open(os.path.join(args.dir, result["check"] + ".json"), "w",
-                  encoding="utf-8") as fh:
-            json.dump(result, fh, indent=2)
-            fh.write("\n")
+    write(args.dir, found)
     print("### The checks of %s\n\n%s" % (found[0]["version"], results.table(found)))
     return 0

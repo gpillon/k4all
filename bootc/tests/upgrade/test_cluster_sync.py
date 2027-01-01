@@ -779,6 +779,73 @@ def test_which_network_state_holds(obj, why):
     assert ku.network_holds("NetworkBridge", obj) == why
 
 
+CONFIRMED = "network.k4all.magesgate.com/confirmed-generation"
+
+
+def not_undone(accepted=None, phase="RolledBack", **meta):
+    """A bridge whose undo failed on node a, as operator v0.8.5 writes it."""
+    obj = network("br1", phase, [("a", phase, "ApplyFailed"),
+                                 ("b", "Ready", None)], "RevertFailed")
+    obj["metadata"].update(meta, generation=5)
+    if accepted is not None:
+        obj["metadata"]["annotations"] = {CONFIRMED: accepted}
+    return obj
+
+
+@pytest.mark.parametrize("phase", ["RolledBack", "Failed"])
+def test_an_undo_that_failed_holds_and_says_the_two_ways_out(phase):
+    obj = not_undone(phase=phase)
+    why = ku.network_holds("NetworkBridge", obj)
+    assert why == (
+        "NetworkBridge br1 has a change that nobody confirmed and that could "
+        "not be undone on node a: after a reboot the node may not be reached "
+        "any more. Either repair the node and change its spec, or accept it as "
+        "it is: kubectl annotate networkbridge br1 %s=5 --overwrite" % CONFIRMED)
+    # the node of the hop is the one that would reboot
+    assert ku.network_holds("NetworkBridge", obj, hop_node="a") == why
+    gone = not_undone(phase=phase, deletionTimestamp="2026-12-30T10:00:00Z")
+    assert "Either remove it from the node, and it goes, or accept it" in \
+        ku.network_holds("ClusterNetwork", gone)
+
+
+@pytest.mark.parametrize("accepted, holds", [
+    ("5", False), ("4", True), ("", True), (" 5", True), ("05", True),
+])
+def test_an_undo_that_failed_is_accepted_for_its_generation(accepted, holds):
+    """As the operator reads the annotation: the generation, and no other."""
+    got = ku.network_holds("NetworkBridge", not_undone(accepted))
+    assert (got is not None) == holds
+
+
+def test_what_is_accepted_still_holds_for_what_is_in_work():
+    assert ku.network_holds("NetworkBridge", not_undone("5", "Applying")) == \
+        "NetworkBridge br1 is being applied"
+
+
+def test_the_timer_waits_for_an_undo_that_failed(cluster):
+    """In mode auto, and `status` says why; it goes on once it is accepted."""
+    host = cluster(graph=GRAPH + [NODE_PATCH], patches=())
+    host.network_bridges = [not_undone()]
+    run_cli(host, "auto")
+    assert host.staged is None and host.reboots == 0
+    assert "could not be undone on node a" in state(host)["waiting"]
+    _, text = printed(host, "status")
+    assert "%s=5 --overwrite" % CONFIRMED in " ".join(text.split())
+    host.network_bridges = [not_undone("5")]
+    run_cli(host, "auto")
+    assert [c for c in host.calls if c[:2] == ["bootc", "switch"]]
+
+
+def test_run_waits_for_an_undo_that_failed_until_it_is_accepted(cluster):
+    host = cluster(version="v2.7.8", mode="manual", patches=())
+    host.network_bridges = [not_undone()]
+    assert run_cli(host, "run", "--to", R, "--yes") == 3
+    assert state(host) is None and host.reboots == 0
+    assert logged(host, "%s=5 --overwrite" % CONFIRMED)
+    host.network_bridges = [not_undone("5")]
+    assert run_cli(host, "run", "--to", R, "--yes") == 0
+
+
 @pytest.mark.parametrize("nodes, why", [
     # the rollout waits for the node of the hop alone: it cannot hold its
     # own hop
@@ -829,6 +896,8 @@ def test_a_node_network_rollout_holds_the_cluster_patch(cluster, kind):
     setattr(host, kind, [network("n1", "Applying")])
     assert waits(host) == "%s n1 is being applied" % (
         "NetworkBridge" if kind == "network_bridges" else "ClusterNetwork")
+    setattr(host, kind, [not_undone()])
+    assert "could not be undone" in waits(host)
     setattr(host, kind, [network("n1", "Pending", [("a", "Pending", "NodesBusy")])])
     assert run_cli(host, "auto") == 0
     assert cluster_release(host) == C
@@ -1292,6 +1361,51 @@ def test_status_shows_the_hold_and_the_failed_components(cluster):
             "again\n") in out
 
 
+OF_1X = "Warning:   the ingress-nginx of k4all 1.x"
+
+
+def restored_from(host, backup):
+    host.write(ku.RESTORED_FROM_FILE, backup + "\n")
+    host.ingress_classes = {"nginx": "ingress-nginx", "traefik": "traefik"}
+    host.component_status = {"traefik": {"state": "Failed", "message": "exists"}}
+    host._refresh_status()
+
+
+def test_status_names_the_ingress_nginx_of_1x_that_keeps_traefik_away(cluster):
+    # After a restore of a 1.x backup nobody uninstalled it (#581).
+    host = cluster()
+    restored_from(host, "1.8.2")
+    rc, out = printed(host, "status")
+    assert rc == 0
+    line = [one for one in out.splitlines() if one.startswith(OF_1X)]
+    assert len(line) == 1, out
+    assert "helm -n ingress-nginx uninstall ingress-nginx" in line[0]
+    assert "no Ingress answers" in line[0]
+    rc, out = printed(host, "status", "--json")
+    assert "ingress-nginx" in json.loads(out)["oldIngress"]
+    host.ingress_classes = {}           # uninstalled, and Traefik is on its way
+    assert OF_1X not in printed(host, "status")[1]
+
+
+@pytest.mark.parametrize("case", ["2.x", "never restored", "Traefik is there", "Unmanaged",
+                                  "a class of somebody else"])
+def test_status_says_nothing_of_it_on_another_cluster(cluster, case):
+    host = cluster()
+    restored_from(host, "unknown" if case == "2.x" else "1.8.2")
+    if case == "never restored":
+        os.remove(host.path(ku.RESTORED_FROM_FILE))
+    elif case == "Traefik is there":
+        host.component_status = {}
+    elif case == "Unmanaged":
+        host.component_status = {}
+        host.release_manifest["spec"]["components"]["traefik"]["management"] = "Unmanaged"
+    elif case == "a class of somebody else":
+        host.ingress_classes = {"nginx": "my-nginx"}
+    host._refresh_status()
+    rc, out = printed(host, "status")
+    assert rc == 0 and "Release:" in out and OF_1X not in out
+
+
 def test_resume_waits_for_the_components_again(cluster):
     """The manifest was written: the cluster is on the cluster patch."""
     host = cluster()
@@ -1304,6 +1418,40 @@ def test_resume_waits_for_the_components_again(cluster):
     assert len(host.applied_manifests) == applies, "nothing is applied again"
     assert state(host)["history"][-1]["result"] == "synced"
     assert PHASE not in host.annotations and MESSAGE not in host.annotations
+
+
+def operator_is_behind(host):
+    """Every component Installed, from the manifest before (#643)."""
+    host.components_after_sync = "Installed"
+    host._refresh_status()
+    host.release_manifest["metadata"]["generation"] = 8
+    host.release_manifest["status"]["conditions"] = [{
+        "type": "Ready", "status": "True", "observedGeneration": 7,
+        "reason": "AllComponentsReconciled"}]
+
+
+def test_resume_waits_for_the_operators_look_too(cluster):
+    host = cluster()
+    held(host)
+    operator_is_behind(host)
+    assert run_cli(host, "resume") == 1
+    assert "has not looked at this ReleaseManifest yet" in str(sync_of(host)["hold"])
+    host.release_manifest["status"]["conditions"][0]["observedGeneration"] = 8
+    assert run_cli(host, "resume") == 0
+    assert sync_of(host)["phase"] == "DONE"
+
+
+def test_a_pause_adds_its_own_time_to_the_wait_for_the_look(cluster, monkeypatch):
+    """Half an hour of another node's hop: 45 minutes and that half hour."""
+    host = cluster()
+    held(host)
+    operator_is_behind(host)
+    start = host.now()
+    paused = lambda self, told, state=None: "worker-1" if (
+        host.now() - start).total_seconds() < 1800 else None
+    monkeypatch.setattr(ku.Upgrader, "_operator_paused", paused)
+    assert run_cli(host, "resume") == 1
+    assert 74 <= (host.now() - start).total_seconds() / 60 <= 77
 
 
 def test_resume_tries_a_sync_again_that_held_before_the_manifest_was_written(cluster):

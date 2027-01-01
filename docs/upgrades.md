@@ -25,7 +25,9 @@ Another day or hour, or no release by itself: [the settings](upgrade-settings.md
 ## Before the upgrade
 
 1. Read the [notes](https://github.com/gpillon/k4all/releases) of each release on the way. They say when something has to
-   be done first.
+   be done first. A component that is `Unmanaged` is yours: look whether its version supports the Kubernetes and the kernel
+   of the release. For Cilium: [its versions and the
+   kernel](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium).
 2. Look whether the cluster is well. Every node has to be `Ready`, and `status` has no line `HOLD:`:
 
    ```bash
@@ -33,7 +35,11 @@ Another day or hour, or no release by itself: [the settings](upgrade-settings.md
    sudo k4all-upgrade status
    ```
 
-3. Make a backup on a control plane, and copy the file from `/var/opt/k4all/backups/` to another machine. **There is no
+   Is `/boot` of a node smaller than the 1 GiB of k4all's installer (`df -h /boot`)? Then look first whether the next
+   system [fits there](upgrade-internals.md#room-on-boot). Before v2.8.5 the tool does not look at it.
+
+3. Make a backup on a control plane, and [copy the
+   file](upgrade-reinstall.md#the-backup-during-the-installation-from-v283) from `/var/opt/k4all/backups/` to another machine. **There is no
    way back to an older release**: `k4all-upgrade` only goes forward.
 
    ```bash
@@ -151,6 +157,8 @@ What changes in each release, in a few words. The [notes](https://github.com/gpi
 | v2.8.1 | the first cluster patch: Cilium, Rook and Ceph, cert-manager, Headlamp, metrics-server |
 | v2.8.2 | cluster patch: fixes for Calico, MetalLB, network changes and upgrades |
 | v2.8.3 | patch: Fedora packages, fixes for restores, joins and disks; an upgrade waits for Ceph |
+| v2.8.4 | cluster patch: fixes for upgrades, etcd, networks and uninstalls; Galleria 0.1.3 |
+| v2.8.5 | patch: Fedora packages, fixes for restores, backups and the installer; security fixes in Traefik |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support them |
 
 ## Moved

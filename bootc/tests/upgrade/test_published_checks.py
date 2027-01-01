@@ -576,25 +576,29 @@ def test_a_published_graph_that_nodes_could_not_use_is_red(tmp_path, change, why
     assert why in proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize("source, why", [
+@pytest.mark.parametrize("source, pushed, why", [
     # the test needs the index: it ends there, with a reason (k4all#398)
-    ("release", "refused download: ghcr.io/o/k4all-bootc:v2.8.2 (HTTP 503)"),
-    # it goes on without it: whatever fails later has nothing to do with it
-    ("latest", None),
+    ("release", "", "refused download: ghcr.io/o/k4all-bootc:v2.8.2 (HTTP 503)"),
+    # a build gives the one that it pushed, and the test goes on: whatever fails later has
+    # nothing to do with it
+    ("latest", "sha256:" + "a" * 64, None),
+    # a person gives none: it ends there too
+    ("latest", "", ""),
 ])
-def test_an_index_that_ghcr_refuses(tmp_path, source, why):
+def test_an_index_that_ghcr_refuses(tmp_path, source, pushed, why):
     proc, found, _, _ = plan(
-        tmp_path, real_graph(), GRAPH_SOURCE=source, TAGGED="",
+        tmp_path, real_graph(), GRAPH_SOURCE=source, TAGGED="", DIGEST=pushed,
         DOCKER_SAYS="ERROR: unexpected status from HEAD request to https://ghcr.io/v2/o/"
                     "k4all-bootc/manifests/v2.8.2: 503 Service Unavailable")
-    assert "names nothing" not in proc.stdout and "matrix" not in found
+    assert proc.returncode != 0 and "matrix" not in found and "503" in proc.stderr
+    assert ("::warning::" in proc.stdout) == (why is None)
     failed, went_on = tmp_path / "download-failed", "releases/latest/download" in (
         tmp_path / "log").read_text()
     assert went_on == (why is None)
     told = subprocess.run([sys.executable, os.path.join(REPO, "bootc", "tests", "refused.py"),
                            "download", str(failed)], capture_output=True, text=True, check=True)
-    if why:
-        assert proc.returncode != 0 and why in told.stdout
+    if why is not None:
+        assert why in told.stdout
     else:       # that file is not there: the fake server has no such graph
         assert "ghcr.io" not in (failed.read_text() if failed.exists() else "")
 
@@ -670,7 +674,8 @@ def test_an_iso_that_is_not_the_published_one_is_not_installed(tmp_path, given):
 def test_only_the_iso_of_the_candidate_is_compared():
     # the start of a hop, and the image release of a cluster patch, are others
     iso = step(workflow("vm-test.yaml")["jobs"]["vm"], "The ISO to install")
-    assert iso["env"]["ISO_ASSETS"] == "${{ matrix.job == 'fresh' && inputs.assets || '' }}"
+    assert iso["env"]["ISO_ASSETS"] == \
+        "${{ (matrix.job == 'fresh' || matrix.job == 'restore') && inputs.assets || '' }}"
 
 
 # --- two VM tests of one run -----------------------------------------------------------

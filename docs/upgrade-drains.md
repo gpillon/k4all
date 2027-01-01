@@ -89,6 +89,11 @@ Delete the pod, or make it again as a Deployment or a Job:
 kubectl delete pod -n <namespace> <pod>
 ```
 
+When the pod can go for good, you can also let the drain delete it. For a ClusterUpgrade, choose **Accept** in the
+addon, or write an approval of `acknowledge` with `decision: Accept`: see [Your answers](upgrade-checks.md#your-answers).
+From v2.8.5 an approval without that decision does not count, and an Accept is for the pod that is there: one that is made
+later with the same name holds its node again.
+
 A ClusterUpgrade then goes on by itself, and so does a HOLD in PREFLIGHT at its next check. On a single node nothing is
 drained, and the pod starts again after the reboot.
 

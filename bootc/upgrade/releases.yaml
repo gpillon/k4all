@@ -39,12 +39,17 @@
 #   syncManifest  apply this image's ReleaseManifest to the cluster after
 #                 the hop (bootstrap node)
 #   blocked       true withdraws a release: k4all-upgrade never picks it
+#   indexDigest   only when a release that is out has another image than nodes were
+#                 given, and that is meant: the digest of the new one.
+#                 docs/releasing.md, "An older release has another image"
 #   takenOverBy   a newer release: this one was tagged and never became Latest,
 #                 and its content goes out in that one, so no pin of that one
 #                 may be older. Only with `blocked: true`. Not in the published
 #                 graph.
 #   fixedBy       the same for one that failed its tests, or whose build did:
 #                 that newer release has the fix. One of the two, never both
+#   automatic     true: the node track wrote this entry and its notes (docs/releasing.md,
+#                 "The node track prepares a node patch"). As in `clusterPatches`, below
 # A minor that never was Latest is not blocked: no node can go past a blocked
 # minor. It moves to `givenUp`, below. One that was Latest is blocked until
 # the pull request of the next minor moves it there.
@@ -132,6 +137,19 @@ clusterPatches:
       Kubernetes has; and a worker whose address from DHCP changes needs a
       reboot from now on. If you added a second IP pool to Calico's
       Installation, set calico to Unmanaged first. Change no network while it
+      runs.
+  - version: v2.8.4
+    imageRelease: v2.8.3
+    notes: >-
+      A cluster patch with k4all-operator v0.8.4: no drain and no reboot, and
+      the nodes stay on v2.8.3. It repairs faults around upgrades, networks,
+      node settings and uninstalls: no control plane reboots while etcd would
+      lose its quorum by it, and a network whose first change failed can be
+      deleted. It brings the k4all add-on 0.7.3 for Headlamp, and Galleria
+      0.1.3, which stops a loss of data when an old Helm release is removed. With
+      Galleria, update its hub too, under Galleria > Setup: k4all does not do
+      that. No other component changes. If your nodes pull images from a
+      mirror, the release notes have the new ones. Change no network while it
       runs.
 
 releases:
@@ -804,3 +822,36 @@ releases:
       update: first do what the notes of v2.8.1 and v2.8.2 say under
       "Before the update". Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45
       are unchanged, and the hop runs no kubeadm.
+  - version: v2.8.5
+    kind: patch
+    # A node patch, after the cluster patch v2.8.4, which runs on the image of
+    # v2.8.3. minFrom is v2.8.3, whose upgrade tool does new work before the
+    # reboot. This one's does too (#571, #595, #636), and the tool of the
+    # release that a node leaves does that work: so the next release has
+    # minFrom v2.8.5. #571 has to be on every node before the first release
+    # with a newer Kubernetes, so this one still has 1.36.8.
+    minFrom: v2.8.3
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # A node patch after a cluster patch syncs (ADR-0010): a cluster on v2.8.3
+    # gets the pins of v2.8.4 here. From v2.8.4 it brings the operator, Traefik,
+    # Argo CD and the k4all add-on for Headlamp.
+    syncManifest: true
+    notes: >-
+      A node patch: each node reboots once, into a new image with Fedora's
+      package updates. No node can skip it. It repairs faults of the restore
+      from a backup, of the installer and of the upgrade tool: a restored
+      cluster keeps its settings and its release, a backup has its name only
+      when it is whole, and an update waits for a component of which only the
+      settings change. It brings Traefik 3.8.3 with three security fixes, one of
+      them for Ingresses with the annotation auth-url of ingress-nginx, and
+      k4all-operator v0.8.5: a network change that could not be undone holds
+      the upgrade until you decide, and a node that was not installed with
+      k4all can be in the cluster. Change no network until every control plane
+      runs v2.8.5. An approval of something that stops a drain needs the
+      decision Accept. Only root can read a backup from now on, so scp as the
+      user core no longer copies one: read the release notes first. A cluster
+      on v2.8.3 gets the components of v2.8.4 too: first do what the notes of
+      v2.8.4 say. Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45 are unchanged,
+      and the hop runs no kubeadm.

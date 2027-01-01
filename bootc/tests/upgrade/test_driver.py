@@ -1617,6 +1617,23 @@ def test_sync_manifest_from_the_cli_waits_for_the_operator(make_host):
     assert len(host.applied_manifests) == 1
 
 
+# The first boot of a restored node (#562): its unit has 10 minutes.
+def test_sync_manifest_no_wait_leaves_the_components_to_the_operator(make_host, monkeypatch):
+    host = make_host()
+    host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(NEW_MANIFEST))
+    host.release_manifest = json.loads(json.dumps(CLUSTER_CR))
+    host.operator_adopts = False
+    host._refresh_status()
+    assert run_cli(host, "sync-manifest", "--no-wait") == 2, "the operator is waited for"
+    assert host.applied_manifests == []
+
+    host.operator_adopts = True
+    host._refresh_status()
+    monkeypatch.setattr(ku.Upgrader, "_wait_components", None)     # a call would raise
+    assert run_cli(host, "sync-manifest", "--no-wait") == 0
+    assert len(host.applied_manifests) == 1
+
+
 # Review 2: with the operator Unmanaged its state is never Installed, and
 # every sync went to HOLD after 45 minutes.
 @pytest.mark.parametrize("where", ["cluster", "manifest"])
@@ -1872,6 +1889,31 @@ def test_a_refused_uninstall_is_settled():
             "kubevirt-manager": {"state": "Installed", "installedVersion": "v1.5.4",
                                  "message": refused}}}}
     assert ku.components_settled(cr) == (True, [], [])
+
+
+@pytest.mark.parametrize("first,settled", [
+    ("uninstall refused: 1 VirtualMachine (default/vm1) exists", True),
+    ("", False),                      # it is really being removed
+])
+def test_an_uninstall_queued_behind_a_refused_one_is_settled(first, settled):
+    # k4all-metadata has the operator's tag, so another version in every
+    # release with a new operator. While VMs keep KubeVirt it is not applied.
+    state = "Installed" if first else "Uninstalling"
+    queued = "uninstall queued: waiting for %s to be uninstalled first"
+    cr = {"spec": {"components": {
+        "kubevirt": {"version": "v1.10.0"},
+        "k4all-metadata": {"version": "v0.8.3"},
+        "behind-it": {"version": "v2"}}},
+        "status": {"components": {
+            "kubevirt": {"state": state, "installedVersion": "v1.9.1",
+                         "message": first},
+            "k4all-metadata": {"state": "Installed", "installedVersion": "v0.8.2",
+                               "message": queued % "kubevirt"},
+            "behind-it": {"state": "Installed", "installedVersion": "v1",
+                          "message": queued % "k4all-metadata"}}}}
+    got = ku.components_settled(cr)
+    assert got == ((True, [], []) if settled else
+                   (False, [], ["behind-it", "k4all-metadata", "kubevirt"]))
 
 
 def test_drop_flexvolume_handles_both_kubeadm_api_shapes():

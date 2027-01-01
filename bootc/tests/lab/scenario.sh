@@ -30,6 +30,10 @@ with_cilium() { # COMMAND...: only on a cluster with Cilium
     [ "${LAB_CNI:-calico}" != cilium ] || "$@"
 }
 
+with_controls() { # COMMAND...: only on a cluster with three control planes
+    [ "${SIZE:?}" != lab-3control ] || "$@"
+}
+
 # Rook moves Ceph's daemons one by one, also after a hop, and a node check sees a pod that is
 # not ready. So this wait comes before them. A wait that is cut is no reason of a red run.
 settle() { # OUT

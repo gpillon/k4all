@@ -400,6 +400,8 @@ def _after(offer, components, plan):
             text += (" It moves Cilium, so it is tested there two times: on a cluster with Calico, and "
                      "then on one with Cilium. Both tests start by themselves, and both have to be "
                      "green.")
+        if (ships or klass) in lab_gate.CONTROLS_FOR:
+            text += " The last test is an upgrade of a cluster with three control planes."
         text += (" The lab tests only what its clusters have. The report of the promotion lists the "
                  "rest as NOT TESTED.")
     return "### What happens after the merge\n\n%s The merge alone changes no cluster." % text

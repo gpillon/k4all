@@ -1056,11 +1056,20 @@ esac
 """
 
 
+def put(path, text):
+    """A new text for a file that the program under test reads all the time. The
+    program sees the old one or the new one, never the start of one and the end
+    of the other."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    new.rename(path)
+
+
 @pytest.fixture
 def control(tmp_path):
     (tmp_path / "kubectl").write_text(KUBECTL)
     (tmp_path / "kubectl").chmod(0o755)
-    (tmp_path / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1= ")
+    put(tmp_path / "agents", "11111111-a=kube-b= 22222222-b=kube-w1= ")
     (tmp_path / "pod").write_text("False 2026-12-25T23:00:01Z\n")
     with connected(tmp_path) as proc:
         yield tmp_path, proc
@@ -1086,7 +1095,7 @@ def test_a_pod_is_made_where_an_agent_goes_away_and_only_there(control):
     there, proc = control
     assert next(proc.stdout) == next(proc.stdout) == "alive\n" and not (there / "applied").exists()
     (there / "no-api").touch()          # once: it asks again
-    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     assert row(proc, "agent")[1:3] == ["22222222-b", "kube-w1"]
     wait_until(lambda: (there / "applied").exists())
     said = row(proc, "waits"), row(proc, "waits")
@@ -1108,7 +1117,7 @@ def test_a_pod_that_nobody_could_ask_for_is_not_said_to_wait(control):
     asked = "get pods -l new=new-22222222"
     assert next(proc.stdout) == next(proc.stdout) == "alive\n"       # it has looked once
     (there / "pod").rename(there / "away")
-    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     wait_until(lambda: (there / "calls").read_text().count(asked) >= 2)
     (there / "away").write_text("True 2026-12-25T23:01:18Z\n")
     (there / "away").rename(there / "pod")
@@ -1122,7 +1131,7 @@ def test_a_pod_that_nobody_could_ask_for_is_not_said_to_wait(control):
 def test_a_pod_that_is_not_there_yet_waits(control):
     there, proc = control       # the API answers, and has none
     (there / "pod").write_text("")
-    (there / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b= 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     said = []
     while "waits" not in said and len(said) < 40:
         said.append(row(proc, "")[0])
@@ -1146,11 +1155,11 @@ def test_an_agent_that_went_between_two_looks_is_seen_too(control):
 def test_an_agent_that_went_between_two_connections_is_seen_too(tmp_path):
     (tmp_path / "kubectl").write_text(KUBECTL)
     (tmp_path / "kubectl").chmod(0o755)
-    (tmp_path / "agents").write_text("11111111-a=kube-b= 22222222-b=kube-w1= ")
+    put(tmp_path / "agents", "11111111-a=kube-b= 22222222-b=kube-w1= ")
     (tmp_path / "pod").write_text("True 2026-12-25T23:00:09Z\n")
     with connected(tmp_path) as proc:
         assert next(proc.stdout) == next(proc.stdout) == "alive\n"
-    (tmp_path / "agents").write_text("33333333-c=kube-b= 22222222-b=kube-w1= ")
+    put(tmp_path / "agents", "33333333-c=kube-b= 22222222-b=kube-w1= ")
     with connected(tmp_path) as proc:
         assert row(proc, "agent")[1:3] == ["11111111-a", "kube-b"]
         assert row(proc, "new-pod")[1:3] == ["11111111-a", "kube-b"]
@@ -1159,14 +1168,14 @@ def test_an_agent_that_went_between_two_connections_is_seen_too(tmp_path):
 
 def test_a_pod_that_never_gets_ready_stays_for_its_events(control):
     there, proc = control
-    (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b=2026-12-25T23:00:00Z ")
     assert row(proc, "new-pod") == ["new-pod", "11111111-a", "kube-b", "2026-12-25T23:00:00Z", "never"]
     assert row(proc, "alive") == row(proc, "alive") and not (there / "deleted").exists()
 
 
 def test_the_pod_of_one_node_does_not_wait_for_the_one_of_another(control):
     there, proc = control
-    (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    put(there / "agents", "11111111-a=kube-b=2026-12-25T23:00:00Z 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
     rows = [next(line for line in proc.stdout if line.split()[0] not in ("alive", "waits")).split()[:2] for _ in range(4)]
     assert sorted(rows[:2]) == [["agent", "11111111-a"], ["agent", "22222222-b"]]
     assert sorted(rows[2:]) == [["new-pod", "11111111-a"], ["new-pod", "22222222-b"]]

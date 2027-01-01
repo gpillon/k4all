@@ -518,8 +518,8 @@ node running k4all-operator last of all, when its pod can be listed), per
 node the drain (none,
 drain, or on a single node cordon only) and what follows, nodes on a
 release before v2.7.0 skipped until their hop, and what stops (single
-node: the workloads). The review asks for the acknowledgement on drain
-classes.
+node: the workloads, only when it reboots). The review asks for the
+acknowledgement on drain classes.
 
 **Rollout** (when `status.nodes` or `spec.nodes` exists): phase (Idle,
 Rolling, Pausing, Paused, Blocked), the current node and the message, the
@@ -715,7 +715,12 @@ capability none of this is shown and nothing new is written: the page is
   and the node; for a Blocks finding a confirmation says that the node is
   cordoned and drained anyway, up to the drain timeout (bare pods: deleted
   by the drain; an etcd member that is away: the Kubernetes API stops). An
-  answer given shows as "approved" / "accepted". A fix that is applied
+  answer given shows as "approved" / "accepted". For a Blocks finding an
+  approval of `acknowledge` without `decision: Accept` is none (operator
+  v0.8.5): the card says so and offers Accept. An Accept older than its pod is
+  known only from the operator's message on the blocker, so the report does not
+  show it. Accept then writes the entry anew: the same one once more, or one
+  of two taken out, because only a changed list has a new time. A fix that is applied
   (a record `Applying` or `Applied` for the node) takes the place of the
   Accept, here and in the report: an Accept does not undo it. The card says
   how to go on without it: pause before the node is cordoned, accept in
@@ -1078,6 +1083,14 @@ confirmed spec (or removing an object never confirmed): the banner says
 "the change is being undone" with the operator's message, which names the
 nodes not there yet, and offers no button; the tables and the topology
 say "Being undone", except on a node that has it back, until `Reverted`.
+`RevertFailed` (operator v0.8.5) means that a node could not be taken back
+and upgrades wait for a person: an error banner with the operator's message
+alone, which has the node, the reason and the ways on. **Accept as it is**
+asks first (what goes on, what the node keeps, the warning about a reboot),
+then writes `confirmed-generation` with the generation the object has now,
+not the one in the confirmation: the undo made a new one. Once it is written
+the banner is an info without the button. No button either while the phase is
+`Applying`: the API server refuses the undo, and an Accept would free no upgrade.
 A bridge or network that is being deleted with its change not kept ("Undo
 now" on an object never confirmed) shows "it is being removed: the change
 is being taken back", also while its confirmation still says `Waiting`,

@@ -387,6 +387,8 @@ describe('PlanView and RolloutPanel', () => {
     render(<PlanView plan={plan} />);
     expect(screen.getByText(/workloads stop while it reboots/)).toBeTruthy();
     expect(screen.getByText('cordon only')).toBeTruthy();
+    expect(screen.getByText(/What saving does: cordon, reboot/)).toBeTruthy();
+    expect(screen.queryByText(/drain/)).toBeNull();
   });
 
   it('shows the rollout per node and pauses it', () => {
@@ -792,7 +794,9 @@ describe('ReviewDialog with the node plan', () => {
           draft,
           ops: buildSpecPatch(base, draft),
           result: { ...base, spec: draft },
-          items: describeChanges(base.spec!, draft, releaseManifestV270().spec!.components!, NEW),
+          items: describeChanges(base.spec!, draft, releaseManifestV270().spec!.components!, NEW, {
+            singleNode: true,
+          }),
           adjustments: [],
           reapplied: [],
         },
@@ -815,8 +819,8 @@ describe('ReviewDialog with the node plan', () => {
         )}
       />
     );
-    expect(screen.getByText(/After saving: drain, reboot/)).toBeTruthy();
-    expect(screen.getByText(/drained and reboots with the new kernel arguments/)).toBeTruthy();
+    expect(screen.getByText(/After saving: cordon, reboot/)).toBeTruthy();
+    expect(screen.getByText(/cordoned and reboots with the new kernel arguments/)).toBeTruthy();
     const apply = screen.getByRole('button', { name: 'Apply changes' }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: /I understand the consequences/ }));

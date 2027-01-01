@@ -867,6 +867,22 @@ def test_settled_waits_for_components_and_pods(tmp_path, capsys):
     assert "calico=Upgrading" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("generation, ready, code", [
+    (3, {"type": "Ready", "status": "True", "observedGeneration": 2}, 1),      # the sync to v2.8.4
+    (3, {"type": "Ready", "status": "True", "observedGeneration": 3}, 0),
+    (3, {"type": "Ready", "status": "True"}, 0),                               # nothing to compare
+    (3, {"type": "Other", "status": "True", "observedGeneration": 2}, 0)])
+def test_settled_waits_until_the_operator_has_seen_the_last_change(tmp_path, capsys, generation, ready, code):
+    d, _ = evidence(tmp_path)
+
+    def change(rm):
+        rm.setdefault("metadata", {})["generation"] = generation
+        rm["status"]["conditions"] = [ready]
+    edit(d, "releasemanifest.json", change)
+    assert node_checks.main(["settled", str(d)]) == code
+    assert ("the operator to see the last change" in capsys.readouterr().out) == (code == 1)
+
+
 def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
     # Every pod can run and be ready before the handover
     # (k4all-crio-bridge-handover.service) moves the early ones. A slow lab
@@ -1495,12 +1511,13 @@ def test_a_sync_run_has_one_job_and_today_s_runs_have_none():
     steps = {s.get("name"): s for s in vm_test_workflow()["jobs"]["plan"]["steps"]}
     sync = steps["The graph and the manifest of the sync"]
     plan = steps["The test graph and the start releases"]
-    assert sync["if"] == "inputs.sync_from != ''" and plan["if"] == "inputs.sync_from == ''"
+    assert sync["if"] == "inputs.sync_from != ''" and plan["if"] == "inputs.sync_from == '' && !inputs.restore"
     assert 'job: "sync"' in sync["run"] and "vm-graph.py sync" in sync["run"]
     assert sync["run"].count("job:") == 1
     assert 'job: "sync"' not in plan["run"]
     outputs = vm_test_workflow()["jobs"]["plan"]["outputs"]
-    assert outputs["matrix"] == "${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix }}"
+    assert outputs["matrix"] == \
+        "${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix || steps.restore.outputs.matrix }}"
 
 
 def test_the_sync_job_installs_the_iso_of_the_image_release():

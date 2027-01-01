@@ -14,8 +14,12 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `HOLD:      cluster patch …` | the components of a cluster patch did not get ready | [A cluster patch sync on HOLD](upgrade-cluster-patches.md#a-cluster-patch-sync-on-hold) |
 | `HOLD:      the node already runs …, but the hop stopped before its step with kubeadm was over` | somebody booted the new release too early | [The new release booted before kubeadm was over](#the-new-release-booted-before-kubeadm-was-over) |
 | `HOLD:      … fatal error creating etcd client …` | etcd came back later than kubeadm waits | [`fatal error creating etcd client`](#fatal-error-creating-etcd-client) |
-| `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the API address is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
+| `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the tool of v2.8.4 or older asked the API address, and that is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
+| `HOLD:      the apiserver of this node (…) … after kubeadm upgrade apply …` | from v2.8.5: the API server of this node did not come back with the new version | [the same part](#apiserver-reports--after-kubeadm-upgrade-apply) |
 | `HOLD:      … Kubernetes does not go back to an older minor …` | the release is no way for this cluster | [A minor that was given up](upgrade-settings.md#a-minor-that-was-given-up) |
+| `HOLD:      … It goes up one minor at a time …` | the release is two Kubernetes minors ahead of the control plane of this node | [The control plane is older than the kubelet](#the-control-plane-is-older-than-the-kubelet) |
+| `Warning:   the control plane of this node runs Kubernetes …` | a restore brought an older Kubernetes than the ISO has | [the same part](#the-control-plane-is-older-than-the-kubelet) |
+| `HOLD:      /boot is too full for …` | the kernel of the new release does not fit on `/boot` | [Room on /boot](upgrade-internals.md#room-on-boot) |
 | `HOLD:` with the name of a thin pool | the pool under `/sysroot` or `/var` is almost full | [A thin pool that is almost full](#a-thin-pool-that-is-almost-full) |
 | `HOLD:      the drain of … would never end` | a PodDisruptionBudget holds a pod | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `HOLD:      the drain of … would refuse the pods that declare no controller` | a pod has no owner that makes it again | [Pods that declare no controller](upgrade-drains.md#pods-that-declare-no-controller) |
@@ -26,8 +30,10 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `Abandoned:` | somebody gave the hop up | nothing, or start it again |
 | `Rollback:` | the node runs an older release than the one it had finished, for example after a `bootc rollback` by hand | nothing. The next plan starts from the release that runs |
 | `Warning:` | something to know about this hop. It goes on. Often a pod asks for more time than the reboot gives it | what the line says, and [VMs on a single node](upgrade-drains.md#vms-on-a-single-node) |
+| `Warning:   the ingress-nginx of k4all 1.x …` | after a restore from 1.x, Traefik cannot be installed, and cluster patches wait for it | [Components of k4all 1.x that need a hand](upgrade-reinstall.md#components-of-k4all-1x-that-need-a-hand) |
 | `Readiness:` | what the k4all-operator found when it checked the drain of this node | [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `Install:   STOPPED:` | the first boot of a new node stopped | [A node that is installed again](upgrade-reinstall.md), or for its network [networking.md](networking.md#the-first-boot-checks-it-from-v272) |
+| `Install:   waits for the join:` | the node is in no cluster. Until it has joined one it takes no automatic update | [join it](add-and-remove-nodes.md#add-a-node), or update it by hand with `sudo k4all-upgrade run` |
 | `bootc busy` | another bootc command runs | [below](#bootc-busy-download-in-progress) |
 
 ## After a HOLD
@@ -141,11 +147,47 @@ lost: the node runs its old release with the old Kubernetes. [etcd comes back to
 late](old-releases.md#etcd-comes-back-too-late-hops-into-v278-and-older) says how to get the node back to work, and for
 which hops there is a way to finish it.
 
+From v2.8.5 the tool gives kubeadm 10 minutes for etcd instead of 2, and tries it twice, so this HOLD means more: look at
+etcd itself first, with `sudo crictl ps -a --name etcd` and `sudo journalctl -u kubelet`.
+
 ## `apiserver reports … after kubeadm upgrade apply`
 
-Only a hop that changes Kubernetes can stop with this message, on a cluster with kube-vip and several control planes.
-Nothing is wrong on the node. When it holds the API address again, `sudo k4all-upgrade clear-hold` and then
-`sudo k4all-upgrade resume` go on.
+Only a hop that changes Kubernetes can stop with this message. Which one it is depends on the release that the hop leaves:
+
+- **`apiserver reports …`: v2.8.4 or older**, on a cluster with several control planes. Nothing is wrong on the node: the
+  tool asked the API address, and another control plane answered. [What to do](old-releases.md#another-control-plane-answers-hops-into-v278-and-older).
+- **`the apiserver of this node (https://…) …`: from v2.8.5.** The tool asks the API server of its own node, at the address in
+  the message, and waits for it for `apiserverReadyTimeoutMinutes`. So after this HOLD look at that API server:
+
+  ```bash
+  sudo crictl ps -a --name kube-apiserver          # does it run, or does it start again and again?
+  sudo crictl logs <the ID in the first column>
+  ```
+
+  When it is back: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`. That asks the same API server again, and
+  does not run `kubeadm` a second time.
+
+## The control plane is older than the kubelet
+
+A restore brings the control plane of the backup, with its Kubernetes. The kubelet comes with the ISO. With an ISO that has
+a newer Kubernetes, the control plane is then older than the kubelet of its node. Kubernetes does not support a kubelet of a
+newer minor, so do not leave it like that for long. From v2.8.5 `status`, and the login of `root` on that control plane,
+say so as long as it lasts.
+
+- **The next hop to a node release brings it up**, before its reboot and like any new Kubernetes, also when that release has the
+  Kubernetes that the kubelet runs already. The bootstrap node goes first, then the other control planes. A cluster patch
+  does not do it.
+- **No command does it at once.** Do not run `kubeadm upgrade apply` by hand: the tool first takes settings out of the cluster
+  that the new Kubernetes does not have.
+- **It goes up one minor at a time.** A hop to a release that is two minors ahead of the control plane stops in HOLD before
+  anything is changed. When there is a release with the minor in between, the hops go through it by themselves. Otherwise
+  wait for one, or install the node once more with the backup from before, and an ISO that has the Kubernetes minor of that
+  backup: v2.2.4 to v2.5.0 have Kubernetes 1.35, the releases from v2.6.0 have 1.36. Then upgrade from there. What changed in
+  the cluster since that backup is lost.
+
+The tools of v2.8.4 and older look at the kubelet only. They say nothing, and leave the control plane as it is when the
+release has the Kubernetes that the kubelet runs already. Such a node first goes to v2.8.5 or later, and its next hop from there
+brings the control plane up.
 
 ## `bootc busy (download in progress)`
 

@@ -18,7 +18,37 @@ answer. The node has to be installed again to restore it.
 Before v2.8.3 the installer said nothing in these cases, and the node was set up
 as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
 of the backup on another machine or on a USB stick before you install a node
-again.
+again. From v2.8.5 only root can read a backup, so `scp` as the user `core` is
+refused. Copy it from your machine with
+`ssh core@NODE sudo cat /var/opt/k4all/backups/FILE > FILE`.
+
+That is so for older backups too. Every boot sets the ones in k4all's own folders
+(`/var/opt/k4all/backups`, `/var/opt/k4all/restore` and
+`/var/lib/k4all/upgrade/backup`) to root and the mode 0600, and `k4all-backup.sh`
+does it for the ones in the folder that it writes to, also when that is one of
+your own. Only files named `k4all-backup-*.tar.gz` change. The installer's copy
+on the new node is readable by root only as well; the file on the stick or the
+disk that it came from stays as it is.
+
+## Which ISO to restore with
+
+Take the ISO of the minor release that the backup is from, in its newest patch, and upgrade from there:
+
+| The backup is from | Install with the ISO of | Why |
+| --- | --- | --- |
+| v2.8 | v2.8.5 or later of v2.8 | an older one [takes the settings back](#the-settings-of-the-cluster-after-a-restore) |
+| an older 2.x | the newest patch of the same minor, and do [the steps before the backup](#the-settings-of-the-cluster-after-a-restore) | a newer ISO jumps over the minor releases in between, and each of them changes something. A cluster of v2.3 with the ISO of v2.8.5, for example, keeps the ingress-nginx that v2.4.0 takes out, next to Traefik |
+| k4all 1.x | v2.8.5 or later | an older one does not read [the settings of 1.x](#the-settings-of-a-backup-of-k4all-1x) |
+
+**Kubernetes does not go forward in a restore.** The control plane comes from the backup and keeps its version, the kubelet has
+the one of the ISO: v2.2.4 to v2.5.0 have Kubernetes 1.35, the releases from v2.6.0 have 1.36. `kubectl version` on the old
+cluster shows what the backup has, k4all 1.8.2 for example 1.35.
+
+- **One minor apart**, as with a backup of 1.35 and the ISO of v2.8.5: the cluster runs, but Kubernetes does not support a kubelet
+  that is newer than the API server. From v2.8.5 the next upgrade to a node release brings the control plane up, and until then
+  `sudo k4all-upgrade status` has a `Warning:`. No command does it at once. More is in [When an upgrade
+  stops](upgrade-stopped.md), under "The control plane is older than the kubelet".
+- **Two minors apart or more:** do not restore with that ISO. No upgrade can bring that control plane up.
 
 ## A restore that fails (from v2.8.0)
 
@@ -55,13 +85,15 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
 - From v2.8.3 a node with a part of a backup on it does not become a new node when
   the archive is gone: the first boot stops again and says so. A node that is
   already set up goes on as it is.
-- Automatic updates do not know that the first boot is stopped. A node that waits
-  longer can take one, and reboot, in the upgrade window
+- From v2.8.5 a node whose first boot is stopped takes no automatic update, with
+  every `mode` of the updates: neither the timer nor the k4all-operator starts one,
+  so the node does not reboot for it. `k4all-upgrade status` and the login say so,
+  and `sudo k4all-upgrade run` still works. The node at the end of this section,
+  whose first boot is long over, takes updates. Before v2.8.5 a stopped node can
+  take one, and reboot, in the upgrade window
   ([#451](https://github.com/gpillon/k4all/issues/451)).
-- A backup of k4all 1.x does not bring back the settings of
-  `/etc/k4all-config.json`, such as the firewall, the proxy and the features.
-  Choose them in the installer as they were
-  ([#452](https://github.com/gpillon/k4all/issues/452)).
+- A backup of k4all 1.x: see
+  [its settings](#the-settings-of-a-backup-of-k4all-1x).
 - From v2.8.3 a restored node keeps the `/etc/k8s-config.yaml` of its backup, with
   the cluster's networks and the names in `certSANs`. Before v2.8.3 it got the
   template of a new node
@@ -81,9 +113,17 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   node's backups next to each other the newest. When that file is not good, the
   node takes no other one by itself, also not from the next folder. It does not
   look on USB drives and data partitions: choose a backup that is there in the
-  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
-  as places where the node finds it by itself; do not count on that
+  installer, under **K4All Storage & Backup**. Before v2.8.5 `k4all-backup.sh`
+  names both as places where the node finds it by itself: it does not
   ([#429](https://github.com/gpillon/k4all/issues/429)).
+- From v2.8.5 a file gets a backup's name only when it is whole. When the disk is
+  full or the script is stopped, `k4all-backup.sh` ends with
+  `No backup was made` and the reason, and leaves no such file. A file
+  `k4all-backup.*.part` is what a power loss left: the next backup in that folder
+  deletes it when it is an hour old. Before v2.8.5 a cut file with a backup's name
+  stays, and the first boot takes it for the newest one: delete it. `gzip -t FILE`
+  tells whether a file is whole
+  ([#428](https://github.com/gpillon/k4all/issues/428)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
@@ -109,9 +149,26 @@ next boot would then restore the newest of the node's own backups in
 
 ## The settings of the cluster after a restore
 
-After a restore of the bootstrap node, its first boot applies two files of that node to the cluster: its
-`/etc/k4all-config.yaml`, and the release of the image it was installed with. A cluster that has changed since its
-installation goes back in two things ([#562](https://github.com/gpillon/k4all/issues/562)):
+A restore of the bootstrap node brings back the whole cluster, with its ClusterConfig and its release. What the first
+boot then does with them depends on the release of the ISO that you install with, not on the one of the backup.
+
+**From v2.8.5 the cluster stays as it was in the backup**
+([#562](https://github.com/gpillon/k4all/issues/562)):
+
+- **Its settings** are those of its ClusterConfig. The node's `/etc/k4all-config.yaml` is not applied to the cluster,
+  also when you edited that file before the backup. It is for the node: its setup and its proxy. The settings of a
+  cluster that runs change only in the ClusterConfig, so you need none of the commands below.
+- **The proxy of the node** is the one that you give for the new installation, in its
+  [kickstart](proxy.md#set-it-at-the-installation). A value of it that you leave out there is the one of the backup.
+  Before v2.8.5 all of it is the backup's.
+- **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
+  components go forward to that release, but [Kubernetes does not](#which-iso-to-restore-with).
+  `journalctl -u fck8s-operator-deploy` says which of the two was done.
+
+A backup of k4all 1.x has no ClusterConfig: the first boot makes it, from the settings below.
+
+**Before v2.8.5** the first boot applies two files of the node to the cluster: its `/etc/k4all-config.yaml`, and the
+release of its image. A cluster that has changed since its installation goes back in two things:
 
 - **Its settings.** What you changed later, in Headlamp or in the ClusterConfig, has the value of the installation again.
   An add-on that you turned on later is removed. The operator refuses that while something of yours needs the add-on,
@@ -120,7 +177,8 @@ installation goes back in two things ([#562](https://github.com/gpillon/k4all/is
   components are `Failed` with `not downgrading`. `k4all-upgrade status` shows the older release and no error. The patch
   comes back in the next maintenance window.
 
-**Before the backup**, write the cluster's settings into the file that the backup takes along. On the bootstrap node:
+So restore a cluster of v2.8 with the ISO of v2.8.5 or later. For [an older ISO](#which-iso-to-restore-with), write the
+cluster's settings into the file that the backup takes along, **before the backup**. On the bootstrap node:
 
 ```bash
 sudo -i
@@ -139,8 +197,9 @@ cat /root/k4all-config.yaml > /etc/k4all-config.yaml
 k4all-backup.sh
 ```
 
-**After the restore**, wait until `/opt/k4all/operator-deployed.done` exists, and take the patch again without waiting for
-the maintenance window. It is the update that the window would install, so it can also be a newer one, with a reboot:
+**After the restore**, also only with an ISO before v2.8.5, wait until `/opt/k4all/operator-deployed.done` exists, and
+take the patch again without waiting for the maintenance window. It is the update that the window would install, so it can
+also be a newer one, with a reboot:
 
 ```bash
 sudo k4all-upgrade run --yes
@@ -148,6 +207,66 @@ sudo k4all-upgrade run --yes
 
 When the backup was made without the first step, set again what you had changed, in Headlamp or in the ClusterConfig.
 An add-on that was removed is installed again when you turn it on.
+
+## The settings of a backup of k4all 1.x
+
+k4all 1.x keeps the settings of a node in `/etc/k4all-config.json`. From v2.8.5 the restore writes them into the node's
+`/etc/k4all-config.yaml`, over the ones that you chose in the installer
+([#452](https://github.com/gpillon/k4all/issues/452)). `journalctl -u fck8s-restore` names each of them:
+
+| Settings | From |
+| --- | --- |
+| The CNI, the firewall, Virtualization, Argo CD, the API address and its high availability | the backup. One that the backup does not have is what 1.x did without it |
+| The proxy | the [kickstart](proxy.md#set-it-at-the-installation) of the new installation. What you leave out there is the one of the backup |
+| The networks of the pods and the Services | the backup's `/etc/k8s-config.yaml`, where 1.x has them |
+| What 1.x has no setting for, such as the ingress, Rook and NFS | the new installation. Two defaults for new clusters are not applied to the cluster: `maxPods: 250` and the metadata service of the VMs |
+| The CNI of a control plane or a worker that joins | nowhere: it is the bootstrap node's choice |
+
+- **Left out, and named in the log:** what 2.x has no setting for, such as `disk`, `networking.iface` and
+  `features.gateway`, and a value that 2.x does not know, such as `short` for `apiEndPointUseHostName`. The restore goes on.
+  The disk is the one of the new installation, and the network comes from the backup's NetworkManager connections.
+- **`autoJoin` is left out too:** join the node with `join_cluster.sh` and a new code.
+- **A `k4all-config.json` that cannot be read** leaves the settings of the installer, with a `WARNING` in the log.
+- **Kubernetes stays the one of the backup** until [the next upgrade](#which-iso-to-restore-with).
+- The components that the cluster already runs stay `Unmanaged`: the operator does not touch them. Two of them need a hand:
+  [below](#components-of-k4all-1x-that-need-a-hand).
+
+Before v2.8.5 the choices of the installer win. Choose there what the old node had:
+`tar -xzf BACKUP -O ./config/k4all-config.json` shows it.
+
+**The backup script is not on a node of k4all 1.x.** Take the one of k4all 2.x, on the old node:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/gpillon/k4all/main/bootc/overlay/usr/local/bin/k4all-backup.sh
+sudo bash k4all-backup.sh
+```
+
+### Components of k4all 1.x that need a hand
+
+**Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later**, and every ISO from v2.2.4 on has Linux 7.3:
+see [the versions that start](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium). Its log says
+`failed to probe helper`, and the first boot waits: `No node is Ready and schedulable`. Cilium 1.19.8 starts. On the restored
+node:
+
+```bash
+sudo -i
+export KUBECONFIG=/etc/kubernetes/admin.conf
+helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version 1.19.8 --reset-then-reuse-values
+```
+
+The first boot then goes on by itself. With `--reuse-values` the old image stays. A Cilium older than 1.19 goes up one minor
+at a time, so do that before the backup: the links are in
+[networking.md](networking.md#to-hand-cilium-to-k4all-from-v271).
+
+**The ingress-nginx of k4all 1.x keeps serving, and Traefik stays `Failed`** with `IngressClass "nginx" ... exists`. A cluster
+patch waits for Traefik too. k4all does not uninstall ingress-nginx by itself. From v2.8.5 `sudo k4all-upgrade status` has a
+`Warning:` with the command as long as it is so, and `journalctl -u fck8s-operator-deploy` has it too. To change over,
+uninstall ingress-nginx. Within some minutes the operator installs [Traefik](addons/traefik.md), which also serves Ingresses
+of the class `nginx`. Until then no Ingress answers:
+
+```bash
+helm -n ingress-nginx uninstall ingress-nginx
+```
 
 ## The operator is not set up (from v2.8.0)
 

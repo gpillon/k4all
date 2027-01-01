@@ -20,7 +20,7 @@ import yaml
 from conftest import REPO, ku, release
 from older_stream_repo import Repository
 from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
-from release_planner import cluster_patches, given_up
+from release_planner import cluster_patches, given_up, rehearsal_pins
 from test_graph import RELEASE_MANIFEST_PATH, missing_tag, rp
 
 BOOTC = os.path.join(REPO, "bootc")
@@ -130,11 +130,12 @@ def test_no_floating_downloads_in_the_image_build():
 
 def test_operator_version_is_a_release_tag():
     # "latest" makes operator v0.1.x replace itself with each new stable
-    # operator release, outside any k4all upgrade.
+    # operator release, outside any k4all upgrade. A rehearsal may pin a test build.
     with open(os.path.join(BOOTC, "overlay", "usr", "local", "share",
                            "k4all-release.yaml"), encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
-    version = doc["spec"]["components"]["k4all-operator"]["version"]
+    version = rehearsal_pins.final_version(
+        REPO, "k4all-operator", doc["spec"]["components"]["k4all-operator"]["version"])
     assert re.fullmatch(r"v\d+\.\d+\.\d+", version), version
     _, text = containerfile_args()
     assert "releases/latest/download/install.yaml" not in text
@@ -185,13 +186,14 @@ def operator_of(notes):
     return found and ku.parse_version(found[1])
 
 
-def may_pin(doc, pinned, tags):
+def may_pin(doc, pinned, tags, test_build=False):
     """Whether main may pin the operator ``pinned``, with releases.yaml ``doc``. tags: of
     the releases. One that is listed and has no tag is being prepared: it brings what
-    main pins, so it has to name that."""
+    main pins, so it has to name that. test_build: a rehearsal pins a test build of
+    ``pinned``, which may be newer than the operator that the release names so far."""
     wanted = ku.parse_version(pinned)
     last = last_sync(doc)
-    if last and last[0] not in tags:
+    if last and last[0] not in tags and not test_build:
         return wanted == operator_of(last[1])
     named = [operator_of(sync[1]) for sync in (last_sync(doc), withdrawn_sync(doc)) if sync]
     return wanted in named or (named[0] is not None and wanted > named[0])
@@ -218,7 +220,9 @@ def test_the_pinned_operator_comes_with_a_sync():
                           text=True, check=True).stdout.split()
     if not tags:
         missing_tag("v2.8.0")       # nobody knows which release is being prepared
-    assert may_pin(doc, pinned, tags), (last_sync(doc), withdrawn_sync(doc), pinned)
+    final = rehearsal_pins.final_version(REPO, "k4all-operator", pinned)
+    assert may_pin(doc, final, tags, test_build=final != pinned), \
+        (last_sync(doc), withdrawn_sync(doc), pinned)
 
 
 @pytest.mark.parametrize("blocked, pinned, right", [
@@ -243,6 +247,16 @@ def test_a_release_that_is_prepared_names_the_operator_that_main_pins(pinned, ri
            "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0",
                                "notes": "It has k4all-operator v0.8.1."}]}
     assert may_pin(doc, pinned, ["v2.8.0"]) is right
+
+
+@pytest.mark.parametrize("tests, right", [("v0.8.1", True), ("v0.8.2", True), ("v0.8.0", False)])
+def test_a_rehearsal_may_try_an_operator_that_the_release_does_not_name_yet(tests, right):
+    # its test build comes before the published version, which the release will name
+    doc = {"releases": [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45,
+                                syncManifest=True, notes="k4all-operator v0.8.0")],
+           "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0",
+                               "notes": "It has k4all-operator v0.8.1."}]}
+    assert may_pin(doc, tests, ["v2.8.0"], test_build=True) is right
 
 
 @pytest.mark.parametrize("releases, gone, found", [
@@ -922,6 +936,14 @@ def test_crio_finds_the_container_policy_on_fedora_45():
     text = read(BOOTC, "Containerfile")
     assert "for f in policy.json registries.conf" in text
     assert 'ln -s "../../usr/share/containers/$f" "/etc/containers/$f"' in text
+
+
+def test_no_device_trees_in_the_image():
+    # ostree copies /usr/lib/modules/<kernel>/dtb to /boot with every kernel:
+    # 106 MB on arm64. After the packages: one of them could bring a kernel.
+    packages, rest = read(BOOTC, "Containerfile").split("dnf clean all", 1)
+    assert "\nRUN rm -rf /usr/lib/modules/*/dtb/*\n" in rest
+    assert "dnf install" not in rest and "dtb" not in packages
 
 
 def test_lvm_setup_keeps_thick_volumes():
