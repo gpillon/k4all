@@ -1,3 +1,0 @@
-class: node
-preReboot: false
-summary: "An upgrade no longer stops when a component waits behind another one whose uninstall is refused, as with virtual machines left."
