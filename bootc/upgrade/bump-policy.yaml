@@ -381,7 +381,8 @@ components:
       "0.8.1": *operator-0-8
       "0.8.2": *operator-0-8
       "0.8.3": *operator-0-8
-      "0.8.4": the images that it starts by itself are named in its `install.yaml`
+      "0.8.4": &operator-names-them the images that it starts by itself are named in its `install.yaml`
+      "0.8.5": *operator-names-them
     nodeImage: true
     byHand: >-
       the images that the operator starts by itself, in `moreImages` of
