@@ -1467,7 +1467,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.4"   # same tag as k4all-operator
+      version: "v0.8.5"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1817,7 +1817,18 @@ spec:
       # (k4all-operator#245). The helper pods' image is for amd64 and arm64,
       # with a fixed digest (k4all-operator#208). The CRDs change in their
       # texts, in two printed columns, and in optional fields of the status.
-      version: "v0.8.4"
+      # v0.8.5 (k4all v2.8.5): a pod that nothing makes again leaves a drain only
+      # with an Accept of its own (k4all-operator#232), and the drain waits for
+      # Ceph (k4all-operator#266). An undo of a network change that failed says
+      # so, and holds the upgrade until somebody decides (k4all-operator#212,
+      # k4all-operator#218). A bridge deleted while its card was away is not
+      # forgotten (k4all-operator#280), and the node's main connection may be any
+      # kind of interface (k4all-operator#221). A hop that has begun goes on
+      # without the upgrade graph. A node that was not installed with k4all is
+      # external: its operating system is left alone (k4all-operator#308). The
+      # status says what the operator does while it does it. The CRDs change in
+      # their texts, and in one more state of a network change (RevertFailed).
+      version: "v0.8.5"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
