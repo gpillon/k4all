@@ -1,0 +1,31 @@
+{
+ "format": 1,
+ "id": "updates/merged-dbb1cddfc2",
+ "kind": "updates-merged",
+ "time": "2027-01-01T17:44:02Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/649",
+ "recorded": "2027-01-01T17:46:43Z",
+ "later": false,
+ "data": {
+  "changes": [
+   {
+    "name": "argocd",
+    "from": "10.20.13",
+    "to": "10.20.14",
+    "package": true,
+    "step": false
+   },
+   {
+    "name": "traefik",
+    "from": "43.3.1",
+    "to": "43.4.0",
+    "package": true,
+    "step": false
+   }
+  ],
+  "prepared": "automation"
+ },
+ "ai": null
+}
