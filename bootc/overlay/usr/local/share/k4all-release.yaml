@@ -176,7 +176,7 @@ spec:
       # a chart's CRDs alone at an upgrade. Traefik logs a warning about
       # post-quantum key exchange at each configuration update: it is not an
       # error. The pods restart once.
-      version: "43.3.1"
+      version: "43.4.0"
       repo: "https://traefik.github.io/charts"
       chart: traefik
       namespace: traefik
@@ -1549,7 +1549,7 @@ spec:
       # commands in the repo-server). From 3.6.6 its Helm 4.3.3 refuses a
       # $ref to another file or URL in a chart's values.schema.json; from
       # 3.6.4 a diff leaves out what resource.selectors filters out.
-      version: "10.20.13"
+      version: "10.20.14"
       repo: "https://argoproj.github.io/argo-helm"
       chart: argo-cd
       namespace: argocd
