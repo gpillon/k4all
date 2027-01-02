@@ -1,0 +1,3 @@
+class: node
+preReboot: true
+summary: "The documentation says which network cards Cilium uses when additionalDevices is set."
