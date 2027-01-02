@@ -333,7 +333,8 @@ describe('ReviewDialog', () => {
     render(<ReviewDialog flow={flow} title="Apply" />);
     expect(screen.getByText(/Installs argocd/)).toBeTruthy();
     expect(screen.getByText(/applies these components again/)).toBeTruthy();
-    expect(screen.getByText(/NodePort 32323/)).toBeTruthy();
+    // The operator keeps every name of the dashboard when it applies Headlamp again.
+    expect(screen.queryByText(/resets its Ingress/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
     expect(flow.apply).toHaveBeenCalled();
   });

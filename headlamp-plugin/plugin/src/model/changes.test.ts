@@ -16,7 +16,7 @@ import {
   releaseManifestV272,
 } from './fixtures';
 import { setIn } from './objects';
-import { setOverride, setTraefik } from './settings';
+import { type Draft, setOverride, setTraefik } from './settings';
 
 const base = () => defaultClusterConfig().spec!;
 const components = () => releaseManifest().spec!.components!;
@@ -142,6 +142,20 @@ describe('describeChanges', () => {
       to: '192.168.1.240',
       severity: 'warning',
     });
+  });
+
+  it('says which name the dashboard has after a change of the Traefik address', () => {
+    const says = (from: Draft, ip: string) =>
+      describeChanges(from, setTraefik(from, { dedicatedIP: ip }), components())[0].consequence;
+    const withIP = setTraefik(base(), { dedicatedIP: '192.168.1.240' });
+    expect(says(base(), '192.168.1.240')).toContain(
+      'The dashboard moves to dashboard.192.168.1.240.nip.io.'
+    );
+    expect(says(withIP, '')).toContain('moves to dashboard.<ingress IP>.nip.io.');
+    const own = says(setIn(base(), ['ingress', 'domain'], 'apps.example.com'), '192.168.1.240');
+    expect(own).toContain('must be updated, the one of dashboard.apps.example.com too.');
+    expect(own).toContain('also answers on dashboard.192.168.1.240.nip.io.');
+    expect(own).not.toContain('moves to');
   });
 
   it('names the traefik key on a config that still has the nginx key', () => {

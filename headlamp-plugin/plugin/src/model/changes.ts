@@ -322,6 +322,10 @@ export function describeChanges(
   const tBase = effectiveTraefik(base);
   const tDraft = effectiveTraefik(draft);
   if (tBase.dedicatedIP !== tDraft.dedicatedIP) {
+    // The operator writes the dashboard's names from v0.9.0 on: the nip.io one
+    // follows the ingress address, a domain of the admin's stays.
+    const nipHost = `dashboard.${tDraft.dedicatedIP || '<ingress IP>'}.nip.io`;
+    const domain = draft.ingress?.domain;
     add({
       key: 'ingress.traefik.dedicatedIP',
       label: 'Traefik address',
@@ -330,9 +334,11 @@ export function describeChanges(
       severity: 'warning',
       consequence:
         'Traefik is re-deployed on the new address: routes are down for a few seconds, and DNS records ' +
-        'pointing at the old address must be updated. The dashboard nip.io route is generated on the nodes ' +
-        'from /etc/k4all-config.yaml and keeps the old address: reach Headlamp through its FQDN route or ' +
-        'NodePort 32323 afterwards.',
+        'pointing at the old address must be updated' +
+        (domain
+          ? `, the one of dashboard.${domain} too. The dashboard also answers on ${nipHost}. `
+          : `. The dashboard moves to ${nipHost}. `) +
+        'If this page does not answer afterwards, reach Headlamp there or on NodePort 32323.',
     });
   }
   if (tBase.isDefault !== tDraft.isDefault) {

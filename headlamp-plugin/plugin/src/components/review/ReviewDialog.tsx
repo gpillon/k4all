@@ -183,14 +183,6 @@ export function ReviewDialog({ flow, title, warnings = [], extra }: ReviewDialog
                 <AlertTitle>After saving, k4all-operator applies these components again</AlertTitle>
                 {reviewData.reapplied.join(', ')}. Their workloads only restart where the rendered
                 manifests change.
-                {reviewData.reapplied.includes('headlamp') && (
-                  <Typography variant="body2" sx={{ mt: 1 }}>
-                    Re-applying headlamp resets its Ingress to{' '}
-                    <Mono>dashboard.&lt;node-ip&gt;.nip.io</Mono>
-                    {'; '}if you reach this dashboard through another host name, keep NodePort 32323
-                    at hand.
-                  </Typography>
-                )}
               </Alert>
             )}
             {warnings.length > 0 && (
