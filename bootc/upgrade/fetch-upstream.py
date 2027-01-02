@@ -13,14 +13,15 @@ The network side of bump detection: it applies no rule. It writes
     date        UTC, to the second; null when the source gives none
     appVersion  Helm repositories: the version of the application
     prerelease  GitHub
-    url         GitHub: the page of the release
+    url         GitHub and PyPI: the page of the release
     digest      registries: what the tag points to
 
 Sources: helm:REPOSITORY_URL#CHART, github:OWNER/REPO (releases, no drafts;
 GH_TOKEN is used when set), oci:quay.io/REPOSITORY (the date is the last
 push of the tag) and oci:ghcr.io/REPOSITORY (it tells no push date: the date
 is the one its publisher wrote in the image; only for the tags from the
-oldest version asked for up, as each one takes a few requests). A rate limit
+oldest version asked for up, as each one takes a few requests), pypi:PACKAGE
+(without the versions that were withdrawn). A rate limit
 is waited out (github_api.py). A source that fails becomes an error in the
 file: the planner reports it as "could not check". Exit 1 only without any
 file.
@@ -203,7 +204,14 @@ def oci(repo, wanted, get):
     return REGISTRIES[host](path, wanted, get)
 
 
-KINDS = {"helm": helm, "github": github, "oci": oci}
+def pypi(package, wanted, get):
+    releases = json.loads(get("https://pypi.org/pypi/%s/json" % package))["releases"]
+    return [{"version": version, "date": rfc3339(files[0]["upload_time_iso_8601"]),
+             "url": "https://pypi.org/project/%s/%s/" % (package, version)}
+            for version, files in releases.items() if files and not files[0]["yanked"]]
+
+
+KINDS = {"helm": helm, "github": github, "oci": oci, "pypi": pypi}
 
 
 def reason(exc):
