@@ -9,11 +9,13 @@ Prints one line for each thing that stands in the way:
     (release/..., release-...), and an open pull request that adds a version to
     releases.yaml or comes from such a branch: somebody makes a release by hand, and
     that one goes first. The release bot's own pull request and entry do not count. One of
-    an author who cannot write here does not either, and a line says that it is left out.
+    an author who cannot write here does not either, and a line says that it is left out;
+  - an open pull request with the versions that a person asked the cluster track for
+    (take_now.py): a release now would come without them.
 
 Exit 0 when nothing does, 3 when something does, and 1 when a person has to look, or when
-a fact is missing. That is for a tag, a pull request and an entry after 8 days, for a
-branch and a draft after 28, and at once for an entry that the release bot made and
+a fact is missing. That is for a tag, a pull request and an entry after 8 days, for what a
+person asked for after 14, for a branch and a draft after 28, and at once for an entry that the release bot made and
 somebody changed. The facts are of bootc/upgrade/cut-facts.sh (release_planner/cut.py has
 their format).
 """

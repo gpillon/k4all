@@ -51,7 +51,7 @@ def held_back(bump, holds, today):
             out.append((update, "out of line, and " + update["why"]))
         else:
             not_yet.append((update, "not yet: " + update["why"]))
-    return ["%s %s → %s, %s" % (_name(update), update["from"], update["to"], why)
+    return ["%s, %s" % (move_of(update), why)
             for update, why in out + not_yet if update["track"] == "cluster"]
 
 
@@ -119,9 +119,12 @@ def _name(update):
     return update["name"] + (" (upgrade path step)" if step else "")
 
 
+def move_of(update):
+    return "%s %s → %s" % (_name(update), update["from"], update["to"])
+
+
 def _moves(group):
-    return ", ".join("%s %s → %s" % (_name(update), update["from"], update["to"])
-                     for update in group["updates"])
+    return ", ".join(map(move_of, group["updates"]))
 
 
 def title(groups):
@@ -140,9 +143,8 @@ def cell(text):
     return "`%s`" % re.sub(r"[`|\s]+", " ", printable).strip()
 
 
-def body(groups, left, held, unchecked, run_url):
-    """The pull request's text. left: reasons of what stays with a human;
-    held: the lines of `held_back`; unchecked: the names that could not be checked."""
+def table(groups):
+    """Each update, with its dates and a link to upstream's notes, in Markdown."""
     rows = []
     for update in (update for group in groups for update in group["updates"]):
         app = update.get("app") or {"from": None, "to": None}
@@ -153,11 +155,17 @@ def body(groups, left, held, unchecked, run_url):
             _name(update), ", needs the lab" if update["lab"] else "", old, new,
             update["released"][:10],
             "[notes](%s)" % update["notes"] if update["notes"] else "none"))
+    return ("| Component | From | To | Released | Upstream |\n|---|---|---|---|---|\n"
+            + "\n".join(rows))
+
+
+def body(groups, left, held, unchecked, run_url):
+    """The pull request's text. left: reasons of what stays with a human;
+    held: the lines of `held_back`; unchecked: the names that could not be checked."""
     parts = ["The cluster track moves these pins inside their lines. Each version is at least "
              "%d days old, and pins that belong together move together."
              % bumps.MINIMUM_AGE_DAYS,
-             "| Component | From | To | Released | Upstream |\n|---|---|---|---|---|\n"
-             + "\n".join(rows)]
+             table(groups)]
     if left:
         parts.append("Not in this pull request, because a human is needed:\n\n"
                      + "\n".join("- " + one_line(reason) for reason in left))

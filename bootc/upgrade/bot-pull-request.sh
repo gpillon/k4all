@@ -6,6 +6,9 @@
 # "release-planner.py bot-pull-request" decides; this script only fetches what
 # GitHub has of the bot's branches and applies the decision. No push goes over a
 # commit that this run did not see: push of bot-lib.sh.
+# TAKE_NOW, the input take_now of the workflow, names the components that a person asked for.
+# Then it is about another pull request, from the branch bot/take-now
+# (release_planner/take_now.py), and the one of the track stays as it is.
 # It never tags, and never merges (bot-merge.sh does). When a person turned
 # GitHub's auto-merge on, an update turns it off first: that yes was for the
 # lines before it.
@@ -30,11 +33,12 @@ trap 'rm -rf "$WORK"' EXIT
 
 decide() {
   python3 "$UPGRADE/release-planner.py" bot-pull-request --bump "$BUMP/bump.json" \
-    --github "$WORK" "$@"
+    --github "$WORK" --take-now "$TAKE_NOW" "$@"
 }
 field() { jq -r ".$1 // empty" "$WORK/decision.json"; }
 
-bot_branches "$CLUSTER_BRANCHES"
+TAKE_NOW="${TAKE_NOW:-}"
+if [ -n "$TAKE_NOW" ]; then bot_branches "$TAKE_NOW_BRANCHES"; else bot_branches "$CLUSTER_BRANCHES"; fi
 status=0
 if [ "$2" = dry-run ]; then
   decide --dry-run | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || status=$?
@@ -62,7 +66,7 @@ commit_bump() {
   # The planner makes the manifest again from the moves. The one in BUMP_DIR is
   # only compared with it: the job that made it runs other people's code.
   if ! python3 "$UPGRADE/release-planner.py" cluster-bump apply --bump "$BUMP" \
-      --repo . --verdict "$WORK/apply.json"; then
+      --take-now "$TAKE_NOW" --repo . --verdict "$WORK/apply.json"; then
     if [ -f "$WORK/apply.json" ]; then mv "$WORK/apply.json" "$VERDICT"; fi
     exit 1
   fi

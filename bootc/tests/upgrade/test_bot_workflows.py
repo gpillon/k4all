@@ -10,7 +10,7 @@ import yaml
 
 from planner import UPGRADE
 from test_lab_workflow import WORKFLOWS, triggers
-from release_planner import answers, bot_branches, bot_owned, in_flight, ready
+from release_planner import answers, bot_branches, bot_owned, in_flight, ready, take_now
 
 HOSTED = re.compile(r"ubuntu-(latest|\d\d\.\d\d)(-arm)?")
 SECRET = "K4ALL_BOT_PRIVATE_KEY"
@@ -287,6 +287,7 @@ def test_the_facts_are_of_the_branch_that_the_planner_names():
 
 def test_the_scripts_know_the_names_that_the_planner_gives():
     kinds = {"CLUSTER_BRANCHES": BRANCH, "RELEASE_BRANCHES": in_flight.BRANCH,
+             "TAKE_NOW_BRANCHES": take_now.BRANCH,
              "NODE_BRANCHES": in_flight.BRANCHES["node"],
              "ANSWER_BRANCHES": answers.BRANCH, "UPDATE_BRANCHES": ready.PREFIX + "metallb"}
     assert BRANCH == bot_owned.BRANCH
@@ -356,14 +357,16 @@ def test_a_second_run_of_the_cluster_track_waits_for_the_first():
     # it must not cut the merge in the middle. A dry run has a group of its own: in the
     # same one it would cancel a run of Monday that waits
     assert yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["concurrency"] == {
-        "group": "${{ %s && 'cluster-track' || 'cluster-track-dry-run' }}" % WRITES,
+        "group": "${{ %s && (inputs.take_now && 'cluster-track-take-now' || 'cluster-track') || "
+                 "'cluster-track-dry-run' }}" % WRITES,
         "cancel-in-progress": False}
 
 
 def test_a_dry_run_is_no_run_of_the_track():
     # it would hide that the track stopped: the facts leave it out, by its name
-    assert yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["run-name"] == \
-        "${{ %s && 'Cluster track' || 'Cluster track, dry run' }}" % WRITES
+    assert yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["run-name"] == (
+        "${{ format('Cluster track{0}{1}{2}', inputs.take_now && ', a person asked for ' || '', "
+        "inputs.take_now, !(%s) && ', dry run' || '') }}" % WRITES)
     for name in ("status-facts.sh", os.path.join("watch-facts", "last-runs.sh")):
         with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
             assert 'select((.display_title // "") | endswith(", dry run") | not)' in fh.read()
@@ -381,7 +384,7 @@ def texts_of_the_bot():
     texts = {"cluster-track.yaml": WORKFLOWS["cluster-track.yaml"]}
     for name in ("bot-pull-request.sh", "bot-merge.sh", "bot-owned-facts.sh", "bot-lib.sh",
                  "release-pull-request.sh", "cut-facts.sh", "cut-release.sh", "chart-facts.sh",
-                 "image-facts.sh", "promote-facts.sh", "wait-for-checks.sh",
+                 "image-facts.sh", "promote-facts.sh", "wait-for-checks.sh", "take-now-facts.sh",
                  os.path.join("watch-facts", "upstream.sh")):
         with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
             texts[name] = fh.read()

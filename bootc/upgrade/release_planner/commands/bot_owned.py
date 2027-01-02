@@ -9,7 +9,10 @@ The four steps of a run of the cluster track, after it wrote the pull request:
            when SHA is not the last commit of the bot's open pull request, which
            GitHub may also say for a moment after the push.
   judge    --facts DIR --written SHA --now TIME --decision FILE [--verdict FILE]
-           may the bot merge it? Without the bot's key, once the checks ended.
+           [--take-now NAMES]
+           may the bot merge it? Without the bot's key, once the checks ended. With
+           NAMES, the components that a person asked for, the facts are about the pull
+           request of take_now.py, and the answer is always no: a person merges it.
   confirm  --facts DIR --told FILE --now TIME --attempt N --run-url URL
            --decision FILE [--verdict FILE]
            the same again, right before the merge, by the job that has the
@@ -69,11 +72,12 @@ import datetime
 import json
 import os
 
-from release_planner import bot_owned, cluster_patches, cluster_track, error, in_flight, verdict
+from release_planner import bot_owned, cluster_patches, cluster_track, error, in_flight, take_now
+from release_planner import verdict
 from release_planner.commands import bump
 from release_planner.facts import FactError, Facts
 from release_planner.manifest_edit import EditError
-from release_planner.policy import MANIFEST, POLICY, PolicyError, load_auto_merge
+from release_planner.policy import MANIFEST, POLICY, PolicyError, load_auto_merge, load_policy
 
 HELP = "decide whether the release bot merges its own pull request"
 TITLE = "Merge of the bot's pull request"
@@ -108,6 +112,8 @@ def add_arguments(parser):
         mode.add_argument("--facts", required=True, metavar="DIR")
         if name in ("ended", "judge"):
             mode.add_argument("--written", required=True, metavar="SHA")
+        if name == "judge":
+            mode.add_argument("--take-now", default="", metavar="NAMES")
         if name in ("confirm", "refused"):
             mode.add_argument("--told", required=True, metavar="FILE")
         if name in ("judge", "confirm"):
@@ -188,9 +194,13 @@ def _fragment(facts):
     return ["its change fragment is not the one that the bot writes"]
 
 
-def _lines(facts, updates):
-    """updates: the output of `bump` for the tree that the branch was made on."""
+def _lines(facts, updates, asked):
+    """updates: the output of `bump` for the tree that the branch was made on. asked: the only
+    components that may be in it, or () for all."""
     groups, _ = cluster_track.choose(updates)
+    if asked:
+        groups = [group for group in groups
+                  if all(update["name"] in asked for update in group["updates"])]
     return bot_owned.wrong_lines(read_text(facts, "base/" + MANIFEST),
                                  read_text(facts, "head/manifest.yaml"), groups)
 
@@ -217,8 +227,9 @@ def read_forgotten(facts, pull, now):
 
 
 # --- the verdict --------------------------------------------------------------------
-def _look(facts, pull, written, now, remake):
-    """The Look. remake: make the bump again too, from upstream's versions."""
+def _look(facts, pull, written, now, remake, asked=()):
+    """The Look. remake: make the bump again too, from upstream's versions. asked: the components
+    that a person asked for, when it is that pull request."""
     unknown, lines = [], []
 
     def ask(check, *args):
@@ -226,7 +237,8 @@ def _look(facts, pull, written, now, remake):
         unknown.extend(unread)
         return found
 
-    others = ask(bot_owned.wrong_pull, pull) + bot_owned.wrong_head(pull, written)
+    others = ask(bot_owned.wrong_pull, pull, take_now.BRANCH if asked else bot_owned.BRANCH)
+    others += bot_owned.wrong_head(pull, written)
     others += ask(read_commits, facts, pull)
     before = len(unknown)
     files = ask(_files, facts, pull)
@@ -234,19 +246,20 @@ def _look(facts, pull, written, now, remake):
     if not files and len(unknown) == before:    # else a text is blamed for what its file is
         others += ask(_fragment, facts)
     if remake:
-        updates, unread = checked(bump.decide, _tree(facts, "base"), "upstream.json")
+        updates, unread = checked(bump.decide, _tree(facts, "base"), "upstream.json", asked)
         unknown += unread
         if updates:
-            others += ask(_lines, facts, updates)
+            others += ask(_lines, facts, updates, asked)
             lines = ["could not check the updates of %(name)s: %(error)s" % each
-                     for each in updates["errors"]]
+                     for each in updates["errors"] if not asked or each["name"] in asked]
     others += ask(_main, facts)
     others += ask(lambda: bot_owned.wrong_rules(facts.json("rules.json")))
     owned = not others and not unknown
     if owned:
         lines.insert(0, "#%d is bot-owned: the bot wrote every changed line%s."
                      % (pull["number"], ", and would write the same today" if remake else ""))
-    releases = ask(_releases, facts, now)
+    # who merges what somebody asked for decides that too
+    releases = [] if asked else ask(_releases, facts, now)
     return owned, Look(
         bot_owned.short(others) + [why for why, hangs in releases if hangs],
         [why for why, hangs in releases if not hangs],
@@ -285,16 +298,34 @@ def weigh(pull, look, merges, again=bot_owned.AGAIN):
     return merge, text, red, lines
 
 
-def judge(facts, written, now):
-    """(the decision, red reasons, lines)."""
+def _asked_for(pull, look, asked):
+    """(red reasons, lines) about the pull request with what a person asked for. Nothing here can
+    be a yes. Red is what has to be repaired before that person merges it."""
+    name = "#%d" % pull["number"]
+    return (["could not check %s: %s" % (name, text) for text in look.unknown]
+            + ["%s: %s" % (name, reason) for reason in look.checks],
+            ["%s waits for a person: %s." % (name, take_now.never(", ".join(asked)))]
+            + ["%s: %s" % (name, reason) for reason in look.others]
+            + ["Somebody stopped %s: %s." % (name, how) for how in look.stopped]
+            + look.lines)
+
+
+def judge(facts, written, now, text_of_names=""):
+    """(the decision, red reasons, lines). text_of_names: the input `take_now`."""
     decision = {"number": None, "head": None, "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "owned": False, "merge": False, "text": None}
     try:
         pull = read_pull(facts)
-    except FactError as exc:
+        asked = take_now.names(text_of_names, load_policy(_tree(facts, "base").repo_path(POLICY))) \
+            if text_of_names and pull else ()
+    except (FactError, PolicyError, take_now.AskedError) as exc:
         return decision, ["could not check the open pull request of the bot: %s" % exc], []
     if pull is None:
         return decision, [], ["The bot has no open pull request."]
+    if asked:
+        owned, look = _look(facts, pull, written, now, True, asked)
+        decision.update(number=pull["number"], head=pull["head"], owned=owned)
+        return (decision, *_asked_for(pull, look, asked))
     owned, look = _look(facts, pull, written, now, True)
     merge, text, red, lines = _weigh(facts, pull, look)
     decision.update(number=pull["number"], head=pull["head"], owned=owned, merge=merge, text=text)
@@ -426,7 +457,7 @@ def run(args):
         print(text)
         return code
     if args.mode == "judge":
-        decision, red, lines = judge(facts, args.written, args.now)
+        decision, red, lines = judge(facts, args.written, args.now, args.take_now)
     elif args.mode == "confirm":
         decision, red, lines = confirm(facts, args.told, args.now, args.attempt, args.run_url)
     else:

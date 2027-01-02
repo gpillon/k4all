@@ -1058,6 +1058,7 @@ and what a person can do:
 | an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
 | an entry on `main` that a person wrote and that has no tag | 8 days |
 | the label `hold` on the release pull request of the bot, a review that asks for changes, or when somebody made it a draft | 2 weeks |
+| an open pull request of the bot with [versions that a person asked for](#take-a-version-before-it-is-7-days-old) | 2 weeks |
 | a branch `release/v2.8.3` or `release-v2.8.3` with no pull request that counts, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
 | a [given-up minor](#giving-up-a-minor), until the next minor is Latest, since the `date` of its entry | 4 weeks |
@@ -1073,8 +1074,9 @@ says it of an App. Close such a pull request when it is not for a release.
 
 A release that a person makes always goes first, and the track touches nothing of it. Its
 own open release pull request is then an old one, and the bot closes it with a comment. It
-does the same when nothing is left to ship. The summary of each run says what it waits for
-and since when. The same is in `decision.json` of the run's artifact `release`, as `waits`.
+does the same while versions that a person asked for wait, and when nothing is left to ship. The
+summary of each run says what it waits for and since when. The same is in `decision.json` of the
+run's artifact `release`, as `waits`.
 
 **What makes the run red**, with the issue of the track:
 
@@ -1160,6 +1162,47 @@ python3 bootc/upgrade/release-planner.py entry --facts facts --now "$(date -u +%
 The operator that `main` pins may be newer than the one that the clusters have. It then
 waits for the next release, whoever cuts it, and the entry of that release names it. The
 check `next-release` refuses a release that does not.
+
+### Take a version before it is 7 days old
+
+The track takes a version only when it is at least 7 days old. That protects the clusters from
+a version that upstream takes back, and from one that somebody else put there. When you want a
+version now, ask for its component by name. First look what would happen:
+
+```bash
+gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main -f take_now="hangar, cellar"
+```
+
+That is a dry run. This one opens the pull request:
+
+```bash
+gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main -f take_now="hangar, cellar" -f dry_run=false
+```
+
+The names are the ones of `bootc/upgrade/bump-policy.yaml`. A wrong name makes the run red, and
+nothing is written. A component that comes with the system image has a wrong name here too: the
+node track moves it.
+
+**Only the age does not count.** All the other rules do: how far a version may move, the digests,
+the check of the charts, and the required checks. A component with a hold in `holds.yaml` for that
+line is not taken. Components that move only together have to be named together. For each name that
+is not taken, the run says why.
+
+**The pull request** comes from the branch `bot/take-now`, and has only the components that you
+named. It says that a person asked, and how many days old each version is. The bot never merges
+it, whatever `autoMerge` says. Read upstream's changes, wait for the required checks, and merge it
+yourself.
+
+**The other runs of the track leave it alone.** They do not update it or close it. Their own pull
+request leaves its components out, and says so. To update it, ask again and name all its
+components. When you do not want it any more, close it: the track then takes the versions when they
+are 7 days old.
+
+**While it is open, the track cuts no release.** Else that release would come without what you
+asked for. After two weeks the track is red. A run with `take_now` cuts nothing either. After your
+merge start the track as on a Monday, with `-f dry_run=false` alone, or wait for the next one. With
+the switch `autoCut` on, it cuts one release with all that `main` has. That release goes through the
+lab and the promotion as every other one.
 
 ### Stop the track at once
 

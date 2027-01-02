@@ -1017,9 +1017,10 @@ class Run:
     the step of a dry run (says())."""
 
     def __init__(self, github, patch=1, attempt=1, wait=None, bump=True, event="schedule",
-                 dry_run=None, ref="refs/heads/main"):
+                 dry_run=None, ref="refs/heads/main", take_now=None):
         self.github, self.attempt, self.wait = github, attempt, wait
-        self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref}
+        self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref,
+                      "inputs.take_now": take_now}
         self.sha = github.git(github.origin, "rev-parse", "main").strip()
         self.artifacts = github.path / "artifacts"
         shutil.rmtree(self.artifacts, ignore_errors=True)
@@ -1048,6 +1049,7 @@ class Run:
         """What GitHub makes of ``text``, for the few forms that the file has."""
         if text == "toJSON(needs)":
             return json.dumps({name: self.jobs[name] for name in needs if name in self.jobs})
+        text = re.sub(r"!(?=inputs\.)", "not ", text)
         text = re.sub(r"\b(needs|github|steps|vars|secrets|runner|inputs)\.[\w.-]+",
                       lambda found: repr(self.value(found[0], steps)), text)
         for old, new in (("!cancelled()", "True"), ("!(", "not ("), ("&&", " and "), ("||", " or "),
@@ -1056,8 +1058,10 @@ class Run:
         return eval(text.strip(), {"__builtins__": {}})
 
     def expand(self, text, steps, needs=()):
-        return re.sub(r"\$\{\{ (.+?) \}\}",
-                      lambda found: str(self.expression(found[1], steps, needs)), str(text))
+        def made(found):
+            value = self.expression(found[1], steps, needs)
+            return "" if value is None else str(value)      # an input that the clock does not give
+        return re.sub(r"\$\{\{ (.+?) \}\}", made, str(text))
 
     def starts(self, job):
         condition = job.get("if", "success()").replace("${{", "").replace("}}", "")

@@ -251,15 +251,17 @@ def test_a_dry_run_of_the_cluster_track_does_not_count_as_its_last_run(tmp_path,
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     rows = [{"created_at": day + "T06:17:00Z", "event": "workflow_dispatch", "conclusion": "success",
              "display_title": title} for day, title in (
-                 ("2026-12-22", "Cluster track, dry run"), ("2026-12-21", "Cluster track"),
-                 ("2026-12-07", None))]
+                 ("2026-12-22", "Cluster track, dry run"),
+                 # nor does one that took only what a person asked for
+                 ("2026-12-22", "Cluster track, a person asked for hangar"),
+                 ("2026-12-21", "Cluster track"), ("2026-12-07", None))]
     gh([200, {}, json.dumps({"workflow_runs": rows})])
     out = tmp_path / "facts"
     out.mkdir()
     subprocess.run(["bash", os.path.join(UPGRADE, "watch-facts", "last-runs.sh"), out], check=True,
                    capture_output=True, timeout=60)
     assert json.loads((out / "last-runs-cluster.json").read_text())["runs"] == [
-        {key: row[key] for key in ("created_at", "event", "conclusion")} for row in rows[1:]]
+        {key: row[key] for key in ("created_at", "event", "conclusion")} for row in rows[2:]]
 
 
 def test_a_fact_of_an_earlier_run_does_not_outlive_a_failed_fetch(tmp_path, gh, monkeypatch):

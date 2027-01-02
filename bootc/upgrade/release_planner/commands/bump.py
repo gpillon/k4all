@@ -61,9 +61,9 @@ def add_arguments(parser):
                         help="the repository with the pins and the policy (default: this one)")
 
 
-def decide(facts, upstream):
+def decide(facts, upstream, now=()):
     """The updates, from the repository of ``facts`` and the file
-    ``upstream`` of its directory. PolicyError, FactError."""
+    ``upstream`` of its directory. now: as for bumps.decide(). PolicyError, FactError."""
     policy = load_policy(facts.repo_path(POLICY))
     components = load_pinned(facts.repo_path)
     not_bumped = read_not_bumped(components, load_not_bumped(facts.repo_path(POLICY)))
@@ -71,7 +71,8 @@ def decide(facts, upstream):
     sources = doc.get("sources") if isinstance(doc, dict) else None
     if not isinstance(sources, dict):
         raise FactError("no sources in %s" % upstream)
-    return dict(bumps.decide(policy, components, sources, facts.today), notBumped=not_bumped)
+    return dict(bumps.decide(policy, components, sources, facts.today, now),
+                notBumped=not_bumped)
 
 
 def run(args):

@@ -480,7 +480,7 @@ EN = {
             "title": "{short}", "state": ("Pending", (", together with {with}",))},
         "too-new": {
             "title": "{short}", "state": ("Too new", (" until {counts}",)),
-            "facts": (("Reason", "A new version waits 7 days before it can enter a k4all release."),)},
+            "facts": (("Reason", "Normally, a new version waits 7 days before it can enter a k4all release."),)},
         "on-hold": {
             "title": "{short}",
             "state": ("On hold", (" until {until}",)),
@@ -697,6 +697,7 @@ EN = {
             "draft": "A release that is still a draft.",
             "tag": "A release whose build has not started yet.",
             "pull-request": "A prepared release that is not approved yet.",
+            "asked-for": "A component update that is not approved yet.",
             "branch": "A release that is being prepared.",
             "node-change": "A change that needs a new system image or a minor release.",
             "next-minor": "The next minor release."},
