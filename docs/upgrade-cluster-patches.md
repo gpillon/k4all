@@ -40,9 +40,9 @@ The sync node downloads the manifest from the `https` address in the upgrade gra
 the sha256 is the one of the graph, it is the ReleaseManifest of that cluster patch, and it does not move kube-vip. A
 node that cannot read the published graph never syncs a cluster patch: the graph in its image has no manifest.
 
-## The three modes
+## The three ways
 
-| | `mode: auto` | From the command line | `mode: managed` |
+| | By itself, with `mode: auto` | From the command line | With a ClusterUpgrade |
 |---|---|---|---|
 | Who starts it | the timer of the sync node, inside the window | `sudo k4all-upgrade run` on the sync node | you, on the Upgrades page. The operator then asks the sync node |
 | What allows it | `autoAllow: patch` is enough | your command | the target of the ClusterUpgrade, and your approvals |
@@ -55,9 +55,9 @@ node that cannot read the published graph never syncs a cluster patch: the graph
   another control plane the line ends with the name of the node that syncs it. A worker shows only its own hops. When
   the release of the cluster cannot be read, `plan` says `Not yet:   cannot tell whether cluster patch v2.8.1 is ahead`,
   and `run` ends with exit code 3.
-- `status` does not read the upgrade graph. Its line `Cluster:` names a newer cluster patch only when the sync of it
-  waits, runs or is on HOLD. To see whether one is out, run `sudo k4all-upgrade plan` on a control plane, or open the
-  Upgrades page. This matters with `mode: manual`, where no timer takes it.
+- `status` on a control plane names a cluster patch that is out in its line `New:`. It does not read the upgrade graph
+  itself: a timer does, every 6 hours. `sudo k4all-upgrade plan` and the Upgrades page look at once. The line `Cluster:`
+  names a newer cluster patch only when the sync of it waits, runs or is on HOLD.
 - During the sync the Node of the sync node has `upgrade-phase: SYNC`. Nothing is cordoned.
 
 **A prerelease**, such as `v2.8.1-rc.1`, is for tests. No cluster takes one by itself, and `plan` does not show it. It
@@ -114,7 +114,7 @@ sudo k4all-upgrade clear-hold --abandon   # or give the sync up
 
 - **`resume` reads the upgrade graph first.** When the manifest was written before, it only waits for the components
   again. When it was not, and the cluster patch is blocked, it drops the sync and applies nothing.
-- **Given up, in `mode: managed`**: the sync does not start again until the operator asks again. From v2.8.4 the whole
+- **Given up, with a ClusterUpgrade**: the sync does not start again until the operator asks again. From v2.8.4 the whole
   upgrade stops until you act on the ClusterUpgrade: see
   [A step that you gave up](upgrade-several-nodes.md#a-step-that-you-gave-up).
 - **Given up, in `mode: auto`**: the timer takes the same cluster patch again at its next look inside the window. It is

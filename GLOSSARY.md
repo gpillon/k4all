@@ -166,7 +166,7 @@ The release a node last finished a hop to, or was installed with. During a hop i
 _Avoid_: current release, running release
 
 **Upgrade mode**:
-A node's policy for starting hops on its own: auto (inside the maintenance window), manual (only on command) or managed (the operator drives the upgrades). Hop requests are followed in every mode.
+A node's policy for starting hops on its own: manual (only on command, the default), auto (inside the maintenance window) or managed (the operator drives the upgrades). Hop requests are followed in every mode.
 _Avoid_: update policy, "mode" for a plan's origin
 
 **Maintenance window**:

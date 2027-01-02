@@ -33,7 +33,7 @@ unless the text says something else.
 | after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
 | several times a day | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
 | Thursday, from 00:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
-| Friday 12:30 to Saturday 16:30 | Clusters with the default settings take it, from 02:30 to 04:30 on Saturday in the time of each node | `k4all-upgrade status` on a node |
+| Friday 12:30 to Saturday 16:30 | Clusters with `mode: auto`, which is the default before v2.8.6, take it, from 02:30 to 04:30 on Saturday in the time of each node | `k4all-upgrade status` on a node |
 | every day, from 15:47 | A minor that has every check green is shown to its reviewers | "Review deployments" on the run of "Approval" |
 | every day, from 04:41 | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
 | Sunday, from 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
@@ -933,7 +933,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
    **First look at the clock.** Do not promote a release now, that way or by hand,
    while clusters sync by themselves, or in the hours before: people need time to
-   read the notes first. By default that is on Saturday, 02:30 to 04:30 in the
+   read the notes first. With `mode: auto` that is on Saturday, 02:30 to 04:30 in the
    local time of each node, and nodes installed from the ISOs of k4all have UTC. Around the
    world that is from Friday 12:30 UTC to Saturday 16:30 UTC: on a Saturday it is
    safe for all only after that.

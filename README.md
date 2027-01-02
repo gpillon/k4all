@@ -135,14 +135,12 @@ While waiting you could listen to a nice Kubernetes song:
 
 ## Upgrades
 
-Nodes upgrade one release at a time with `k4all-upgrade`. Patch releases
-install automatically in the Saturday 02:30 window. Minor releases (a new
-Kubernetes minor, a new Fedora) wait for `sudo k4all-upgrade run`. A cluster on
-a release before v2.8.0 can need a step by hand first: see
+A person starts each upgrade, in Headlamp (**k4all > Upgrades**) for the whole
+cluster, one node at a time and drained first, or on a node with
+`sudo k4all-upgrade run`. With `mode: auto` on each node, patch releases
+install by themselves on Saturday at 02:30. A cluster on a release before
+v2.8.0 can need a step by hand first: see
 [docs/old-releases.md](docs/old-releases.md).
-
-From v2.4.0 the whole cluster can also be upgraded from Headlamp
-(**k4all > Upgrades**), one node at a time, drained first.
 
 The rules, the policy file and what to do when an upgrade stops are in
 [docs/upgrades.md](docs/upgrades.md). Don't run `bootc upgrade` by hand: it

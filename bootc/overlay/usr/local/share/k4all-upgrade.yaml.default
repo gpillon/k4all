@@ -1,11 +1,14 @@
 # k4all-upgrade policy (defaults).
 # Copy this file to /etc/k4all-upgrade.yaml to change it on a node.
 #
-# mode:
+# mode: how a release starts on this node. In every mode the node follows a
+# ClusterUpgrade, which a person starts on the Upgrades page of Headlamp.
+#   manual   a person starts it: a ClusterUpgrade, or `k4all-upgrade run`
 #   auto     k4all-upgrade.timer runs the allowed hops inside the window
-#   manual   nothing happens until you run `k4all-upgrade run`
-#   managed  the k4all-operator drives upgrades; the timer does nothing
-mode: auto
+#   managed  as manual, and the k4all-operator goes on running while a hop
+#            brings a new Kubernetes
+# A file with `window` or `autoAllow` and no `mode` means auto.
+mode: manual
 
 # Which hops the timer may run on its own:
 #   patch    only patch releases (same X.Y stream); minor releases wait

@@ -135,8 +135,9 @@ k4all-upgrade plan       # releases that would be visited
 k4all-upgrade run        # upgrade now (reboots once per hop)
 ```
 
-Patch releases are applied automatically in the Saturday 02:30 window
-(`/etc/k4all-upgrade.yaml`). Nodes on v2.0 – v2.2.3 first run
+With `mode: auto` in `/etc/k4all-upgrade.yaml`, patch releases are applied
+automatically in the Saturday 02:30 window. Without it a person starts each
+release. Nodes on v2.0 – v2.2.3 first run
 `k4all-bridge.sh`. Details: [docs/upgrades.md](../docs/upgrades.md).
 
 ## Configuration

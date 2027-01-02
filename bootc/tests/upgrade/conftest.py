@@ -323,6 +323,8 @@ class FakeHost(ku.Host):
         if role != "worker":
             self.write("/etc/kubernetes/manifests/etcd.yaml", "fake\n")
             self.static_pods(kubernetes)
+        # Most tests of the timer count on this. The image's own file says
+        # manual: see test_how_updates_start.py.
         self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
 
     def static_pods(self, version):

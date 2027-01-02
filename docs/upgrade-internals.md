@@ -82,7 +82,12 @@ The state is in `/var/lib/k4all/upgrade/state.json`. After a reboot `k4all-upgra
 
 ## What a node says
 
-What a node says is in its annotations. `k4all-upgrade-agent.timer` runs the agent on each node every minute:
+**On the node**, `sudo k4all-upgrade status`. Its line `Updates:` says how an upgrade starts there, and `New:` which release
+is there. `k4all-upgrade.timer` looks for that in the upgrade graph every 6 hours, in every `mode`, and keeps the answer in
+`/var/lib/k4all/upgrade/new-releases.json`. Without an answer from the internet the last one stays. `status --updates`
+prints only these lines, and `status --json` has them as `updates`.
+
+**In the cluster**, its annotations. `k4all-upgrade-agent.timer` runs the agent on each node every minute:
 
 ```bash
 kubectl get node <name> -o jsonpath='{.metadata.annotations}'

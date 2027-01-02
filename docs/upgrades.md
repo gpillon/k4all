@@ -8,19 +8,29 @@ There are two kinds of releases:
   reboots into it once. That is a **hop**.
 - **A cluster patch** changes only the components in the cluster. [No node reboots](upgrade-cluster-patches.md).
 
-## What happens by itself
+## How an upgrade starts
 
-**With the default settings a node takes patches by itself**, on Saturday between 02:30 and 04:30 in its own time. A
-minor, such as v2.9.0, waits until you start it.
+**With the default settings a person starts each upgrade**, [in Headlamp](#in-headlamp) or [from the command
+line](#from-the-command-line). No node takes a release by itself. That one is there, and how this node gets its updates,
+is in `sudo k4all-upgrade status`, and in the message that `root` sees at the login on a control plane:
 
-**A cluster with workers needs more than that.** A worker cannot drain itself, so with the default settings its hop waits
-until somebody drains it. Set `mode: managed` on every node, once, and start each upgrade in Headlamp:
-
-```bash
-printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml     # this replaces the file
+```text
+Updates:   started by a person
+New:       v2.8.9 is there. To start it: k4all > Upgrades in Headlamp, or `sudo k4all-upgrade run`
 ```
 
-Another day or hour, or no release by itself: [the settings](upgrade-settings.md).
+**To have patches by themselves**, run this on **each** node:
+
+```bash
+printf 'mode: auto\n' | sudo tee /etc/k4all-upgrade.yaml     # this replaces the file
+```
+
+The nodes then take each patch on Saturday between 02:30 and 04:30, in their own time. A minor, such as v2.9.0, still waits
+for a person. A worker cannot drain itself, so its hop waits until somebody drains it. Another day or hour, and minors
+too: [the settings](upgrade-settings.md).
+
+**Before v2.8.6 the default was `auto`.** Nodes without the file take v2.8.6 by themselves, and no release after it. All
+nodes of the cluster stop there, also when a newer release is out.
 
 ## Before the upgrade
 
@@ -125,8 +135,8 @@ No release brings more than one Kubernetes minor, or a new Kubernetes minor and 
 node goes to the next minor it always takes the last patch of its own. When no path reaches that patch, the plan stops
 there.
 
-**Once a minor is out, the one before gets no more patches.** With the default settings a node then stays where it is,
-without repairs, until you start the hop to the new minor.
+**Once a minor is out, the one before gets no more patches.** A node then stays where it is, without repairs, until you
+start the hop to the new minor. With `mode: auto` that is so too.
 
 What changes in each release, in a few words. The [notes](https://github.com/gpillon/k4all/releases) have the rest:
 
