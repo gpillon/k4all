@@ -506,14 +506,102 @@ helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --versi
 kubectl -n kube-system rollout status ds/cilium --timeout=30m
 ```
 
-A Cilium before 1.18 goes up one minor at a time: see step 1 of [the next section](#to-hand-cilium-to-k4all-from-v271).
-Do that before the update too, because 1.17 and older have no version that starts on Linux 7.2.
+1.17 and older have no version that starts on Linux 7.2. Such a Cilium goes up to 1.18 one minor at a time, also before the
+update: see [the next section](#a-cilium-older-than-118-as-k4all-14-to-17-installed-it).
 
-**On a node that has the new kernel already**, the same commands repair it. The API server and `helm` need no Cilium. The
-agent then starts by itself.
+**On a node that has the new kernel already**, the same commands repair a Cilium 1.18 or later. The API server and `helm`
+need no Cilium. The agent then starts by itself.
 
 Seen on one node: Cilium 1.19.1 stops on Linux 7.3.10, and 1.19.8 starts. That Linux 7.2 is the first such kernel, and
 that the other versions have the repair, is what Cilium's issue and release notes say.
+
+### A Cilium older than 1.18, as k4all 1.4 to 1.7 installed it
+
+k4all 1.4 to 1.7 installed Cilium 1.16.1, and Cilium goes up one minor version at a time only. When you hand such a Cilium
+to k4all, it stays as it is from v2.8.3 on: the component is Failed with `Cilium 1.16.1 runs, and Cilium is upgraded one
+minor version at a time`. An older release would go to 1.19 in one step, so do not hand it over there. You bring it to 1.18
+by hand, and k4all goes on from there.
+
+k4all does not do these steps itself, because 1.16 and 1.17 have no version that starts on
+[the Linux of its image](#the-kernel-of-the-node-and-the-version-of-your-cilium). A step to one of them would never end.
+So do them **while the nodes still have an older Linux**:
+
+- on the k4all 1.x cluster, **before the backup** for [the move to 2.x](upgrade-reinstall.md#the-settings-of-a-backup-of-k4all-1x);
+- on a cluster with k4all v2.2.3 or older, before [the bridge into v2.2.4](old-releases.md#cilium-on-linux-73-the-bridge-into-v224).
+
+**Nobody has run these commands on a k4all cluster.** They follow Cilium's upgrade guides for
+[1.17](https://docs.cilium.io/en/v1.17/operations/upgrade/) and [1.18](https://docs.cilium.io/en/v1.18/operations/upgrade/).
+Make a backup first. Each step restarts all agents: read [what stops meanwhile](#what-stops-while-the-network-restarts).
+
+1. On a control plane, look at the Linux and the Kubernetes of all nodes, and save the values of your Cilium:
+
+   ```bash
+   sudo -i
+   export KUBECONFIG=/etc/kubernetes/admin.conf
+   kubectl get nodes -o wide        # KERNEL-VERSION has to be below 7.2 on every node
+   kubectl version                  # the Server Version
+   helm -n kube-system get values cilium -o yaml > /root/cilium-values.yaml
+   ```
+
+   - **Upgrade Cilium before Kubernetes.** Cilium tests [1.17](https://docs.cilium.io/en/v1.17/network/kubernetes/compatibility/)
+     with Kubernetes 1.29 to 1.32, and [1.18](https://docs.cilium.io/en/v1.18/network/kubernetes/compatibility/) with 1.30
+     to 1.33. k4all 1.4 to 1.6 have 1.31 or 1.32. k4all 1.7 has 1.34: Cilium tests none of these steps with it.
+   - **Fedora CoreOS, under k4all 1.x, updates itself** on Saturday from 02:30, and can bring a newer Linux. Finish
+     before that.
+   - **Did you change Cilium yourself?** Then read the "Upgrade Notes" and "Removed Options" of both guides, and correct
+     the file. k4all 1.x sets no option of its own.
+2. Go to the last patch of 1.16. Then do the same with `VERSION=1.17.18`, and then with `VERSION=1.18.18` or a later
+   1.18. Never leave one out. First comes Cilium's check, which also loads the images on every node:
+
+   ```bash
+   VERSION=1.16.19
+   helm -n kube-system install cilium-preflight cilium --repo https://helm.cilium.io/ --version $VERSION \
+     --set preflight.enabled=true --set agent=false --set operator.enabled=false
+   kubectl -n kube-system rollout status ds/cilium-pre-flight-check --timeout=30m
+   kubectl -n kube-system rollout status deploy/cilium-pre-flight-check --timeout=10m
+   helm -n kube-system delete cilium-preflight
+   ```
+
+   Does the cluster run without kube-proxy? Then add `--set k8sServiceHost=<API address> --set k8sServicePort=6443` to
+   the `helm install`. When the second `rollout status` does not end, a network policy is not valid for the new version:
+   `kubectl -n kube-system logs deploy/cilium-pre-flight-check -c cnp-validator --previous`
+   names it. Correct it before you go on.
+3. Upgrade to that version:
+
+   ```bash
+   helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version $VERSION \
+     -f /root/cilium-values.yaml --set upgradeCompatibility=1.16
+   kubectl -n kube-system rollout status ds/cilium --timeout=30m
+   kubectl -n kube-system rollout status ds/cilium-envoy --timeout=30m
+   kubectl -n kube-system rollout status deploy/cilium-operator --timeout=10m
+   ```
+
+   `upgradeCompatibility` is the version that the cluster was installed with. When you hand Cilium to k4all later, keep it
+   as `upgradeCompatibility: "1.16"`, with the quotes. Do not use `--reuse-values`: it leaves out the new values of the
+   chart.
+4. **Before the next version**, all of this has to be true:
+
+   ```bash
+   kubectl get nodes                              # all Ready
+   kubectl -n kube-system get ds cilium -o wide   # READY is the number of nodes, IMAGES has the new version
+   for pod in $(kubectl -n kube-system get pods -l k8s-app=cilium -o name); do
+     kubectl -n kube-system exec "$pod" -c cilium-agent -- cilium-dbg status --brief   # OK, once for each node
+   done
+   ```
+
+   Look also whether a Service of yours answers, and whether a new pod starts and finds a name in the DNS. If not, go
+   back one version: `helm -n kube-system history cilium`, then `helm -n kube-system rollback cilium <REVISION>`.
+
+With 1.18 Cilium starts on every Linux that k4all has. Now make the backup, or take the bridge. Later you can
+[hand Cilium to k4all](#to-hand-cilium-to-k4all-from-v271).
+
+- **With Cilium's Gateway API on**, 1.17 and 1.18 each name the version of the CRDs that they need:
+  [1.17](https://docs.cilium.io/en/v1.17/network/servicemesh/gateway-api/gateway-api/),
+  [1.18](https://docs.cilium.io/en/v1.18/network/servicemesh/gateway-api/gateway-api/). Install these before the step.
+- **A node has Linux 7.2 or later already, and Cilium 1.16 or 1.17?** Its agent does not start, and the steps do not
+  repair it, because 1.17 does not start either. After a restore, do the steps on the old cluster, make a new backup, and
+  restore that one. When there is no old cluster, or it has such a Linux too, open an
+  [issue](https://github.com/gpillon/k4all/issues).
 
 ### To hand Cilium to k4all (from v2.7.1)
 
@@ -528,20 +616,30 @@ of the release already, on one node.
 leave Cilium alone, with the version and the values that it has then.
 
 1. Look at the version that runs: `helm -n kube-system get metadata cilium`.
-   k4all goes on from 1.18 or later. An older Cilium, as clusters that were
-   installed with k4all 1.4 to 1.7 have it, must first be brought to 1.18 by
-   hand, one minor at a time, each time to its latest patch, and with the values
-   in a file (`helm get values`, not `--reuse-values`): see Cilium's guides for
-   [1.17](https://docs.cilium.io/en/v1.17/operations/upgrade/) and for
-   [1.18](https://docs.cilium.io/en/v1.18/operations/upgrade/). Each of these
-   steps restarts Cilium as well. k4all itself would take it to that 1.19 in one
-   step, and nobody has tested that.
+   k4all goes on from 1.18 or later. First bring an older Cilium, as clusters
+   that were installed with k4all 1.4 to 1.7 have it, to 1.18
+   [by hand](#a-cilium-older-than-118-as-k4all-14-to-17-installed-it).
 2. Set what the ClusterConfig has a field for, such as
    `networking.cni.cilium.l2announcements: true`. Put every other value of
    `helm get values cilium -n kube-system` that you keep under
    `spec.componentOverrides.cilium.values`. Leave out `k8sServiceHost` and
    `k8sServicePort`: k4all finds them itself, as in the table above.
-3. Hand it over:
+3. Only with `networking.cni.cilium.gatewayAPI: true` and a Cilium older than
+   1.19: the operator of Cilium 1.19, the first step, does not start next to the
+   Gateway API of k4all. It asks for TLSRoute `v1alpha2`, which the CRD names
+   but does not serve. Serve it until Cilium has the version of the release:
+
+   ```bash
+   kubectl patch crd tlsroutes.gateway.networking.k8s.io --type=json -p '[
+     {"op":"test","path":"/spec/versions/1/name","value":"v1alpha2"},
+     {"op":"replace","path":"/spec/versions/1/served","value":true}]'
+   ```
+
+   Afterwards run it again with `"value":false` in the last line. Without this,
+   the component stays at the step 1.19 and the pods `cilium-operator` start
+   again and again with `no matches for kind "TLSRoute"`. The same command helps
+   then too.
+4. Hand it over:
 
    ```bash
    kubectl patch releasemanifest k4all --type merge \
@@ -549,7 +647,7 @@ leave Cilium alone, with the version and the values that it has then.
    kubectl get releasemanifest k4all -o jsonpath='{.status.components.cilium}' | jq .
    ```
 
-4. When k4all's values would drop or change a value of the running release,
+5. When k4all's values would drop or change a value of the running release,
    nothing changes. The component is Failed with `not taking over: …` and the
    list of these values, and the ReleaseManifest has the condition
    `ValuesDropRefused`. The message names the field of the ClusterConfig for
@@ -568,7 +666,7 @@ leave Cilium alone, with the version and the values that it has then.
    `tunnelProtocol: vxlan`, and `k8sClientRateLimit` with 10 and 20. Never drop
    `l2announcements.enabled` while a Service uses an address that Cilium
    announces: the agents stop announcing it at their next restart.
-5. Look at the message of the component `cilium`. Only when it says that agents
+6. Look at the message of the component `cilium`. Only when it says that agents
    run the configuration from before, run the command
    [above](#after-a-change-the-agents-must-restart).
 
