@@ -181,9 +181,10 @@ VALID = {
             {"name": "nfs-b", "server": "nfs.example.com", "share": "/b"},
         ]},
         "velero": {"enabled": True, "defaults": {"volumeMethod": "FileCopy", "backupTTL": "720h"}},
-        "cloister": {"enabled": True},
+        "cloister": {"enabled": True, "bootServer": {"enabled": True}},
         "galleria": {"enabled": False},
     },
+    "ingress": {"domain": "apps.example.com"},
     "networking": {"loadBalancer": {"announceFromControlPlane": True}},
     "storage": {"defaultClass": "nfs-a"},
     "nodes": {"kubelet": {"cpuManagerPolicy": "static", "reservedSystemCPUs": "0"},
@@ -221,6 +222,9 @@ CEL_EXAMPLES = {
         "features.velero.defaults.backupTTL", "59s"),
     "volumeMethod SnapshotAndCopy and FileCopy need the node agent: set nodeAgent true, "
     "or volumeMethod Snapshot": ("features.velero.nodeAgent", False),
+    "type the domain alone, in small letters, e.g. apps.example.com for the DNS record "
+    "*.apps.example.com: no *. in front, no IP address, no https://, no port": (
+        "ingress.domain", "*.apps.example.com"),
 }
 
 
@@ -262,6 +266,22 @@ def _finalize(body):
 
 def test_the_valid_body_is_accepted():
     _finalize(VALID)
+
+
+@pytest.mark.parametrize("domain", ["192.168.1.2", "https://apps.example.com", "Apps.example.com",
+                                    "apps.example.com:443", "apps.example.com\n", "apps..example.com"])
+def test_an_ingress_domain_is_a_name_alone(domain):
+    body = copy.deepcopy(VALID)
+    body["ingress"]["domain"] = domain
+    with pytest.raises(KickstartParseError) as err:
+        _finalize(body)
+    assert "type the domain alone" in str(err.value)
+
+
+def test_an_ingress_domain_may_be_empty():
+    body = copy.deepcopy(VALID)
+    body["ingress"]["domain"] = ""
+    _finalize(body)
 
 
 @pytest.mark.parametrize("message", sorted(CEL_EXAMPLES))

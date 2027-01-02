@@ -131,7 +131,7 @@ DEFAULT_CLUSTER_CONFIG = {
 ANY_KEY = "*"
 
 # ClusterConfig fields a kickstart body may set that new installs leave
-# out: every field of the CRD (k4all-operator v0.8.0) but those of
+# out: every field of the CRD (k4all-operator v0.9.0) but those of
 # REFUSED_AT_INSTALL, so a kickstart sets at install what the ClusterConfig
 # accepts. tests/test_clusterconfig_crd.py compares them with the CRD. The
 # values give their type ([""]: a list of strings; [{...}]: a list of
@@ -204,8 +204,9 @@ OPTIONAL_CLUSTER_CONFIG = {
         },
         # k4all-operator v0.7.4 (k4all v2.7.6): Cloister, hosted Kubernetes
         # clusters with its engine and console, and Galleria's plugin in
-        # Headlamp.
-        "cloister": {"enabled": True},
+        # Headlamp. The boot server for physical machines, with or without
+        # hosted clusters: k4all-operator v0.9.0 (k4all v2.8.6).
+        "cloister": {"enabled": True, "bootServer": {"enabled": True}},
         "galleria": {"enabled": True},
     },
     "nodes": {
@@ -221,6 +222,9 @@ OPTIONAL_CLUSTER_CONFIG = {
     },
     "upgrades": {"remediations": {ANY_KEY: ""}},
     "storage": {"defaultClass": ""},
+    # k4all-operator v0.9.0 (k4all v2.8.6). Left out, the domain is
+    # <ingress IP>.nip.io.
+    "ingress": {"domain": ""},
 }
 
 # ClusterConfig fields of the CRD a kickstart cannot set, and why.
