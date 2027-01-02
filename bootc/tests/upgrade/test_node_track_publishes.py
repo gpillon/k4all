@@ -466,10 +466,10 @@ class NodeRun(Run):
     """One run of the node track."""
 
     def __init__(self, github, attempt=1, event="workflow_dispatch", dry_run=False, ref="refs/heads/main",
-                 advisories=""):
+                 advisories="", one_more=False):
         self.github, self.attempt, self.wait = github, attempt, None
         self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref,
-                      "inputs.advisories": advisories}
+                      "inputs.advisories": advisories, "inputs.one_more": one_more}
         self.sha = github.git(github.origin, "rev-parse", "main").strip()
         self.artifacts, self.jobs = github.path / "artifacts", {}
         shutil.rmtree(self.artifacts, ignore_errors=True)
@@ -534,6 +534,13 @@ class Publishing(Writing):
         sha = self.head()
         self.save(pulls=[{"number": number, "ref": "x", "state": "closed", "merged": True, "sha": sha,
                           "merge_commit_sha": sha, "user": {"login": "gpillon"}}] + self.pulls())
+
+    def image_of_this_quarter(self):
+        """The last release with an image was tagged a moment ago. Its version."""
+        version = yaml.safe_load(self.show(RELEASES))["releases"][-1]["version"]
+        self.git(self.origin, "-c", "user.name=x", "-c", "user.email=me@example.org", "tag", "--force", "-m", "x",
+                 version, version + "^{commit}")
+        return version
 
     def switch_to(self, value):
         self.pull_seed()
@@ -602,6 +609,36 @@ def test_with_pull_request_a_person_merges_and_tags(publishing):
     track = publishing.go()
     assert ended(track) == ["success"] * 3 + ["skipped"] * 2 + ["success"], log(track)
     assert publishing.of("bot/node-track")[0]["state"] == "open" and publishing.tags() == []
+
+
+def test_one_more_in_a_quarter_goes_the_whole_way(publishing):
+    image = publishing.image_of_this_quarter()
+    track = publishing.go()
+    assert ended(track) == ["success"] + ["skipped"] * 4 + ["success"], log(track)
+    assert "This quarter has a new OS image already: " + image in track.jobs["plan"]["log"]
+    assert publishing.pulls() == publishing.of("x") and publishing.tags() == []
+    # a person asks for one more. The jobs that merge and tag ask again, and nobody tells them of it
+    track = publishing.go(one_more=True)
+    assert ended(track) == ["success"] * 6, log(track)
+    [pull] = publishing.of("bot/node-track")
+    assert pull["merged"] is True and publishing.tags() == [publishing.next] and publishing.issue() is None
+    assert "one more node patch in this quarter" in pull["body"]
+
+
+@pytest.mark.parametrize("value, merges", [("pull-request", False), ("node-patch", True)])
+def test_the_next_run_goes_on_with_the_pull_request_of_one_more(publishing, value, merges):
+    publishing.switch_to(value)
+    publishing.image_of_this_quarter()
+    publishing.go(jobs=JOBS[:3], one_more=True)
+    [pull] = publishing.of("bot/node-track")
+    assert pull["state"] == "open" and publishing.tags() == []
+    publishing.person(802)
+    track = publishing.go()
+    assert ended(track) == ["success"] * 3 + ["success" if merges else "skipped"] * 2 + ["success"], log(track)
+    [now] = publishing.of("bot/node-track")
+    assert now["number"] == pull["number"] and bool(now.get("merged")) is merges
+    assert publishing.tags() == ([publishing.next] if merges else [])
+    assert "[#802](" in publishing.show(entry.NOTES % publishing.next, "main" if merges else "bot/node-track")
 
 
 def test_a_red_vm_test_keeps_it_open_and_reaches_the_issue(publishing):

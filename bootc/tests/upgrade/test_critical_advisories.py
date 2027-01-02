@@ -212,9 +212,20 @@ def test_a_text_that_is_no_identifier_goes_nowhere(name):
     ([], False, "Node track"), ([RUNC], True, "Node track for %s, dry run" % RUNC), ([], True, "Node track, dry run")])
 def test_the_name_of_the_run_is_the_memory(found_, dry, name):
     text = critical.written(found_)
-    assert evaluate(NODE_TRACK["run-name"], github__ref="refs/heads/main", github__event_name="workflow_dispatch",
-                    inputs__dry_run=dry, inputs__advisories=text) == name
+    def named(**asked):
+        return evaluate(NODE_TRACK["run-name"], github__ref="refs/heads/main", inputs__dry_run=dry,
+                        github__event_name="workflow_dispatch", inputs__advisories=text, **asked)
+    assert named() == named(inputs__one_more=False) == name
     assert set(critical.started([a_run(name)])) == (set() if dry else set(found_))
+    # a person who asks for one more sees it in the list, and the watch still finds its advisories
+    more = named(inputs__one_more=True)
+    assert more == name.removesuffix(", dry run") + ", one more node patch" + (", dry run" if dry else "")
+    assert set(critical.started([a_run(more)])) == (set() if dry else set(found_))
+
+
+def test_the_clock_has_the_short_name():
+    assert evaluate(NODE_TRACK["run-name"], github__ref="refs/heads/main", github__event_name="schedule",
+                    inputs__dry_run=None, inputs__advisories=None, inputs__one_more=None) == "Node track"
 
 
 # --- the scripts, on a fake GitHub -----------------------------------------------------------------------
@@ -376,7 +387,7 @@ def test_only_the_job_that_starts_it_may_start_something():
     kind = starts_it["steps"][-1]["env"]["KIND"]
     assert [evaluate(kind, github__ref=ref) for ref in ("refs/heads/main", "refs/heads/x")] == ["start", "say"]
     assert WATCH["concurrency"] == {"group": "release-watch", "cancel-in-progress": False}
-    assert set(NODE_TRACK[True]["workflow_dispatch"]["inputs"]) == {"dry_run", "advisories"}
+    assert set(NODE_TRACK[True]["workflow_dispatch"]["inputs"]) == {"dry_run", "advisories", "one_more"}
 
 
 # --- the run that it starts ----------------------------------------------------------------------------

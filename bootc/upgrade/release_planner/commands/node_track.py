@@ -3,10 +3,11 @@
 
   sources       prints which versions of upstream to fetch, for fetch-upstream.py: of the
                 pins of the node image
-  plan          --facts DIR --now TIME --event NAME --dry-run BOOL --run-url URL
-                --output DIR
-                what the track does now, on the main that is checked out. Writes into
-                the output directory
+  plan          --facts DIR --now TIME --event NAME --dry-run BOOL [--one-more BOOL]
+                --run-url URL --output DIR
+                what the track does now, on the main that is checked out. --one-more: a
+                person asked for a node patch also when this quarter has a new OS image.
+                Writes into the output directory
                   decision.json     {action, go, merges, version, commit, moves, gone, over,
                                     body, waits, notes, judged}. merges: whether the bot merges the
                                     pull request and tags the merge. commit: main as this saw it.
@@ -15,7 +16,8 @@
                                     takes over. notes: the sha256 of the notes
                   files/PATH        the files of the pull request
                 and prints the version, the entry and the notes. action:
-                  nothing  this quarter has a new OS image already
+                  nothing  this quarter has a new OS image already, and nobody asked for
+                           one more
                   wait     something is in the way, and nobody has to repair it
                   stop     red: a person is needed
                   write    the pull request is opened, or made again
@@ -79,6 +81,8 @@ def add_arguments(parser):
                               metavar="YYYY-MM-DDTHH:MM:SSZ")
             mode.add_argument("--event", required=True, help="github.event_name of the run")
             mode.add_argument("--dry-run", required=True, choices=("true", "false"))
+            mode.add_argument("--one-more", default="false", choices=("true", "false"),
+                              help="also when this quarter has a new OS image already")
             mode.add_argument("--output", required=True, metavar="DIR")
         if name in ("pull-request", "paths"):
             mode.add_argument("--plan", required=True, metavar="DIR")
@@ -221,9 +225,10 @@ def _next_step(plan, go, dry, merges):
         % (step, "this is a dry run" if dry else OFF))
 
 
-def plan_now(facts, now, event, dry, run_url):
+def plan_now(facts, now, event, dry, run_url, one_more=False):
     """(the decision, the Plan, red reasons, lines)."""
-    plan, patch = node_track.decide(facts, now, event, lambda world: command.sections_of(facts, world))
+    plan, patch = node_track.decide(facts, now, event, lambda world: command.sections_of(facts, world),
+                                    one_more=one_more)
     red = list(plan.red)
     try:
         on, merges, head = _is_on(facts), _cuts(facts), command.head_of(facts)
@@ -248,7 +253,8 @@ def plan_now(facts, now, event, dry, run_url):
 
 def _plan(args):
     facts = Facts(args.facts, args.now.date(), args.repo)
-    decision, plan, red, lines = plan_now(facts, args.now, args.event, args.dry_run == "true", args.run_url)
+    decision, plan, red, lines = plan_now(facts, args.now, args.event, args.dry_run == "true", args.run_url,
+                                          args.one_more == "true")
     more = ""
     if decision["action"] in (cut.WRITE, cut.TAG):
         more = "\n" + shown(plan.version, plan.files)
