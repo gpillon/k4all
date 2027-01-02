@@ -228,7 +228,7 @@ The one cluster-wide request to bring every node to a target release. The operat
 _Avoid_: rolling upgrade, cluster update
 
 **Upgrade level**:
-The cluster's one setting for what the operator starts by itself: nothing (`manual`), cluster patches (`components`), or node patches too (`everything`). A new minor always waits for a person.
+The cluster's one setting for what the operator starts by itself: nothing (`manual`, as in a new cluster), cluster patches (`components`), node patches too (`patches`), or new minors too (`all`).
 _Avoid_: upgrade mode (that is one node's), channel, auto-update
 
 **Hop request**:

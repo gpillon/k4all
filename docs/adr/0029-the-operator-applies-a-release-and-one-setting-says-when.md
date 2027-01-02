@@ -27,16 +27,27 @@ which stays ([k4all-operator#309](https://github.com/gpillon/k4all-operator/issu
   gives that manager the fields of a client-side apply, as `kubectl` does. So a
   field that a release drops goes away, whoever wrote it.
 
-## Ready, and the way back
+## Ready, the way back, and three tries
 
 - **A new operator is Ready when it could lead:** the CRDs are those of its
   version, it has read all objects of its own kinds, and the API server confirms
-  its rights, the lease included. It does not hold the lease yet, and writes
-  nothing before it does. Once Ready, it stays so.
+  its rights, the lease included. Only then does it ask for the lease, and it
+  writes nothing before it has it. Once Ready, it stays so.
 - **The deadline is the Deployment's**, 10 minutes, whatever restarts. Then the
   old operator, which still leads, puts back its entry and the pod template of
-  its own ReplicaSet. The ClusterUpgrade is Failed and says why. Only a person
-  starts the same release again.
+  its own ReplicaSet.
+- **Three tries, then a person**, whoever started the update. The next one comes
+  15 minutes after the way back, which ends when the Deployment is complete on the
+  old version. So each try has the whole deadline. It checks what a start checks,
+  except the window: a release that is blocked meanwhile gets no other try.
+- **Between two tries the ClusterUpgrade is Progressing**, says why the last one
+  failed and when the next one starts, and can be paused or stopped. After the
+  third it is Failed, with the reason of each try if they differ. Only a person
+  starts that release again, with Retry or a new request.
+- **The status has the count, for one release and its sha256.** It is written
+  before a try changes anything, and the reason before the way back, so a restart
+  goes on with the same try or the same pause. A newer release and a person start
+  at zero. So does a status that is lost, which costs only time.
 - **The newer CRDs and rights stay.** The new operator never led, so it wrote no
   new field. The old one can drop one that a person has set meanwhile, where it
   writes a whole object: accepted. But a CRD has to accept what the operator
@@ -48,22 +59,31 @@ which stays ([k4all-operator#309](https://github.com/gpillon/k4all-operator/issu
 
 `spec.upgrades` of the ClusterConfig gets `level` and `window`.
 
-| Level | Cluster patch | Node patch | New minor |
-|---|---|---|---|
-| `manual` | a person | a person | a person |
-| `components` | by itself | a person | a person |
-| `everything` | by itself | by itself | a person |
+| Level | On the page | Cluster patch | Node patch | New minor |
+|---|---|---|---|---|
+| `manual` | Manual | a person | a person | a person |
+| `components` | Components | by itself | a person | a person |
+| `patches` | Components and nodes | by itself | by itself | a person |
+| `all` | Everything, new minor versions too | by itself | by itself | by itself |
 
 - **The operator starts an update as a person does**, with `targetRelease` of the
   ClusterUpgrade: the same checks, order and drains, and a stop at the first
   failure. Only a held target gives way to a newer one.
-- **The window says when an update starts, not when it ends.** It names its time
-  zone; without one it is UTC.
+- **A minor has two guards at `all`.** It starts only when the readiness report
+  finds nothing that blocks, else it waits for a person. The report looks only at
+  drains and reboots. So the page warns whoever chooses the level: a minor can
+  change what applications use, and nobody reads its notes first.
+- **The window says when an update starts, not when it ends:** it goes on to the
+  last node. It names its time zone; without one it is UTC.
 - **Git wins.** A person keeps the ClusterConfig in Git, and after the first
   start the operator never writes the level. With the ClusterUpgrade in Git too,
   the level has to be `manual`, or both write the target.
-- **No level counts as `manual`.** The installer writes `everything`: node
-  patches bring the security updates.
+- **A new cluster is `manual`:** the installer writes it, and no level counts as
+  the same. No node reboots before somebody chose that. Security updates wait too,
+  so the console gets a notice of a new release, a stronger one when it repairs a
+  security fault ([#656](https://github.com/gpillon/k4all/issues/656)). Without it
+  only k4all's Overview and Upgrades pages show a release, and a security repair
+  looks like any other.
 
 ## Nodes with a timer of their own
 
@@ -75,16 +95,17 @@ So the operator writes `mode: managed` into `/etc/k4all-upgrade.yaml` of every
 node, and keeps the rest of the file, with the pod that it uses for the node's
 firewall: no new image is needed. It looks when a node joins, when it starts
 itself and before each update, and no update starts before every node has it. The
-gap is the time from a join, or a change by hand, to the next look. The image of
-v2.9.0 has `managed` as its default. With no operator, or an Unmanaged one, the
-file decides.
+gap is the time from a join, or a change by hand, to the next look. A node without
+the file starts nothing in it when its image has `manual` as the default, which
+comes with #656. With no operator, or an Unmanaged one, the file decides.
 
-**The first start on an existing cluster** reads those files. It does not ask the
-tool, whose default can be a newer one: no file means `auto`. One node on
-`manual` or `managed`, or windows, time zones or graphs that differ, make the
-cluster `manual`. Else it is `everything`, with the nodes' window and `graphUrl`.
-The level is written once, when every node has answered. As a numbered migration
-it would hold all components while a node is off.
+**The first start on an existing cluster** reads those files, and only what
+somebody wrote is a choice. `mode: auto` in every node's file makes it `patches`,
+or `all` when every file has `autoAllow: minor` too, with the nodes' window and
+`graphUrl`. All else is `manual`: a node without the file, whatever its tool's
+default is, one on `manual` or `managed`, and windows, time zones or graphs that
+differ. The level is written once, when every node has answered. As a numbered
+migration it would hold all components while a node is off.
 
 ## What stays on the node
 
@@ -122,6 +143,9 @@ All dropped:
 - A mark on the Node that stops the timer: published tools obey none that does
   not also stop the operator.
 - A stop when the window ends: the nodes would stay on two releases for a week.
+- One try: a registry that is down for minutes would need a person. New tries in
+  every window: a release that cannot start here would fail each week, unseen.
+- A switch of its own for minors: two settings for one question.
 
 ## Consequences
 
@@ -131,7 +155,10 @@ All dropped:
   cluster patch with `run`.
 - When a sync changes Cilium's settings, the operator restarts the agents, one
   node at a time. The tool does it on its own node.
-- With `everything`, workers are drained and rebooted without a person.
-  `autoAllow: minor` has no successor.
+- With `patches` and `all`, workers are drained and rebooted without a person.
+- No cluster updates itself by an old default any more. The release notes of
+  v2.9.0 say so to the person who starts it.
+- Three tries take about an hour. Changes of the nodes' network and settings wait
+  for their end, as in every update.
 - An operator that fails after it led has no old one next to it: a person makes
   the repair.
