@@ -2,8 +2,11 @@ import {
   availableReleases,
   barePodFinding,
   clusterUpgrade,
+  clusterUpgradeAtClusterStep,
   clusterUpgradeInProgress,
+  clusterUpgradeOnClusterPatch,
   clusterUpgradeStopping,
+  clusterUpgradeToClusterPatch,
   clusterUpgradeWithReadiness,
   cnpgFinding,
   failWith,
@@ -29,6 +32,7 @@ import {
   latestHop,
   nodeGuidance,
   PLAN_FAILURE,
+  releaseNews,
   releasePlan,
   shownNodePhase,
   span,
@@ -203,6 +207,99 @@ describe('upgradeView', () => {
 // gpillon/k4all#203: Stop clears spec.targetRelease; k4all-operator then
 // writes no path and no currentHop, and every node Done, its default when no
 // hop is to run, while it puts the fixes back.
+describe('releaseNews (the notice in the app bar)', () => {
+  /** An idle cluster on v2.8.5 that can take these releases, each straight. */
+  function on285(...versions: string[]) {
+    const cu = clusterUpgrade();
+    cu.status = {
+      ...cu.status,
+      currentRelease: 'v2.8.5',
+      nodeRelease: 'v2.8.5',
+      availableReleases: versions.map(version => ({ version, path: [version] })),
+    };
+    return cu;
+  }
+
+  it('names one release, the newest', () => {
+    expect(releaseNews(on285('v2.8.6'))).toEqual({ version: 'v2.8.6', newMinor: false });
+    // By version, not by the order or the text: 10 is after 9.
+    expect(releaseNews(on285('v2.8.10', 'v2.8.9'))).toEqual({
+      version: 'v2.8.10',
+      newMinor: false,
+    });
+  });
+
+  it('says when it is of a new minor', () => {
+    expect(releaseNews(on285('v2.8.6', 'v2.9.0'))).toEqual({ version: 'v2.9.0', newMinor: true });
+    expect(releaseNews(on285('v2.9.0', 'v2.9.1'))).toEqual({ version: 'v2.9.1', newMinor: true });
+  });
+
+  it('names a cluster patch too', () => {
+    const cu = clusterUpgradeToClusterPatch();
+    expect(releaseNews(cu)).toEqual({ version: 'v2.8.1', newMinor: true });
+  });
+
+  it('leaves out a release that the cluster has no way to', () => {
+    const cu = on285('v2.8.6', 'v2.8.7');
+    cu.status!.availableReleases![1].path = [];
+    expect(releaseNews(cu)).toEqual({ version: 'v2.8.6', newMinor: false });
+    cu.status!.availableReleases![0].path = [];
+    expect(releaseNews(cu)).toBeNull();
+  });
+
+  it('is silent once the cluster runs the release', () => {
+    expect(releaseNews(on285())).toBeNull();
+    expect(releaseNews(on285('v2.8.5'))).toBeNull();
+    const done = clusterUpgradeOnClusterPatch();
+    done.spec = { targetRelease: 'v2.8.1' };
+    done.status = { ...done.status, phase: 'Succeeded', availableReleases: [] };
+    expect(releaseNews(done)).toBeNull();
+  });
+
+  it('speaks again after an upgrade, of the release that came since then', () => {
+    const cu = on285('v2.8.6');
+    cu.spec = { targetRelease: 'v2.8.5' };
+    cu.status!.phase = 'Succeeded';
+    expect(releaseNews(cu)).toEqual({ version: 'v2.8.6', newMinor: false });
+  });
+
+  it('is silent while an upgrade is under way, whatever its state', () => {
+    expect(releaseNews(clusterUpgradeInProgress())).toBeNull();
+    expect(releaseNews(clusterUpgradeStopping())).toBeNull();
+    expect(releaseNews(clusterUpgradeAtClusterStep())).toBeNull();
+    for (const phase of ['Paused', 'Failed']) {
+      const cu = on285('v2.8.6');
+      cu.spec = { targetRelease: 'v2.8.6' };
+      cu.status!.phase = phase;
+      expect(releaseNews(cu)).toBeNull();
+    }
+  });
+
+  it('is silent from the moment the upgrade is asked for', () => {
+    const cu = on285('v2.8.6');
+    cu.spec = { targetRelease: 'v2.8.6' };
+    cu.metadata.generation = 2; // k4all-operator has looked at generation 1
+    expect(releaseNews(cu)).toBeNull();
+  });
+
+  it('is silent while a node runs a hop of its own, and not after one given up', () => {
+    const cu = on285('v2.8.6');
+    for (const hostPhase of ['STAGE', 'SYNC', 'HOLD']) {
+      cu.status!.nodes![0].hostPhase = hostPhase;
+      expect(releaseNews(cu)).toBeNull();
+    }
+    cu.status!.nodes![0].hostPhase = 'ABANDONED';
+    expect(releaseNews(cu)).toEqual({ version: 'v2.8.6', newMinor: false });
+  });
+
+  it('is silent while k4all-operator has said nothing', () => {
+    expect(releaseNews({ metadata: { name: 'k4all' } })).toBeNull();
+    const cu = on285('v2.8.6');
+    cu.status!.currentRelease = undefined;
+    expect(releaseNews(cu)).toBeNull();
+  });
+});
+
 describe('an upgrade that stops', () => {
   it('is Stopping, still under way, with no target', () => {
     const view = upgradeView(clusterUpgradeStopping());

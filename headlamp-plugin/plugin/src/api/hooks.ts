@@ -5,6 +5,7 @@
 
 import { Utils } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
+import { SLOW_POLL_MS } from '../model/live';
 import {
   CLUSTER_UPGRADE_NAME,
   ClusterConfigObject,
@@ -13,6 +14,8 @@ import {
   NodeLike,
   ReleaseManifestObject,
 } from '../model/types';
+import { usePolled } from './clusterObjects';
+import { getClusterUpgrade } from './k4allApi';
 import { pickClusterUpgrade, useLiveData } from './live';
 import { ClusterConfig, ClusterUpgrade, ReleaseManifest } from './resources';
 
@@ -53,6 +56,34 @@ export function useClusterUpgrade(): ClusterUpgradeData {
     loading: items === null && !error,
     error,
   };
+}
+
+/**
+ * The ClusterUpgrade "k4all" outside the k4all routes, where there is no
+ * K4allLive (the app bar): read at once, again when key changes, and every
+ * minute. null without a key or an answer, and for a user who may not read it
+ * or is not logged in. When the cluster does not answer, the last one stays.
+ */
+export function useClusterUpgradeOutside(key: string | null): ClusterUpgradeObject | null {
+  const cluster = Utils.getCluster();
+  const { value } = usePolled<{ cluster: string | null; cu: ClusterUpgradeObject | null } | null>(
+    key,
+    async () => {
+      try {
+        return { cluster, cu: await getClusterUpgrade() };
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+          return null;
+        }
+        throw err;
+      }
+    },
+    null,
+    SLOW_POLL_MS
+  );
+  // usePolled keeps the value until the next answer: not for another cluster.
+  return value?.cluster === cluster ? value.cu : null;
 }
 
 /** SelfSubjectAccessReview for patch on the ClusterUpgrade k4all; null while asking. */
