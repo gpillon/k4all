@@ -119,9 +119,19 @@ against the release file with the new chart version.
 | v2.8.3 | v0.8.3 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
 | v2.8.4 | v0.8.4 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.3 |
 | v2.8.5 | v0.8.5 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.4 |
-| v2.8.6 | v0.9.0 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.8.0 |
+| v2.8.6 | v0.9.0 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.8.1 |
 
 ## Changelog
+
+### 0.8.1
+
+For k4all v2.8.6, in place of 0.8.0.
+
+- Add node: after the installer stopped before it wrote, for a registry that the
+  machine cannot reach for one, the page no longer says that the disk can be
+  partly written.
+- Settings: the help of the proxy fields says what uses the proxy of the cluster
+  from v2.8.6.
 
 ### 0.8.0
 

@@ -381,6 +381,11 @@ describe('the machine of a request', () => {
     expect(afterwards(request('Failed'))).toContain('Nothing on the machine was erased');
     expect(afterwards(request('Expired', { phase: 'Refused' }))).toContain('Nothing');
     expect(afterwards(request('Failed', { fetchedAt: AT }))).toContain('partly written');
+    // the installer stopped before it wrote, and the message above says so
+    const stopped = 'The installation failed: no answer from ghcr.io. Nothing was erased.';
+    expect(afterwards(request('Failed', { fetchedAt: AT }, { message: stopped }))).toMatch(
+      /^Start the machine from its boot media again/
+    );
     expect(afterwards(request('Expired', { fetchedAt: AT, installedAt: AT }))).toContain(
       'kubectl -n cloister-system delete host host-1'
     );

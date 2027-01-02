@@ -38,8 +38,10 @@ export interface FieldInfo {
 
 const INSTALL_WHY = 'Set at installation by kubeadm. Changing it means reinstalling the cluster.';
 const PROXY_WHY =
-  'Configured once on each node during installation, from /etc/k4all-config.yaml. Changing the ' +
-  'cluster resource does not reach the nodes.';
+  'This is the value of the cluster resource. From k4all v2.8.6 the downloads of k4all-operator ' +
+  'and the disk images that CDI imports use it. CRI-O and the kubelet of each node have their own, ' +
+  'from the file /etc/k4all-config.yaml of that node: changing the cluster resource does not reach ' +
+  'the nodes.';
 
 export const FIELDS = {
   virtEnabled: {
@@ -565,7 +567,7 @@ export const FIELDS = {
     label: 'HTTP proxy',
     group: 'proxy',
     mode: 'node',
-    help: 'Proxy for HTTP traffic of CRI-O, kubelet and node tools.',
+    help: 'Proxy for HTTP traffic.',
     why: PROXY_WHY,
     fallback: 'none',
   },
@@ -574,7 +576,7 @@ export const FIELDS = {
     label: 'HTTPS proxy',
     group: 'proxy',
     mode: 'node',
-    help: 'Proxy for HTTPS traffic of CRI-O, kubelet and node tools.',
+    help: 'Proxy for HTTPS traffic.',
     why: PROXY_WHY,
     fallback: 'none',
   },

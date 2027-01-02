@@ -350,7 +350,13 @@ export function afterwards(r: NodeJoinRequestObject): string | null {
   if (status?.machine?.installedAt) {
     return `To use the machine again, delete it in Cloister first (kubectl -n ${CLOISTER_NAMESPACE} delete host ${r.spec.machine.host}), and then start it from its boot media.`;
   }
-  return hasBegun(r)
-    ? 'The disk can be partly written. Start the machine from its boot media again: when it waits on this page, you can make it a node once more.'
-    : 'Nothing on the machine was erased. When it waits on this page, you can make it a node again.';
+  if (!hasBegun(r)) {
+    return 'Nothing on the machine was erased. When it waits on this page, you can make it a node again.';
+  }
+  // The installer can stop before it writes, for a registry that it does not
+  // reach for one: then the message says that nothing was erased.
+  const written = (status?.message ?? '').includes('Nothing was erased')
+    ? ''
+    : 'The disk can be partly written. ';
+  return `${written}Start the machine from its boot media again: when it waits on this page, you can make it a node once more.`;
 }
