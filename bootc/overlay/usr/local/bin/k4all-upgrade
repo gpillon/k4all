@@ -8191,13 +8191,7 @@ class Upgrader:
         manual, when the plan of the timer went further: so every node of such
         a cluster stops at that release. And it happens when somebody writes
         the mode while a hop waits."""
-        if self.cfg["mode"] == "auto":
-            return False
-        sync = cluster_sync_open(state)
-        if sync and sync.get("mode") == "auto" and not sync.get("hold") \
-                and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT:
-            self.drop_cluster_sync(state, "dropped")
-        if (state or {}).get("mode") != "auto" \
+        if self.cfg["mode"] == "auto" or (state or {}).get("mode") != "auto" \
                 or not (_parked(state) or held_before_start(state)):
             return False
         why = ("in mode %s the timer starts no release: a person does, with "
@@ -9487,7 +9481,12 @@ def cmd_auto(host, cfg, args, upgrader):
     state = load_state(host)
     look_for_new_releases(host, cfg, args, upgrader, state)
     if cfg["mode"] != "auto":
+        # What the timer chose when it was auto, and nobody would look at again
         upgrader.stop_timer_plan(state)
+        sync = cluster_sync_open(state)
+        if sync and sync.get("mode") == "auto" and not sync.get("hold") \
+                and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT:
+            upgrader.drop_cluster_sync(state, "dropped")
         return 0
     stopped = starts_nothing_yet(host)
     if _active(state):

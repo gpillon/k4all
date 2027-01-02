@@ -106,13 +106,13 @@ def test_comments_docstrings_and_formatting_do_not_count(files):
                  "def plan_path(releases,\n              current,\n"
                  "              target=None):\n    \"\"\"Reworded. ")
     new = edited(new, r"^set -euo pipefail$", "# why\n\nset -euo pipefail", BACKUP)
-    new = edited(new, r"^mode: auto$", "# why\nmode:   auto", POLICY)
+    new = edited(new, r"^mode: manual$", "# why\nmode:   manual", POLICY)
     assert new != files and changes(files, new) == []
 
 
 def test_the_files_the_work_before_the_reboot_uses_count(files):
     new = edited(files, r"^set -euo pipefail$", "set -eu", BACKUP)
-    new = edited(new, r"^mode: auto$", "mode: manual", POLICY)
+    new = edited(new, r"^mode: manual$", "mode: auto", POLICY)
     assert changes(files, new) == ["k4all-backup.sh changed",
                                    "k4all-upgrade.yaml.default changed"]
 
