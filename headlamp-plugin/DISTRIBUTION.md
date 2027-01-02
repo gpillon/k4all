@@ -119,8 +119,35 @@ against the release file with the new chart version.
 | v2.8.3 | v0.8.3 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
 | v2.8.4 | v0.8.4 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.3 |
 | v2.8.5 | v0.8.5 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.4 |
+| v2.8.6 | v0.9.0 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.8.0 |
 
 ## Changelog
+
+### 0.8.0
+
+For k4all v2.8.6 (k4all-operator v0.9.0). With an older operator the pages do
+not offer what it does not know.
+
+- **Add node**, a new page: a machine becomes a worker or a control plane, with
+  a file beside a k4all ISO, with a command that is typed on it, or, when it
+  waits in Cloister, from the page itself (gpillon/k4all#554, #559, #560, #561).
+- The app bar says on every page of the cluster that a new release is there,
+  with a link to Upgrades. A cross puts it away for that release
+  (gpillon/k4all#656).
+- Settings > Ingress: the ingress domain. The page no longer writes
+  `ingress.nginx`, and warns while the ClusterConfig still has it.
+- Settings > Features: **OVS secondary networks** can be turned off. The card
+  names what still holds them.
+- Node settings: **Try again** for a fix that failed and for a node that was
+  rolled back.
+- Upgrades and node settings: an Accept is for the pod or the VM that the card
+  shows, by its `uid`. A VM that nothing makes again has a card of its own.
+- Overview and Components: until the operator has looked at a new release, they
+  say so, and do not show the status of the one before
+  (gpillon/k4all-operator#216).
+- The review of a new Traefik address names the host that the dashboard moves
+  to, and no longer says that it keeps the old one. The review no longer says
+  that Headlamp's Ingress loses its other names.
 
 ### 0.7.4
 
