@@ -951,16 +951,17 @@ spec:
         # with the new plugin. The operator's headlamp hook finds the
         # entries by name: it leaves out hangar-plugin without
         # features.virt, cairn-plugin without Rook, cellar-plugin without
-        # Velero, cloister-plugin without features.cloister and
-        # galleria-plugin without features.galleria, and merges the
+        # Velero, cloister-plugin without hosted clusters and without the
+        # boot server (features.cloister), and galleria-plugin without
+        # features.galleria, and merges the
         # entries of componentOverrides.headlamp with these by name
         # (volumeMounts by mountPath) instead of Helm's list replace. An
         # override entry with one of these names replaces it, unless it
         # runs another tag of the same image (a copy made for an older
         # release): k4all's pin stays. The hangar, hangar-node-agent,
-        # hangar-guest-bridge, cairn, cellar, cloister-engine and cloister
-        # components are the same releases' cluster objects: bump their
-        # version with these tags.
+        # hangar-guest-bridge, cairn, cellar, cloister-engine, cloister and
+        # cloister-boot components are the same releases' cluster objects:
+        # bump their version with these tags.
         # cellar-plugin is gated only by k4all-operator v0.7.3 and later:
         # older ones do not know its name and give it to Headlamp on
         # every cluster. Release it only with that operator (the manifest
@@ -1536,7 +1537,7 @@ spec:
     # HostedCluster's spec, and which namespaces the controller may touch).
     # The gateway sets the APIService's caBundle to its own CA: the file has
     # none, so k4all's apply never owns it. The boot server of physical
-    # machines is not in the file.
+    # machines is not in the file: it is the component cloister-boot.
     cloister:
       type: manifest
       version: "v0.1.5"
@@ -1544,6 +1545,27 @@ spec:
       featureGate: cloister
       dependsOn:
         - cloister-engine
+      custom: {}
+
+    # Cloister's boot server for physical machines, with the list of the
+    # machines that started from it: features.cloister.bootServer.enabled (gate
+    # cloisterBootServer: k4all-operator v0.9.0 and later, k4all v2.8.6; an
+    # older one does not know the gate and skips the component). It runs with
+    # hosted clusters or without them. The file is all that it needs alone,
+    # without cloister-engine and cloister. Beside hosted clusters the
+    # operator's cloister-boot hook applies and removes only the objects with
+    # the label app.kubernetes.io/component: boot, because the others are in
+    # cloister-cluster.yaml too. The hosts, the boot media and the boot
+    # server's certificate are in no file, so they stay (ADR-0015).
+    # dependsOn: beside hosted clusters it is installed after Cloister, and
+    # with both turned off at once it goes first.
+    cloister-boot:
+      type: manifest
+      version: "v0.1.5"   # same tag as cloister
+      source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-boot-alone.yaml"
+      featureGate: cloisterBootServer
+      dependsOn:
+        - cloister
       custom: {}
 
     # --- GitOps ---

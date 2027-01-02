@@ -1096,12 +1096,15 @@ CONSOLE_BUNDLES = {
     "cairn": ("cairn", "cairn-cluster.yaml"),
     "cloister-engine": ("cloister", "cloister-engine.yaml"),
     "cloister": ("cloister", "cloister-cluster.yaml"),
+    "cloister-boot": ("cloister", "cloister-boot-alone.yaml"),
 }
+# The components with a gate of their own: the boot server runs without hosted clusters too.
+OWN_GATES = {"cloister-boot": "cloisterBootServer"}
 
 
 def test_console_cluster_objects_come_from_their_plugin_release():
     # Each console's cluster objects (roles, Hangar's delete protection,
-    # node agent and guest bridge, Cloister and its engine) are files of the
+    # node agent and guest bridge, Cloister, its engine and its boot server) are files of the
     # GitHub Release whose image Headlamp runs, behind the console's
     # feature: one release pins plugin and objects.
     components = release_components()
@@ -1110,7 +1113,7 @@ def test_console_cluster_objects_come_from_their_plugin_release():
         name, repo, gate = CONSOLE_PLUGINS[console]
         comp = components[component]
         assert comp["type"] == "manifest", component
-        assert comp["featureGate"] == gate, component
+        assert comp["featureGate"] == OWN_GATES.get(component, gate), component
         assert comp["version"] == "v" + plugin_tag(values, name, repo), component
         assert comp["source"] == ("https://github.com/kalik1/%s/releases/"
                                   "download/{{ version }}/%s" % (console, asset))
@@ -1127,10 +1130,11 @@ def test_console_cluster_objects_come_from_their_plugin_release():
 def test_cloister_comes_after_its_engine_and_the_engine_after_cert_manager():
     # The engine's webhooks get their certificates from cert-manager, whose
     # CRDs its file uses; Cloister's controller watches the engine's CRDs. In
-    # reverse on the way out: Cloister first, then the engine.
+    # reverse on the way out: the boot server and Cloister first, then the engine.
     components = release_components()
     assert components["cloister-engine"]["dependsOn"] == ["cert-manager"]
     assert components["cloister"]["dependsOn"] == ["cloister-engine"]
+    assert components["cloister-boot"]["dependsOn"] == ["cloister"]
 
 
 def test_galleria_is_a_plugin_and_nothing_else():

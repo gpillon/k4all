@@ -383,6 +383,7 @@ components:
       "0.8.3": *operator-0-8
       "0.8.4": &operator-names-them the images that it starts by itself are named in its `install.yaml`
       "0.8.5": *operator-names-them
+      "0.9.0": *operator-names-them
     nodeImage: true
     byHand: >-
       the images that the operator starts by itself, in `moreImages` of
@@ -417,10 +418,15 @@ components:
   cloister:
     source: github:kalik1/cloister
     moreImages:
-      "0.1": >-
+      "0.1": &cloister-clusters >-
         the control planes and the nodes of your hosted clusters have images of
         their own, for the Kubernetes version of each cluster
-    pins: [cloister.version, cloister-engine.version, ghcr.io/kalik1/cloister-headlamp-plugin]
+      "0.2": *cloister-clusters
+    pins:
+      - cloister.version
+      - cloister-engine.version
+      - cloister-boot.version
+      - ghcr.io/kalik1/cloister-headlamp-plugin
 
   galleria:
     source: github:kalik1/galleria
