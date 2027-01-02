@@ -15,8 +15,8 @@ which stays ([k4all-operator#309](https://github.com/gpillon/k4all-operator/issu
 
 - **The cluster says which step it is:** the version of the operator that leads,
   its entry in the ReleaseManifest, and the cluster's release. So a restart goes
-  on from any point. `ClusterUpgrade.status` notes the step, the sha256 and the
-  operator's old entry.
+  on from any point. `ClusterUpgrade.status` notes the step and the sha256, the
+  status of the ReleaseManifest the operator's old entry.
 - **Each step downloads the manifest and checks it.** The second takes only the
   sha256 that the first noted. If the release is blocked in between, the next one
   brings the rest.
@@ -44,10 +44,13 @@ which stays ([k4all-operator#309](https://github.com/gpillon/k4all-operator/issu
   failed and when the next one starts, and can be paused or stopped. After the
   third it is Failed, with the reason of each try if they differ. Only a person
   starts that release again, with Retry or a new request.
-- **The status has the count, for one release and its sha256.** It is written
-  before a try changes anything, and the reason before the way back, so a restart
-  goes on with the same try or the same pause. A newer release and a person start
-  at zero. So does a status that is lost, which costs only time.
+- **The count is in the status of the ReleaseManifest**, next to the old entry,
+  where the release controller is the only writer. It is for one entry of the
+  operator, by its sha256: that is known before the rest of the manifest is there,
+  and also when a tool wrote the entry. It is written before a try changes
+  anything, and the reason before the way back, so a restart goes on with the same
+  try or the same pause. Another entry and a person start at zero. So does a
+  status that is lost, which costs only time.
 - **The newer CRDs and rights stay.** The new operator never led, so it wrote no
   new field. The old one can drop one that a person has set meanwhile, where it
   writes a whole object: accepted. But a CRD has to accept what the operator
@@ -159,6 +162,7 @@ All dropped:
 - No cluster updates itself by an old default any more. The release notes of
   v2.9.0 say so to the person who starts it.
 - Three tries take about an hour. Changes of the nodes' network and settings wait
-  for their end, as in every update.
+  for their end, as in every update. A tool that syncs has to wait as long: with
+  45 minutes it is in HOLD before the third try, and stays there when that works.
 - An operator that fails after it led has no old one next to it: a person makes
   the repair.
