@@ -73,6 +73,7 @@ FIELD_RULES = {
     "features.nfs.classes[].cloneStrategy": {"enum": VALID_NFS_CLONE_STRATEGIES},
     "features.velero.defaults.volumeMethod": {"enum": VALID_VELERO_VOLUME_METHODS},
     "storage.defaultClass": {"maxLength": 63},
+    "ingress.domain": {"maxLength": 189},
     "nodes.kubelet.maxPods": {
         "minimum": MAX_PODS_RANGE[0], "maximum": MAX_PODS_RANGE[1], "format": "int32"},
     "nodes.kubelet.cpuManagerPolicy": {"enum": VALID_CPU_MANAGER_POLICIES},
@@ -84,6 +85,11 @@ FIELD_RULES = {
 
 # The integer formats of the CRD and their bounds.
 INTEGER_FORMATS = {"int32": (-2**31, 2**31 - 1), "int64": (-2**63, 2**63 - 1)}
+
+# ingress.domain: a DNS name in small letters, and no IPv4 address.
+DOMAIN = re.compile(
+    r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*")
+ONLY_DIGITS = re.compile(r"[0-9.]+")
 
 # StorageClasses k4all makes itself, which an NFS class cannot be named.
 K4ALL_STORAGE_CLASSES = ("topolvm-provisioner", "ceph-rbd", "ceph-cephfs")
@@ -303,6 +309,14 @@ def check_crd_rules(spec):
         raise ValueError(
             f"Invalid ClusterConfig storage.defaultClass: {default_class} (storage.defaultClass "
             "is topolvm-provisioner, ceph-rbd or the name of a features.nfs.classes entry)")
+
+    # ingress
+    domain = _at(spec, "ingress.domain")
+    if domain and (not DOMAIN.fullmatch(domain) or ONLY_DIGITS.fullmatch(domain)):
+        raise ValueError(
+            "ClusterConfig ingress.domain: type the domain alone, in small letters, e.g. "
+            "apps.example.com for the DNS record *.apps.example.com: no *. in front, no "
+            "IP address, no https://, no port: " + _quoted(domain))
 
     # nodes
     if _at(spec, "nodes.kubelet.cpuManagerPolicy") == "static" and \
