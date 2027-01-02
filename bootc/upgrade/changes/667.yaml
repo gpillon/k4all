@@ -1,0 +1,3 @@
+class: cluster
+preReboot: false
+summary: "With Hangar, a file that you upload to a Linux VM is no longer writable by every user of that VM."
