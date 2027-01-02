@@ -7,15 +7,14 @@ way, in Headlamp, is in [Upgrade a cluster](upgrades.md#in-headlamp).
 
 | Way | What you do | What k4all does |
 |---|---|---|
-| **A ClusterUpgrade** | `mode: managed` on every node, then start it on the Upgrades page or with `kubectl` | the order, the drain, the hop and the uncordon of each node. It checks each drain first, and can [apply fixes](upgrade-checks.md) |
+| **A ClusterUpgrade** | start it on the Upgrades page or with `kubectl` | the order, the drain, the hop and the uncordon of each node. It checks each drain first, and can [apply fixes](upgrade-checks.md) |
 | **From the command line** | `sudo k4all-upgrade run` on each node, in the order above, and the drain of each worker | the hop and, on a control plane, its drain |
-| **The timer** (`mode: auto`) | the drain of each worker | the same, in the window. The nodes do not know of each other's window: a node whose turn has not come waits, and tries again every 15 minutes while the window is open |
+| **The timer** | `mode: auto` on every node, and the drain of each worker | the same, in the window. The nodes do not know of each other's window: a node whose turn has not come waits, and tries again every 15 minutes while the window is open |
 
-Use a ClusterUpgrade. To set the mode, on every node:
-
-```bash
-printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml     # this replaces the file
-```
+Use a ClusterUpgrade. It needs no setting on the nodes. With `mode: managed` in [the
+settings](upgrade-settings.md) of every node the k4all-operator goes on running while a hop brings a new Kubernetes. In
+the other modes a control plane stops it before `kubeadm` and starts it again after the reboot, and the ClusterUpgrade
+stands still in that time.
 
 ## With a ClusterUpgrade
 
@@ -33,8 +32,8 @@ The k4all-operator goes hop by hop, and in each hop node by node. It lets the no
 annotation, and uncordons it when it is back. The first node starts when the check of its drain finds nothing that blocks:
 see [Before you upgrade](upgrade-checks.md).
 
-- **It works in every mode of the nodes**, also outside the window and for a minor. `managed` only keeps the timer from
-  starting a hop next to it.
+- **It works in every mode of the nodes**, also outside the window and for a minor. With `mode: auto` the timer of a node
+  can start a hop next to it.
 - **A node takes only the hop that `k4all-upgrade plan` shows next.** For another target it is on HOLD with
   `upgrade-reason: TargetRejected`, and nothing starts. Set a right one, and the node goes on within a minute.
 - **A HOLD in a hop** is repaired on the node: see [When an upgrade stops](upgrade-stopped.md). Then the ClusterUpgrade goes on

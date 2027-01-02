@@ -26,8 +26,8 @@ ISOs are compressed with zstd. Decompress with: `unzstd <file>.iso.zst`
 ### Update existing systems
 
 From v2.2.4 on, nodes upgrade themselves with `k4all-upgrade`
-(patch releases automatically in the Saturday 02:30 window, minor
-releases on command):
+(on command, or with `mode: auto` patch releases by themselves in the
+Saturday 02:30 window; before v2.8.6 that is the default):
 ```bash
 sudo k4all-upgrade plan
 sudo k4all-upgrade run

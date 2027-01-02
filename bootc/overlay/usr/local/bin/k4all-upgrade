@@ -283,11 +283,12 @@ OPERATOR_TRY_MINUTES = 30
 OPERATOR_NEXT_TRY = re.compile(
     r"(That was try \d+ of \d+): the next one starts .*", re.S)
 
+# The image has the same in CONFIG_DEFAULT_FILE.
 DEFAULT_CONFIG = {
+    # manual: only a person starts hops (`k4all-upgrade run`, a ClusterUpgrade)
     # auto: the timer runs allowed hops inside the window
-    # manual: only `k4all-upgrade run` starts hops
-    # managed: the k4all-operator drives upgrades; the timer does nothing
-    "mode": "auto",
+    # managed: as manual, and the k4all-operator is not stopped for kubeadm
+    "mode": "manual",
     # patch: only patch hops run automatically; minor: every hop
     "autoAllow": "patch",
     "window": {"days": ["Sat"], "start": "02:30", "durationMinutes": 120},
@@ -861,7 +862,12 @@ def next_cluster_patch(patches, image_release, cluster_release):
 # =========================================================================
 def merge_config(user):
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    for key, value in (user or {}).items():
+    user = user or {}
+    if "mode" not in user and ("window" in user or "autoAllow" in user):
+        # Only the timer reads these two. Before v2.8.6 the default was auto,
+        # so a file with one of them and no mode was for a timer that works.
+        cfg["mode"] = "auto"
+    for key, value in user.items():
         if key == "window" and isinstance(value, dict):
             cfg["window"].update(value)
         else:
@@ -969,6 +975,25 @@ def next_window_start(now, window, not_before=None):
         if start >= base:
             return start
     return None
+
+
+DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday",
+        "Thu": "Thursday", "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}
+
+
+def how_updates_start(cfg):
+    """How this node gets its updates, for `status` and the login message."""
+    if cfg["mode"] == "managed":
+        return "started by a person, on the Upgrades page of Headlamp"
+    if cfg["mode"] != "auto":
+        return "started by a person"
+    days = [DAYS[day] for day in DAY_NAMES if day in cfg["window"]["days"]]
+    when = "every day" if len(days) == len(DAYS) else ", ".join(days)
+    if not when:
+        return "by itself, but the window has no day, so never"
+    return "by itself, %s %s%s" % (
+        when, cfg["window"]["start"], "" if cfg["autoAllow"] == "minor"
+        else "; a new minor is started by a person")
 
 
 # =========================================================================
@@ -8202,6 +8227,9 @@ class Upgrader:
                     host.log("upgrade finished: %s" % state["current"])
                     self.after_plan(state)
                     return state
+                if self.stop_timer_plan(state):
+                    host.log("upgrade finished: %s" % state["current"])
+                    return state
                 if state["mode"] == "auto" and not self._auto_may_continue(state):
                     self._save(state)
                     return state
@@ -8309,10 +8337,6 @@ class Upgrader:
             self.host.log("next hop %s -> %s waits: %s"
                           % (state["current"], nxt, stopped))
             return False
-        if self.cfg["mode"] == "managed":
-            self.host.log("mode is managed: the hops left by the timer wait "
-                          "for the k4all-operator or `k4all-upgrade run`")
-            return False
         if self.cfg["autoAllow"] != "minor" and \
                 hop_kind(state["current"], nxt) != "patch":
             self.host.log("next hop %s -> %s is a minor: waiting for "
@@ -8321,6 +8345,33 @@ class Upgrader:
         if not in_window(self.host.now(), self.cfg["window"]):
             self.host.log("outside the maintenance window")
             return False
+        return True
+
+    def stop_timer_plan(self, state):
+        """In another mode than auto the timer starts nothing, so a hop of its
+        plan that has not started never would, and the open plan would keep
+        `run` and the download for a ClusterUpgrade away. It is dropped: a
+        person starts the next release. A hop that has started is not touched,
+        and goes to its end in every mode. True when a hop was dropped.
+
+        That happens after the hop into the first release whose default is
+        manual, when the plan of the timer went further: so every node of such
+        a cluster stops at that release. And it happens when somebody writes
+        the mode while a hop waits."""
+        if self.cfg["mode"] == "auto" or (state or {}).get("mode") != "auto" \
+                or not (_parked(state) or held_before_start(state)):
+            return False
+        why = ("in mode %s the timer starts no release: a person does, with "
+               "`k4all-upgrade run` or on the Upgrades page" % self.cfg["mode"])
+        nxt = next_release(state)
+        state["history"].append({
+            "from": state["current"], "to": nxt, "result": "dropped",
+            "reason": "%s waits: %s" % (nxt, why),
+            "at": self.host.now().isoformat(timespec="seconds")})
+        state.update({"hop": None, "pending": [], "phase": "DONE", "hold": None})
+        state.pop("waiting", None)
+        self._save(state)
+        self.host.log("plan dropped: %s waits: %s" % (nxt, why))
         return True
 
     def check_plan(self, state):
@@ -8763,6 +8814,94 @@ def load_config(host):
 
 
 # =========================================================================
+# Is there a new release?
+# =========================================================================
+# The timer looks, in every mode, and keeps what it saw here. `status` and the
+# login message read it: neither of them waits for the internet.
+NEW_RELEASES_FILE = STATE_DIR + "/new-releases.json"
+LOOK_EVERY = datetime.timedelta(hours=6)
+
+
+def load_new_releases(host):
+    """{"at", "from": the node's release then, "releases": the hops ahead of
+    it, "clusterPatch": the one after them, or None}; {} before the first look."""
+    try:
+        found = json.loads(host.read(NEW_RELEASES_FILE))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def look_for_new_releases(host, cfg, args, upgrader, state):
+    """The timer's look at the upgrade graph. It starts nothing. When the graph
+    cannot be read, the last answer stays, and the next look is as far away."""
+    if _active(state):
+        return
+    now, seen = host.now(), load_new_releases(host)
+    try:
+        current = current_version(host, timeout=BOOTC_STATUS_QUICK)
+        age = now - datetime.datetime.fromisoformat(seen["at"])
+        if seen["from"] == current and datetime.timedelta(0) <= age < LOOK_EVERY:
+            return
+    except UpgradeError:
+        return
+    except (KeyError, TypeError, ValueError):
+        pass                    # the first look
+    found = {"releases": seen.get("releases") or [],
+             "clusterPatch": seen.get("clusterPatch")}
+    try:
+        _, path, graph, _ = _plan(host, cfg, args, upgrader)
+        if getattr(graph, "published", False):
+            step, _ = cluster_step(upgrader, graph, current, path)
+            found = {"releases": [r.version for r in path],
+                     "clusterPatch": step["patch"].version
+                     if step and not step["why"] else None}
+    except (UpgradeError, NoPathError) as exc:
+        host.log("cannot tell whether a new release is there: %s" % exc)
+    found.update({"at": now.isoformat(timespec="seconds"), "from": current})
+    host.write(NEW_RELEASES_FILE, json.dumps(found, indent=2, sort_keys=True) + "\n")
+
+
+def new_releases(host, upgrader, state, version):
+    """The releases that the timer saw and that this node, or its cluster, does
+    not run yet, the oldest first. None while an upgrade is open: `status`
+    says more about it."""
+    if _active(state) or not is_version(version):
+        return []
+    seen = load_new_releases(host)
+
+    def after(release, than):
+        return is_version(str(release or "")) \
+            and parse_version(release) > parse_version(than)
+    ahead = [r for r in seen.get("releases") or [] if after(r, version)]
+    patch = seen.get("clusterPatch")
+    if after(patch, version):
+        # a worker cannot read the cluster's release, and has no patch here
+        cluster = upgrader.cluster_release()[0]
+        if is_version(str(cluster or "")) and after(patch, cluster):
+            ahead.append(patch)
+    return ahead
+
+
+def updates_lines(cfg, version, ahead):
+    """The lines of `status` and of the login message: how this node gets its
+    updates, and which release is there."""
+    lines = ["Updates:   %s" % how_updates_start(cfg)]
+    itself, current = [], version
+    for release in ahead if cfg["mode"] == "auto" else []:
+        if cfg["autoAllow"] != "minor" and hop_kind(current, release) != "patch":
+            break
+        itself.append(release)
+        current = release
+    if itself:
+        lines.append("New:       %s is there, and starts by itself" % itself[-1])
+    if ahead[len(itself):]:
+        lines.append("New:       %s is there. To start it: k4all > Upgrades in "
+                     "Headlamp, or `sudo k4all-upgrade run`" % ahead[-1])
+    return lines
+
+
+# =========================================================================
 # CLI
 # =========================================================================
 # A HOLD in these phases comes before the reboot: the cluster is unchanged,
@@ -9029,8 +9168,18 @@ def cmd_status(host, cfg, args, upgrader):
         version = current_version(host, timeout=BOOTC_STATUS_QUICK)
     except UpgradeError as exc:
         version = "unknown (%s)" % exc
+    if args.updates:
+        # the first line before the API server is asked: a login waits for 6 s
+        print(updates_lines(cfg, version, [])[0], flush=True)
+    ahead = new_releases(host, upgrader, state, version)
+    updates = updates_lines(cfg, version, ahead)
+    if args.updates:
+        for line in updates[1:]:
+            print(line)
+        return 0
     info = {"version": version, "mode": cfg["mode"], "autoAllow": cfg["autoAllow"],
-            "window": cfg["window"], "state": state}
+            "window": cfg["window"], "state": state,
+            "updates": {"start": how_updates_start(cfg), "new": ahead}}
     stopped = first_boot_error(host)
     if stopped:
         info["firstBootError"] = stopped
@@ -9099,6 +9248,8 @@ def cmd_status(host, cfg, args, upgrader):
     print("Policy:    mode=%s autoAllow=%s window=%s %s +%smin"
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
+    for line in updates:
+        print(line)
     if behind:
         print("Warning:   %s" % left_behind_message(behind, kubelet))
     _print_upgrade(state, version)
@@ -9372,6 +9523,7 @@ def plan_over_held_sync(host, state, to, plan):
 
 def cmd_run(host, cfg, args, upgrader):
     state = load_state(host)
+    upgrader.stop_timer_plan(state)
     if _active(state):
         raise UpgradeError("an upgrade is already in progress (phase %s); use "
                            "`k4all-upgrade resume` to go on with it, or "
@@ -9493,9 +9645,16 @@ def starts_nothing_yet(host):
 
 
 def cmd_auto(host, cfg, args, upgrader):
-    if cfg["mode"] != "auto":
-        return 0
     state = load_state(host)
+    look_for_new_releases(host, cfg, args, upgrader, state)
+    if cfg["mode"] != "auto":
+        # What the timer chose when it was auto, and nobody would look at again
+        upgrader.stop_timer_plan(state)
+        sync = cluster_sync_open(state)
+        if sync and sync.get("mode") == "auto" and not sync.get("hold") \
+                and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT:
+            upgrader.drop_cluster_sync(state, "dropped")
+        return 0
     stopped = starts_nothing_yet(host)
     if _active(state):
         # A plan started by the timer continues between hops; anything else
@@ -9662,6 +9821,8 @@ def cmd_resume(host, cfg, args, upgrader):
     put_kube_vip_back(host)
     state = load_state(host)
     reboot_hold_is_over(host, state)    # the one HOLD that ends by itself
+    if not args.boot:
+        upgrader.stop_timer_plan(state)
     if not _active(state):
         return resume_cluster_sync(host, args, upgrader, state)
     if state.get("hold"):
@@ -9693,9 +9854,8 @@ def cmd_resume(host, cfg, args, upgrader):
 def _may_retry_parked(host, cfg, upgrader, state):
     """Whether `resume` may give a parked plan its one try now."""
     if state.get("mode") == "auto":
-        if cfg["mode"] != "auto" or not in_window(host.now(), cfg["window"]):
-            host.log("the hop waits for the window (mode %s): the timer starts "
-                     "it" % cfg["mode"])
+        if not in_window(host.now(), cfg["window"]):
+            host.log("the hop waits for the window: the timer starts it")
             return False
         return True
     if operator_driven(state):
@@ -10698,6 +10858,9 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("status", help="show release, policy and upgrade state")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--updates", action="store_true",
+                   help="only how updates start, and whether a new release is "
+                   "there (the login message)")
     for name, text in (("plan", "show the hops to a release"),
                        ("run", "upgrade now, rebooting as needed")):
         p = sub.add_parser(name, help=text)

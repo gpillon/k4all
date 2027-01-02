@@ -521,7 +521,8 @@ def test_default_config_file_matches_the_built_in_defaults():
     with open(path, encoding="utf-8") as fh:
         user = yaml.safe_load(fh)
     cfg = ku.merge_config(user)
-    assert cfg["mode"] == "auto"
+    assert cfg == ku.merge_config({}), "a node without the file has the same"
+    assert cfg["mode"] == "manual"
     assert cfg["autoAllow"] == "patch"
     assert cfg["window"] == WINDOW
 

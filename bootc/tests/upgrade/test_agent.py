@@ -871,7 +871,7 @@ def test_operator_target_replaces_an_auto_plan_waiting_between_hops(node):
     assert [h["to"] for h in st["history"]] == ["v2.3.1"], "history kept"
 
 
-def test_managed_mode_stops_a_leftover_auto_plan_between_hops(node):
+def test_managed_mode_drops_the_rest_of_a_timers_plan_between_hops(node):
     host = node(version="v2.2.4", kubernetes="1.35.6", mode="auto")
     host.write(ku.CONFIG_FILE, "mode: auto\nautoAllow: minor\n")
     host.clock = datetime.datetime(2026, 11, 21, 2, 45)
@@ -880,8 +880,9 @@ def test_managed_mode_stops_a_leftover_auto_plan_between_hops(node):
     host.write(ku.CONFIG_FILE, "mode: managed\n")
     run_cli(host, "resume")
     st = state(host)
-    assert st["current"] == "v2.3.0" and st["phase"] == "IDLE"
-    assert st["pending"] and st["hop"] is None
+    assert st["current"] == "v2.3.0" and st["phase"] == "DONE"
+    assert not st["pending"] and st["hop"] is None
+    assert st["history"][-1]["result"] == "dropped"
     assert host.reboots == 1
 
 

@@ -2,11 +2,12 @@
 
 The policy is `/etc/k4all-upgrade.yaml` on each node. What you leave out has its default, and so has everything when there
 is no such file. An unknown `mode`, `autoAllow` or day stops every command until it is right. A mistake in the name of a
-setting does not: the default counts then. `k4all-upgrade status` shows the mode and the window that count.
+setting does not: the default counts then. `k4all-upgrade status` shows the mode and the window that count, and says in
+its line `Updates:` what they mean.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `mode` | `auto` | `auto`: a timer looks every 15 minutes, and inside the window it runs what `autoAllow` permits. `manual`: only `k4all-upgrade run` starts something. `managed`: only the k4all-operator does, for a [ClusterUpgrade](upgrade-several-nodes.md#with-a-clusterupgrade), or `run` |
+| `mode` | `manual` | `manual`: a person starts each release, with a [ClusterUpgrade](upgrade-several-nodes.md#with-a-clusterupgrade) or with `k4all-upgrade run`. `auto`: a timer looks every 15 minutes, and inside the window it runs what `autoAllow` permits. `managed`: as `manual`, and the k4all-operator goes on running while a hop brings a new Kubernetes |
 | `autoAllow` | `patch` | what the timer may run. `patch`: hops to a patch, and cluster patches. `minor`: everything |
 | `window` | `days: [Sat]`, `start: "02:30"`, `durationMinutes: 120` | when the timer may start a hop, in the node's own time. It may cross midnight. A hop that has started goes on after its end |
 | `podStopMaxSeconds` | 300 | how long a pod may take to stop before the reboot. See [step 5 of a hop](upgrade-internals.md#what-a-hop-does) |
@@ -18,7 +19,12 @@ setting does not: the default counts then. `k4all-upgrade status` shows the mode
 | `componentsTimeoutMinutes` | 45 | how long the sync waits for the new k4all-operator, and then for the components. From v2.8.6 it waits longer for an operator that [tries its new version again](upgrade-stopped.md#k4all-operator--not-running) |
 | `graphUrl`, `image` | the ones of k4all on GitHub | where the [upgrade graph](../GLOSSARY.md) and the images come from. For [your own copies](#clusters-without-internet) |
 
-For example, every release by itself, on Sunday night:
+**A file with `window` or `autoAllow` and no `mode` means `mode: auto`**, because only the timer uses these two. Before
+v2.8.6 `auto` was the default, for a node without the file too: see [How an upgrade
+starts](upgrades.md#how-an-upgrade-starts).
+
+For example, every release by itself, on Sunday night. Write the file on each node: with `auto` only on some, the nodes
+of the cluster end up on different releases.
 
 ```yaml
 mode: auto
@@ -38,8 +44,9 @@ A value that is not a number, or is out of its range, stops every command until 
 
 ## To hold a release back
 
-- **No release by itself, on this node:** `mode: manual`. Then only `k4all-upgrade run` or a ClusterUpgrade starts a hop.
-- **No minor by itself:** that is the default, `autoAllow: patch`.
+- **No release by itself:** that is the default, `mode: manual`. A hop of the timer that waits when you write this mode is
+  dropped. One that has started goes to its end.
+- **Patches by themselves, and no minor:** `mode: auto`. `autoAllow: patch` is the default.
 - **Not further than one release:** `sudo k4all-upgrade run --to <release>`, or that release as the target in Headlamp.
 - **A pause in a ClusterUpgrade:** **Pause** in Headlamp, or `spec.paused: true`. The node in work ends its hop.
 - **A release that turned out to be bad** is taken back or blocked for everybody: see [Saved plans](#saved-plans).
