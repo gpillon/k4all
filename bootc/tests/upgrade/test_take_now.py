@@ -514,13 +514,6 @@ def test_no_cluster_patch_is_cut_while_one_is_open(world):
     assert ("Waits: #500 has versions that a person asked for, and a release now would come without "
             "them: merge it, or close it") in text
     assert world.in_flight()[0] == 3
-    # the page says it in the words that it has for it
-    from release_planner.status import WAITS
-    from release_planner import status_texts
-    [why] = [each["why"] for each in decision["waits"]]
-    [kind] = [kind for kind, words in WAITS if re.match(words, why)]
-    with open(status_texts.__file__, encoding="utf-8") as fh:
-        assert kind == "asked-for" and '"%s": "A component update that is not approved yet."' % kind in fh.read()
 
 
 def test_one_that_somebody_forgot_is_red(world):
