@@ -71,7 +71,7 @@ step to a person. A dry run changes nothing either. It is what a start by hand g
 
 | Workflow | It does | When |
 |---|---|---|
-| `release-watch.yaml` | looks for new versions, security advisories, versions without support, and jobs that did not run. With `criticalAdvisories: node-track` it [starts the node track](releasing.md#a-critical-advisory-starts-the-node-track) for a critical advisory of the nodes | Sunday 05:43 and 17:43, or by hand |
+| `release-watch.yaml` | looks for new versions of what k4all ships and of [the tools of the workflows](releasing.md#the-code-that-the-workflows-run), security advisories, versions without support, and jobs that did not run. It also tells [which updates take known faults out of the images](security-advisories.md#faults-inside-the-images-of-the-components). With `criticalAdvisories: node-track` it [starts the node track](releasing.md#a-critical-advisory-starts-the-node-track) for a critical advisory of the nodes | Sunday 05:43 and 17:43, or by hand |
 | `vm-test-weekly.yaml` | tests the Latest release once more | Sunday 03:17, or by hand |
 | `history.yaml` | writes the events of the releases to the branch `history` | after the runs of the others, and every day 03:53 and 15:53 |
 | `status-page.yaml` | makes [the status page](https://gpillon.github.io/k4all/releases/) and [the home page](https://gpillon.github.io/k4all/), and publishes the whole site | after the runs of the others, and every day 04:23 and 16:23 |

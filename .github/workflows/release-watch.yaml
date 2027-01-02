@@ -10,6 +10,11 @@ name: Watch
 # watch), not here: a new check adds a script to bootc/upgrade/watch-facts/
 # and a module to bootc/upgrade/release_planner/watch_checks/, and no line
 # to this file.
+#
+# The job `images` only tells: which updates of components take known faults out of their
+# images (k4all#443). It runs beside the watch, because it downloads some gigabytes and
+# starts a program of somebody else, which has no business next to a token that writes.
+# It never makes the run red, and no other job reads what it says.
 
 on:
   schedule:
@@ -91,6 +96,50 @@ jobs:
           if [ "$(jq '.advisories | length' critical.json)" -gt 0 ]; then
             echo "critical=$(jq -c . critical.json)" >> "$GITHUB_OUTPUT"
           fi
+
+  images:
+    name: images of the components
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    continue-on-error: true   # a report that is missing is no reason to call the watch red
+    permissions:
+      contents: read
+    env:
+      GRYPE_VERSION: v0.124.0
+      # Of its grype_*_linux_amd64.tar.gz: checksums.txt of its release.
+      GRYPE_SHA256: eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Which Helm the image ships
+        id: helm
+        run: echo "version=$(sed -n 's/^ARG HELM_VERSION=//p' bootc/Containerfile)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4  # v4.3.1
+        with:
+          version: ${{ steps.helm.outputs.version }}
+
+      - name: Install Grype
+        run: |
+          curl -fsSL --proto '=https' --retry 5 -o "$RUNNER_TEMP/grype.tar.gz" \
+            "https://github.com/anchore/grype/releases/download/${GRYPE_VERSION}/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
+          echo "${GRYPE_SHA256}  $RUNNER_TEMP/grype.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/grype.tar.gz" -C "$RUNNER_TEMP" grype
+
+      - name: Look into the images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GRYPE: ${{ runner.temp }}/grype
+        run: |
+          if ! bash bootc/upgrade/component-faults.sh "$RUNNER_TEMP/faults" > "$RUNNER_TEMP/report.md"; then
+            echo "**Nobody looked into the images of the components**: the log of this job says why." \
+              > "$RUNNER_TEMP/report.md"
+          fi
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/report.md"
 
   node-patch:
     name: node patch

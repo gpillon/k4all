@@ -39,6 +39,7 @@ unless the text says something else.
 | every day, from 04:41 | Bigger updates of components get a pull request each, and your answers to them are written down | the pull requests of the release bot |
 | Sunday, from 03:17 | The Latest release is installed and upgraded once more in VMs. Red means that something outside of k4all changed, or the test | the run of "VM test (weekly)" |
 | Sunday, from 05:43 | The watch looks for new versions, security advisories, versions that get no more support, and jobs that did not run | the issue of the watch, when it is red |
+| Monday, from 06:00 | Dependabot looks for new versions of the actions in the workflows | [one pull request](#the-code-that-the-workflows-run), for you to merge or to close |
 | every day, from 03:00 | A build of `main`, with the unit tests. It publishes no release | the run of "Build K4All", and the status page when it is red |
 | after most of the runs above, and twice a day | The history and the status page are written | the status page |
 
@@ -1760,6 +1761,34 @@ For `readyUpdates: pull-requests`:
    some minutes later. Its job `report` ends as the one above, with `ready-updates`.
 5. On the first pull request: its checks start, its text can be read on a phone, the next run
    writes the results of the checks into it, and a "Later" closes it by itself.
+
+## The code that the workflows run
+
+The actions, the images and the tools in the workflows are pinned: an action by its commit, an image by its digest,
+a download by its sha256, the test packages by their version. None of them changes by itself, so somebody has to tell when
+there is a newer one. Two do:
+
+| What | Who tells | Where |
+|---|---|---|
+| The actions (`uses:`) | Dependabot, [`.github/dependabot.yml`](../.github/dependabot.yml) | every Monday one pull request with all of them, for versions that are 7 days old or older |
+| BuildKit, binfmt, kind, ruff, the packages of the tests, `anthropic`, `actions/download-artifact` | the watch | the part "Code that the workflows run" in the summary of its run. It is never red because of an old one |
+
+**The pull request of Dependabot is yours to merge or to close.** The release bot merges only what it wrote itself. The
+required checks run on it, and it needs no change fragment. Before you merge:
+
+- The checks do not run the actions of a release: read the changes of `softprops/action-gh-release`, `docker/*` and
+  `actions/create-github-app-token`.
+- `actions/download-artifact` is not in it. A new version of it is tried by hand first, as
+  [`test_artifact_pins.py`](../bootc/tests/upgrade/test_artifact_pins.py) says.
+- `@dependabot ignore this major version` in a comment leaves a version out that you do not want.
+
+After 90 days in which nobody touched its pull requests, Dependabot stops until somebody does.
+
+**The watch compares each commit with the tag of the version beside it**, in the repository of the action. When they are
+not the same it is red: the workflow runs other code than it says, or upstream moved the tag.
+
+Nobody looks for a newer `bootc-image-builder` (the comment beside its digest says when it may move), `shellcheck-py`,
+base image of the Headlamp plugin (`node`, `busybox`: each build takes the newest one of its tag) or npm package.
 
 ## An exit patch
 

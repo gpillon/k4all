@@ -140,6 +140,35 @@ This takes some minutes and needs Docker, `skopeo`, `jq` and `gh`. It downloads 
 one again. `open-holes` refuses to run in GitHub Actions. What it prints, and the folder with
 the facts, do not belong in a public issue or pull request, nor in the clone.
 
+## Faults inside the images of the components
+
+A second job of the watch, `images of the components`, looks into the images of the components in the release
+manifest on `main`. Its table is in the summary of the run of the watch. It names the **updates that take known faults away**:
+
+| Component | Update | Kind | Critical | High | The worst |
+|---|---|---|---|---|---|
+| one | one v1.2.0 → v1.3.0 (on hold until 2027-03-31) | a person decides | 2 | 9 | CVE-2026-00001 in `openssl`, **exploited**; ... |
+
+- A row is there only when a newer version of the component is out and no longer has at least one fault that is rated
+  critical or high, or that is known to be used in attacks. The kinds are the ones of the watch's list of updates: `a small
+  update` is one of the same line, `a person decides` is a new line, also one with a hold, and `waits` is a version that is
+  younger than 7 days or that moves together with another one.
+- Of the critical faults that no update takes away there is only a number for each component. Nobody here can repair them, and
+  [a run is public](#holes-without-a-repair).
+- What could not be read is listed as "Not looked at".
+
+**It only tells.** It opens no issue, it never makes the watch red, it holds no release, and the status page does not show it.
+Use it to decide on an update that waits for you, or on a hold: a hold that keeps an exploited fault in the clusters deserves
+another look.
+
+The images are the ones that the charts and manifests name with k4all's settings, and the ones that `moreImages` in
+`bump-policy.yaml` lists for an operator that starts them by itself. The scanner is [Grype](https://github.com/anchore/grype)
+with its own free list of known faults. It reads the images out of their registries and runs none. It gets no token, and its
+job has no right to write. It compares versions: whether a fault can be reached in a k4all cluster, it does not know. It sees
+neither a program that an image does not list as a package, nor the arm64 build.
+
+The rules are in `bootc/upgrade/release_planner/component_faults.py`, the way there is `bootc/upgrade/component-faults.sh`.
+
 ## Acknowledgements
 
 An advisory that a human judged not relevant for k4all gets an entry in
@@ -181,10 +210,11 @@ called stale.
   for Red Hat Enterprise Linux is known, the first build of CentOS Stream since that
   day counts as the one with the fix, and the watch says that only the dates say so.
   A hole of a shipped QEMU that is that new is then counted as "in doubt".
-- Of KubeVirt only the QEMU is looked at, not its own programs and not libvirt.
-- Next to that QEMU only the node image's own programs are checked: for Kubernetes
+- Of the launcher of KubeVirt only the QEMU is looked at, and not libvirt: that image has no list of
+  its packages, so the job for the images sees only the programs of KubeVirt itself in it.
+- Next to that QEMU only the node image's own programs can make the watch red: for Kubernetes
   the control plane, kubelet, kubeadm and kubectl. The components of the release manifest
-  are not, but for the entries of the Kubernetes feed without versions in a CVE
+  cannot, but for the entries of the Kubernetes feed without versions in a CVE
   record: one with a record counts as another project, also when k4all ships it
   (csi-driver-nfs). The Kubernetes feed also names other projects (ingress-nginx,
   cluster-api providers): the summary lists their critical advisories in one

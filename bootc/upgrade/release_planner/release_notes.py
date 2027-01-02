@@ -190,6 +190,9 @@ def _more_images(move):
     return None
 
 
+more_images = _more_images      # for component_faults.py
+
+
 def components_of(entry):
     """The components of the release manifest whose version the entry moves."""
     return [pin[:-len(".version")] for pin in entry.pins if pin.endswith(".version")]

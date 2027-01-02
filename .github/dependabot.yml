@@ -1,0 +1,26 @@
+# New versions of the actions that the workflows run (k4all#481). Once a week
+# Dependabot opens one pull request that moves their commits and the versions beside
+# them. A person merges it or closes it: the release bot merges only its own
+# (docs/releasing.md, "The code that the workflows run").
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    cooldown:
+      default-days: 7   # as the cluster track: MINIMUM_AGE_DAYS of the release planner
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # It unpacks what other jobs made, beside a token that writes. A person tries a new
+      # version with hostile archives first (bootc/tests/upgrade/test_artifact_pins.py).
+      - dependency-name: actions/download-artifact
+    open-pull-requests-limit: 1
+    labels: []
+    commit-message:
+      prefix: "chore(ci)"
