@@ -1330,7 +1330,9 @@ or with an open request, has a sentence in the place of the button.
   request until `status.machine.fetchedAt`. After that there is no button and
   a sentence says why: deleting the request would not stop the installation.
   `afterwards` says what to do with the machine after a failure, except when
-  a node is named: then the message is an alarm of its own.
+  a node is named: then the message is an alarm of its own. After `fetchedAt`
+  the disk can be partly written, unless the message says "Nothing was erased":
+  the installer stops before it writes when it does not reach the registry.
 
 ### 3.14 The notice of a new release (k4all v2.8.6)
 
