@@ -832,10 +832,11 @@ spec:
     # Velero's console: this component and Cellar's plugin come with
     # features.velero.enabled. dependsOn: turning Velero off uninstalls the
     # console first. v0.1.0 (k4all v2.7.5): Cellar's first release.
-    # v0.1.1 (k4all v2.7.7): the same objects, the console changed.
+    # v0.1.1 (k4all v2.7.7) and v0.1.2 (k4all v2.8.6): the same objects, the
+    # console changed.
     cellar:
       type: manifest
-      version: "v0.1.1"
+      version: "v0.1.2"
       source: "https://github.com/kalik1/cellar/releases/download/{{ version }}/cellar-cluster.yaml"
       featureGate: velero
       dependsOn:
@@ -1013,9 +1014,15 @@ spec:
         # k4all v2.8.5: the k4all addon 0.7.4 (a network change that could not be
         # undone can be accepted as it is, and an approval of what blocks needs
         # its Accept, both with k4all-operator v0.8.5).
+        # k4all v2.8.6: the k4all addon 0.8.0 (the page Add node, a new release
+        # named in the app bar, the ingress domain, the extra networks turned
+        # off, Try again for the node settings; with k4all-operator v0.9.0),
+        # Hangar 0.3.2 (a file that an upload makes in a Linux guest is no longer
+        # open to every user of the guest) and Cellar 0.1.2 (a restore that waits
+        # for a volume nobody uses says so, before and while it waits).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.4
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.8.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1042,7 +1049,7 @@ spec:
               - name: k4all-plugin
                 mountPath: /k4all-plugin
           - name: hangar-plugin
-            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.2
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1096,7 +1103,7 @@ spec:
               - name: cairn-plugin
                 mountPath: /cairn-plugin
           - name: cellar-plugin
-            image: ghcr.io/kalik1/cellar-headlamp-plugin:0.1.1
+            image: ghcr.io/kalik1/cellar-headlamp-plugin:0.1.2
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1369,10 +1376,10 @@ spec:
     # remote desktop (rdpprobe), hangar-vm-operator opens remote desktops
     # (rdp), and hangar-guest-admin turns on Windows' Remote Desktop
     # (guestsetup); the aggregated roles keep their empty rules.
-    # v0.3.1 (k4all v2.7.6): the same file as v0.3.0.
+    # v0.3.1 (k4all v2.7.6) and v0.3.2 (k4all v2.8.6): the same file as v0.3.0.
     hangar:
       type: manifest
-      version: "v0.3.1"
+      version: "v0.3.2"
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-cluster.yaml"
       featureGate: virt
       dependsOn:
@@ -1397,10 +1404,10 @@ spec:
     # devices already bound as they are. v0.2.0 (k4all v2.7.2): it also
     # reports whether firewalld runs on the node (published host ports).
     # v0.3.0 (k4all v2.7.3): the same file as v0.2.0. v0.3.1 (k4all
-    # v2.7.6): the same file as v0.3.0.
+    # v2.7.6) and v0.3.2 (k4all v2.8.6): the same file as v0.3.0.
     hangar-node-agent:
       type: manifest
-      version: "v0.3.1"   # same tag as hangar
+      version: "v0.3.2"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-node-agent.yaml"
       featureGate: virt
       dependsOn:
@@ -1442,10 +1449,12 @@ spec:
     # give the sessions, which each hold an API server seat for their
     # whole life, a priority level of their own. v0.3.1 (k4all v2.7.6):
     # the bridge built with Go 1.26.12 and golang.org/x/net 0.64.0, and the
-    # routes of a Linux guest listed as ip route lists them.
+    # routes of a Linux guest listed as ip route lists them. v0.3.2 (k4all
+    # v2.8.6): a file that an upload makes in a Linux guest has mode 0644, no
+    # longer 0666; the rest of the manifest is the same.
     hangar-guest-bridge:
       type: manifest
-      version: "v0.3.1"   # same tag as hangar
+      version: "v0.3.2"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-guest-bridge.yaml"
       featureGate: virt
       dependsOn:
