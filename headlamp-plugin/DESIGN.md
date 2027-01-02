@@ -1857,7 +1857,9 @@ tagged, if possible).
    (`status.cniSwitch`), never by its version (4.1). **The bridge on the main
    interface** has no control in Settings: the Network page changes one that
    k4all made, and nothing changes the one of the installation.
-4. **Proxy is read-only**: the cluster resource does not reach the nodes.
+4. **Proxy is read-only**: the cluster resource does not reach the nodes. From
+   k4all v2.8.6 it is the proxy of the operator's downloads and of CDI's
+   imports, and the help of the three fields says so.
 5. **No ReleaseManifest value/version editing**; overrides go to
    `componentOverrides` so they survive upgrades. Values editor only for Helm
    components (the operator ignores values elsewhere).
