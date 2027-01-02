@@ -1,0 +1,3 @@
+class: node
+preReboot: false
+summary: "An upgrade to k4all-operator v0.10.0 or later first moves an old spec.ingress.nginx of the ClusterConfig to spec.ingress.traefik, and the dedicated IP stays."

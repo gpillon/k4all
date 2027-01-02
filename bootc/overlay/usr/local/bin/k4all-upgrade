@@ -239,7 +239,21 @@ XARGS_SOME_FAILED = 123
 RELEASE_MANIFEST_NAME = "k4all"
 FIELD_MANAGER = "k4all-upgrade"
 OPERATOR_COMPONENT = "k4all-operator"
+# From this k4all-operator on the CRD of the ClusterConfig has no
+# spec.ingress.nginx: the API server drops the key when that CRD is applied.
+# deploy-operator.sh has the same number.
+INGRESS_NGINX_GONE = "v0.10.0"
+NGINX_STILL_SERVES = (
+    "ingress-nginx still serves this cluster: its component in the "
+    "ReleaseManifest is not Removed, and its settings, spec.ingress.nginx of the "
+    "ClusterConfig, go away with k4all-operator %s. Nothing was changed. Traefik "
+    "has to take over first: kubectl patch releasemanifest %s --type merge -p "
+    "'{\"spec\": {\"components\": {\"ingress-nginx\": {\"management\": "
+    "\"Removed\"}}}}'. The k4all-operator then uninstalls ingress-nginx, and no "
+    "Ingress answers until Traefik is Installed"
+    % (INGRESS_NGINX_GONE, RELEASE_MANIFEST_NAME))
 KUBE_VIP_COMPONENT = "kube-vip"
+KUBE_VIP_CLASS = "kube-vip.io/kube-vip-class"
 KUBE_VIP_MANIFEST = "/etc/kubernetes/manifests/kube-vip.yaml"
 K4ALL_CONFIG_FILE = "/etc/k4all-config.yaml"
 K4ALL_RELEASE_FILE = "/etc/k4all-release.yaml"
@@ -1026,6 +1040,19 @@ def merge_release_manifest(cluster_cr, new_manifest):
         if name not in components:
             components[name] = old
     return merged
+
+
+def drops_ingress_nginx(manifest):
+    """Whether the k4all-operator of this ReleaseManifest comes with the CRD
+    that has no spec.ingress.nginx. A prerelease of INGRESS_NGINX_GONE does.
+    A version that is no release (a branch build, a digest) counts as one that
+    does: a copy of the settings costs nothing, a lost address does."""
+    version = (((manifest.get("spec") or {}).get("components") or {}).get(
+        OPERATOR_COMPONENT) or {}).get("version")
+    try:
+        return parse_version(version)[:3] >= parse_version(INGRESS_NGINX_GONE)[:3]
+    except ValueError:
+        return True
 
 
 def operator_only_manifest(cluster_cr, merged):
@@ -7143,7 +7170,10 @@ class Upgrader:
             return False
         text = str(error)
         if text.startswith(("kubectl ", "cannot read the ReleaseManifest",
-                            "cannot write the ReleaseManifest")) \
+                            "cannot write the ReleaseManifest",
+                            "cannot read the ClusterConfig",
+                            "cannot write the ClusterConfig",
+                            "cannot read the Service of Traefik")) \
                 and API_AWAY.search(text) and "x509" not in text:
             return True
         return self._cluster_not_ready(kc, False)[0] is not None
@@ -7807,6 +7837,9 @@ class Upgrader:
            straight to their targets.
         2. Everything else, then wait until the components settle.
 
+        Before step 1 the settings that the new CRDs no longer have move to
+        their new key (``move_ingress_settings``).
+
         Before step 2 the tool always waits for the operator the manifest
         pins, also when step 1 changed nothing: a SYNC resumed after a HOLD
         in step 1, or `k4all-upgrade sync-manifest`, finds the operator
@@ -7847,6 +7880,8 @@ class Upgrader:
             self._load_images(IMAGE_CACHE_DIR)
             # The operator only reconciles once the pause annotation is gone.
             self.annotate(None)
+        # Before step 1, with which the new CRDs come.
+        self.move_ingress_settings(kc, merged)
         operator_step = operator_only_manifest(cluster, merged)
         operator = ((merged.get("spec") or {}).get("components") or {}).get(
             OPERATOR_COMPONENT) or {}
@@ -7962,6 +7997,150 @@ class Upgrader:
         comp["management"] = "Unmanaged"
         self.host.log("kube-vip: management Unmanaged in the ReleaseManifest "
                       "(the host owns its manifest)")
+
+    def move_ingress_settings(self, kc, manifest):
+        """spec.ingress.nginx -> spec.ingress.traefik in the cluster's
+        ClusterConfig, as k4all-migrate-config.sh does it in the file: the two
+        settings are copied where there is no ingress.traefik, then the old
+        key goes (k4all-operator#267).
+
+        The CRD of k4all v2.9.0 has no ingress.nginx, and from the moment it
+        is applied the API server drops the key: a ClusterConfig with that key
+        only, from an old file that was written back, would lose the dedicated
+        IP of Traefik. So this comes before the new operator, and a sync that
+        cannot do it stops. ``manifest`` is the ReleaseManifest that brings the
+        operator: with an older one the key stays (``drops_ingress_nginx``).
+
+        While ingress-nginx serves the cluster the key is its own, and nothing
+        is written: that is so until the component is Removed, as for the
+        operator's migration nginx-to-traefik.
+
+        The patch holds only while spec.ingress is what was read (the "test"
+        operation); after an edit made meanwhile it is read again. The dry run
+        shows that the API server keeps the copy: a CRD from before v2.4.0
+        would drop it without an error. Where the copy itself would take the
+        address away, nothing is written (``_refuse_a_new_class``)."""
+        if not drops_ingress_nginx(manifest):
+            return
+        seen, error = None, ""
+        for _ in range(WRITE_TRIES):
+            name, spec = self._old_ingress_settings(kc)
+            if name is None:
+                return
+            components = (self._cluster_manifest(kc).get("spec") or {}).get(
+                "components") or {}
+            if "ingress-nginx" in components and (
+                    components["ingress-nginx"] or {}).get("management") != "Removed":
+                raise UpgradeError(NGINX_STILL_SERVES)
+            ingress = spec["ingress"]
+            if ingress == seen:
+                break           # nobody changed it: the write itself fails
+            seen = ingress
+            ops = [{"op": "test", "path": "/spec/ingress", "value": ingress},
+                   {"op": "remove", "path": "/spec/ingress/nginx"}]
+            wanted = ingress.get("traefik")
+            if "traefik" not in ingress:
+                nginx = ingress["nginx"] or {}
+                wanted = {"dedicatedIP": nginx.get("dedicatedIP") or "",
+                          # Left out, the controller is the default class.
+                          "isDefault": nginx.get("isDefault") is not False}
+                self._refuse_a_new_class(
+                    kc, name, spec, wanted, (components.get("traefik") or {}).get(
+                        "management") == "Unmanaged")
+                ops.insert(1, {"op": "add", "path": "/spec/ingress/traefik",
+                               "value": wanted})
+            for dry_run in (["--dry-run=server"], []):
+                got = kubectl(self.host, kc, [
+                    "patch", "clusterconfigs", name, "--type", "json",
+                    "-p", json.dumps(ops), "-o", "json", KUBECTL_TIMEOUT]
+                    + dry_run, check=False)
+                if got.returncode != 0:
+                    error = (got.stderr or got.stdout or "").strip()
+                    break
+                kept = json.loads(got.stdout)["spec"]["ingress"].get(
+                    "traefik") or {}
+                if dict(kept, **wanted) != kept:
+                    raise UpgradeError(
+                        "cannot write the ClusterConfig: its CRD does not keep "
+                        "spec.ingress.traefik, which takes the settings of "
+                        "spec.ingress.nginx (%s)" % json.dumps(wanted))
+            else:
+                if "traefik" in ingress:
+                    self.host.log("ClusterConfig: removed spec.ingress.nginx "
+                                  "(spec.ingress.traefik already set)")
+                else:
+                    self.host.log("ClusterConfig: moved spec.ingress.nginx to "
+                                  "spec.ingress.traefik (dedicatedIP '%s', "
+                                  "isDefault %s)" % (
+                                      wanted["dedicatedIP"],
+                                      json.dumps(wanted["isDefault"])))
+                return
+        raise UpgradeError("cannot write the ClusterConfig: spec.ingress.nginx "
+                           "does not move to spec.ingress.traefik: %s"
+                           % error[:800])
+
+    def _old_ingress_settings(self, kc):
+        """(name, spec) of the ClusterConfig that has ingress.nginx,
+        (None, None) when there is none. An error is not "there is none"."""
+        got = kubectl(self.host, kc, ["get", "clusterconfigs", "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        error = (got.stderr or got.stdout or "").strip()
+        if got.returncode != 0:
+            if NO_RESOURCE_TYPE in error:
+                return None, None
+            raise UpgradeError("cannot read the ClusterConfig: %s" % error[-300:])
+        try:
+            items = json.loads(got.stdout).get("items") or []
+        except (ValueError, AttributeError) as exc:
+            raise UpgradeError("cannot read the ClusterConfig: %s" % exc)
+        for item in items:
+            spec = item.get("spec") or {}
+            if "nginx" in (spec.get("ingress") or {}):
+                return item["metadata"]["name"], spec
+        return None, None
+
+    def _refuse_a_new_class(self, kc, name, spec, wanted, unmanaged):
+        """Stop where the move of the settings would take the dedicated IP away.
+
+        With HA kube-vip the operator gives Traefik's Service kube-vip's
+        loadBalancerClass as soon as ingress.traefik has a dedicated IP; with
+        ingress.nginx alone the address is MetalLB's and there is no class.
+        The API server refuses a class on a LoadBalancer Service that has none:
+        Traefik would be Failed, and MetalLB gives the address up. Only a new
+        Service gets the class, and that is an outage which a person starts.
+        ``unmanaged``: Traefik is, and nobody makes a deleted Service again."""
+        ha = (spec.get("cluster") or {}).get("ha") or {}
+        if ha.get("type") != "kubevip" or not wanted["dedicatedIP"]:
+            return
+        got = kubectl(self.host, kc, ["-n", "traefik", "get", "services", "-l",
+                                      "k4all-ingress=traefik", "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        try:
+            if got.returncode != 0:
+                raise ValueError((got.stderr or got.stdout or "").strip()[-300:])
+            services = [item.get("spec") or {}
+                        for item in json.loads(got.stdout).get("items") or []]
+        except (ValueError, AttributeError) as exc:
+            raise UpgradeError("cannot read the Service of Traefik: %s" % exc)
+        if any(service.get("type") == "LoadBalancer"
+               and not service.get("loadBalancerClass") for service in services):
+            address = wanted["dedicatedIP"]
+            set_key = "kubectl patch clusterconfig %s --type merge -p '%s'" % (
+                name, json.dumps({"spec": {"ingress": {"traefik": wanted}}}))
+            why = ("the dedicated IP %s of Traefik is in spec.ingress.nginx, which "
+                   "goes away, and with kube-vip its move to spec.ingress.traefik "
+                   "needs a new Service of Traefik. Nothing was changed. " % address)
+            if unmanaged:
+                raise UpgradeError(
+                    why + "Traefik is Unmanaged, so the k4all-operator does not "
+                    "make that Service: set the key (%s), and put your own Service "
+                    "with loadBalancerClass %s and that address in place of the "
+                    "old one" % (set_key, KUBE_VIP_CLASS))
+            raise UpgradeError(
+                why + "Do both by hand, one right after the other: 1. %s "
+                "2. kubectl -n traefik delete service -l k4all-ingress=traefik. "
+                "No Ingress answers on that address until the k4all-operator has "
+                "made the Service again, at most five minutes later" % set_key)
 
     def _set_operator(self, kc, cluster, step):
         """Step 1: replace the k4all-operator component, and nothing else.
@@ -10439,6 +10618,10 @@ def cmd_kube_vip_manifest(host, cfg, args, upgrader):
 
 
 def cmd_sync_manifest(host, cfg, args, upgrader):
+    if args.settings_only:
+        upgrader.move_ingress_settings(
+            ADMIN_KUBECONFIG, load_yaml_file(host, IMAGE_RELEASE_MANIFEST))
+        return 0
     try:
         upgrader.sync_manifest(wait=not args.no_wait)
     except ManifestOlder as exc:
@@ -10890,6 +11073,10 @@ def build_parser():
     p.add_argument("--no-wait", action="store_true",
                    help="do not wait for the components: the k4all-operator "
                    "goes on by itself")
+    p.add_argument("--settings-only", action="store_true",
+                   help="only move the settings of the ClusterConfig that "
+                   "newer CRDs do not have to their new key "
+                   "(deploy-operator.sh, before it applies the CRDs)")
     p = sub.add_parser("kube-vip-manifest",
                        help="print kube-vip's static pod for this control "
                        "plane (HA kube-vip), or write it")

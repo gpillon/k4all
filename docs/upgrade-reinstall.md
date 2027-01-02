@@ -164,6 +164,9 @@ boot then does with them depends on the release of the ISO that you install with
 - **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
   components go forward to that release, but [Kubernetes does not](#which-iso-to-restore-with).
   `journalctl -u fck8s-operator-deploy` says which of the two was done.
+- **The settings of the ingress controller** come with a backup from before v2.4.0 too, also when the ISO is of v2.9.0 or
+  later: the first boot writes the ones of `spec.ingress.nginx` to `spec.ingress.traefik` of the ClusterConfig, and that
+  journal names them.
 
 A backup of k4all 1.x has no ClusterConfig: the first boot makes it, from the settings below.
 

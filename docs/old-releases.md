@@ -328,6 +328,9 @@ the first boot of v2.4.0 (the file as it was stays in
 moves it in the ClusterConfig during the v2.4.0 sync. Until then Traefik
 follows `spec.ingress.nginx`.
 
+From v2.9.0 the ClusterConfig has no `spec.ingress.nginx`: see
+[the settings of Traefik](networking.md#ingress-traefik).
+
 ## Save the StorageProfile: the hop into v2.4.0
 
 The hop into v2.4.0 makes the class `topolvm-provisioner` again, and CDI then makes a new, empty StorageProfile. When

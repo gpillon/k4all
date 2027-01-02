@@ -107,7 +107,7 @@ describe('IngressSection', () => {
     expect(screen.queryByText(/keep working/)).toBeNull();
   });
 
-  it('edits spec.ingress.nginx on clusters that kept ingress-nginx', () => {
+  it('shows spec.ingress.nginx read-only on clusters that kept ingress-nginx', () => {
     const draft = clusterConfigNginx().spec!;
     const update = vi.fn();
     render(
@@ -119,13 +119,15 @@ describe('IngressSection', () => {
     );
     expect(screen.queryByRole('button', { name: /Move to spec.ingress.traefik/ })).toBeNull();
     expect(screen.getByText(/replaces it with Traefik/)).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole('checkbox', { name: 'ingress-nginx is the default IngressClass' })
+    expect(screen.getByText(/cannot change here/)).toBeTruthy();
+    const isDefault = screen.getByRole('checkbox', {
+      name: 'ingress-nginx is the default IngressClass',
+    }) as HTMLInputElement;
+    expect(isDefault.checked).toBe(true);
+    expect(isDefault.disabled).toBe(true);
+    expect((screen.getByLabelText('ingress-nginx dedicated IP') as HTMLInputElement).disabled).toBe(
+      true
     );
-    expect(applied(update, draft).ingress).toEqual({
-      nginx: { dedicatedIP: '', isDefault: false },
-      cilium: { dedicatedIP: '' },
-    });
   });
 
   it('shows the inherited values and saves a change straight to spec.ingress.traefik', () => {
@@ -136,15 +138,51 @@ describe('IngressSection', () => {
     const update = vi.fn();
     render(<IngressSection {...sectionProps(legacy, update)} base={legacy} />);
     expect(screen.queryByRole('button', { name: /Move to/ })).toBeNull();
-    expect(screen.getByText(/settings it inherited/)).toBeTruthy();
+    expect(screen.getByText(/still runs on the old key/)).toBeTruthy();
+    expect(screen.getByText(/and so does the update to v2\.9\.0/)).toBeTruthy();
     expect((screen.getByLabelText('Traefik dedicated IP') as HTMLInputElement).value).toBe(
       '192.168.1.240'
     );
     fireEvent.click(screen.getByRole('checkbox', { name: 'Traefik is the default IngressClass' }));
-    expect(applied(update, legacy).ingress).toEqual({
+    const next = applied(update, legacy);
+    expect(next.ingress).toEqual({
       nginx: { dedicatedIP: '192.168.1.240', isDefault: true },
       traefik: { dedicatedIP: '192.168.1.240', isDefault: false },
     });
+    // what is saved does not name the old key, which k4all v2.9.0 does not have
+    const ops = buildSpecPatch({ metadata: { generation: 1 }, spec: legacy }, next);
+    expect(ops.map(op => op.path)).toEqual(['/metadata/generation', '/spec/ingress/traefik']);
+  });
+
+  it('says that the old key needs a new Service with kube-vip and a dedicated IP', () => {
+    const old: Draft = {
+      cluster: { ha: { type: 'kubevip' } },
+      ingress: { nginx: { dedicatedIP: '192.168.1.240', isDefault: true } },
+    };
+    const { unmount } = render(<IngressSection {...sectionProps(old)} base={old} />);
+    expect(screen.getByText(/new Service of Traefik/)).toBeTruthy();
+    expect(screen.queryByText(/and so does the update/)).toBeNull();
+    unmount();
+    // a change that is not saved yet changes nothing for the cluster
+    const edited = setIn(old, ['ingress', 'traefik'], { dedicatedIP: '192.168.1.240' });
+    render(<IngressSection {...sectionProps(edited)} base={old} />);
+    expect(screen.getByText(/new Service of Traefik/)).toBeTruthy();
+    expect(screen.queryByText(/also has the old key/)).toBeNull();
+  });
+
+  it('warns about the old key next to the new one, and only then', () => {
+    const both: Draft = {
+      ingress: {
+        nginx: { dedicatedIP: '', isDefault: true },
+        traefik: { dedicatedIP: '192.168.1.240', isDefault: true },
+      },
+    };
+    const { unmount } = render(<IngressSection {...sectionProps(both)} base={both} />);
+    expect(screen.getByText(/also has the old key/)).toBeTruthy();
+    unmount();
+    const now: Draft = { ingress: { traefik: { dedicatedIP: '', isDefault: true } } };
+    render(<IngressSection {...sectionProps(now)} base={now} />);
+    expect(screen.queryByText(/old key/)).toBeNull();
   });
 });
 

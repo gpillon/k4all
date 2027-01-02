@@ -192,6 +192,9 @@ migrate_yaml_schema() {
 # during the v2.4.0 sync. The script ships from the v2.2.4 bridge on; before
 # v2.4.0 the image runs no Traefik and nothing moves. Runs at every boot:
 # without spec.ingress.nginx there is nothing left to do.
+# The ClusterConfig has no spec.ingress.nginx from v2.9.0. This stays: a backup
+# of an old release can have the key. k4all-upgrade (move_ingress_settings)
+# does the same in the cluster, before the CRD without the key is applied.
 migrate_ingress_nginx_to_traefik() {
     traefik_is_active "$RELEASE_MANIFEST_DEFAULT" || return 0
     [ "$(yq e '(.spec.ingress // {}) | has("nginx")' "$CONFIG_YAML")" = "true" ] || return 0

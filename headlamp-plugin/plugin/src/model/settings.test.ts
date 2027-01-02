@@ -14,7 +14,6 @@ import {
   emulationMode,
   getOverride,
   ingressExposure,
-  setIngress,
   setOverride,
   setTraefik,
   traefikExposure,
@@ -136,6 +135,14 @@ describe('traefikExposure (mirror of the operator Traefik hook)', () => {
     );
   });
 
+  it('says who announces the dedicated IP: kube-vip from the new key on', () => {
+    const ha = { cluster: { ha: { type: 'kubevip' } } };
+    const ip = { dedicatedIP: '192.168.1.240', isDefault: true };
+    expect(traefikExposure({ ...ha, ingress: { traefik: ip } }).summary).toMatch(/by kube-vip\.$/);
+    expect(traefikExposure({ ...ha, ingress: { nginx: ip } }).summary).toMatch(/by MetalLB\.$/);
+    expect(traefikExposure({ ingress: { traefik: ip } }).summary).toMatch(/by MetalLB\.$/);
+  });
+
   it('goes through kube-vip on kube-vip HA clusters, and on the node address when not default', () => {
     const kubevip: ClusterConfigSpec = { ...spec(), cluster: { ha: { type: 'kubevip' } } };
     expect(traefikExposure(kubevip).kind).toBe('kube-vip');
@@ -156,18 +163,19 @@ describe('clusters that kept ingress-nginx', () => {
     expect(activeIngress(undefined, defaultClusterConfig().spec)).toBe('traefik');
   });
 
-  it('reads and writes spec.ingress.nginx only, both fields explicit', () => {
+  it('reads spec.ingress.nginx, and never writes it', () => {
     const spec = clusterConfigNginx().spec!;
     expect(effectiveIngress(spec, 'nginx')).toEqual({
       dedicatedIP: '',
       isDefault: true,
       source: 'nginx',
     });
-    const next = setIngress(spec, 'nginx', { dedicatedIP: '192.168.1.240' });
-    expect(next.ingress?.nginx).toEqual({ dedicatedIP: '192.168.1.240', isDefault: true });
-    expect(next.ingress?.traefik).toBeUndefined();
-    const notDefault = setIngress({}, 'nginx', { isDefault: false });
-    expect(notDefault.ingress?.nginx).toEqual({ dedicatedIP: '', isDefault: false });
+    const next = setTraefik(spec, { dedicatedIP: '192.168.1.240' });
+    expect(next.ingress?.nginx).toEqual(spec.ingress?.nginx);
+    // nor makes it where it is not, as from k4all v2.9.0
+    expect(setTraefik({}, { isDefault: false }).ingress).toEqual({
+      traefik: { dedicatedIP: '', isDefault: false },
+    });
   });
 
   it('ignores a traefik key the ingress-nginx hook does not read', () => {
