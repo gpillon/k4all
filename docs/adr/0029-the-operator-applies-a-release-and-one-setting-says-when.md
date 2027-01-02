@@ -162,7 +162,8 @@ All dropped:
 - No cluster updates itself by an old default any more. The release notes of
   v2.9.0 say so to the person who starts it.
 - Three tries take about an hour. Changes of the nodes' network and settings wait
-  for their end, as in every update. A tool that syncs has to wait as long: with
-  45 minutes it is in HOLD before the third try, and stays there when that works.
+  for their end, as in every update. A tool that syncs waits on while the operator
+  tries, and half an hour after the last failure it goes to HOLD. An older tool is
+  in HOLD after 45 minutes, before the third try, and stays there when that works.
 - An operator that fails after it led has no old one next to it: a person makes
   the repair.
