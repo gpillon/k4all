@@ -112,6 +112,7 @@ Add node, Storage, Components. Routes, all cluster-prefixed by Headlamp:
 | `k4all-components` | `/k4all/components` | Components |
 | `k4all-component` | `/k4all/components/:name` | Component detail |
 | (details section) | Headlamp `/node/:name` | k4all section on the Node page |
+| (app bar) | every page of the cluster | The notice of a new release (3.14) |
 
 ### 3.1 Overview
 
@@ -1327,6 +1328,37 @@ or with an open request, has a sentence in the place of the button.
   a sentence says why: deleting the request would not stop the installation.
   `afterwards` says what to do with the machine after a failure, except when
   a node is named: then the message is an alarm of its own.
+
+### 3.14 The notice of a new release (k4all v2.8.6)
+
+```
+ [hl] Headlamp      [ Search          ]      [ (^) k4all v2.8.6 is available | x ]  [cog] [user]
+```
+
+An action of Headlamp's app bar (`registerAppBarAction`,
+`upgrades/ReleaseNotice.tsx`), so that it shows on every page and not only on
+the k4all ones. A panel (`registerUIPanel`) would take a line of every page, and
+the k4all Overview is not the page after the login.
+
+- **What**: `releaseNews` (`model/upgrades.ts`): the newest of
+  `status.availableReleases` with a path, and "(new minor)" when its stream is
+  not the one of `currentRelease`. Nothing while an upgrade is active, while
+  `spec.targetRelease` is ahead of `currentRelease` (asked for, not looked at
+  yet), or while a node has a `hostPhase` other than ABANDONED (a hop or sync
+  that the node runs without the ClusterUpgrade).
+- **Data**: one `get` of the ClusterUpgrade `k4all`, on each page and every 60 s.
+  `K4allLive` is not there outside the k4all routes. 401, 403 and 404 are no
+  notice; when the cluster does not answer, the last answer stays.
+- **Put away**: `localStorage`, key `k4all-release-notice-put-away/<cluster>`,
+  value the release. Another release is another value, so it shows.
+- **Looks**: the colours of the app bar, a border, words and no colour of its
+  own. A link and a button, each with its name and a focus ring.
+- **Narrow windows** (below `sm`): Headlamp puts the actions into a menu and
+  drops for good one that is empty when the menu is made, as this one is before
+  its first answer. So the notice is not there.
+- **Not known**: the mode of the nodes (`/etc/k4all-upgrade.yaml` is on each
+  node only), and whether a release repairs a security fault (no field in the
+  upgrade graph or in `availableReleases`).
 
 ## 4. Field mapping
 
