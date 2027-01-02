@@ -157,7 +157,7 @@ class Proc:
 
 
 def json_patch(doc, ops):
-    """A JSON patch (RFC 6902: test, add, replace) applied to a copy of doc,
+    """A JSON patch (RFC 6902: test, add, replace, remove) applied to a copy of doc,
     all or nothing, as the apiserver applies `kubectl patch --type json`."""
     doc = json.loads(json.dumps(doc))
     for op in ops:
@@ -178,6 +178,8 @@ def json_patch(doc, ops):
             current = where[last]
         if op["op"] == "test":
             assert current == op["value"], op
+        elif op["op"] == "remove":
+            del where[int(last) if isinstance(where, list) else last]
         elif op["op"] == "replace":
             if isinstance(where, list):
                 where[index] = op["value"]
@@ -236,6 +238,12 @@ class FakeHost(ku.Host):
         self.extra_nodes = []       # more Node objects for `get nodes`
         self.kubelet_running = True
         self.k4all_config = None    # the ClusterConfig CR, None: none listed
+        # what the CRD has under spec.ingress: the API server drops the rest
+        self.ingress_keys = {"nginx", "traefik", "cilium"}
+        self.config_patches = []    # kubectl patch of it that was written
+        self.config_patch_fails = ""    # what the API server says to one
+        self.edit_config = None     # called once, before the next patch
+        self.traefik_services = []  # spec of each, None: the read fails
         # what the keepalived unit is here, of "enabled" and "active"; k4all
         # turns it on only where the installer was told ha.type keepalived
         self.keepalived_unit = ()
@@ -323,6 +331,8 @@ class FakeHost(ku.Host):
         if role != "worker":
             self.write("/etc/kubernetes/manifests/etcd.yaml", "fake\n")
             self.static_pods(kubernetes)
+        # Most tests of the timer count on this. The image's own file says
+        # manual: see test_how_updates_start.py.
         self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
 
     def static_pods(self, version):
@@ -769,6 +779,35 @@ class FakeHost(ku.Host):
                             'magesgate.com" at the cluster scope' % self.node_name())
             items = [self.k4all_config] if self.k4all_config else []
             return Proc(json.dumps({"items": items}))
+        if args[:6] == ["-n", "traefik", "get", "services", "-l",
+                        "k4all-ingress=traefik"]:
+            if self.traefik_services is None:
+                return Proc(returncode=1, stderr="Error from server (Forbidden): no")
+            return Proc(json.dumps({"items": [
+                {"metadata": {"name": "traefik"}, "spec": spec}
+                for spec in self.traefik_services]}))
+        if args[:2] == ["patch", "clusterconfigs"]:
+            if self.edit_config:
+                edit, self.edit_config = self.edit_config, None
+                edit(self.k4all_config)
+            if self.config_patch_fails:
+                return Proc(returncode=1, stderr=self.config_patch_fails)
+            assert args[2] == self.k4all_config["metadata"]["name"]
+            assert args[args.index("--type") + 1] == "json"
+            ops = json.loads(args[args.index("-p") + 1])
+            try:
+                new = json_patch(self.k4all_config, ops)
+            except (KeyError, AssertionError):
+                return Proc(returncode=1, stderr="The request is invalid: the "
+                            "server rejected our request due to an error in our "
+                            "request")
+            ingress = new["spec"]["ingress"]
+            for key in set(ingress) - self.ingress_keys:
+                del ingress[key]
+            if "--dry-run=server" not in args:
+                self.k4all_config = new
+                self.config_patches.append(ops)
+            return Proc(json.dumps(new))
         for resource, items in (("networkbridges", self.network_bridges),
                                 ("clusternetworks", self.cluster_networks)):
             if args[:2] == ["get", resource + ".k4all.magesgate.com"]:

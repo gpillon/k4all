@@ -284,6 +284,18 @@ def test_only_the_installer_has_a_monitor(host):
     assert "-monitor" not in boot
 
 
+def test_the_installer_runs_without_plymouth_and_writes_on_the_serial_port(host):
+    # k4all#363: with plymouth it can stand still until somebody presses a key
+    (host / "work").mkdir()
+    (host / "ready").touch()
+    proc = install(host, NODE_ROLE="worker", CLUSTER_TIMEOUT="20")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    setup = (host / "qemu.log").read_text().splitlines()[0].split()
+    assert "plymouth.enable=0" in setup and "systemd.show_status=1" in setup
+    # systemd writes on the last one, and the evidence is the log of the serial port
+    assert [arg for arg in setup if arg.startswith("console=")][-1] == "console=ttyS0,115200n8"
+
+
 def test_the_installer_of_a_lab_has_a_monitor_and_nothing_else_changes(host):
     # lab-cluster.sh starts it so. Without the monitor no key reaches a stalled installer.
     (host / "ready").touch()

@@ -14,14 +14,9 @@ workers, and kubeadm refuses a second control plane. See [kube-vip.md](kube-vip.
 **Have one control plane or three, not two.** etcd, the database of the cluster, works while more than half of its
 members are there. With two it needs both, so the API is away each time one of them restarts.
 
-**Set how the nodes upgrade.** By default each node upgrades itself, and a worker waits until you drain it. On a cluster
-with more than one node, let the operator take them in order and drain them. On each node:
-
-```bash
-printf 'mode: managed\n' | sudo tee /etc/k4all-upgrade.yaml     # replaces the file
-```
-
-You then start an upgrade in Headlamp: see [upgrades.md](upgrades.md).
+**A new node upgrades with the others.** You start an upgrade in Headlamp, and the operator takes the nodes in order and
+drains them: see [upgrades.md](upgrades.md). When the other nodes have an `/etc/k4all-upgrade.yaml`, write the same one
+on the new node.
 
 **Look at what a new node gets by itself:**
 

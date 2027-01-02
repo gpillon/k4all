@@ -18,7 +18,7 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import REPO, ku
 
 BIN = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin")
 MIGRATE = os.path.join(BIN, "k4all-migrate-config.sh")
@@ -178,6 +178,46 @@ def test_left_out_fields_take_the_crd_defaults(migrate, nginx, traefik):
         "spec:\n  ingress:\n" + nginx)
     assert yaml.safe_load(config.read_text())["spec"]["ingress"] == {
         "traefik": traefik}
+
+
+@pytest.mark.parametrize("ingress", [
+    {"nginx": {"dedicatedIP": "198.51.100.201", "isDefault": False}},
+    {"nginx": {"dedicatedIP": "198.51.100.201", "isDefault": True},
+     "cilium": {"dedicatedIP": "198.51.100.202"}},
+    {"nginx": {"dedicatedIP": "198.51.100.201"}},
+    {"nginx": {"isDefault": False}}, {"nginx": {}}, {"nginx": None},
+    # What traefik has stays as it is: no field of it comes from the old key.
+    {"nginx": {"dedicatedIP": "198.51.100.201"}, "traefik": {"isDefault": False}},
+    {"nginx": {"dedicatedIP": "198.51.100.201"}, "traefik": {}},
+    {"traefik": {"dedicatedIP": "198.51.100.202", "isDefault": True}},
+])
+def test_the_upgrade_does_the_same_in_the_cluster(migrate, make_host, ingress):
+    """k4all-upgrade moves the settings in the ClusterConfig of the cluster
+    before the CRD without ingress.nginx comes (test_ingress_settings.py)."""
+    run, config, _ = migrate
+    doc = {"apiVersion": "k4all.magesgate.com/v1alpha1", "kind": "ClusterConfig",
+           "metadata": {"name": "k4all-cluster-config"},
+           "spec": {"ingress": ingress}}
+    host = make_host()
+    host.k4all_config = doc
+    ku.Upgrader(host, ku.load_config(host)).move_ingress_settings(
+        ku.ADMIN_KUBECONFIG,
+        {"spec": {"components": {"k4all-operator": {"version": "v0.10.0"}}}})
+    run(yaml.safe_dump(doc))
+    assert host.k4all_config["spec"]["ingress"] == \
+        yaml.safe_load(config.read_text())["spec"]["ingress"]
+
+
+def test_the_image_of_this_release_still_reads_the_old_key(migrate):
+    """The ClusterConfig has no ingress.nginx from k4all v2.9.0, but a backup
+    of an old release brings a file that has it."""
+    run, config, _ = migrate
+    with open(os.path.join(REPO, "bootc", "overlay", "usr", "local", "share",
+                           "k4all-release.yaml"), encoding="utf-8") as fh:
+        traefik = yaml.safe_load(fh)["spec"]["components"]["traefik"]
+    run(V230_CONFIG, traefik=traefik.get("management", "Managed"))
+    assert yaml.safe_load(config.read_text())["spec"]["ingress"]["traefik"] == {
+        "dedicatedIP": "198.51.100.201", "isDefault": False}
 
 
 def test_an_existing_traefik_key_wins(migrate):

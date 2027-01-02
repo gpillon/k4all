@@ -58,6 +58,9 @@ it is waited for. The node makes the checks that the hop makes before its own do
      [VMs too](upgrade-drains.md#vms-on-a-single-node). Each pod gets its own `terminationGracePeriodSeconds`, at least 30 seconds and at most
      `podStopMaxSeconds`. The pods on the pod network stop first, then those on the host network. So the reboot waits at most
      two times `podStopMaxSeconds`.
+   - A node that runs v2.8.6 or later, and is not alone, takes these pods out of their Services between the two: it writes in
+     the API that they are not ready, and waits 5 seconds, so that the other nodes send no more requests to its Traefik or its
+     other DaemonSet pods. The kubelet writes how the pods really are when it starts again.
    - The log can say `kube-apiserver-<node> did not stop within 30 s: CRI-O killed it`. That does no harm.
 6. **Post-boot.** The kubelet has to run the new version, the node to be Ready, and the API server to answer. If not, the node
    goes back to the image before, once, and stops in HOLD.
@@ -84,7 +87,12 @@ The state is in `/var/lib/k4all/upgrade/state.json`. After a reboot `k4all-upgra
 
 ## What a node says
 
-What a node says is in its annotations. `k4all-upgrade-agent.timer` runs the agent on each node every minute:
+**On the node**, `sudo k4all-upgrade status`. Its line `Updates:` says how an upgrade starts there, and `New:` which release
+is there. `k4all-upgrade.timer` looks for that in the upgrade graph every 6 hours, in every `mode`, and keeps the answer in
+`/var/lib/k4all/upgrade/new-releases.json`. Without an answer from the internet the last one stays. `status --updates`
+prints only these lines, and `status --json` has them as `updates`.
+
+**In the cluster**, its annotations. `k4all-upgrade-agent.timer` runs the agent on each node every minute:
 
 ```bash
 kubectl get node <name> -o jsonpath='{.metadata.annotations}'

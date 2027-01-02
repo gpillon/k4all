@@ -336,6 +336,7 @@ export interface ClusterConfigSpec {
     };
   };
   ingress?: {
+    /** Gone from k4all v2.9.0 (operator v0.10.0): read only, for older operators. */
     nginx?: IngressControllerConfig;
     traefik?: IngressControllerConfig;
     cilium?: { dedicatedIP?: string };

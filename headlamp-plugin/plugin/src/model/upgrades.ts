@@ -6,6 +6,7 @@
  *   (availableReleases[].path), with what each hop changes;
  * - upgradeView: one headline for the whole upgrade, the graph and the
  *   Failed condition;
+ * - releaseNews: the release that the notice in the app bar names;
  * - node order, drain timer, hop and node durations, reboot/downtime estimate;
  * - nodeGuidance: what to do about a node, by its machine-readable reason;
  * - cluster patches (operator v0.8.0): the cluster step of a path, which
@@ -753,6 +754,40 @@ function reached(release: string | undefined, target: string): boolean {
   const a = versionKey(release);
   const b = versionKey(target);
   return a && b ? cmp(a, b) >= 0 : release === target;
+}
+
+/** The release that the notice in the app bar names (ReleaseNotice.tsx). */
+export interface ReleaseNews {
+  version: string;
+  /** It is of a later minor than the cluster's release. */
+  newMinor: boolean;
+}
+
+/**
+ * The newest release that the cluster can take, when somebody should hear of
+ * it: null when there is none, and while an upgrade is under way. That is one
+ * of the ClusterUpgrade, one asked for that k4all-operator has not looked at
+ * yet, or a hop or sync that a node runs without it (k4all-upgrade by hand, or
+ * its timer): the node says so in its phase.
+ */
+export function releaseNews(cu: ClusterUpgradeObject): ReleaseNews | null {
+  const view = upgradeView(cu);
+  const { current, target } = view;
+  const nodeBusy = (cu.status?.nodes ?? []).some(n => n.hostPhase && n.hostPhase !== 'ABANDONED');
+  if (!current || view.stage === 'waiting' || view.active || nodeBusy) {
+    return null;
+  }
+  if (target && !reached(current, target)) {
+    return null;
+  }
+  const newest = [...view.available]
+    .reverse()
+    .find(r => !reached(current, r.version) && !releasePlan(cu, r.version).error);
+  if (!newest) {
+    return null;
+  }
+  const version = normalizeRelease(newest.version);
+  return { version, newMinor: hopKind(current, version) === 'minor' };
 }
 
 /**

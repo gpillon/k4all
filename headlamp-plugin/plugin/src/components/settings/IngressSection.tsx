@@ -5,11 +5,12 @@ import { FIELDS } from '../../model/fields';
 import { setIn } from '../../model/objects';
 import {
   effectiveIngress,
+  INGRESS_DOCS_URL,
   INGRESS_LABEL,
   IngressController,
   ingressExposure,
   isCilium,
-  setIngress,
+  setTraefik,
 } from '../../model/settings';
 import { ApplyBadge, Mono, Panel, SettingRow } from '../common/ui';
 import { FieldMessages, firstError, isChanged, SectionProps } from './common';
@@ -56,25 +57,57 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
   // Before the operator migrates the key (v0.4.2 and later, in the v2.4.0
   // sync), Traefik runs on the values it inherited; the first change saves
   // them to spec.ingress.traefik.
-  const inherited = isTraefik && current.source === 'nginx';
+  // The cluster is on them until a change is saved, so this asks `base`.
+  const inherited = isTraefik && before.source === 'nginx';
+  // The key that k4all v2.9.0 takes out of the ClusterConfig, while it is there.
+  const oldKey = isTraefik && !!base.ingress?.nginx;
+  // Kubernetes does not change the class of a Service, and kube-vip needs one.
+  const newService = inherited && base.cluster?.ha?.type === 'kubevip' && !!before.dedicatedIP;
   const exposure = ingressExposure(draft, controller);
   const ciliumIP = draft.ingress?.cilium?.dedicatedIP ?? '';
   const set = (change: { dedicatedIP?: string; isDefault?: boolean }) =>
-    update(d => setIngress(d, controller, change));
+    update(d => setTraefik(d, change));
+  // spec.ingress.nginx is only shown: k4all v2.9.0 has no such key.
+  const locked = disabled || !isTraefik;
 
   return (
     <Stack spacing={2}>
       {inherited && (
-        <Alert severity="info">
-          Traefik runs on the settings it inherited when it replaced the previous ingress
-          controller. A change here saves them to <Mono>spec.ingress.traefik</Mono>.
+        <Alert severity="warning">
+          Traefik still runs on the old key <Mono>spec.ingress.nginx</Mono>. The ClusterConfig of
+          k4all v2.9.0 does not have it any more.{' '}
+          {newService ? (
+            <>
+              With kube-vip and a dedicated IP, the change to <Mono>spec.ingress.traefik</Mono>{' '}
+              needs a new Service of Traefik, and the ingress is away for a short time. The update to
+              v2.9.0 stops until that is done.{' '}
+              <a href={INGRESS_DOCS_URL} target="_blank" rel="noreferrer">
+                How to do it
+              </a>
+              .
+            </>
+          ) : (
+            <>
+              A change here saves the settings to <Mono>spec.ingress.traefik</Mono>, and so does the
+              update to v2.9.0.
+            </>
+          )}{' '}
+          If your ClusterConfig comes from a file, for example in Git, change the key there before
+          the update to v2.9.0.
+        </Alert>
+      )}
+      {oldKey && !inherited && (
+        <Alert severity="warning">
+          The ClusterConfig also has the old key <Mono>spec.ingress.nginx</Mono>. Traefik does not
+          use it, and the update to k4all v2.9.0 takes it out. If your ClusterConfig comes from a
+          file, for example in Git, take the key out there before that update.
         </Alert>
       )}
       {!isTraefik && (
         <Alert severity="info">
-          This cluster runs ingress-nginx, configured by <Mono>spec.ingress.nginx</Mono>. From k4all
-          v2.4.0 the release replaces it with Traefik, which takes over these settings and keeps
-          serving the Ingresses of class <Mono>nginx</Mono>.
+          This cluster runs ingress-nginx, configured by <Mono>spec.ingress.nginx</Mono>, which you
+          cannot change here. From k4all v2.4.0 the release replaces it with Traefik, which takes
+          over these settings and keeps serving the Ingresses of class <Mono>nginx</Mono>.
         </Alert>
       )}
 
@@ -94,7 +127,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
               id="k4all-ingress-ip"
               label={`${name} dedicated IP`}
               value={current.dedicatedIP}
-              disabled={disabled}
+              disabled={locked}
               error={firstError(issues, 'traefikIP')}
               onChange={ip => set({ dedicatedIP: ip })}
             />
@@ -135,7 +168,7 @@ export function IngressSection(props: SectionProps & { controller?: IngressContr
             <Switch
               id="k4all-ingress-default"
               checked={current.isDefault}
-              disabled={disabled}
+              disabled={locked}
               onChange={(_, checked) => set({ isDefault: checked })}
               inputProps={{ 'aria-label': `${name} is the default IngressClass` }}
             />

@@ -12,12 +12,11 @@ import {
   clusterConfigV270,
   defaultClusterConfig,
   releaseManifest,
-  releaseManifestNginx,
   releaseManifestV270,
   releaseManifestV272,
 } from './fixtures';
 import { setIn } from './objects';
-import { setIngress, setOverride, setTraefik } from './settings';
+import { setOverride, setTraefik } from './settings';
 
 const base = () => defaultClusterConfig().spec!;
 const components = () => releaseManifest().spec!.components!;
@@ -116,6 +115,20 @@ describe('describeChanges', () => {
     expect(cleared.consequence).not.toContain('DNS record');
   });
 
+  it('says that Traefik needs a new Service when the old key is left with kube-vip', () => {
+    const old = (type?: string) => ({
+      cluster: { ha: { type } },
+      ingress: { nginx: { dedicatedIP: '192.168.1.240', isDefault: true } },
+    });
+    const moved = (type?: string) =>
+      describeChanges(old(type), setTraefik(old(type), {}), components()).find(
+        i => i.key === 'ingress.traefik'
+      )!;
+    expect(moved('kubevip')).toMatchObject({ severity: 'danger' });
+    expect(moved('kubevip').consequence).toContain('delete service -l k4all-ingress=traefik');
+    expect(moved()).toMatchObject({ severity: 'info' });
+  });
+
   it('describes a Traefik address change once', () => {
     const items = describeChanges(
       base(),
@@ -131,16 +144,18 @@ describe('describeChanges', () => {
     });
   });
 
-  it('names ingress-nginx on clusters that still run it', () => {
+  it('names the traefik key on a config that still has the nginx key', () => {
     const spec = clusterConfigNginx().spec!;
+    expect(describeChanges(spec, spec, components())).toEqual([]);
     const items = describeChanges(
       spec,
-      setIngress(spec, 'nginx', { dedicatedIP: '192.168.1.240', isDefault: false }),
-      releaseManifestNginx().spec!.components!
+      setTraefik(spec, { dedicatedIP: '192.168.1.240', isDefault: false }),
+      components()
     );
     expect(items.map(i => [i.key, i.label])).toEqual([
-      ['ingress.nginx.dedicatedIP', 'ingress-nginx address'],
-      ['ingress.nginx.isDefault', 'ingress-nginx is the default IngressClass'],
+      ['ingress.traefik.dedicatedIP', 'Traefik address'],
+      ['ingress.traefik.isDefault', 'Traefik is the default IngressClass'],
+      ['ingress.traefik', 'Traefik settings'],
     ]);
   });
 

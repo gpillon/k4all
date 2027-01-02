@@ -118,8 +118,23 @@ against the release file with the new chart version.
 | v2.8.2 | v0.8.2 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
 | v2.8.3 | v0.8.3 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
 | v2.8.4 | v0.8.4 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.3 |
+| v2.8.5 | v0.8.5 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.4 |
 
 ## Changelog
+
+### 0.7.4
+
+For k4all v2.8.5 (k4all-operator v0.8.5).
+
+- Network: a change that a node could not take back (`RevertFailed`) has its
+  own banner, with the operator's message and **Accept as it is**. Upgrades and
+  the node settings wait until then. An older operator never reports it.
+- Upgrades and node settings: for a finding that blocks, an approval of
+  `acknowledge` counts only with `decision: Accept`. The card says so, and
+  offers Accept again, also for an Accept that is older than its pod. An
+  operator before v0.8.5 still takes an approval without a decision.
+- Node settings: the page speaks of a drain only where there is one, and says
+  that settings with too little room are refused (gpillon/k4all#490).
 
 ### 0.7.3
 

@@ -66,6 +66,34 @@ them and asks you to confirm. An Ingress that Helm or Argo CD manage must
 be changed where it comes from (chart values, Git), or the next upgrade or
 sync puts the nginx class back; the review says when it sees one.
 
+## When a new release is there
+
+The bar at the top of Headlamp says it on every page of the cluster: "k4all
+v2.8.6 is available". It names the newest release that the cluster can take,
+and adds "(new minor)" when that one is of a later minor than the cluster's. A
+click opens **Upgrades**, where an upgrade starts. The notice itself starts
+nothing.
+
+There is no notice:
+
+- when the cluster runs the newest release, or the upgrade graph cannot be read;
+- while an upgrade is under way, from Headlamp or on a node, also when it is
+  paused or stopped at a fault;
+- on the Upgrades page, which lists the releases;
+- for a user who may not read the ClusterUpgrade (the roles are in
+  [Users other than admin](#users-other-than-admin));
+- in a window narrower than 600 pixels, such as a phone, where the bar has no
+  room. There the Overview names the release.
+
+The cross puts the notice away for that release, in this browser. The next
+release shows it again. The Upgrades page and the Overview name the release all
+the same.
+
+The notice also shows on a cluster whose nodes update by themselves (`mode:
+auto` in `/etc/k4all-upgrade.yaml`), because the nodes do not tell the cluster
+their mode. It does not say whether a release repairs a security fault: the
+upgrade graph has no such information.
+
 ## Upgrading the cluster
 
 Every k4all upgrade can be run from **k4all > Upgrades**. The

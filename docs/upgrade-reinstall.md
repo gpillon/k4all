@@ -164,6 +164,9 @@ boot then does with them depends on the release of the ISO that you install with
 - **Its release** stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
   components go forward to that release, but [Kubernetes does not](#which-iso-to-restore-with).
   `journalctl -u fck8s-operator-deploy` says which of the two was done.
+- **The settings of the ingress controller** come with a backup from before v2.4.0 too, also when the ISO is of v2.9.0 or
+  later: the first boot writes the ones of `spec.ingress.nginx` to `spec.ingress.traefik` of the ClusterConfig, and that
+  journal names them.
 
 A backup of k4all 1.x has no ClusterConfig: the first boot makes it, from the settings below.
 
@@ -254,9 +257,11 @@ export KUBECONFIG=/etc/kubernetes/admin.conf
 helm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version 1.19.8 --reset-then-reuse-values
 ```
 
-The first boot then goes on by itself. With `--reuse-values` the old image stays. A Cilium older than 1.19 goes up one minor
-at a time, so do that before the backup: the links are in
-[networking.md](networking.md#to-hand-cilium-to-k4all-from-v271).
+The first boot then goes on by itself. With `--reuse-values` the old image stays.
+
+**Cilium 1.16.1, the one of k4all 1.4 to 1.7, cannot be repaired there**, because 1.17 does not start on that Linux either.
+Bring it to 1.18 on the old cluster, before the backup: the commands are in
+[networking.md](networking.md#a-cilium-older-than-118-as-k4all-14-to-17-installed-it).
 
 **The ingress-nginx of k4all 1.x keeps serving, and Traefik stays `Failed`** with `IngressClass "nginx" ... exists`. A cluster
 patch waits for Traefik too. k4all does not uninstall ingress-nginx by itself. From v2.8.5 `sudo k4all-upgrade status` has a

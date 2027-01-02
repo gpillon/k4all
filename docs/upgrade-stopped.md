@@ -27,7 +27,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `Stopped:` | the tool was stopped in the middle of a hop | [A hop that was stopped in the middle](#a-hop-that-was-stopped-in-the-middle) |
 | `Failed:` | a component did not get ready. Its message says why | repair it. When there is a HOLD too, end that one after it |
 | `Sync:` | a hop was given up after its reboot, so the components of the release are missing | `sudo k4all-upgrade sync-manifest`: see [below](#to-give-a-hop-up) |
-| `Dropped:` | the timer or `run` had a plan that is not good any more | nothing: see [Saved plans](upgrade-settings.md#saved-plans) |
+| `Dropped:` | the timer or `run` had a plan that is not good any more, or the timer may not go on with it in this `mode` | nothing: see [Saved plans](upgrade-settings.md#saved-plans). The line `New:` says whether a release is there |
 | `Abandoned:` | somebody gave the hop up | nothing, or start it again |
 | `Rollback:` | the node runs an older release than the one it had finished, for example after a `bootc rollback` by hand | nothing. The next plan starts from the release that runs |
 | `Warning:` | something to know about this hop. It goes on. Often a pod asks for more time than the reboot gives it | what the line says, and [VMs on a single node](upgrade-drains.md#vms-on-a-single-node) |

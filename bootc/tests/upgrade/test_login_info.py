@@ -112,6 +112,11 @@ def node(tmp_path):
         login_data = root / "etc" / "login_data"
 
         @staticmethod
+        def tool(script):
+            (bin_dir / "k4all-upgrade").write_text("#!/bin/bash\n%s\n" % script)
+            (bin_dir / "k4all-upgrade").chmod(0o755)
+
+        @staticmethod
         def secret(name, token):
             (secrets / name).write_text(token)
 
@@ -341,3 +346,18 @@ def test_the_login_warns_of_a_control_plane_that_is_older_than_the_kubelet(
     assert ("WARNING: the control plane of this node runs Kubernetes %s, older than its kubelet (%s)."
             % (control_plane, kubelet) in out) is warns
     assert ("sudo k4all-upgrade status" in out) is warns and "Welcome!" in out
+
+
+# --- how the node gets its updates ----------------------------------------------
+def test_the_login_says_how_updates_start_and_what_is_new(node):
+    lines = "Updates:   started by a person\nNew:       v2.8.9 is there."
+    node.tool('[ "$*" = "status --updates" ] && echo "%s"' % lines)
+    assert node.run().stdout.endswith("\n\n%s\n\n" % lines)
+
+
+@pytest.mark.parametrize("script", ["exit 2", "exec sleep 25"])
+def test_a_tool_that_does_not_answer_does_not_hold_up_the_login(node, script):
+    node.tool("echo 'Updates:   started by a person'\n" + script)
+    started = time.monotonic()
+    assert node.run().stdout.endswith("\n\nUpdates:   started by a person\n\n")
+    assert time.monotonic() - started < 12

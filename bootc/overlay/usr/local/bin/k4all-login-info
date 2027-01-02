@@ -1,7 +1,8 @@
 #!/bin/bash
 # k4all-login-info: the message root sees at login on a control plane: the
-# dashboard's addresses and a Headlamp token, and a warning when the control
-# plane is older than the kubelet.
+# dashboard's addresses and a Headlamp token, how this node gets its updates and
+# whether a new release is there, and a warning when the control plane is older
+# than the kubelet.
 #
 # The addresses are the names on the dashboard's Ingress, which the operator
 # writes. /etc/login_data keeps them for a login while the API server does not
@@ -100,6 +101,14 @@ warn_left_behind() {
     echo ""
 }
 
+# updates: how this node gets its updates, and a new release when one is there.
+# The tool asks the API server only about a cluster patch that it saw.
+updates() {
+    local lines
+    lines=$(timeout --foreground 6 k4all-upgrade status --updates 2>/dev/null)
+    [ -z "$lines" ] || printf '%s\n\n' "$lines"
+}
+
 print_info() {
     local host_ip token="" api=true
     # Root's login has its own kubeconfig; `sudo k4all-login-info` may not.
@@ -124,6 +133,7 @@ print_info() {
         echo "  kubectl -n $HEADLAMP_NS create token headlamp-admin"
     fi
     echo ""
+    updates
 }
 
 # update_profile FILE: replace each K4ALL HELPER block of FILE (from its

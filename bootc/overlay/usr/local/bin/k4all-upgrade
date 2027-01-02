@@ -239,7 +239,21 @@ XARGS_SOME_FAILED = 123
 RELEASE_MANIFEST_NAME = "k4all"
 FIELD_MANAGER = "k4all-upgrade"
 OPERATOR_COMPONENT = "k4all-operator"
+# From this k4all-operator on the CRD of the ClusterConfig has no
+# spec.ingress.nginx: the API server drops the key when that CRD is applied.
+# deploy-operator.sh has the same number.
+INGRESS_NGINX_GONE = "v0.10.0"
+NGINX_STILL_SERVES = (
+    "ingress-nginx still serves this cluster: its component in the "
+    "ReleaseManifest is not Removed, and its settings, spec.ingress.nginx of the "
+    "ClusterConfig, go away with k4all-operator %s. Nothing was changed. Traefik "
+    "has to take over first: kubectl patch releasemanifest %s --type merge -p "
+    "'{\"spec\": {\"components\": {\"ingress-nginx\": {\"management\": "
+    "\"Removed\"}}}}'. The k4all-operator then uninstalls ingress-nginx, and no "
+    "Ingress answers until Traefik is Installed"
+    % (INGRESS_NGINX_GONE, RELEASE_MANIFEST_NAME))
 KUBE_VIP_COMPONENT = "kube-vip"
+KUBE_VIP_CLASS = "kube-vip.io/kube-vip-class"
 KUBE_VIP_MANIFEST = "/etc/kubernetes/manifests/kube-vip.yaml"
 K4ALL_CONFIG_FILE = "/etc/k4all-config.yaml"
 K4ALL_RELEASE_FILE = "/etc/k4all-release.yaml"
@@ -255,6 +269,11 @@ KUBE_VIP_SETTLED = "settled"
 # the filesystem of the manifest, so that each move is one rename.
 KUBE_VIP_ASIDE = "/etc/kubernetes/kube-vip.yaml.k4all-aside"
 API_ADDRESS_SECONDS = 15
+# How long the pods of a node that reboots go on after the API says that they
+# are not ready (Upgrader.leave_services): kube-proxy and Cilium on the other
+# nodes follow at once, and Traefik reads its backends every 2 s at most
+# (providersThrottleDuration).
+LEAVE_SERVICES_SECONDS = 5
 # The last steps of the bootstrap node's first boot: deploy-operator.sh is
 # through, and no pod is left on the bridge CRI-O lent (k4all-utils).
 OPERATOR_DEPLOYED = "/opt/k4all/operator-deployed.done"
@@ -278,11 +297,12 @@ OPERATOR_TRY_MINUTES = 30
 OPERATOR_NEXT_TRY = re.compile(
     r"(That was try \d+ of \d+): the next one starts .*", re.S)
 
+# The image has the same in CONFIG_DEFAULT_FILE.
 DEFAULT_CONFIG = {
+    # manual: only a person starts hops (`k4all-upgrade run`, a ClusterUpgrade)
     # auto: the timer runs allowed hops inside the window
-    # manual: only `k4all-upgrade run` starts hops
-    # managed: the k4all-operator drives upgrades; the timer does nothing
-    "mode": "auto",
+    # managed: as manual, and the k4all-operator is not stopped for kubeadm
+    "mode": "manual",
     # patch: only patch hops run automatically; minor: every hop
     "autoAllow": "patch",
     "window": {"days": ["Sat"], "start": "02:30", "durationMinutes": 120},
@@ -856,7 +876,12 @@ def next_cluster_patch(patches, image_release, cluster_release):
 # =========================================================================
 def merge_config(user):
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    for key, value in (user or {}).items():
+    user = user or {}
+    if "mode" not in user and ("window" in user or "autoAllow" in user):
+        # Only the timer reads these two. Before v2.8.6 the default was auto,
+        # so a file with one of them and no mode was for a timer that works.
+        cfg["mode"] = "auto"
+    for key, value in user.items():
         if key == "window" and isinstance(value, dict):
             cfg["window"].update(value)
         else:
@@ -966,6 +991,25 @@ def next_window_start(now, window, not_before=None):
     return None
 
 
+DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday",
+        "Thu": "Thursday", "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}
+
+
+def how_updates_start(cfg):
+    """How this node gets its updates, for `status` and the login message."""
+    if cfg["mode"] == "managed":
+        return "started by a person, on the Upgrades page of Headlamp"
+    if cfg["mode"] != "auto":
+        return "started by a person"
+    days = [DAYS[day] for day in DAY_NAMES if day in cfg["window"]["days"]]
+    when = "every day" if len(days) == len(DAYS) else ", ".join(days)
+    if not when:
+        return "by itself, but the window has no day, so never"
+    return "by itself, %s %s%s" % (
+        when, cfg["window"]["start"], "" if cfg["autoAllow"] == "minor"
+        else "; a new minor is started by a person")
+
+
 # =========================================================================
 # ReleaseManifest sync
 # =========================================================================
@@ -996,6 +1040,19 @@ def merge_release_manifest(cluster_cr, new_manifest):
         if name not in components:
             components[name] = old
     return merged
+
+
+def drops_ingress_nginx(manifest):
+    """Whether the k4all-operator of this ReleaseManifest comes with the CRD
+    that has no spec.ingress.nginx. A prerelease of INGRESS_NGINX_GONE does.
+    A version that is no release (a branch build, a digest) counts as one that
+    does: a copy of the settings costs nothing, a lost address does."""
+    version = (((manifest.get("spec") or {}).get("components") or {}).get(
+        OPERATOR_COMPONENT) or {}).get("version")
+    try:
+        return parse_version(version)[:3] >= parse_version(INGRESS_NGINX_GONE)[:3]
+    except ValueError:
+        return True
 
 
 def operator_only_manifest(cluster_cr, merged):
@@ -2131,9 +2188,9 @@ def instance_config_before_kubeadm(host):
         return False
 
 
-def kubectl(host, kubeconfig, args, check=True, input_text=None):
+def kubectl(host, kubeconfig, args, check=True, input_text=None, timeout=None):
     return host.run(["kubectl", "--kubeconfig", host.path(kubeconfig)] + args,
-                    check=check, input_text=input_text)
+                    check=check, input_text=input_text, timeout=timeout)
 
 
 def kubectl_json(host, kubeconfig, args):
@@ -2184,6 +2241,24 @@ def node_ready(node):
         if cond.get("type") == "Ready":
             return cond.get("status") == "True"
     return False
+
+
+def ready_pods_of_services(pods):
+    """The Ready pods among ``pods`` that can be behind a Service: all but
+    the static ones, which are the control plane's own."""
+    return [pod for pod in pods if node_ready(pod) and MIRROR_ANNOTATION
+            not in (pod["metadata"].get("annotations") or {})]
+
+
+def not_ready_now(pod, now):
+    """``pod`` with the condition Ready False since ``now`` (UTC), as the
+    node controller of Kubernetes writes it for a lost node."""
+    pod = json.loads(json.dumps(pod))
+    for cond in pod["status"]["conditions"]:
+        if cond["type"] == "Ready":
+            cond.update(status="False",
+                        lastTransitionTime=now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return pod
 
 
 K4ALL_BOOTSTRAP_PREFIX = "kube-bootstrap-"     # set-hostname.sh
@@ -5865,7 +5940,10 @@ class Upgrader:
         CRI-O tears a pod's network down before it stops its containers;
         with the CNI agent stopping at the same time that teardown failed
         for 27 of about 40 pods on a lab VM, and their containers were left to
-        the reboot. The reboot waits at most twice podStopMaxSeconds."""
+        the reboot. The reboot waits at most twice podStopMaxSeconds.
+
+        Between the kubelet and the pods, the pods leave their Services:
+        leave_services."""
         host = self.host
         most = pod_stop_max_seconds(self.cfg)
         self.give_api_address()
@@ -5875,6 +5953,7 @@ class Upgrader:
         # and the reboot goes on.
         self._best_effort(["systemctl", "stop", "kubelet"], 120)
         put_kube_vip_back(host)     # nothing starts it before the next boot
+        self.leave_services()
         plan = self._pod_stop_plan(most)
         if not plan:
             return
@@ -5900,6 +5979,67 @@ class Upgrader:
                 "".join("%d %s\n" % (seconds, pod) for seconds, pod, _, _ in group))
             if got is not None:
                 self._report_pod_stops(group, got.stdout)
+
+    def leave_services(self):
+        """Before a reboot, with the kubelet stopped and the pods still
+        running: take this node's pods out of their Services, so that the
+        other nodes send no more requests there (k4all#376).
+
+        A drain leaves the pods of DaemonSets, Traefik's among them, and
+        without a kubelet nothing tells the API that they stop. They stayed
+        ready endpoints until Kubernetes counted the node as lost, about
+        50 s later. It then writes that they are not ready; this writes the
+        same, earlier. Nobody has to take it back: a kubelet that starts, in
+        either image or because the reboot failed, writes how its pods are (a
+        pod with a readiness probe after the probe's first success).
+        While it runs it does so at once, so this comes after its stop.
+
+        Best effort, as all of stop_pods: it never stops the reboot."""
+        try:
+            why = self._leave_services()
+        except Exception as exc:  # pylint: disable=broad-except
+            why = short_message(exc)[-200:]
+        if why:
+            self.host.log("before the reboot: pods of this node can stay in "
+                          "their Services until Kubernetes counts it as lost: "
+                          "%s" % why)
+
+    def _leave_services(self):
+        """None when no Service has a pod of this node, or nobody else is
+        there to ask it; else why not."""
+        host, kc = self.host, self._kubeconfig()
+        if not kc:
+            return None             # in no cluster
+
+        def read(*what):
+            return json.loads(kubectl(
+                host, kc, ["get"] + list(what)
+                + ["-o", "json", "--request-timeout=5s"], timeout=15).stdout)["items"]
+        # Only a bootstrap node can be alone (_single_node). One whose
+        # admin.conf is gone may not list the Nodes, and does not look.
+        if self._role() == "bootstrap" and kc == ADMIN_KUBECONFIG \
+                and len(read("nodes")) <= 1:
+            return None
+        pods = ready_pods_of_services(read(
+            "pods", "-A", "--field-selector", "spec.nodeName=" + self._node_name()))
+        if not pods:
+            return None
+        # `replace`, not `patch`: that one reads pods/status first, which a
+        # kubelet.conf may write but not read.
+        got = kubectl(host, kc, [
+            "replace", "--subresource=status", "--validate=false",
+            "--request-timeout=5s", "-f", "-"], check=False, timeout=15,
+            input_text=json.dumps({"apiVersion": "v1", "kind": "List", "items": [
+                not_ready_now(pod, host.utcnow()) for pod in pods]}))
+        done = len((got.stdout or "").splitlines())     # one line for each pod
+        if done:
+            host.log("before the reboot: %d pods of this node leave their "
+                     "Services; they stop in %d s" % (done, LEAVE_SERVICES_SECONDS))
+            host.sleep(LEAVE_SERVICES_SECONDS)
+        if got.returncode != 0:
+            return "%d of %d pods: %s" % (len(pods) - done, len(pods), short_message(
+                got.stderr or "kubectl rc=%d" % got.returncode)[-200:])
+        return None
 
     def give_api_address(self):
         """Before a reboot: give the API address to another control plane,
@@ -7030,7 +7170,10 @@ class Upgrader:
             return False
         text = str(error)
         if text.startswith(("kubectl ", "cannot read the ReleaseManifest",
-                            "cannot write the ReleaseManifest")) \
+                            "cannot write the ReleaseManifest",
+                            "cannot read the ClusterConfig",
+                            "cannot write the ClusterConfig",
+                            "cannot read the Service of Traefik")) \
                 and API_AWAY.search(text) and "x509" not in text:
             return True
         return self._cluster_not_ready(kc, False)[0] is not None
@@ -7694,6 +7837,9 @@ class Upgrader:
            straight to their targets.
         2. Everything else, then wait until the components settle.
 
+        Before step 1 the settings that the new CRDs no longer have move to
+        their new key (``move_ingress_settings``).
+
         Before step 2 the tool always waits for the operator the manifest
         pins, also when step 1 changed nothing: a SYNC resumed after a HOLD
         in step 1, or `k4all-upgrade sync-manifest`, finds the operator
@@ -7734,6 +7880,8 @@ class Upgrader:
             self._load_images(IMAGE_CACHE_DIR)
             # The operator only reconciles once the pause annotation is gone.
             self.annotate(None)
+        # Before step 1, with which the new CRDs come.
+        self.move_ingress_settings(kc, merged)
         operator_step = operator_only_manifest(cluster, merged)
         operator = ((merged.get("spec") or {}).get("components") or {}).get(
             OPERATOR_COMPONENT) or {}
@@ -7849,6 +7997,150 @@ class Upgrader:
         comp["management"] = "Unmanaged"
         self.host.log("kube-vip: management Unmanaged in the ReleaseManifest "
                       "(the host owns its manifest)")
+
+    def move_ingress_settings(self, kc, manifest):
+        """spec.ingress.nginx -> spec.ingress.traefik in the cluster's
+        ClusterConfig, as k4all-migrate-config.sh does it in the file: the two
+        settings are copied where there is no ingress.traefik, then the old
+        key goes (k4all-operator#267).
+
+        The CRD of k4all v2.9.0 has no ingress.nginx, and from the moment it
+        is applied the API server drops the key: a ClusterConfig with that key
+        only, from an old file that was written back, would lose the dedicated
+        IP of Traefik. So this comes before the new operator, and a sync that
+        cannot do it stops. ``manifest`` is the ReleaseManifest that brings the
+        operator: with an older one the key stays (``drops_ingress_nginx``).
+
+        While ingress-nginx serves the cluster the key is its own, and nothing
+        is written: that is so until the component is Removed, as for the
+        operator's migration nginx-to-traefik.
+
+        The patch holds only while spec.ingress is what was read (the "test"
+        operation); after an edit made meanwhile it is read again. The dry run
+        shows that the API server keeps the copy: a CRD from before v2.4.0
+        would drop it without an error. Where the copy itself would take the
+        address away, nothing is written (``_refuse_a_new_class``)."""
+        if not drops_ingress_nginx(manifest):
+            return
+        seen, error = None, ""
+        for _ in range(WRITE_TRIES):
+            name, spec = self._old_ingress_settings(kc)
+            if name is None:
+                return
+            components = (self._cluster_manifest(kc).get("spec") or {}).get(
+                "components") or {}
+            if "ingress-nginx" in components and (
+                    components["ingress-nginx"] or {}).get("management") != "Removed":
+                raise UpgradeError(NGINX_STILL_SERVES)
+            ingress = spec["ingress"]
+            if ingress == seen:
+                break           # nobody changed it: the write itself fails
+            seen = ingress
+            ops = [{"op": "test", "path": "/spec/ingress", "value": ingress},
+                   {"op": "remove", "path": "/spec/ingress/nginx"}]
+            wanted = ingress.get("traefik")
+            if "traefik" not in ingress:
+                nginx = ingress["nginx"] or {}
+                wanted = {"dedicatedIP": nginx.get("dedicatedIP") or "",
+                          # Left out, the controller is the default class.
+                          "isDefault": nginx.get("isDefault") is not False}
+                self._refuse_a_new_class(
+                    kc, name, spec, wanted, (components.get("traefik") or {}).get(
+                        "management") == "Unmanaged")
+                ops.insert(1, {"op": "add", "path": "/spec/ingress/traefik",
+                               "value": wanted})
+            for dry_run in (["--dry-run=server"], []):
+                got = kubectl(self.host, kc, [
+                    "patch", "clusterconfigs", name, "--type", "json",
+                    "-p", json.dumps(ops), "-o", "json", KUBECTL_TIMEOUT]
+                    + dry_run, check=False)
+                if got.returncode != 0:
+                    error = (got.stderr or got.stdout or "").strip()
+                    break
+                kept = json.loads(got.stdout)["spec"]["ingress"].get(
+                    "traefik") or {}
+                if dict(kept, **wanted) != kept:
+                    raise UpgradeError(
+                        "cannot write the ClusterConfig: its CRD does not keep "
+                        "spec.ingress.traefik, which takes the settings of "
+                        "spec.ingress.nginx (%s)" % json.dumps(wanted))
+            else:
+                if "traefik" in ingress:
+                    self.host.log("ClusterConfig: removed spec.ingress.nginx "
+                                  "(spec.ingress.traefik already set)")
+                else:
+                    self.host.log("ClusterConfig: moved spec.ingress.nginx to "
+                                  "spec.ingress.traefik (dedicatedIP '%s', "
+                                  "isDefault %s)" % (
+                                      wanted["dedicatedIP"],
+                                      json.dumps(wanted["isDefault"])))
+                return
+        raise UpgradeError("cannot write the ClusterConfig: spec.ingress.nginx "
+                           "does not move to spec.ingress.traefik: %s"
+                           % error[:800])
+
+    def _old_ingress_settings(self, kc):
+        """(name, spec) of the ClusterConfig that has ingress.nginx,
+        (None, None) when there is none. An error is not "there is none"."""
+        got = kubectl(self.host, kc, ["get", "clusterconfigs", "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        error = (got.stderr or got.stdout or "").strip()
+        if got.returncode != 0:
+            if NO_RESOURCE_TYPE in error:
+                return None, None
+            raise UpgradeError("cannot read the ClusterConfig: %s" % error[-300:])
+        try:
+            items = json.loads(got.stdout).get("items") or []
+        except (ValueError, AttributeError) as exc:
+            raise UpgradeError("cannot read the ClusterConfig: %s" % exc)
+        for item in items:
+            spec = item.get("spec") or {}
+            if "nginx" in (spec.get("ingress") or {}):
+                return item["metadata"]["name"], spec
+        return None, None
+
+    def _refuse_a_new_class(self, kc, name, spec, wanted, unmanaged):
+        """Stop where the move of the settings would take the dedicated IP away.
+
+        With HA kube-vip the operator gives Traefik's Service kube-vip's
+        loadBalancerClass as soon as ingress.traefik has a dedicated IP; with
+        ingress.nginx alone the address is MetalLB's and there is no class.
+        The API server refuses a class on a LoadBalancer Service that has none:
+        Traefik would be Failed, and MetalLB gives the address up. Only a new
+        Service gets the class, and that is an outage which a person starts.
+        ``unmanaged``: Traefik is, and nobody makes a deleted Service again."""
+        ha = (spec.get("cluster") or {}).get("ha") or {}
+        if ha.get("type") != "kubevip" or not wanted["dedicatedIP"]:
+            return
+        got = kubectl(self.host, kc, ["-n", "traefik", "get", "services", "-l",
+                                      "k4all-ingress=traefik", "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        try:
+            if got.returncode != 0:
+                raise ValueError((got.stderr or got.stdout or "").strip()[-300:])
+            services = [item.get("spec") or {}
+                        for item in json.loads(got.stdout).get("items") or []]
+        except (ValueError, AttributeError) as exc:
+            raise UpgradeError("cannot read the Service of Traefik: %s" % exc)
+        if any(service.get("type") == "LoadBalancer"
+               and not service.get("loadBalancerClass") for service in services):
+            address = wanted["dedicatedIP"]
+            set_key = "kubectl patch clusterconfig %s --type merge -p '%s'" % (
+                name, json.dumps({"spec": {"ingress": {"traefik": wanted}}}))
+            why = ("the dedicated IP %s of Traefik is in spec.ingress.nginx, which "
+                   "goes away, and with kube-vip its move to spec.ingress.traefik "
+                   "needs a new Service of Traefik. Nothing was changed. " % address)
+            if unmanaged:
+                raise UpgradeError(
+                    why + "Traefik is Unmanaged, so the k4all-operator does not "
+                    "make that Service: set the key (%s), and put your own Service "
+                    "with loadBalancerClass %s and that address in place of the "
+                    "old one" % (set_key, KUBE_VIP_CLASS))
+            raise UpgradeError(
+                why + "Do both by hand, one right after the other: 1. %s "
+                "2. kubectl -n traefik delete service -l k4all-ingress=traefik. "
+                "No Ingress answers on that address until the k4all-operator has "
+                "made the Service again, at most five minutes later" % set_key)
 
     def _set_operator(self, kc, cluster, step):
         """Step 1: replace the k4all-operator component, and nothing else.
@@ -8114,6 +8406,9 @@ class Upgrader:
                     host.log("upgrade finished: %s" % state["current"])
                     self.after_plan(state)
                     return state
+                if self.stop_timer_plan(state):
+                    host.log("upgrade finished: %s" % state["current"])
+                    return state
                 if state["mode"] == "auto" and not self._auto_may_continue(state):
                     self._save(state)
                     return state
@@ -8221,10 +8516,6 @@ class Upgrader:
             self.host.log("next hop %s -> %s waits: %s"
                           % (state["current"], nxt, stopped))
             return False
-        if self.cfg["mode"] == "managed":
-            self.host.log("mode is managed: the hops left by the timer wait "
-                          "for the k4all-operator or `k4all-upgrade run`")
-            return False
         if self.cfg["autoAllow"] != "minor" and \
                 hop_kind(state["current"], nxt) != "patch":
             self.host.log("next hop %s -> %s is a minor: waiting for "
@@ -8233,6 +8524,33 @@ class Upgrader:
         if not in_window(self.host.now(), self.cfg["window"]):
             self.host.log("outside the maintenance window")
             return False
+        return True
+
+    def stop_timer_plan(self, state):
+        """In another mode than auto the timer starts nothing, so a hop of its
+        plan that has not started never would, and the open plan would keep
+        `run` and the download for a ClusterUpgrade away. It is dropped: a
+        person starts the next release. A hop that has started is not touched,
+        and goes to its end in every mode. True when a hop was dropped.
+
+        That happens after the hop into the first release whose default is
+        manual, when the plan of the timer went further: so every node of such
+        a cluster stops at that release. And it happens when somebody writes
+        the mode while a hop waits."""
+        if self.cfg["mode"] == "auto" or (state or {}).get("mode") != "auto" \
+                or not (_parked(state) or held_before_start(state)):
+            return False
+        why = ("in mode %s the timer starts no release: a person does, with "
+               "`k4all-upgrade run` or on the Upgrades page" % self.cfg["mode"])
+        nxt = next_release(state)
+        state["history"].append({
+            "from": state["current"], "to": nxt, "result": "dropped",
+            "reason": "%s waits: %s" % (nxt, why),
+            "at": self.host.now().isoformat(timespec="seconds")})
+        state.update({"hop": None, "pending": [], "phase": "DONE", "hold": None})
+        state.pop("waiting", None)
+        self._save(state)
+        self.host.log("plan dropped: %s waits: %s" % (nxt, why))
         return True
 
     def check_plan(self, state):
@@ -8675,6 +8993,94 @@ def load_config(host):
 
 
 # =========================================================================
+# Is there a new release?
+# =========================================================================
+# The timer looks, in every mode, and keeps what it saw here. `status` and the
+# login message read it: neither of them waits for the internet.
+NEW_RELEASES_FILE = STATE_DIR + "/new-releases.json"
+LOOK_EVERY = datetime.timedelta(hours=6)
+
+
+def load_new_releases(host):
+    """{"at", "from": the node's release then, "releases": the hops ahead of
+    it, "clusterPatch": the one after them, or None}; {} before the first look."""
+    try:
+        found = json.loads(host.read(NEW_RELEASES_FILE))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def look_for_new_releases(host, cfg, args, upgrader, state):
+    """The timer's look at the upgrade graph. It starts nothing. When the graph
+    cannot be read, the last answer stays, and the next look is as far away."""
+    if _active(state):
+        return
+    now, seen = host.now(), load_new_releases(host)
+    try:
+        current = current_version(host, timeout=BOOTC_STATUS_QUICK)
+        age = now - datetime.datetime.fromisoformat(seen["at"])
+        if seen["from"] == current and datetime.timedelta(0) <= age < LOOK_EVERY:
+            return
+    except UpgradeError:
+        return
+    except (KeyError, TypeError, ValueError):
+        pass                    # the first look
+    found = {"releases": seen.get("releases") or [],
+             "clusterPatch": seen.get("clusterPatch")}
+    try:
+        _, path, graph, _ = _plan(host, cfg, args, upgrader)
+        if getattr(graph, "published", False):
+            step, _ = cluster_step(upgrader, graph, current, path)
+            found = {"releases": [r.version for r in path],
+                     "clusterPatch": step["patch"].version
+                     if step and not step["why"] else None}
+    except (UpgradeError, NoPathError) as exc:
+        host.log("cannot tell whether a new release is there: %s" % exc)
+    found.update({"at": now.isoformat(timespec="seconds"), "from": current})
+    host.write(NEW_RELEASES_FILE, json.dumps(found, indent=2, sort_keys=True) + "\n")
+
+
+def new_releases(host, upgrader, state, version):
+    """The releases that the timer saw and that this node, or its cluster, does
+    not run yet, the oldest first. None while an upgrade is open: `status`
+    says more about it."""
+    if _active(state) or not is_version(version):
+        return []
+    seen = load_new_releases(host)
+
+    def after(release, than):
+        return is_version(str(release or "")) \
+            and parse_version(release) > parse_version(than)
+    ahead = [r for r in seen.get("releases") or [] if after(r, version)]
+    patch = seen.get("clusterPatch")
+    if after(patch, version):
+        # a worker cannot read the cluster's release, and has no patch here
+        cluster = upgrader.cluster_release()[0]
+        if is_version(str(cluster or "")) and after(patch, cluster):
+            ahead.append(patch)
+    return ahead
+
+
+def updates_lines(cfg, version, ahead):
+    """The lines of `status` and of the login message: how this node gets its
+    updates, and which release is there."""
+    lines = ["Updates:   %s" % how_updates_start(cfg)]
+    itself, current = [], version
+    for release in ahead if cfg["mode"] == "auto" else []:
+        if cfg["autoAllow"] != "minor" and hop_kind(current, release) != "patch":
+            break
+        itself.append(release)
+        current = release
+    if itself:
+        lines.append("New:       %s is there, and starts by itself" % itself[-1])
+    if ahead[len(itself):]:
+        lines.append("New:       %s is there. To start it: k4all > Upgrades in "
+                     "Headlamp, or `sudo k4all-upgrade run`" % ahead[-1])
+    return lines
+
+
+# =========================================================================
 # CLI
 # =========================================================================
 # A HOLD in these phases comes before the reboot: the cluster is unchanged,
@@ -8941,8 +9347,18 @@ def cmd_status(host, cfg, args, upgrader):
         version = current_version(host, timeout=BOOTC_STATUS_QUICK)
     except UpgradeError as exc:
         version = "unknown (%s)" % exc
+    if args.updates:
+        # the first line before the API server is asked: a login waits for 6 s
+        print(updates_lines(cfg, version, [])[0], flush=True)
+    ahead = new_releases(host, upgrader, state, version)
+    updates = updates_lines(cfg, version, ahead)
+    if args.updates:
+        for line in updates[1:]:
+            print(line)
+        return 0
     info = {"version": version, "mode": cfg["mode"], "autoAllow": cfg["autoAllow"],
-            "window": cfg["window"], "state": state}
+            "window": cfg["window"], "state": state,
+            "updates": {"start": how_updates_start(cfg), "new": ahead}}
     stopped = first_boot_error(host)
     if stopped:
         info["firstBootError"] = stopped
@@ -9011,6 +9427,8 @@ def cmd_status(host, cfg, args, upgrader):
     print("Policy:    mode=%s autoAllow=%s window=%s %s +%smin"
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
+    for line in updates:
+        print(line)
     if behind:
         print("Warning:   %s" % left_behind_message(behind, kubelet))
     _print_upgrade(state, version)
@@ -9284,6 +9702,7 @@ def plan_over_held_sync(host, state, to, plan):
 
 def cmd_run(host, cfg, args, upgrader):
     state = load_state(host)
+    upgrader.stop_timer_plan(state)
     if _active(state):
         raise UpgradeError("an upgrade is already in progress (phase %s); use "
                            "`k4all-upgrade resume` to go on with it, or "
@@ -9405,9 +9824,16 @@ def starts_nothing_yet(host):
 
 
 def cmd_auto(host, cfg, args, upgrader):
-    if cfg["mode"] != "auto":
-        return 0
     state = load_state(host)
+    look_for_new_releases(host, cfg, args, upgrader, state)
+    if cfg["mode"] != "auto":
+        # What the timer chose when it was auto, and nobody would look at again
+        upgrader.stop_timer_plan(state)
+        sync = cluster_sync_open(state)
+        if sync and sync.get("mode") == "auto" and not sync.get("hold") \
+                and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT:
+            upgrader.drop_cluster_sync(state, "dropped")
+        return 0
     stopped = starts_nothing_yet(host)
     if _active(state):
         # A plan started by the timer continues between hops; anything else
@@ -9574,6 +10000,8 @@ def cmd_resume(host, cfg, args, upgrader):
     put_kube_vip_back(host)
     state = load_state(host)
     reboot_hold_is_over(host, state)    # the one HOLD that ends by itself
+    if not args.boot:
+        upgrader.stop_timer_plan(state)
     if not _active(state):
         return resume_cluster_sync(host, args, upgrader, state)
     if state.get("hold"):
@@ -9605,9 +10033,8 @@ def cmd_resume(host, cfg, args, upgrader):
 def _may_retry_parked(host, cfg, upgrader, state):
     """Whether `resume` may give a parked plan its one try now."""
     if state.get("mode") == "auto":
-        if cfg["mode"] != "auto" or not in_window(host.now(), cfg["window"]):
-            host.log("the hop waits for the window (mode %s): the timer starts "
-                     "it" % cfg["mode"])
+        if not in_window(host.now(), cfg["window"]):
+            host.log("the hop waits for the window: the timer starts it")
             return False
         return True
     if operator_driven(state):
@@ -10191,6 +10618,10 @@ def cmd_kube_vip_manifest(host, cfg, args, upgrader):
 
 
 def cmd_sync_manifest(host, cfg, args, upgrader):
+    if args.settings_only:
+        upgrader.move_ingress_settings(
+            ADMIN_KUBECONFIG, load_yaml_file(host, IMAGE_RELEASE_MANIFEST))
+        return 0
     try:
         upgrader.sync_manifest(wait=not args.no_wait)
     except ManifestOlder as exc:
@@ -10610,6 +11041,9 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("status", help="show release, policy and upgrade state")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--updates", action="store_true",
+                   help="only how updates start, and whether a new release is "
+                   "there (the login message)")
     for name, text in (("plan", "show the hops to a release"),
                        ("run", "upgrade now, rebooting as needed")):
         p = sub.add_parser(name, help=text)
@@ -10639,6 +11073,10 @@ def build_parser():
     p.add_argument("--no-wait", action="store_true",
                    help="do not wait for the components: the k4all-operator "
                    "goes on by itself")
+    p.add_argument("--settings-only", action="store_true",
+                   help="only move the settings of the ClusterConfig that "
+                   "newer CRDs do not have to their new key "
+                   "(deploy-operator.sh, before it applies the CRDs)")
     p = sub.add_parser("kube-vip-manifest",
                        help="print kube-vip's static pod for this control "
                        "plane (HA kube-vip), or write it")

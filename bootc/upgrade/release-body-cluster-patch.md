@@ -7,9 +7,10 @@ of the nodes. No node is drained or rebooted. The nodes stay on
 ### Update existing systems
 
 A cluster whose nodes all run @@IMAGE_RELEASE@@ takes it as it takes any
-patch: by itself in the Saturday 02:30 window, from the Upgrades page of
-the console, or on command on the sync node (the bootstrap node, or a
-control plane when the cluster has no bootstrap node):
+patch: from the Upgrades page of the console, on command on the sync node
+(the bootstrap node, or a control plane when the cluster has no bootstrap
+node), or with `mode: auto` by itself in the Saturday 02:30 window (before
+v2.8.6 that is the default):
 ```bash
 sudo k4all-upgrade plan
 sudo k4all-upgrade run

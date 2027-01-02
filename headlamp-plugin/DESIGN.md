@@ -112,6 +112,7 @@ Add node, Storage, Components. Routes, all cluster-prefixed by Headlamp:
 | `k4all-components` | `/k4all/components` | Components |
 | `k4all-component` | `/k4all/components/:name` | Component detail |
 | (details section) | Headlamp `/node/:name` | k4all section on the Node page |
+| (app bar) | every page of the cluster | The notice of a new release (3.14) |
 
 ### 3.1 Overview
 
@@ -323,15 +324,18 @@ Every row carries an apply badge: **Live** (the operator applies it),
   LoadBalancer on the node address, through kube-vip, or on the dedicated
   IP; both hooks follow the same rules). Clusters that kept ingress-nginx
   (a ReleaseManifest changed by hand: k4all has Traefik from v2.4.0, the
-  first release with the plugin) edit `spec.ingress.nginx`, with a note that
-  Traefik takes these settings over. On Traefik releases (v2.4.0+) the page
+  first release with the plugin) show `spec.ingress.nginx` read-only, with a
+  note that Traefik takes these settings over: the ClusterConfig has no such
+  key from v2.9.0. On Traefik releases (v2.4.0+) the page
   shows and writes `spec.ingress.traefik` only, never the nginx key; while
   that key is still missing (before the operator's migration, v0.4.2 and
   later, which runs in the v2.4.0 sync) it
   shows the values Traefik inherited and the first change saves them to
-  `spec.ingress.traefik`. Ingress domain (`spec.ingress.domain`, from
-  operator v0.9.0, hidden before; empty removes the key). Cilium ingress IP
-  (only shown on Cilium clusters, or when set).
+  `spec.ingress.traefik`. As long as `spec.ingress.nginx` is there, alone or
+  next to the new key, a warning says that v2.9.0 does not have it any more
+  and that a file, for example in Git, has to change before. Ingress domain
+  (`spec.ingress.domain`, from operator v0.9.0, hidden before; empty removes
+  the key). Cilium ingress IP (only shown on Cilium clusters, or when set).
 - **Ingresses still on the nginx class** (Ingress tab, Traefik releases): the
   cluster's Ingresses with `ingressClassName: nginx` or the
   `kubernetes.io/ingress.class: nginx` annotation, which Traefik serves
@@ -1328,6 +1332,37 @@ or with an open request, has a sentence in the place of the button.
   `afterwards` says what to do with the machine after a failure, except when
   a node is named: then the message is an alarm of its own.
 
+### 3.14 The notice of a new release (k4all v2.8.6)
+
+```
+ [hl] Headlamp      [ Search          ]      [ (^) k4all v2.8.6 is available | x ]  [cog] [user]
+```
+
+An action of Headlamp's app bar (`registerAppBarAction`,
+`upgrades/ReleaseNotice.tsx`), so that it shows on every page and not only on
+the k4all ones. A panel (`registerUIPanel`) would take a line of every page, and
+the k4all Overview is not the page after the login.
+
+- **What**: `releaseNews` (`model/upgrades.ts`): the newest of
+  `status.availableReleases` with a path, and "(new minor)" when its stream is
+  not the one of `currentRelease`. Nothing while an upgrade is active, while
+  `spec.targetRelease` is ahead of `currentRelease` (asked for, not looked at
+  yet), or while a node has a `hostPhase` other than ABANDONED (a hop or sync
+  that the node runs without the ClusterUpgrade).
+- **Data**: one `get` of the ClusterUpgrade `k4all`, on each page and every 60 s.
+  `K4allLive` is not there outside the k4all routes. 401, 403 and 404 are no
+  notice; when the cluster does not answer, the last answer stays.
+- **Put away**: `localStorage`, key `k4all-release-notice-put-away/<cluster>`,
+  value the release. Another release is another value, so it shows.
+- **Looks**: the colours of the app bar, a border, words and no colour of its
+  own. A link and a button, each with its name and a focus ring.
+- **Narrow windows** (below `sm`): Headlamp puts the actions into a menu and
+  drops for good one that is empty when the menu is made, as this one is before
+  its first answer. So the notice is not there.
+- **Not known**: the mode of the nodes (`/etc/k4all-upgrade.yaml` is on each
+  node only), and whether a release repairs a security fault (no field in the
+  upgrade graph or in `availableReleases`).
+
 ## 4. Field mapping
 
 Paths are under `ClusterConfig.spec` unless stated. "Consumer" is what acts
@@ -1343,8 +1378,8 @@ on the field with k4all-operator v0.4.0.
 | CNI | `networking.cni.type` | read-only; put back when refused; edit where `status.cniSwitch` is | chosen at install. From operator v0.8.0 a change is refused (condition `CNISwitch`), or asks for a cold switch where the operator has it |
 | CNI switch approval | ClusterConfig annotation `k4all.magesgate.com/cni-switch-approved` | write at once, merge patch guarded by resourceVersion | JSON `{"to", "accept"}`; the operator starts the switch, and removes the annotation when it ends |
 | (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge`, `SecondaryNetworks` | read | what runs, the refusals, the switch's report and progress |
-| Ingress dedicated IP (ingress-nginx) | `ingress.nginx.dedicatedIP` | edit (ingress-nginx releases) | ingress-nginx hook: LoadBalancer on that IP; MetalLB pool |
-| Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault` (always written) | edit (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
+| Ingress dedicated IP (ingress-nginx) | `ingress.nginx.dedicatedIP`, not in the CRD from v2.9.0 | read-only (ingress-nginx releases) | ingress-nginx hook: LoadBalancer on that IP; MetalLB pool |
+| Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault`, not in the CRD from v2.9.0 | read-only (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
 | Traefik dedicated IP | `ingress.traefik.dedicatedIP` | edit (Traefik releases) | Traefik hook: LoadBalancer Service on that IP; MetalLB pool (`DedicatedIPs`, v0.4.0) |
 | Traefik default class | `ingress.traefik.isDefault` (always written) | edit (Traefik releases) | Traefik hook: `ingressClass.isDefaultClass`, host ports vs LoadBalancer |
 | Ingress domain | `ingress.domain` | edit (operator v0.9.0+) | the dashboard's host `dashboard.<domain>`, CDI's upload proxy, `status.ingress.domain` for the consoles |
@@ -1629,11 +1664,11 @@ Apply sends the same patch without `dryRun`.
 
 ### 5.4 Compatibility rules baked into the draft
 
-- `isDefault` is always written explicitly for both controllers. Operator
+- `isDefault` of Traefik is always written explicitly. Operator
   v0.3.0 read a missing value as false; from v0.4.0 the CRD defaults it to
   true. Explicit values mean the same to both.
-- Setting the ingress IP materializes the controller's key with both fields.
-- On Traefik releases nothing is written to `ingress.nginx` (0.1.0 mirrored
+- Setting the ingress IP materializes `ingress.traefik` with both fields.
+- Nothing is written to `ingress.nginx` (0.1.0 mirrored
   the Traefik IP there for operators before v0.4.0, which the plugin never
   meets: it ships from v2.4.0 with v0.5.0).
 - Settings that are only for Cilium clusters are only offered there; a Cilium
@@ -1830,7 +1865,7 @@ tagged, if possible).
    the active CNI, feature-gated components (use the switch) and components
    another active one depends on cannot be removed from the plugin; others need
    the name typed.
-7. **No nginx key on Traefik releases** (user decision for 0.1.1): no
+7. **The nginx key is never written** (user decision for 0.1.1): no
    MetalLB mirror, no "move" button; inherited values are shown and the
    first change writes `spec.ingress.traefik`.
 8. **Plain text editor for YAML** (monospace TextField) instead of Monaco: no

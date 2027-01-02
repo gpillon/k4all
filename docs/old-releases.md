@@ -156,8 +156,10 @@ kubectl -n kube-system get ds cilium -o jsonpath='{.spec.template.spec.container
 kubectl get releasemanifest k4all -o jsonpath='{.spec.components.cilium}{"\n"}'
 ```
 
-- **The second line has `"management":"Unmanaged"`, or you installed Cilium yourself:** use the `helm` command of
-  [networking.md](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium).
+- **The first line says `v1.17` or older**, as after a restore from k4all 1.4 to 1.7: go to 1.18 with the steps in
+  [networking.md](networking.md#a-cilium-older-than-118-as-k4all-14-to-17-installed-it). 1.18.18 is enough for the bridge.
+- **It says 1.18 or later, and the second line has `"management":"Unmanaged"`, or you installed Cilium yourself:** use the
+  `helm` command of [networking.md](networking.md#the-kernel-of-the-node-and-the-version-of-your-cilium).
 - **Otherwise k4all manages it.** Write the new version into the ReleaseManifest, and the operator upgrades Cilium. The hop
   into v2.4.0 goes on from there:
 
@@ -165,13 +167,14 @@ kubectl get releasemanifest k4all -o jsonpath='{.spec.components.cilium}{"\n"}'
   kubectl patch releasemanifest k4all --type merge -p '{"spec":{"components":{"cilium":{"version":"1.19.8"}}}}'
   ```
 
-Go on when the first command says `v1.19.8`, `kubectl -n kube-system rollout status ds/cilium` ends without an error, and
-all nodes are Ready. On a control plane `k4all-bridge.sh` checks the version too, in every namespace, and stops before it
-changes anything when that Cilium does not start on Linux 7.3; on a worker it only says that it did not check.
+Go on when the first command says the new version, `kubectl -n kube-system rollout status ds/cilium` ends without an
+error, and all nodes are Ready. On a control plane `k4all-bridge.sh` checks the version too, in every namespace, and
+stops before it changes anything when that Cilium does not start on Linux 7.3; on a worker it only says that it did not
+check.
 
 **The nodes are on v2.2.4 or v2.3.0 already, and Cilium does not start?** The operator can be without a network too. So,
 when k4all manages Cilium, first run the `kubectl patch` above, and then in both cases the `helm` command. Without the
-patch the operator would bring 1.19.1 back.
+patch the operator would bring 1.19.1 back. A Cilium 1.17 or older cannot be repaired there.
 
 Nobody has tried these steps on a cluster of these releases.
 
@@ -324,6 +327,9 @@ the first boot of v2.4.0 (the file as it was stays in
 `/etc/k4all-config.yaml.ingress-nginx.migrated`), and the k4all-operator
 moves it in the ClusterConfig during the v2.4.0 sync. Until then Traefik
 follows `spec.ingress.nginx`.
+
+From v2.9.0 the ClusterConfig has no `spec.ingress.nginx`: see
+[the settings of Traefik](networking.md#ingress-traefik).
 
 ## Save the StorageProfile: the hop into v2.4.0
 

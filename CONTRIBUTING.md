@@ -253,8 +253,10 @@ release commit of the minor then lists both. To cut it from `main`, revert the
 move and its entry first.
 
 Move the version in a pull request of its own, before the release, when you
-can. The version of k4all-operator cannot move before it: a unit test wants
-the release that brings it in `releases.yaml`. When the release pull request
+can. The version of k4all-operator can move before it too. The `notes` of the
+next release that syncs the release manifest, in `releases.yaml`, then name that
+version (`k4all-operator v0.8.2`): a unit test and the check `next-release` are
+red without it. When the release pull request
 moves a version itself, with the release commit or a branch that it collects,
 do this, in this order:
 

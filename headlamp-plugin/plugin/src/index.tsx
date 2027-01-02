@@ -5,6 +5,7 @@
 
 import {
   DetailsViewSectionProps,
+  registerAppBarAction,
   registerDetailsViewSection,
   registerRoute,
   registerSidebarEntry,
@@ -21,6 +22,7 @@ import { NodeSettingsPage } from './components/nodes/NodeSettingsPage';
 import { OverviewPage } from './components/overview/OverviewPage';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { StorageSettingsPage } from './components/storage/StorageSettingsPage';
+import { ReleaseNotice } from './components/upgrades/ReleaseNotice';
 import { UpgradesPage } from './components/upgrades/UpgradesPage';
 import { VirtualizationPage } from './components/virtualization/VirtualizationPage';
 import { registerIcons } from './icons';
@@ -232,3 +234,6 @@ registerDetailsViewSection(({ resource }: DetailsViewSectionProps) => {
   }
   return <NodeSection node={resource.jsonData as NodeLike} />;
 });
+
+// Headlamp takes a function with one parameter for a processor: it has none.
+registerAppBarAction(ReleaseNotice);
