@@ -1014,7 +1014,7 @@ spec:
         # k4all v2.8.5: the k4all addon 0.7.4 (a network change that could not be
         # undone can be accepted as it is, and an approval of what blocks needs
         # its Accept, both with k4all-operator v0.8.5).
-        # k4all v2.8.6: the k4all addon 0.8.0 (the page Add node, a new release
+        # k4all v2.8.6: the k4all addon 0.8.1 (the page Add node, a new release
         # named in the app bar, the ingress domain, the extra networks turned
         # off, Try again for the node settings; with k4all-operator v0.9.0),
         # Hangar 0.3.2 (a file that an upload makes in a Linux guest is no longer
@@ -1022,7 +1022,7 @@ spec:
         # for a volume nobody uses says so, before and while it waits).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.8.0
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.8.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
