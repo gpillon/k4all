@@ -1,0 +1,435 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Hangar's guest bridge | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.1/guest-bridge/"/><link rel="sitemap" href="/k4all/docs/v2.8.1/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.1/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Hangar's guest bridge"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.1/guest-bridge/"/><meta property="og:locale" content="en"/><meta property="og:description" content="How does one look into a running virtual machine?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="How does one look into a running virtual machine?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.1";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.1/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.1/_astro/index.BAHvu4CR.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="guest-bridge"><noscript><a class="chosen" href="/k4all/docs/">v2.8.1</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.1/_astro/Search.astro_astro_type_script_index_0_lang.RDq0gXOq.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.1/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="1idiuwf" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-internals/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-reinstall/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/upgrade-checks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/networking/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/virtualization/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/guest-bridge/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/headlamp-plugin/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.1/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-it-is" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What it is</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#on-off" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>On, off</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-guest-tab" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The Guest tab</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-files-tab" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The Files tab</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#writing-everywhere-the-guest-side-change" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Writing everywhere: the guest-side change</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-roles" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The roles</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-remote-desktop" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The remote desktop</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-libvirt-write-limit" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The libvirt write limit</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#not-in-this-release" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Not in this release</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.1/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-it-is" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What it is</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#on-off" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>On, off</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-guest-tab" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The Guest tab</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-files-tab" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The Files tab</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#writing-everywhere-the-guest-side-change" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Writing everywhere: the guest-side change</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-roles" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The roles</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-remote-desktop" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The remote desktop</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-libvirt-write-limit" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The libvirt write limit</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#not-in-this-release" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Not in this release</span></a></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.1/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="guest-bridge" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">Hangar&#39;s guest bridge</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><p>From k4all v2.7.2 Hangar 0.2.0 has two new tabs on a VM's page: <strong>Guest</strong>,
+with everything the VM's QEMU guest agent reports, and <strong>Files</strong>, the files
+inside the VM next to the files of your PC. Both go through Hangar's guest
+bridge, the component <code dir="auto">hangar-guest-bridge</code>, which k4all installs with
+Virtualization.</p>
+<p>From k4all v2.7.3 Hangar 0.3.0 adds the <strong>remote desktop (RDP) console</strong>,
+which goes through the bridge too: see <a href="../guest-bridge/#the-remote-desktop">The remote desktop</a>.</p>
+<p>KubeVirt shows a little of what the guest agent knows (the OS, the users,
+the filesystems). The bridge gives the rest, and the files, to the users
+RBAC allows. Without it the Guest tab shows KubeVirt's part and says what
+the bridge adds, and the Files tab says it needs the bridge.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-it-is">What it is</h2><a class="sl-anchor-link" href="#what-it-is"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What it is”</span></a></div>
+<ul>
+<li>One pod per node, a DaemonSet in <code dir="auto">hangar-system</code> (image
+<code dir="auto">ghcr.io/kalik1/hangar-guest-bridge</code>, amd64 and arm64). Each pod reaches
+the VMs of its node through their launcher pods' libvirt sockets, under
+the kubelet's <code dir="auto">/var/lib/kubelet/pods</code>, mounted read-only. A call for a VM
+on another node goes to the bridge pod of that node. A remote desktop
+session (<code dir="auto">rdp</code>, <code dir="auto">rdpprobe</code>) is served by any bridge pod, which dials the
+VM's RDP port over the cluster network.</li>
+<li>An aggregated API, <code dir="auto">subresources.hangar.magesgate.com/v1alpha1</code> (the
+APIService <code dir="auto">v1alpha1.subresources.hangar.magesgate.com</code>), with these
+subresources of KubeVirt's <code dir="auto">virtualmachineinstances</code>: <code dir="auto">guestinfo</code> and
+<code dir="auto">guestfiles</code>, and from Hangar 0.3.0 <code dir="auto">guestsetup</code>, <code dir="auto">rdp</code> and <code dir="auto">rdpprobe</code>.
+The bridge reads the VMIs and, from 0.3.0, the VMs (their remote desktop
+settings).</li>
+<li>The API server checks each call against the user's RBAC on the
+subresource, as for KubeVirt's own (<code dir="auto">virtualmachineinstances/vnc</code>), and the
+bridge checks it again. The bridge builds every guest command itself and
+runs no command a user sends. It never uses <code dir="auto">pods/exec</code>.</li>
+<li>The pod runs as root with only the <code dir="auto">DAC_OVERRIDE</code> capability, as <code dir="auto">spc_t</code>
+under SELinux, with the runtime's default seccomp profile, not privileged.
+It requests 10m CPU and 64 MiB of memory (limit 128 MiB).</li>
+<li>It makes its own CA and serving certificate (the Secret
+<code dir="auto">hangar-system/hangar-guest-bridge-tls</code>, renewed by the holder of the Lease
+<code dir="auto">hangar-guest-bridge</code>) and sets the APIService's <code dir="auto">caBundle</code>. It needs no
+cert-manager.</li>
+<li>From Hangar 0.3.0 the bundle also has the FlowSchema and the
+PriorityLevelConfiguration <code dir="auto">hangar-remote-desktop</code>. Each remote desktop
+session holds one of the API server's request seats for its whole life;
+in a priority level of their own the sessions compete only with each
+other, not with the cluster's other calls.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="on-off">On, off</h2><a class="sl-anchor-link" href="#on-off"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “On, off”</span></a></div>
+<p>The bridge is installed with Virtualization, unless
+<code dir="auto">features.virt.hangar.guestBridge</code> is <code dir="auto">false</code>. The addon's Virtualization
+page has the switch, <strong>Hangar guest bridge</strong>, next to the node agent's.</p>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.1/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.1/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">spec</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">features</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">virt</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">hangar</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">        </span><span style="--0:#8DB4FF;--1:#1D4ED0">guestBridge</span><span style="--0:#E9F0F8;--1:#10243E">: false    </span><span style="--0:#A9BACF;--1:#4A5C72"># absent: installed with Virtualization</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="spec:  features:    virt:      hangar:        guestBridge: false    # absent: installed with Virtualization"><div></div></button></div></figure></div>
+<p>Turned off, k4all removes the APIService first (an APIService without its
+server leaves the cluster's API discovery incomplete), then the rest of the
+bundle (the FlowSchema and PriorityLevelConfiguration included), then the
+Secret and the Lease the bridge made, and the namespace <code dir="auto">hangar-system</code>
+once the node agent is gone too. Without the bridge Hangar offers no remote
+desktop.</p>
+<p>When the APIService has not been available for 10 minutes, the component
+says so (<code dir="auto">installed but hook failed: APIService … unavailable for …</code>, with
+the API server's reason), and so does the switch.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">apiservice</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">v1alpha1.subresources.hangar.magesgate.com</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">hangar-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pods</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">app.kubernetes.io/name=hangar-guest-bridge</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">wide</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get apiservice v1alpha1.subresources.hangar.magesgate.comkubectl -n hangar-system get pods -l app.kubernetes.io/name=hangar-guest-bridge -o wide"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-guest-tab">The Guest tab</h2><a class="sl-anchor-link" href="#the-guest-tab"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The Guest tab”</span></a></div>
+<p>It reads the guest agent again every 30 seconds while it is open:</p>
+<ul>
+<li><strong>System</strong>: the OS, kernel, host name, time zone, the guest's clock
+against the host's, the agent's version and its commands;</li>
+<li><strong>CPU and memory</strong>: the CPUs online, their times, the load, the memory
+blocks;</li>
+<li><strong>Disks and filesystems</strong>: the guest's disks matched to the VM's, the
+partitions, usage and counters;</li>
+<li><strong>Network</strong>: the guest's interfaces matched to the VM's adapters by MAC,
+with addresses, counters and routes;</li>
+<li><strong>Users</strong> logged in, and the <strong>SSH keys</strong> of root, of the VM's cloud-init
+users (from its inline user data) and of the users logged in, read only;</li>
+<li>on Windows, the <strong>devices and drivers</strong>.</li>
+</ul>
+<p>The VM's Summary shows the short version: kernel, agent, addresses, users,
+filesystems at 85 % or more, the load, and a clock more than 5 seconds off.</p>
+<p>Each section says where its data comes from and when, and why a part is
+missing: no bridge, no permission, the agent not installed (with the line
+that installs it), the agent not responding (with the line that restarts
+it), a command the guest blocks, or a command too new for the agent's
+version.</p>
+<p><strong>Commands the guest blocks.</strong> RHEL, Rocky, CentOS, AlmaLinux and Oracle
+Linux start their agent with an allow-list (<code dir="auto">FILTER_RPC_ARGS</code> in
+<code dir="auto">/etc/sysconfig/qemu-ga</code>), which leaves out some of what the tab reads. The
+tab lists what is blocked, with two ways to open it, to run in the guest as
+a sudoer: add those commands to the allow-list, or turn the allow-list off
+with the change of <a href="../guest-bridge/#writing-everywhere-the-guest-side-change">Writing everywhere</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-files-tab">The Files tab</h2><a class="sl-anchor-link" href="#the-files-tab"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The Files tab”</span></a></div>
+<ul>
+<li>In Chromium-based browsers and Headlamp's desktop app, the VM's folders sit
+next to a folder of your PC: copy both ways, with the buttons or by
+dragging, make folders, rename, delete, and see a file's SHA-256.</li>
+<li><strong>Edit on this PC</strong>: a VM's file opens on your PC, and each save is
+written back, after a check that the VM's copy did not change meanwhile.</li>
+<li>In Firefox and Safari, the VM's side only: upload and download.</li>
+<li>Uploads go in 1 MiB pieces and downloads in 3 MiB pieces; a piece that
+fails is sent again, also across a live migration. Above 200 MB the tab
+warns that this channel is slow: put disk images in Storage instead.</li>
+<li>On Linux, what Hangar creates gets the owner of its folder, root, or one
+you type.</li>
+</ul>
+<p>What the agent reaches depends on the guest:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Guest</th>
+<th>The agent runs as</th>
+<th>It reaches</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Debian, Ubuntu and other Linux without SELinux</td>
+<td>root</td>
+<td>every file</td>
+</tr>
+<tr>
+<td>Fedora, RHEL and the RHEL family</td>
+<td>root, confined by SELinux (<code dir="auto">virt_qemu_ga_t</code>)</td>
+<td>part of the guest: it writes in <code dir="auto">/tmp</code> and <code dir="auto">/var/tmp</code> only, and a listing leaves out what it cannot see. The tab says when a listing is partial</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td>SYSTEM</td>
+<td>every file</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="writing-everywhere-the-guest-side-change">Writing everywhere: the guest-side change</h3><a class="sl-anchor-link" href="#writing-everywhere-the-guest-side-change"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Writing everywhere: the guest-side change”</span></a></div>
+<p>On Fedora and the RHEL family the Files tab offers the change that lets the
+agent read and write every file: a systemd drop-in that turns every agent
+command on, and a small SELinux module that puts the agent's domain among
+the domains that may use every file, with chown, fowner and fsetid. SELinux
+stays enforcing for everything else. Hangar cannot make the change through
+the agent, because the agent runs confined too: the guest's administrator
+runs it from the console or over SSH, as a sudoer.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># Hangar: let the QEMU guest agent read and write every file (run in the guest, as a sudoer)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">mkdir</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/hangar</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/systemd/system/qemu-guest-agent.service.d</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">printf </span><span style="--0:#3EABAC;--1:#0B6B75">'[Service]\nEnvironmentFile=-/etc/hangar/qemu-ga.env\n'</span><span style="--0:#E9F0F8;--1:#10243E"> | sudo </span><span style="--0:#E9F0F8;--1:#10243E">tee</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/systemd/system/qemu-guest-agent.service.d/50-hangar.conf</span><span style="--0:#E9F0F8;--1:#10243E"> &gt;</span><span style="--0:#E9F0F8;--1:#10243E">/dev/null</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">echo </span><span style="--0:#3EABAC;--1:#0B6B75">'FILTER_RPC_ARGS='</span><span style="--0:#E9F0F8;--1:#10243E"> | sudo </span><span style="--0:#E9F0F8;--1:#10243E">tee</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/hangar/qemu-ga.env</span><span style="--0:#E9F0F8;--1:#10243E"> &gt;</span><span style="--0:#E9F0F8;--1:#10243E">/dev/null</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">printf </span><span style="--0:#3EABAC;--1:#0B6B75">'(typeattributeset files_unconfined_type (virt_qemu_ga_t))\n(allow virt_qemu_ga_t self (capability (chown fowner fsetid)))\n'</span><span style="--0:#E9F0F8;--1:#10243E"> | sudo </span><span style="--0:#E9F0F8;--1:#10243E">tee</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/hangar/hangar_qemu_ga.cil</span><span style="--0:#E9F0F8;--1:#10243E"> &gt;</span><span style="--0:#E9F0F8;--1:#10243E">/dev/null</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">if</span><span style="--0:#E9F0F8;--1:#10243E"> command </span><span style="--0:#8DB4FF;--1:#1D4ED0">-v</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">selinuxenabled</span><span style="--0:#E9F0F8;--1:#10243E"> &gt;</span><span style="--0:#E9F0F8;--1:#10243E">/dev/null</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; selinuxenabled; </span><span style="--0:#8DB4FF;--1:#1D4ED0">then</span><span style="--0:#E9F0F8;--1:#10243E"> sudo </span><span style="--0:#E9F0F8;--1:#10243E">semodule</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-i</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/hangar/hangar_qemu_ga.cil</span><span style="--0:#E9F0F8;--1:#10243E">; </span><span style="--0:#8DB4FF;--1:#1D4ED0">fi</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">systemctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">daemon-reload</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; sudo </span><span style="--0:#E9F0F8;--1:#10243E">systemctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">restart</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">qemu-guest-agent</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="# Hangar: let the QEMU guest agent read and write every file (run in the guest, as a sudoer)sudo mkdir -p /etc/hangar /etc/systemd/system/qemu-guest-agent.service.dprintf &#x27;[Service]\nEnvironmentFile=-/etc/hangar/qemu-ga.env\n&#x27; | sudo tee /etc/systemd/system/qemu-guest-agent.service.d/50-hangar.conf >/dev/nullecho &#x27;FILTER_RPC_ARGS=&#x27; | sudo tee /etc/hangar/qemu-ga.env >/dev/nullprintf &#x27;(typeattributeset files_unconfined_type (virt_qemu_ga_t))\n(allow virt_qemu_ga_t self (capability (chown fowner fsetid)))\n&#x27; | sudo tee /etc/hangar/hangar_qemu_ga.cil >/dev/nullif command -v selinuxenabled >/dev/null &amp;&amp; selinuxenabled; then sudo semodule -i /etc/hangar/hangar_qemu_ga.cil; fisudo systemctl daemon-reload &amp;&amp; sudo systemctl restart qemu-guest-agent"><div></div></button></div></figure></div>
+<p>To undo it:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># Hangar: undo it (run in the guest, as a sudoer)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">if</span><span style="--0:#E9F0F8;--1:#10243E"> command </span><span style="--0:#8DB4FF;--1:#1D4ED0">-v</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">selinuxenabled</span><span style="--0:#E9F0F8;--1:#10243E"> &gt;</span><span style="--0:#E9F0F8;--1:#10243E">/dev/null</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; selinuxenabled; </span><span style="--0:#8DB4FF;--1:#1D4ED0">then</span><span style="--0:#E9F0F8;--1:#10243E"> sudo </span><span style="--0:#E9F0F8;--1:#10243E">semodule</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-r</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">hangar_qemu_ga</span><span style="--0:#E9F0F8;--1:#10243E">; </span><span style="--0:#8DB4FF;--1:#1D4ED0">fi</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">rm</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-rf</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/hangar</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/systemd/system/qemu-guest-agent.service.d/50-hangar.conf</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">systemctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">daemon-reload</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; sudo </span><span style="--0:#E9F0F8;--1:#10243E">systemctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">restart</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">qemu-guest-agent</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="# Hangar: undo it (run in the guest, as a sudoer)if command -v selinuxenabled >/dev/null &amp;&amp; selinuxenabled; then sudo semodule -r hangar_qemu_ga; fisudo rm -rf /etc/hangar /etc/systemd/system/qemu-guest-agent.service.d/50-hangar.confsudo systemctl daemon-reload &amp;&amp; sudo systemctl restart qemu-guest-agent"><div></div></button></div></figure></div>
+<ul>
+<li>On the RHEL family the drop-in also turns the vendor's allow-list off,
+<code dir="auto">FILTER_RPC_ARGS</code> of <code dir="auto">/etc/sysconfig/qemu-ga</code>, including one the guest's
+administrator set to block <code dir="auto">guest-exec</code> on purpose. The vendor file itself
+is not changed.</li>
+<li>The agent restarts, so the tabs may say it is not connected for a moment.</li>
+<li>For a new VM, the New VM wizard's option <strong>Let the guest agent reach the
+whole guest</strong> (Linux guests, off by default) writes the same files at the
+first boot, through cloud-init. It is not offered with your own
+cloud-config, which Hangar passes on unchanged.</li>
+</ul>
+<p><strong>With the change, <code dir="auto">hangar-guest-admin</code> on that VM is the same as root on
+its files.</strong> Whoever may call <code dir="auto">guestfiles</code> on the VM can read and change
+every file in it as root. Bind the role as strictly as you would give root
+SSH into that guest. On Debian, Ubuntu and Windows that holds without any
+change, since their agent runs as root or SYSTEM.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-roles">The roles</h2><a class="sl-anchor-link" href="#the-roles"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The roles”</span></a></div>
+<p>Hangar 0.3.0's roles, which k4all installs with Hangar:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Subresource</th>
+<th>Verbs</th>
+<th>Gives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">hangar-viewer</code> (and the roles that include it)</td>
+<td><code dir="auto">virtualmachineinstances/guestinfo</code></td>
+<td>get</td>
+<td>the Guest tab and the Summary's guest panel</td>
+</tr>
+<tr>
+<td><code dir="auto">hangar-viewer</code> (and the roles that include it)</td>
+<td><code dir="auto">virtualmachineinstances/rdpprobe</code></td>
+<td>get</td>
+<td>whether the VM answers remote desktop (0.3.0)</td>
+</tr>
+<tr>
+<td><code dir="auto">hangar-vm-operator</code> (and <code dir="auto">hangar-vm-admin</code>)</td>
+<td><code dir="auto">virtualmachineinstances/rdp</code></td>
+<td>get (a websocket)</td>
+<td>the remote desktop console (0.3.0)</td>
+</tr>
+<tr>
+<td><code dir="auto">hangar-guest-admin</code></td>
+<td><code dir="auto">virtualmachineinstances/guestfiles</code></td>
+<td>get, create, update, delete</td>
+<td>the Files tab: list, read, write, create, rename, change owners, delete</td>
+</tr>
+<tr>
+<td><code dir="auto">hangar-guest-admin</code></td>
+<td><code dir="auto">virtualmachineinstances/guestsetup</code></td>
+<td>get, update, delete</td>
+<td>Remote Desktop in Windows: its state, turn on, undo (0.3.0)</td>
+</tr>
+</tbody>
+</table></div>
+<p><code dir="auto">hangar-guest-admin</code> is not part of <code dir="auto">hangar-vm-admin</code> or any other role:
+bind it on its own, next to <code dir="auto">hangar-viewer</code>, which the Files tab also needs.
+Bind it for a folder (namespace) with a RoleBinding:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">team-a</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">create</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rolebinding</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">guest-files</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--clusterrole=hangar-guest-admin</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--user=&lt;user&gt;</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n team-a create rolebinding guest-files --clusterrole=hangar-guest-admin --user=<user>"><div></div></button></div></figure></div>
+<p>or for some VMs only, with a Role of your own that names them:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">apiVersion</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">rbac.authorization.k8s.io/v1</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">kind</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">Role</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">metadata</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">name</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">guest-files-web-1</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">namespace</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">team-a</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">rules</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">- </span><span style="--0:#8DB4FF;--1:#1D4ED0">apiGroups</span><span style="--0:#E9F0F8;--1:#10243E">: [</span><span style="--0:#E9F0F8;--1:#10243E">subresources.hangar.magesgate.com</span><span style="--0:#E9F0F8;--1:#10243E">]</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">resources</span><span style="--0:#E9F0F8;--1:#10243E">: [</span><span style="--0:#E9F0F8;--1:#10243E">virtualmachineinstances/guestfiles</span><span style="--0:#E9F0F8;--1:#10243E">]</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">resourceNames</span><span style="--0:#E9F0F8;--1:#10243E">: [</span><span style="--0:#E9F0F8;--1:#10243E">web-1</span><span style="--0:#E9F0F8;--1:#10243E">]          </span><span style="--0:#A9BACF;--1:#4A5C72"># the VM's name</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">verbs</span><span style="--0:#E9F0F8;--1:#10243E">: [</span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#E9F0F8;--1:#10243E">create</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#E9F0F8;--1:#10243E">update</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#E9F0F8;--1:#10243E">delete</span><span style="--0:#E9F0F8;--1:#10243E">]</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="apiVersion: rbac.authorization.k8s.io/v1kind: Rolemetadata:  name: guest-files-web-1  namespace: team-arules:  - apiGroups: [subresources.hangar.magesgate.com]    resources: [virtualmachineinstances/guestfiles]    resourceNames: [web-1]          # the VM&#x27;s name    verbs: [get, create, update, delete]"><div></div></button></div></figure></div>
+<p>Hangar checks each verb for the VM by name, so a binding with
+<code dir="auto">resourceNames</code> counts. Without <code dir="auto">get</code> the Files tab says it needs
+<code dir="auto">hangar-guest-admin</code>; without update, create or delete, those actions are
+off and say why.</p>
+<p>Each file the bridge changes gets an Event on the VMI, with the user, the
+path and the size; an upload is one Event.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-remote-desktop">The remote desktop</h2><a class="sl-anchor-link" href="#the-remote-desktop"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The remote desktop”</span></a></div>
+<p>From Hangar 0.3.0 (k4all v2.7.3) a VM's console has a third type, <strong>Remote
+desktop (RDP)</strong>: an RDP client in the browser (IronRDP's web client, which
+Hangar loads the first time one opens). It reaches the VM through the
+cluster API only: the bridge's <code dir="auto">rdp</code> subresource tunnels the session to the
+VM's RDP port (3389 unless the VM sets another) at its pod address with
+the default NAT adapter, or else at the first address its guest agent
+reports. Nothing of the VM is published
+outside the cluster.</p>
+<ul>
+<li>You sign in with an account of the guest. The sign-in runs between your
+browser and the guest; the bridge never sees it, and no role reads a
+credential. The password is never stored.</li>
+<li>Before you sign in, the console asks the bridge whether the VM answers
+RDP (<code dir="auto">rdpprobe</code>, no sign-in) and, when it does not, says why.</li>
+<li>Each VM's <strong>Configure → Remote desktop (RDP)</strong> sets it, as annotations of
+the VirtualMachine: <code dir="auto">hangar.magesgate.com/rdp</code> (<code dir="auto">auto</code>, the default: on
+for Windows guests; <code dir="auto">on</code>; <code dir="auto">off</code>, and then the bridge never connects to
+the VM), <code dir="auto">hangar.magesgate.com/rdp-port</code>, and the console's defaults.</li>
+<li><strong>In Windows</strong> (Pro, Enterprise, Education or Server; Home has no RDP
+server), the same section turns Remote Desktop on, with Network Level
+Authentication and Windows' firewall rules for it, and lifts remote
+sessions to 60 frames per second, through the guest agent
+(<code dir="auto">guestsetup</code>). Each action says what it changes before you confirm, and
+can be undone.</li>
+<li>Linux guests work on a best-effort basis, with RDP on in Configure and an
+RDP server that speaks TLS (gnome-remote-desktop, or xrdp with
+<code dir="auto">security_layer=tls</code>).</li>
+<li>Each session leaves the Events <code dir="auto">RDPSessionStarted</code> and <code dir="auto">RDPSessionEnded</code>
+on the VMI (who, how long, the bytes each way), and each Windows change
+<code dir="auto">GuestSetupApplied</code>, <code dir="auto">GuestSetupUndone</code> or <code dir="auto">GuestSetupFailed</code>. What is
+typed or shown is never logged.</li>
+<li>Each bridge pod serves up to 64 sessions at once.</li>
+</ul>
+<p>Hangar's own documentation has the console's options and the details of the
+Windows setup: <a href="https://github.com/kalik1/hangar#remote-desktop-rdp">Remote desktop (RDP)</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-libvirt-write-limit">The libvirt write limit</h2><a class="sl-anchor-link" href="#the-libvirt-write-limit"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The libvirt write limit”</span></a></div>
+<p>The bridge writes at most 128 KiB per call to the guest agent, and reads
+1 MiB per call. libvirt mishandles larger agent writes. The bug is reported
+upstream (<a href="https://gitlab.com/libvirt/libvirt/-/work_items/960">https://gitlab.com/libvirt/libvirt/-/work_items/960</a>), and the
+limit stays until a fixed libvirt reaches KubeVirt. Uploads are therefore
+slower than downloads, and the Files tab is for files, not disk images.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="not-in-this-release">Not in this release</h2><a class="sl-anchor-link" href="#not-in-this-release"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Not in this release”</span></a></div>
+<ul>
+<li><strong>Windows guests were not tested.</strong> The Guest and Files tabs, and the
+console resize, have not run against a Windows guest in k4all v2.7.2; their
+test follows (<a href="https://github.com/kalik1/hangar/issues/19">kalik1/hangar#19</a>).
+Until then the New VM wizard does not give Windows VMs the VirtIO video
+card by default.</li>
+<li>The Files tab cannot act as a chosen user in the guest, rename on the
+PC's side, or take folders dropped from the OS's file manager (copy them
+from the PC pane).</li>
+</ul>
+<p>Hangar's own documentation, for installs outside k4all and for removing the
+bridge by hand:
+<a href="https://github.com/kalik1/hangar#guest-agent-guest-bridge">Guest agent (guest bridge)</a>.</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.1, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>

@@ -1,0 +1,650 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>The checks before an upgrade | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.3/upgrade-checks/"/><link rel="sitemap" href="/k4all/docs/v2.8.3/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.3/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="The checks before an upgrade"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.3/upgrade-checks/"/><meta property="og:locale" content="en"/><meta property="og:description" content="What does &quot;Before you upgrade&quot; say about the workloads?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="What does &quot;Before you upgrade&quot; say about the workloads?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.3";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.3/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.3/_astro/index.UJOdhEEq.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="upgrade-checks"><noscript><a class="chosen" href="/k4all/docs/">v2.8.3</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.3/_astro/Search.astro_astro_type_script_index_0_lang.CUuvPaMl.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.3/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="0cbldq3" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-internals/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-reinstall/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-checks/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/networking/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/virtualization/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/guest-bridge/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/headlamp-plugin/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.3</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#in-short" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>In short</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#when-the-operator-looks" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>When the operator looks</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-it-can-find" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What it can find</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#ceph" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Ceph</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-holds-a-node" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What holds a node</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#what-else-the-next-node-waits-for" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>What else the next node waits for</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-fixes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The fixes</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#what-k4all-does-not-do" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>What k4all does not do</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-runs-without-asking-the-modes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What runs without asking: the modes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#your-answers" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Your answers</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-k4all-changed-and-how-it-goes-back" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What k4all changed, and how it goes back</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-a-fix-fails-or-cannot-be-put-back" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When a fix fails, or cannot be put back</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-single-node" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A single node</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-cluster-patch-alone" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A cluster patch alone</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#events-and-metrics" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Events and metrics</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.3/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#in-short" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>In short</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#when-the-operator-looks" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>When the operator looks</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-it-can-find" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What it can find</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#ceph" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Ceph</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-holds-a-node" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What holds a node</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#what-else-the-next-node-waits-for" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>What else the next node waits for</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-fixes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The fixes</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#what-k4all-does-not-do" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>What k4all does not do</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-runs-without-asking-the-modes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What runs without asking: the modes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#your-answers" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Your answers</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-k4all-changed-and-how-it-goes-back" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What k4all changed, and how it goes back</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-a-fix-fails-or-cannot-be-put-back" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When a fix fails, or cannot be put back</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-single-node" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A single node</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-cluster-patch-alone" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A cluster patch alone</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#events-and-metrics" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Events and metrics</span></a></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.3/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="upgrade-checks" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">The checks before an upgrade</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><p>For who runs a cluster and wants to know why a node is held, which fixes the operator can apply, and how to answer
+with <code dir="auto">kubectl</code>. The k4all addon shows and does the same on its Upgrades page: see
+<a href="../headlamp-plugin/#before-you-upgrade">Before you upgrade</a>.</p>
+<p>This is about upgrades that the operator drives, from k4all v2.7.2 on. The rollout of the
+<a href="../node-settings/#what-holds-a-node">node settings</a> makes the same check, with answers of its own. A hop that
+<code dir="auto">k4all-upgrade</code> drives itself reads the operator's verdict and applies no fix: see
+<a href="../upgrade-drains/#drains-that-never-end">Drains that never end</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="in-short">In short</h2><a class="sl-anchor-link" href="#in-short"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “In short”</span></a></div>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.3/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.3/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># 1. ask for a check</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/check-readiness=now</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span></div></div><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># 2. read it: in one line, then in full</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.status.readiness.message}'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.status.readiness}'</span><span style="--0:#E9F0F8;--1:#10243E"> | jq</span></div></div><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># 3. answer: write spec.approvals, see "Your answers"</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">edit</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span></div></div><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># 4. see what the upgrade waits for</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.status.message}'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># 5. see what k4all changed, and whether it is back</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.status.remediations}'</span><span style="--0:#E9F0F8;--1:#10243E"> | jq</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="# 1. ask for a checkkubectl annotate clusterupgrade k4all k4all.magesgate.com/check-readiness=now --overwrite# 2. read it: in one line, then in fullkubectl get clusterupgrade k4all -o jsonpath=&#x27;{.status.readiness.message}&#x27;kubectl get clusterupgrade k4all -o jsonpath=&#x27;{.status.readiness}&#x27; | jq# 3. answer: write spec.approvals, see &quot;Your answers&quot;kubectl edit clusterupgrade k4all# 4. see what the upgrade waits forkubectl get clusterupgrade k4all -o jsonpath=&#x27;{.status.message}&#x27;# 5. see what k4all changed, and whether it is backkubectl get clusterupgrade k4all -o jsonpath=&#x27;{.status.remediations}&#x27; | jq"><div></div></button></div></figure></div>
+<p>A check takes some seconds: <code dir="auto">checkedAt</code> says whether you read the new one.</p>
+<p>You can answer before the upgrade starts, for the release that you will upgrade to, or later, while a node waits.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="when-the-operator-looks">When the operator looks</h2><a class="sl-anchor-link" href="#when-the-operator-looks"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “When the operator looks”</span></a></div>
+<ul>
+<li>every 30 minutes, while a release is available or an upgrade runs;</li>
+<li>before the cordon of each node, with a dry-run eviction of each of its pods;</li>
+<li>when you ask for it, with dry-run evictions on every node. <strong>Check again</strong> in the addon is the same.</li>
+</ul>
+<p>A node that is held is looked at again every 30 seconds. When you have removed the cause, there is nothing to ask for.</p>
+<p>A dry-run eviction asks the API server whether an eviction would pass, and evicts nothing. Every pod keeps running.</p>
+<p>What it found is in <code dir="auto">status.readiness</code> of the ClusterUpgrade <code dir="auto">k4all</code>, new at each check:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>What it has</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">checkedAt</code>, <code dir="auto">release</code>, <code dir="auto">hops</code></td>
+<td>when, for which release, and how many hops it is away. <code dir="auto">hops: 0</code> is a <a href="../upgrade-checks/#a-cluster-patch-alone">cluster patch</a></td>
+</tr>
+<tr>
+<td><code dir="auto">dryRun</code></td>
+<td>whether evictions were tried</td>
+</tr>
+<tr>
+<td><code dir="auto">message</code></td>
+<td>one line, such as <code dir="auto">1 thing will stop the upgrade; 10 VMs will shut down, 7 of them until their node is back</code></td>
+</tr>
+<tr>
+<td><code dir="auto">summary</code></td>
+<td>the counts: <code dir="auto">blocks</code>, <code dir="auto">disrupts</code>, <code dir="auto">info</code>, <code dir="auto">vmShutdowns</code>, <code dir="auto">vmsDownUntilNodeBack</code></td>
+</tr>
+<tr>
+<td><code dir="auto">cluster</code></td>
+<td>findings about the whole cluster, such as the health of Ceph</td>
+</tr>
+<tr>
+<td><code dir="auto">nodes</code></td>
+<td>each node in the order of the upgrade, with its <code dir="auto">findings</code>, and in <code dir="auto">truncated</code> how many were left out</td>
+</tr>
+</tbody>
+</table></div>
+<p>A node lists at most 50 findings. What blocks is never left out.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-it-can-find">What it can find</h2><a class="sl-anchor-link" href="#what-it-can-find"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What it can find”</span></a></div>
+<p>Each finding has a <code dir="auto">severity</code>, a <code dir="auto">kind</code>, the <code dir="auto">object</code> it is about, a <code dir="auto">message</code>, and the fixes that it offers
+(<code dir="auto">remediations</code>).</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Severity</th>
+<th>What it means</th>
+<th>Kinds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Blocks</strong></td>
+<td>the drain cannot end, or must not start: the node is not cordoned</td>
+<td><code dir="auto">PDBNeverAllows</code>, <code dir="auto">PDBExhausted</code>, <code dir="auto">CNPGSingleInstance</code>, <code dir="auto">VMNotMigratable</code>, <code dir="auto">BarePod</code>, <code dir="auto">CephNotHealthy</code> and <code dir="auto">NodeNotReady</code> (these two hold every node), <code dir="auto">RemediationFailed</code>; while a node drains, <code dir="auto">EvictionRefused</code></td>
+</tr>
+<tr>
+<td><strong>Disrupts</strong></td>
+<td>something goes down for the reboot, or waits for its node</td>
+<td><code dir="auto">VMShutdown</code>, <code dir="auto">NodeBoundVolume</code>, <code dir="auto">PinnedToNode</code>, <code dir="auto">NoRoomElsewhere</code>, <code dir="auto">Capacity</code>, <code dir="auto">SingleNodeShortStop</code>, <code dir="auto">CephBelowMinSize</code>, <code dir="auto">CephNoRedundancy</code></td>
+</tr>
+<tr>
+<td><strong>Info</strong></td>
+<td>it moves with at most a restart, or is good to know</td>
+<td><code dir="auto">PDBSequential</code>, <code dir="auto">PDBShort</code>, <code dir="auto">CNPGSwitchover</code>, <code dir="auto">VMLiveMigrates</code>, <code dir="auto">AllReplicasHere</code>, <code dir="auto">EmptyDir</code>, <code dir="auto">StopsAtReboot</code>, <code dir="auto">OperatorHere</code>, <code dir="auto">CephHealthy</code>, <code dir="auto">CephDaemonsHere</code>, <code dir="auto">RookOSDBudget</code>, <code dir="auto">RookMonBudget</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Two of them can have either of the two lower severities:</p>
+<ul>
+<li><code dir="auto">Capacity</code> disrupts when what moves does not fit on the other nodes, or may push other pods off a node there. It is
+Info when it fits, and takes more than 80 % of what is free;</li>
+<li><code dir="auto">SingleNodeShortStop</code> disrupts when a pod asks for more time to stop than the reboot gives it (<code dir="auto">podStopMaxSeconds</code>).</li>
+</ul>
+<p>With more nodes, a VM with <code dir="auto">VMShutdown</code> is often one that could move live. It shuts down because it has no
+<code dir="auto">evictionStrategy</code>: see <a href="../virtualization/#vms-in-an-upgrade">VMs in an upgrade</a>. On a single node every VM shuts down,
+whatever its <code dir="auto">evictionStrategy</code> is.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="ceph">Ceph</h3><a class="sl-anchor-link" href="#ceph"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Ceph”</span></a></div>
+<p>No node drains while Ceph is not healthy. <code dir="auto">HEALTH_OK</code> passes. <code dir="auto">HEALTH_WARN</code> passes when it has only warnings that a
+reboot cannot make worse:</p>
+<ul>
+<li><code dir="auto">RECENT_CRASH</code>, <code dir="auto">RECENT_MGR_MODULE_CRASH</code> and <code dir="auto">BLUESTORE_SLOW_OP_ALERT</code>;</li>
+<li><code dir="auto">POOL_NO_REDUNDANCY</code> and <code dir="auto">TOO_FEW_OSDS</code>, only on a Ceph cluster that k4all created with
+<code dir="auto">features.rook.smallCluster: Allow</code>.</li>
+</ul>
+<p>For any other <code dir="auto">HEALTH_WARN</code> you can let <strong>one node</strong> go on, with an Accept of <code dir="auto">ceph-wait-health</code> that names the node. An
+Accept without a node counts for nothing. <code dir="auto">HEALTH_ERR</code>, and a Ceph that reports no health yet, cannot be accepted.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-holds-a-node">What holds a node</h2><a class="sl-anchor-link" href="#what-holds-a-node"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What holds a node”</span></a></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>What was found</th>
+<th>The node waits with the reason</th>
+<th>Until</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>it blocks, and there is no fix to approve</td>
+<td><code dir="auto">DrainBlocked</code></td>
+<td>the cause is gone, or you accept it. <a href="../upgrade-checks/#your-answers">Two findings</a> cannot be accepted</td>
+</tr>
+<tr>
+<td>it blocks, and a fix in mode <code dir="auto">ask</code> has no answer</td>
+<td><code dir="auto">WaitingForApproval</code></td>
+<td>you apply the fix or accept</td>
+</tr>
+<tr>
+<td>it is a finding of the node that disrupts, <code dir="auto">spec.drain.confirmDisruptions</code> is <code dir="auto">true</code>, and there is no answer</td>
+<td><code dir="auto">WaitingForApproval</code></td>
+<td>you answer</td>
+</tr>
+<tr>
+<td>a fix is in mode <code dir="auto">auto</code>, or you approved it</td>
+<td><code dir="auto">Remediating</code></td>
+<td>the fix is ready. Then the node is checked again and cordoned</td>
+</tr>
+</tbody>
+</table></div>
+<p>Every other finding holds nothing: the node is cordoned and drained. Without <code dir="auto">confirmDisruptions</code>, which is the default, an
+upgrade that nobody watches goes through everything that only disrupts.</p>
+<p>While something holds the node, no fix is applied for it. So a VM is not stopped for a node that then waits.</p>
+<p>While a node drains, an eviction that the API server refuses becomes a finding <code dir="auto">EvictionRefused</code>, with the fixes of that
+pod. Your answer applies at once, and the drain goes on until its timeout. When KubeVirt refuses the eviction of a VM
+because it moves the VM live, that is no finding.</p>
+<p><code dir="auto">status.message</code> of the ClusterUpgrade says what the upgrade waits for. When findings hold a node, they are in
+<code dir="auto">status.nodes[].blockers</code>, the condition <code dir="auto">Blocked</code> is True, and each new one is also an Event on the ClusterUpgrade and on
+its object.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="what-else-the-next-node-waits-for">What else the next node waits for</h3><a class="sl-anchor-link" href="#what-else-the-next-node-waits-for"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What else the next node waits for”</span></a></div>
+<p>These are no findings. <code dir="auto">status.nodes[].blockers</code> is empty, <code dir="auto">Blocked</code> is False, and <strong>no answer lets the node go</strong>. Only
+<code dir="auto">status.message</code> says it:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>The upgrade waits for</th>
+<th><code dir="auto">status.message</code> has</th>
+<th>It ends</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a node that is not Ready, any node of the cluster</td>
+<td><code dir="auto">waiting for w-0 to be Ready</code></td>
+<td>when it is Ready</td>
+</tr>
+<tr>
+<td>budgets that miss healthy pods after a node is done</td>
+<td><code dir="auto">waiting for PDB web/web: 1/2 healthy</code></td>
+<td>when they have them, at most <code dir="auto">spec.drain.settleMinutes</code> (10) after that node</td>
+</tr>
+<tr>
+<td>a hop that a node runs on its own, or a step of the node settings</td>
+<td><code dir="auto">waiting for the hop … runs on its own</code>, <code dir="auto">waiting for the node-settings step on …</code></td>
+<td>when that is over</td>
+</tr>
+<tr>
+<td>the node settings, which put something back</td>
+<td><code dir="auto">waiting for the node-settings rollout to put back what it changed</code></td>
+<td>when it is back</td>
+</tr>
+<tr>
+<td>a change of the node network, or a CNI switch (from v2.8.0)</td>
+<td><code dir="auto">an upgrade waits until the network change is over</code>, <code dir="auto">a CNI switch is in work</code></td>
+<td>when it is over, or confirmed</td>
+</tr>
+</tbody>
+</table></div>
+<p><code dir="auto">spec.paused: true</code> also starts no node.</p>
+<p>After the drain the node makes checks of its own, such as the space on its disks. One that fails puts the node on HOLD:
+see <a href="../upgrade-internals/#what-a-hop-does">What a hop does</a> and
+<a href="../upgrade-stopped/">When an upgrade stops</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-fixes">The fixes</h2><a class="sl-anchor-link" href="#the-fixes"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The fixes”</span></a></div>
+<p>There are three kinds. The addon has a button <strong>Apply fix</strong> only for the first.</p>
+<ul>
+<li><strong>A change</strong>: k4all changes an object, keeps a record on it, and puts it back when the node is done.</li>
+<li><strong>An answer</strong>: <code dir="auto">acknowledge</code> changes nothing. With it the drain goes on, and what was reported happens.</li>
+<li><strong>A gate</strong>: <code dir="auto">ceph-wait-health</code> changes nothing. k4all waits for Ceph.</li>
+</ul>
+<p>A finding offers its fixes in the order of this table.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Id</th>
+<th>For</th>
+<th>What it does</th>
+<th>Put back</th>
+<th>What it costs</th>
+<th><code dir="auto">auto</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">cnpg-disable-pdb</code></td>
+<td><code dir="auto">CNPGSingleInstance</code></td>
+<td><code dir="auto">spec.enablePDB: false</code> on the CloudNativePG Cluster, so the drain can evict the database</td>
+<td><code dir="auto">enablePDB</code> as it was</td>
+<td>the database is down until its pod runs again: seconds on network storage, the whole reboot on a volume of this node</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code dir="auto">cnpg-maintenance-window</code></td>
+<td><code dir="auto">CNPGSingleInstance</code></td>
+<td><code dir="auto">spec.nodeMaintenanceWindow: {inProgress: true, reusePVC: true}</code>: the pod waits for its node and its volume</td>
+<td><code dir="auto">nodeMaintenanceWindow</code> as it was</td>
+<td>the database is down until the node is back, on network storage too</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code dir="auto">cnpg-add-replica</code></td>
+<td><code dir="auto">CNPGSingleInstance</code>, unless a node selector or an affinity ties it to this node</td>
+<td><code dir="auto">spec.instances: 2</code>, and waits up to 30 minutes for the replica on another node</td>
+<td><code dir="auto">instances: 1</code>. The primary may stay where it went</td>
+<td>no downtime. It needs room for a second volume, and time to copy the database</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code dir="auto">vm-migrate-first</code></td>
+<td><code dir="auto">VMShutdown</code>, when the VM could move live, and another node has a fitting CPU and room for it. Not for a VM with the clipboard hook</td>
+<td>moves the VM live before the drain</td>
+<td>nothing: the VM stays where it went</td>
+<td>nothing</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code dir="auto">vm-stop-start</code></td>
+<td><code dir="auto">VMShutdown</code>, <code dir="auto">VMNotMigratable</code>, <code dir="auto">SingleNodeShortStop</code>, for a VM with <code dir="auto">runStrategy: Always</code> or <code dir="auto">RerunOnFailure</code>, or <code dir="auto">running: true</code></td>
+<td>stops the VM cleanly before the drain</td>
+<td>its run strategy: it starts again. On its own node only when a volume or a device ties it there</td>
+<td>the VM is down for the hop</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code dir="auto">pdb-scale-up</code></td>
+<td><code dir="auto">PDBNeverAllows</code> of a Deployment, StatefulSet or ReplicaSet, when the budget would let a pod go with one replica more, and that one fits on another node</td>
+<td><code dir="auto">spec.replicas</code> plus one</td>
+<td>the count as it was</td>
+<td>nothing</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code dir="auto">pdb-relax-for-node</code></td>
+<td><code dir="auto">PDBNeverAllows</code> and <code dir="auto">PDBExhausted</code>, for a budget without an owner that is not Rook's</td>
+<td>sets <code dir="auto">maxUnavailable</code> to the number of its pods on this node, and removes <code dir="auto">minAvailable</code></td>
+<td>the budget as it was</td>
+<td>the budget protects nothing during the hop</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code dir="auto">acknowledge</code></td>
+<td><code dir="auto">BarePod</code>, <code dir="auto">NodeBoundVolume</code>, <code dir="auto">PinnedToNode</code>, <code dir="auto">NoRoomElsewhere</code>, and each finding of a node without a fix of its own</td>
+<td>nothing. A pod that declares no controller is then <strong>deleted</strong> by the drain, and nothing makes it again</td>
+<td>nothing</td>
+<td>what was reported</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code dir="auto">ceph-wait-health</code></td>
+<td><code dir="auto">CephNotHealthy</code> with a <code dir="auto">HEALTH_WARN</code></td>
+<td>nothing: it waits</td>
+<td>nothing</td>
+<td>nothing</td>
+<td>no</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="what-k4all-does-not-do">What k4all does not do</h3><a class="sl-anchor-link" href="#what-k4all-does-not-do"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What k4all does not do”</span></a></div>
+<ul>
+<li>It does not delete a budget, set a flag of Ceph such as <code dir="auto">noout</code>, or change the eviction strategy of a VM.</li>
+<li>It does not change an object when something else would undo it. <code dir="auto">pdb-scale-up</code> is not there for a workload with an
+autoscaler, with Argo CD or Flux, or with a controller above it. <code dir="auto">pdb-relax-for-node</code> is not there for a budget that
+has an owner, or that Rook manages.</li>
+<li>It does not offer <code dir="auto">pdb-scale-up</code> where one more pod would not help. That is so for each budget with <code dir="auto">maxUnavailable: 0</code>
+or <code dir="auto">0%</code>, or with <code dir="auto">minAvailable: 100%</code>.</li>
+<li>It does not stop a VM with <code dir="auto">runStrategy: Manual</code> or <code dir="auto">Once</code>, because such a VM does not start again by itself. Stop it
+before the upgrade and start it after, or accept that it shuts down.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-runs-without-asking-the-modes">What runs without asking: the modes</h2><a class="sl-anchor-link" href="#what-runs-without-asking-the-modes"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What runs without asking: the modes”</span></a></div>
+<p><code dir="auto">spec.upgrades.remediations</code> of the ClusterConfig sets a mode for each fix. In the addon: <strong>Settings &gt; Upgrades</strong>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">spec</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">upgrades</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">remediations</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">cnpg-maintenance-window</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">auto</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">vm-migrate-first</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">auto</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">pdb-relax-for-node</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#3EABAC;--1:#0B6B75">"off"</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="spec:  upgrades:    remediations:      cnpg-maintenance-window: auto      vm-migrate-first: auto      pdb-relax-for-node: &quot;off&quot;"><div></div></button></div></figure></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">ask</code></td>
+<td>the fix is applied when you approve it for that object. <strong>Every fix that you do not name is <code dir="auto">ask</code></strong></td>
+</tr>
+<tr>
+<td><code dir="auto">auto</code></td>
+<td>it is applied without asking, at every hop. Only the fixes with "yes" in the table allow it. On an object of Argo CD or Flux it is read as <code dir="auto">ask</code>, because their sync could undo the change</td>
+</tr>
+<tr>
+<td><code dir="auto">"off"</code></td>
+<td>it is only reported, and never applied, also when you approve it. A finding that blocks still holds the node until an Accept</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Quote <code dir="auto">"off"</code>.</strong> Without quotes YAML reads it as <code dir="auto">false</code>, and the API server refuses that.</p>
+<p>An id that does not exist, or <code dir="auto">auto</code> where it is not allowed, is read as <code dir="auto">ask</code>. The ClusterConfig then has the condition
+<code dir="auto">UnknownRemediation</code>, with the reason <code dir="auto">UnknownId</code> or <code dir="auto">AutoNotAllowed</code>.</p>
+<p>The modes hold for the rollout of the node settings too.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="your-answers">Your answers</h2><a class="sl-anchor-link" href="#your-answers"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Your answers”</span></a></div>
+<p>An approval answers one fix for one object, in <code dir="auto">spec.approvals</code> of the ClusterUpgrade. There can be 256.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># Do not add spec.targetRelease to answer: that field starts the upgrade.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">spec</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">approvals</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">    </span></span><span style="--0:#E9F0F8;--1:#10243E">- </span><span style="--0:#8DB4FF;--1:#1D4ED0">remediation</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">cnpg-maintenance-window</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">target</span><span style="--0:#E9F0F8;--1:#10243E">: {</span><span style="--0:#8DB4FF;--1:#1D4ED0">group</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">postgresql.cnpg.io</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#8DB4FF;--1:#1D4ED0">kind</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">Cluster</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#8DB4FF;--1:#1D4ED0">namespace</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">db</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#8DB4FF;--1:#1D4ED0">name</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">app-pg</span><span style="--0:#E9F0F8;--1:#10243E">}</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">decision</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">Apply</span><span style="--0:#E9F0F8;--1:#10243E">             </span><span style="--0:#A9BACF;--1:#4A5C72"># Apply (also when left out) or Accept</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">release</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">v2.8.0</span><span style="--0:#E9F0F8;--1:#10243E">             </span><span style="--0:#A9BACF;--1:#4A5C72"># the release of this upgrade: what spec.targetRelease is, or will be</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">    </span></span><span style="--0:#E9F0F8;--1:#10243E">- </span><span style="--0:#8DB4FF;--1:#1D4ED0">remediation</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">acknowledge</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">target</span><span style="--0:#E9F0F8;--1:#10243E">: {</span><span style="--0:#8DB4FF;--1:#1D4ED0">kind</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">Pod</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#8DB4FF;--1:#1D4ED0">namespace</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">tools</span><span style="--0:#E9F0F8;--1:#10243E">, </span><span style="--0:#8DB4FF;--1:#1D4ED0">name</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">debug</span><span style="--0:#E9F0F8;--1:#10243E">}</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">decision</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">Accept</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">node</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">worker-2</span><span style="--0:#E9F0F8;--1:#10243E">              </span><span style="--0:#A9BACF;--1:#4A5C72"># only this node's drain; left out: every node</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">release</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">v2.8.0</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="# Do not add spec.targetRelease to answer: that field starts the upgrade.spec:  approvals:    - remediation: cnpg-maintenance-window      target: {group: postgresql.cnpg.io, kind: Cluster, namespace: db, name: app-pg}      decision: Apply             # Apply (also when left out) or Accept      release: v2.8.0             # the release of this upgrade: what spec.targetRelease is, or will be    - remediation: acknowledge      target: {kind: Pod, namespace: tools, name: debug}      decision: Accept      node: worker-2              # only this node&#x27;s drain; left out: every node      release: v2.8.0"><div></div></button></div></figure></div>
+<ul>
+<li><strong>Apply</strong> runs the fix, for each node and each hop on the way to that release. It wins over a fix in <code dir="auto">auto</code>.</li>
+<li><strong>Accept</strong> goes on without the fix. The node is cordoned and drained, up to <code dir="auto">spec.drain.timeoutMinutes</code>. When the drain
+still cannot end, the node stops with <code dir="auto">DrainTimeout</code>, and <code dir="auto">k4all.magesgate.com/retry</code> (below) starts the drain again. With
+<code dir="auto">spec.drain.continueOnTimeout: true</code> it does not stop: the hop goes on.</li>
+<li><strong>An Accept and a fix in mode <code dir="auto">auto</code>:</strong> from v2.8.3 the Accept wins, and the fix is not applied. Up to v2.8.2 the fix is
+applied all the same: there, set its <a href="../upgrade-checks/#what-runs-without-asking-the-modes">mode</a> to <code dir="auto">ask</code> or <code dir="auto">"off"</code> first.</li>
+<li><strong>For <code dir="auto">acknowledge</code> the decision makes no difference.</strong> The entry is the answer, also with <code dir="auto">Apply</code> or without a decision.</li>
+<li><strong><code dir="auto">NodeNotReady</code>, and Ceph with <code dir="auto">HEALTH_ERR</code> or without a health, cannot be accepted.</strong> The upgrade waits until that is
+over.</li>
+<li>An answer counts only while its <code dir="auto">release</code> is <code dir="auto">spec.targetRelease</code>. It never carries over to the next upgrade.</li>
+<li>A finding with several fixes gets one of them: the first that you approved, else the first in <code dir="auto">auto</code>. First is meant in
+the order of the table above, not in the order of your list.</li>
+</ul>
+<p><code dir="auto">spec.approvals</code> is one list. A merge patch replaces all of it, so write the ones that you keep too.
+<code dir="auto">kubectl edit clusterupgrade k4all</code> is the simple way.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-k4all-changed-and-how-it-goes-back">What k4all changed, and how it goes back</h2><a class="sl-anchor-link" href="#what-k4all-changed-and-how-it-goes-back"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What k4all changed, and how it goes back”</span></a></div>
+<p>The record of a change is on the changed object itself, so it is still there after a restart of the operator, and when the
+ClusterUpgrade is deleted:</p>
+<ul>
+<li>the label <code dir="auto">k4all.magesgate.com/remediated: "true"</code>;</li>
+<li>the annotation <code dir="auto">k4all.magesgate.com/remediations</code>: for each fix the node, the hop, the time, what it <code dir="auto">set</code>, and what was
+there before (<code dir="auto">saved</code>).</li>
+</ul>
+<p>To find them all:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">poddisruptionbudgets,deployments,statefulsets,replicasets</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-A</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/remediated=true</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusters.postgresql.cnpg.io</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-A</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/remediated=true</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># with CloudNativePG</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">virtualmachines</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-A</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/remediated=true</span><span style="--0:#E9F0F8;--1:#10243E">               </span><span style="--0:#A9BACF;--1:#4A5C72"># with KubeVirt</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get poddisruptionbudgets,deployments,statefulsets,replicasets -A -l k4all.magesgate.com/remediated=truekubectl get clusters.postgresql.cnpg.io -A -l k4all.magesgate.com/remediated=true   # with CloudNativePGkubectl get virtualmachines -A -l k4all.magesgate.com/remediated=true               # with KubeVirt"><div></div></button></div></figure></div>
+<p><code dir="auto">status.remediations</code> of the ClusterUpgrade has the same list, with a phase for each: <code dir="auto">Applying</code>, <code dir="auto">Applied</code>, <code dir="auto">Restoring</code>,
+<code dir="auto">Restored</code>, <code dir="auto">Superseded</code> or <code dir="auto">Failed</code>. What is done leaves the list when the upgrade ends.</p>
+<p><strong>The way back.</strong> When the node is done with the hop (Ready, uncordoned, on the release), each value gets back what was
+saved. A value that somebody changed in the meantime is left alone, and the record ends as <code dir="auto">Superseded</code>. The node has the
+reason <code dir="auto">Restoring</code> until the database or the VM is back, and the next node waits for that.</p>
+<p><strong>When something comes in between:</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>What happens</th>
+<th>Changes for a node not yet cordoned</th>
+<th>Changes for the node in its hop</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>you pause (<code dir="auto">spec.paused: true</code>)</td>
+<td>go back at once</td>
+<td>stay, and go back once the node is done</td>
+</tr>
+<tr>
+<td>you stop (<code dir="auto">targetRelease</code> empty or lower)</td>
+<td>go back at once</td>
+<td>stay until the node ends its hop, then go back</td>
+</tr>
+<tr>
+<td>the drain runs into its timeout</td>
+<td>none</td>
+<td>stay, because the retry drains again</td>
+</tr>
+<tr>
+<td>the node is on HOLD</td>
+<td>none</td>
+<td>stay: the hop goes on after <code dir="auto">clear-hold</code> and <code dir="auto">resume</code></td>
+</tr>
+<tr>
+<td>you give the hop up (<code dir="auto">clear-hold --abandon</code>)</td>
+<td>none</td>
+<td>go back when the operator ends the node</td>
+</tr>
+<tr>
+<td>the node does not come back</td>
+<td>none</td>
+<td>stay, until you put them back by hand</td>
+</tr>
+<tr>
+<td>the operator restarts or moves</td>
+<td>read again from the objects</td>
+<td>read again from the objects</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="when-a-fix-fails-or-cannot-be-put-back">When a fix fails, or cannot be put back</h3><a class="sl-anchor-link" href="#when-a-fix-fails-or-cannot-be-put-back"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “When a fix fails, or cannot be put back”</span></a></div>
+<p>The operator waits 10 minutes for a fix to be ready, and 30 for <code dir="auto">cnpg-add-replica</code>. A fix that is not ready in time, that
+fails, or that the API server refuses, is put back. <code dir="auto">RemediationFailed</code> then holds the node before its cordon. When the
+node drains already, the drain goes on until its timeout. You have three ways:</p>
+<ul>
+<li>
+<p>go on without it: an Accept;</p>
+</li>
+<li>
+<p>approve another fix of the same finding;</p>
+</li>
+<li>
+<p>try again, all that failed, or only the ones you name:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/retry=now</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/retry-remediation=&lt;record</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">id&gt;</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># ids with commas</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwritekubectl annotate clusterupgrade k4all k4all.magesgate.com/retry-remediation=<record id> --overwrite   # ids with commas"><div></div></button></div></figure></div>
+<p>From k4all v2.7.3 you can name a record, and a fix whose finding you answered in another way is not tried again.</p>
+</li>
+</ul>
+<p><strong>A change that cannot be put back</strong> stops the upgrade: the node is <code dir="auto">Failed</code> with <code dir="auto">RestoreFailed</code>, the upgrade is <code dir="auto">Failed</code>,
+and no other node is cordoned. Fix the cause, then use <code dir="auto">k4all.magesgate.com/retry</code>, or <code dir="auto">k4all.magesgate.com/restore</code> as
+below.</p>
+<p><strong>For a node that will not come back</strong>, put its changes back now, whatever the node does. In the addon: <strong>Put back now</strong>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterupgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/restore=&lt;record</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">id&gt;</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># or =all</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl annotate clusterupgrade k4all k4all.magesgate.com/restore=<record id> --overwrite   # or =all"><div></div></button></div></figure></div>
+<p>On a node that has not started yet, take your approval away first. If not, the fix is applied again at once.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="a-single-node">A single node</h2><a class="sl-anchor-link" href="#a-single-node"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A single node”</span></a></div>
+<p>A single node is not drained. What a drain would do does not hold it, and neither does the health of Ceph, and no eviction
+is tried. But it must be Ready, the <a href="../upgrade-checks/#what-else-the-next-node-waits-for">other waits</a> are for it too, and a fix that failed
+holds it. The report says what stops at its reboot: each VM (<code dir="auto">VMShutdown</code>), and each pod or VM that asks for more time than
+<code dir="auto">podStopMaxSeconds</code> (<code dir="auto">SingleNodeShortStop</code>).</p>
+<p>One fix is useful there: <code dir="auto">vm-stop-start</code> stops the VMs cleanly before the hop, and starts them when the node is done. In
+mode <code dir="auto">auto</code> it does that at every hop, for every VM that it is offered for. Without it the reboot gives each VM its own
+grace period, up to <code dir="auto">podStopMaxSeconds</code>: see <a href="../upgrade-drains/#vms-on-a-single-node">VMs on a single node</a>. A database of
+CloudNativePG with one instance needs nothing.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="a-cluster-patch-alone">A cluster patch alone</h2><a class="sl-anchor-link" href="#a-cluster-patch-alone"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A cluster patch alone”</span></a></div>
+<p>A <a href="../upgrade-cluster-patches/">cluster patch</a> drains and reboots no node. So the check looks only at the cluster:
+every node must be Ready, and Ceph must pass as above. A finding that blocks holds the sync. A pool of one copy, or one
+that needs all of its hosts, is reported because the sync can restart Ceph's daemons. With <code dir="auto">confirmDisruptions</code> it waits
+for your answer.</p>
+<p>An answer for Ceph must be an Accept, and name the node that syncs: the bootstrap node, where there is one. What else a
+cluster patch waits for: <a href="../upgrade-cluster-patches/#why-a-cluster-patch-waits">Why a cluster patch waits</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="events-and-metrics">Events and metrics</h2><a class="sl-anchor-link" href="#events-and-metrics"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Events and metrics”</span></a></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Event, on the ClusterUpgrade and on the object</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">DrainBlocked</code> (Warning)</td>
+<td>something new that blocks holds a node</td>
+</tr>
+<tr>
+<td><code dir="auto">WaitingForApproval</code></td>
+<td>something new that disrupts waits for your answer</td>
+</tr>
+<tr>
+<td><code dir="auto">RemediationApplied</code>, <code dir="auto">RemediationRestored</code></td>
+<td>a change is written, or put back</td>
+</tr>
+<tr>
+<td><code dir="auto">RemediationSuperseded</code></td>
+<td>a value was left alone because somebody changed it, or its object is gone</td>
+</tr>
+<tr>
+<td><code dir="auto">RemediationFailed</code> (Warning)</td>
+<td>a fix or a put-back failed</td>
+</tr>
+</tbody>
+</table></div>
+<p>The metrics of the operator have three gauges:</p>
+<ul>
+<li><code dir="auto">k4all_upgrade_findings{node,severity}</code>: the findings of the last check. Those of the cluster have <code dir="auto">node=""</code>;</li>
+<li><code dir="auto">k4all_upgrade_node_blocked{node,reason}</code>: 1 while the upgrade waits for that node;</li>
+<li><code dir="auto">k4all_remediations_active</code>: the changes that are not back yet. Those of the node settings are not counted.</li>
+</ul>
+<p>Two conditions of the ClusterUpgrade: <code dir="auto">Blocked</code> is True while a finding holds a node, while a fix is applied or a change
+goes back, when that failed, and while a cluster patch waits. <code dir="auto">RulesInvalid</code> is
+True when a rule of the operator does not work (<code dir="auto">CompileError</code>, <code dir="auto">EvaluationError</code>). That rule then finds nothing.</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.3, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>

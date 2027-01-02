@@ -1,0 +1,396 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>How an upgrade works | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.4/upgrade-internals/"/><link rel="sitemap" href="/k4all/docs/v2.8.4/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.4/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="How an upgrade works"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.4/upgrade-internals/"/><meta property="og:locale" content="en"/><meta property="og:description" content="What happens in each step, and what does it do to the disk?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="What happens in each step, and what does it do to the disk?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.4";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.4/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.4/_astro/index.CetVPL4G.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="upgrade-internals"><noscript><a class="chosen" href="/k4all/docs/">v2.8.4</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.4/_astro/Search.astro_astro_type_script_index_0_lang.C5SV9gc1.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.4/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="14g731w" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-internals/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-reinstall/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-checks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/networking/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/virtualization/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/guest-bridge/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/headlamp-plugin/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.4</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-a-hop-does" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What a hop does</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-a-node-says" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What a node says</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-components-what-a-sync-keeps-and-what-it-refuses" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The components: what a sync keeps, and what it refuses</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#components-that-are-turned-off" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Components that are turned off</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#disk-space-and-old-images" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Disk space and old images</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#free-space-now" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Free space now</span></a></li></ul></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.4/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-a-hop-does" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What a hop does</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-a-node-says" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What a node says</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-components-what-a-sync-keeps-and-what-it-refuses" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The components: what a sync keeps, and what it refuses</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#components-that-are-turned-off" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Components that are turned off</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#disk-space-and-old-images" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Disk space and old images</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#free-space-now" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Free space now</span></a></li></ul></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.4/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="upgrade-internals" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">How an upgrade works</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><p>Nobody needs this page to upgrade a cluster. It says what <code dir="auto">k4all-upgrade</code> and the k4all-operator do, step by step.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-a-hop-does">What a hop does</h2><a class="sl-anchor-link" href="#what-a-hop-does"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What a hop does”</span></a></div>
+<p>The tool of the release that the node <strong>leaves</strong> makes the hop up to the reboot, and the one of the new release goes on after
+it (<a href="https://github.com/gpillon/k4all/blob/v2.8.4/docs/adr/0004-one-upgrade-tool-in-every-release.md">ADR-0004</a>).</p>
+<ol>
+<li><strong>Preflight.</strong> Nothing is changed yet. The hop waits, or stops in HOLD, unless:
+<ul>
+<li>no other image is staged, and there is enough space;</li>
+<li>the API server answers and all nodes are Ready. After a boot that can take a minute, so a control plane waits up to 5;</li>
+<li>it is this node's turn: see <a href="../upgrade-several-nodes/#from-the-command-line">Hops from the command line</a>;</li>
+<li>the drain of this node can end: see <a href="../upgrade-drains/#drains-that-never-end">Drains that never end</a>;</li>
+<li>from v2.8.3, the release has no older Kubernetes minor. Only a <a href="../upgrade-settings/#a-minor-that-was-given-up">given-up minor</a> can meet one.</li>
+</ul>
+</li>
+<li><strong>Backup</strong>, to <code dir="auto">/var/lib/k4all/upgrade/backup/&lt;from&gt;-&lt;to&gt;/</code>. On a control plane that is etcd, the certificates and the
+settings, on a worker the settings of the kubelet.</li>
+<li><strong>Stage.</strong> The node downloads the image. It gets the annotation <code dir="auto">k4all.magesgate.com/upgrade-in-progress</code>, which pauses
+the k4all-operator. From v2.8.3 the tool then <a href="../upgrade-settings/#saved-plans">reads the graph again</a>.</li>
+<li><strong>Pre-reboot</strong>, only with a new Kubernetes. <code dir="auto">kubeadm upgrade apply</code> runs on the bootstrap node, <code dir="auto">kubeadm upgrade node</code> on
+the others, with the kubeadm of the new image. The kubelet stays on the old version until the reboot. Kubernetes
+supports that. After a HOLD here, <code dir="auto">kubeadm</code> runs again, unless it had ended well.</li>
+<li><strong>Drain and reboot.</strong> A control plane drains itself. A worker waits until <a href="../upgrade-several-nodes/">somebody drains it</a>. A
+single node is not drained.
+<ul>
+<li>While it drains, the node has the label <code dir="auto">k4all.magesgate.com/draining=true</code>, so that the k4all-operator goes to another
+node.</li>
+<li>Then the kubelet stops, and the pods that are left: DaemonSets, or on a single node all of them,
+<a href="../upgrade-drains/#vms-on-a-single-node">VMs too</a>. Each pod gets its own <code dir="auto">terminationGracePeriodSeconds</code>, at least 30 seconds and at most
+<code dir="auto">podStopMaxSeconds</code>. The pods on the pod network stop first, then those on the host network. So the reboot waits at most
+two times <code dir="auto">podStopMaxSeconds</code>.</li>
+<li>The log can say <code dir="auto">kube-apiserver-&lt;node&gt; did not stop within 30 s: CRI-O killed it</code>. That does no harm.</li>
+</ul>
+</li>
+<li><strong>Post-boot.</strong> The kubelet has to run the new version, the node to be Ready, and the API server to answer. If not, the node
+goes back to the image before, once, and stops in HOLD.</li>
+<li><strong>Sync</strong>, only on the bootstrap node, and only for a release that changes components. The tool writes the new ReleaseManifest
+and waits for the operator, then for the components. What fails here is a HOLD, and the node stays on the new release.
+<ul>
+<li>A component with <code dir="auto">uninstall refused:</code> holds nothing. It waits for you, and <code dir="auto">status</code> shows it: see
+<a href="../upgrade-internals/#components-that-are-turned-off">Components that are turned off</a>.</li>
+<li>After a new operator, and with a Cilium that k4all manages, the node waits until that operator has checked Cilium, 5
+minutes at most. It restarts its own Cilium agent when the settings changed.</li>
+<li>The operator comes with the release. If you install another one by hand, the sync waits 45 minutes for the one that the
+release has, and then stops with <code dir="auto">k4all-operator &lt;version&gt; not running after 45 minutes</code>.</li>
+</ul>
+</li>
+<li><strong>Commit.</strong> A control plane that drained itself takes its cordon away. The annotation goes away too, and the next hop
+starts.</li>
+</ol>
+<p>The state is in <code dir="auto">/var/lib/k4all/upgrade/state.json</code>. After a reboot <code dir="auto">k4all-upgrade-resume.service</code> goes on.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-a-node-says">What a node says</h2><a class="sl-anchor-link" href="#what-a-node-says"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What a node says”</span></a></div>
+<p>What a node says is in its annotations. <code dir="auto">k4all-upgrade-agent.timer</code> runs the agent on each node every minute:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.4/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.4/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">node</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">&lt;name&gt;</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.metadata.annotations}'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">journalctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-u</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-upgrade-agent</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-u</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-upgrade-resume</span><span style="--0:#E9F0F8;--1:#10243E">      </span><span style="--0:#A9BACF;--1:#4A5C72"># on the node</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get node <name> -o jsonpath=&#x27;{.metadata.annotations}&#x27;sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the node"><div></div></button></div></figure></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Annotation (<code dir="auto">k4all.magesgate.com/…</code>)</th>
+<th>Written by</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">release</code></td>
+<td>node</td>
+<td>the release that the node runs</td>
+</tr>
+<tr>
+<td><code dir="auto">node-type</code></td>
+<td>node</td>
+<td><code dir="auto">bootstrap</code>, <code dir="auto">control</code> or <code dir="auto">worker</code>, from <code dir="auto">/etc/node-type</code></td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-target</code></td>
+<td>operator</td>
+<td>the release that this node has to go to now</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-asked</code> (from v2.8.4)</td>
+<td>operator</td>
+<td>the step that it asked this node for, and the target of that upgrade. It stays when you <a href="../upgrade-several-nodes/#a-step-that-you-gave-up">give the step up</a>, so the operator knows that. It goes when the step is done, with a retry, a Stop or another target</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-cordoned</code></td>
+<td>operator</td>
+<td>who cordoned the node: the operator uncordons only what it cordoned</td>
+</tr>
+<tr>
+<td><code dir="auto">draining</code> (a label)</td>
+<td>operator, node</td>
+<td><code dir="auto">true</code> from the cordon to the uncordon. The operator's own pod prefers other nodes</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-in-progress</code></td>
+<td>node</td>
+<td>the operator changes no component while a node has it</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-phase</code></td>
+<td>node</td>
+<td>the step of the hop, from <code dir="auto">PREFLIGHT</code> to <code dir="auto">COMMIT</code>, or <code dir="auto">HOLD</code> or <code dir="auto">ABANDONED</code>. Not there when nothing is in work</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-message</code></td>
+<td>node</td>
+<td>why it waits, is on HOLD, or was abandoned</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-reason</code></td>
+<td>node</td>
+<td>next to <code dir="auto">HOLD</code>: <code dir="auto">TargetRejected</code>, or <code dir="auto">RollbackRebooted</code> when the node went back to the image before. Not there for another reason</td>
+</tr>
+<tr>
+<td><code dir="auto">upgrade-done</code></td>
+<td>node</td>
+<td>the target, when its hop is over</td>
+</tr>
+<tr>
+<td><code dir="auto">drain-readiness</code></td>
+<td>operator</td>
+<td>what the check of this node found, as JSON: see <a href="../upgrade-drains/#drains-that-never-end">Drains that never end</a></td>
+</tr>
+<tr>
+<td><code dir="auto">x86-64-level</code></td>
+<td>node</td>
+<td><code dir="auto">v1</code> to <code dir="auto">v4</code>, what the CPU of an x86_64 node can do. <a href="../rook/">Ceph's CSI driver</a> needs <code dir="auto">v3</code>, or its own build below that</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-components-what-a-sync-keeps-and-what-it-refuses">The components: what a sync keeps, and what it refuses</h2><a class="sl-anchor-link" href="#the-components-what-a-sync-keeps-and-what-it-refuses"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The components: what a sync keeps, and what it refuses”</span></a></div>
+<p>The sync of a release writes the ReleaseManifest, and the operator moves the components to it.</p>
+<ul>
+<li>
+<p><strong>It keeps</strong> <code dir="auto">custom</code> and <code dir="auto">management: Unmanaged</code> of each component. Any other change that you made in the
+ReleaseManifest is overwritten. Put your values into <code dir="auto">spec.componentOverrides</code> of the ClusterConfig.</p>
+</li>
+<li>
+<p><strong>The operator comes with the release.</strong> Each release pins one k4all-operator. A newer one that is published changes
+no cluster.</p>
+</li>
+<li>
+<p><strong>No component goes back.</strong> When a release pins a lower version than the one that is installed, the component stays as
+it runs. It is Failed with <code dir="auto">not downgrading: …</code>, and the ReleaseManifest has the condition <code dir="auto">DowngradeRefused</code>, which
+names it. The ReleaseManifest is not Ready then, and after 45 minutes a hop stops in
+<a href="../upgrade-stopped/">HOLD</a> on the bootstrap node. To allow it, for exactly that version:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/allow-downgrade=</span><span style="--0:#3EABAC;--1:#0B6B75">"&lt;component&gt;=&lt;version&gt;"</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl annotate --overwrite releasemanifest k4all k4all.magesgate.com/allow-downgrade=&quot;<component>=<version>&quot;"><div></div></button></div></figure></div>
+<p>The annotation is one value for all components: write every entry that you still want, with commas between them. After
+a HOLD go on with <code dir="auto">sudo k4all-upgrade clear-hold &amp;&amp; sudo k4all-upgrade resume</code> on the bootstrap node.</p>
+<p>A pin that is no version, such as <code dir="auto">latest</code>, is never refused.</p>
+</li>
+<li>
+<p><strong>An older operator does nothing.</strong> When the cluster has seen a newer operator, whose migrations it does not know, it
+leaves every component as it is, itself too. The ClusterConfig and the ReleaseManifest have the condition
+<code dir="auto">MigrationsAhead</code>, and the ReleaseManifest is not Ready. In a hop that ends in HOLD on the bootstrap node. The newer
+operator has to come back, and there is no tried way to do that by hand: open an
+<a href="https://github.com/gpillon/k4all/issues">issue</a>. A change of the ReleaseManifest does not help, because nobody acts on
+it.</p>
+</li>
+<li>
+<p><strong>A Helm step that was cut off is done again.</strong> When the operator stops in the middle of an installation or an
+upgrade, the next one waits a minute, then goes on: a first installation takes over what is there, and an upgrade goes
+back to the last good revision and starts again. Nothing is uninstalled.</p>
+</li>
+</ul>
+<div class="sl-heading-wrapper level-h3"><h3 id="components-that-are-turned-off">Components that are turned off</h3><a class="sl-anchor-link" href="#components-that-are-turned-off"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Components that are turned off”</span></a></div>
+<p>The status of each component is in the ReleaseManifest:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> | jq </span><span style="--0:#3EABAC;--1:#0B6B75">'.status.components | map_values({state, message})'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get releasemanifest k4all -o json | jq &#x27;.status.components | map_values({state, message})&#x27;"><div></div></button></div></figure></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th><code dir="auto">message</code> has</th>
+<th>What it means, and what to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">uninstall refused: &lt;reason&gt;</code></td>
+<td>something would be lost, such as <a href="../virtualization/#turn-it-off">your VMs</a>, or (from v2.8.4) a manifest that says what to delete cannot be read. The component stays as it is, and is uninstalled when the reason is gone. When the manifest does not come back: delete the objects of the component by hand, or keep them, and set the component <code dir="auto">Unmanaged</code></td>
+</tr>
+<tr>
+<td><code dir="auto">its install had failed half way, and this stays in the cluster: …</code> (from v2.8.4)</td>
+<td>the feature was turned off after an install that failed. The message names what is there. k4all does not delete it, because some of it can be yours. Turn the feature on again, or delete by hand what nothing uses: the message goes within an hour after that. An Event <code dir="auto">LeftInCluster</code> says the same</td>
+</tr>
+</tbody>
+</table></div>
+<p>Neither holds an upgrade.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="disk-space-and-old-images">Disk space and old images</h2><a class="sl-anchor-link" href="#disk-space-and-old-images"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Disk space and old images”</span></a></div>
+<p>The OS images, the container images, etcd and Rook's mon (<code dir="auto">/var/lib/rook</code>) share the root filesystem.</p>
+<ul>
+<li><strong>The OS images</strong> are in <code dir="auto">/sysroot/ostree</code>. bootc keeps the one that runs, the one that a rollback boots and a staged
+one, and removes older ones by itself.</li>
+<li><strong>The container images</strong> are in <code dir="auto">/var/lib/containers</code>. Every hop brings those of the new components and leaves the old
+ones. The kubelet removes unused ones only when the filesystem is 85 % used. Ceph warns from 70 % (<code dir="auto">MON_DISK_LOW</code>),
+and that warning holds the next ClusterUpgrade (<code dir="auto">CephNotHealthy</code>).</li>
+</ul>
+<p><strong>Every node cleans up once after each hop.</strong> <code dir="auto">k4all-image-prune.timer</code> looks every day around noon which images are
+used. After 3 looks on 3 days in a row it makes one pass, and then rests until the next hop has finished. A day without
+a look, a look that could not tell, and another hop start the 3 days again.</p>
+<p>The pass removes the images that all 3 looks found unused, and only when the filesystem is at least 60 % used. It keeps:</p>
+<ul>
+<li>the image of every container, stopped ones too, and of every pod of the node, also of a pod that has not started yet;</li>
+<li>the images of the static pods, and those that a release ships in <code dir="auto">/usr/local/share/k4all-images</code>, for the OS image
+that runs and for the one that a rollback boots;</li>
+<li>the images that CRI-O pins, and those with a name in <code dir="auto">localhost/</code>;</li>
+<li>every <code dir="auto">docker.io/library/busybox</code> image: the k4all-operator starts short pods with it, also when the node reaches no
+registry. When your operator runs with another <code dir="auto">--node-runner-image</code>, pin that one.</li>
+</ul>
+<p><strong>It counts on it that an image can be pulled again.</strong> Know these cases:</p>
+<ul>
+<li>"Unused" means that none of the 3 looks saw a pod or a container with the image. The image of a Job that ends quickly,
+of a workload scaled to zero or of a stopped VM's containerDisk can go, and is pulled again at its next use.</li>
+<li>An image that you loaded by hand (<code dir="auto">podman load</code>) under the name of a registry can go too. If that registry does not
+have it, name it <code dir="auto">localhost/...</code>, or pin it in CRI-O (<code dir="auto">pinned_images</code> in a file of <code dir="auto">/etc/crio/crio.conf.d/</code>).</li>
+<li>On a cluster that reaches no registry turn the timer off. That stays so after a hop:
+<code dir="auto">sudo systemctl disable --now k4all-image-prune.timer</code>.</li>
+</ul>
+<p>It removes nothing while the API does not answer, while the node is not Ready or is cordoned, and while a hop is past
+its preflight. When CRI-O cannot read the name of an image in a pod, the log has a <code dir="auto">WARNING</code>, and every image with the
+same last name stays.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">journalctl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-u</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-image-prune.service</span><span style="--0:#E9F0F8;--1:#10243E">  </span><span style="--0:#A9BACF;--1:#4A5C72"># what it did</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-image-prune</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--dry-run</span><span style="--0:#E9F0F8;--1:#10243E">         </span><span style="--0:#A9BACF;--1:#4A5C72"># what the timer would do today</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-image-prune</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--now</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--dry-run</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># everything that nothing uses at this moment</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="journalctl -u k4all-image-prune.service  # what it didsudo k4all-image-prune --dry-run         # what the timer would do todaysudo k4all-image-prune --now --dry-run   # everything that nothing uses at this moment"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="free-space-now">Free space now</h3><a class="sl-anchor-link" href="#free-space-now"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Free space now”</span></a></div>
+<p>For example between two hops on the same day, while all workloads run:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-image-prune</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--now</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># every image that nothing uses at this moment, however full the disk is</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">df </span><span style="--0:#8DB4FF;--1:#1D4ED0">-h</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/var</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo k4all-image-prune --now   # every image that nothing uses at this moment, however full the disk isdf -h /var"><div></div></button></div></figure></div>
+<p>It keeps what the pass keeps, but does not wait for 3 looks. When it cannot tell what is used, for example on a cordoned
+node or in a hop on HOLD past its preflight, it prints <code dir="auto">REFUSED</code> with the reason and exits with 1. Then uncordon the
+node, or finish the hop: see <a href="../upgrade-stopped/">HOLD</a>. If the hop itself needs the space, remove single
+images that you know with <code dir="auto">sudo crictl rmi &lt;image&gt;</code>.</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.4, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>

@@ -1,0 +1,425 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Virtualization | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.4/virtualization/"/><link rel="sitemap" href="/k4all/docs/v2.8.4/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.4/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Virtualization"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.4/virtualization/"/><meta property="og:locale" content="en"/><meta property="og:description" content="How do virtual machines run on the cluster?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="How do virtual machines run on the cluster?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.4";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.4/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.4/_astro/index.CetVPL4G.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="virtualization"><noscript><a class="chosen" href="/k4all/docs/">v2.8.4</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.4/_astro/Search.astro_astro_type_script_index_0_lang.C5SV9gc1.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.4/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="14g731w" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-internals/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-reinstall/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/upgrade-checks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/networking/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/virtualization/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/guest-bridge/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/headlamp-plugin/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.4</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.4/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#turn-it-on" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Turn it on</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#kvm-or-emulation" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>KVM or emulation</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#who-sets-kubevirts-settings" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Who sets KubeVirt&#39;s settings</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#where-the-disks-are" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Where the disks are</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#vms-in-an-upgrade" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>VMs in an upgrade</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#turn-it-off" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Turn it off</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.4/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#turn-it-on" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Turn it on</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#kvm-or-emulation" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>KVM or emulation</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#who-sets-kubevirts-settings" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Who sets KubeVirt&#39;s settings</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#where-the-disks-are" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Where the disks are</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#vms-in-an-upgrade" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>VMs in an upgrade</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#turn-it-off" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Turn it off</span></a></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.4/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="virtualization" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">Virtualization</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><p>For who runs virtual machines on k4all: how to turn it on, whether the VMs use the CPU's own virtualization or run in
+software, who sets KubeVirt's settings, what happens to VMs in an upgrade, and what turning it off does.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="turn-it-on">Turn it on</h2><a class="sl-anchor-link" href="#turn-it-on"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Turn it on”</span></a></div>
+<ul>
+<li>
+<p>at the installation: <strong>Enable KubeVirt (virtualization)</strong> on the K4All screen, or <code dir="auto">--virt</code> in a kickstart;</p>
+</li>
+<li>
+<p>later: the <strong>Virtualization</strong> page of the k4all addon;</p>
+</li>
+<li>
+<p>or in the ClusterConfig:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.4/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.4/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">spec</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">features</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">virt</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">enabled</span><span style="--0:#E9F0F8;--1:#10243E">: true</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="spec:  features:    virt:      enabled: true"><div></div></button></div></figure></div>
+</li>
+</ul>
+<p>The operator then installs:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>What</th>
+<th>For</th>
+<th>To leave it out</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KubeVirt, CDI and <code dir="auto">virtctl</code></td>
+<td>the VMs, and their disks</td>
+<td></td>
+</tr>
+<tr>
+<td>Hangar</td>
+<td>the console for VMs, in Headlamp</td>
+<td></td>
+</tr>
+<tr>
+<td>Hangar's node agent</td>
+<td>the Hardware tab, and PCI passthrough. It is a privileged pod on each node</td>
+<td><code dir="auto">features.virt.hangar.nodeAgent: false</code></td>
+</tr>
+<tr>
+<td>Hangar's guest bridge</td>
+<td>the Files tab, the remote desktop, and most of the Guest tab: see <a href="../guest-bridge/">guest-bridge.md</a></td>
+<td><code dir="auto">features.virt.hangar.guestBridge: false</code></td>
+</tr>
+<tr>
+<td>the snapshot controller</td>
+<td>snapshots of disks</td>
+<td></td>
+</tr>
+<tr>
+<td>the metadata service, only with <code dir="auto">features.virt.metadata.enabled: true</code></td>
+<td>cloud-init data, SSH keys and tokens for a VM on <code dir="auto">169.254.169.254</code>: see <a href="../headlamp-plugin/#virtualization-settings">Virtualization settings</a></td>
+<td><code dir="auto">features.virt.metadata.enabled: false</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The installer sets the metadata service to <code dir="auto">true</code>. A cluster from before v2.7.0 has it off until somebody turns it on.
+Not every VM gets it: with the scope <code dir="auto">Labelled</code> only one with the label <code dir="auto">k4all.magesgate.com/metadata: enabled</code>, and none
+in a namespace that enforces PodSecurity <code dir="auto">baseline</code> or <code dir="auto">restricted</code>.</p>
+<p><code dir="auto">virtctl</code> is on one control plane: see <a href="../install/#virtctl">virtctl</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="kvm-or-emulation">KVM or emulation</h2><a class="sl-anchor-link" href="#kvm-or-emulation"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “KVM or emulation”</span></a></div>
+<p>A VM is fast when the node gives it KVM, the virtualization of the CPU. Without KVM it runs in software, which is much
+slower. <code dir="auto">features.virt.emulation</code> decides for the whole cluster:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Value</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">auto</code> (the default)</td>
+<td>the nodes decide. When a node offers KVM, emulation is off. When no node does, emulation is on</td>
+</tr>
+<tr>
+<td><code dir="auto">"true"</code></td>
+<td>emulation is on for all VMs, also on nodes with KVM</td>
+</tr>
+<tr>
+<td><code dir="auto">"false"</code></td>
+<td>emulation is off: a VM starts only on a node with KVM</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>With some nodes that have KVM and some that have not, <code dir="auto">auto</code> starts VMs only on those that have it.</strong> To use the
+others too, set <code dir="auto">"true"</code>: then no VM uses KVM.</li>
+<li><code dir="auto">auto</code> waits before it changes: 30 seconds once a node offers KVM, 10 minutes once no node does. So on a new cluster
+without KVM, a VM that you start in the first 10 minutes stays Pending, with <code dir="auto">devices.kubevirt.io/kvm</code> in its events.
+Restart it after that.</li>
+<li>A change is for VMs that start after it. A running VM stays as it is.</li>
+<li>k4all owns the field <code dir="auto">useEmulation</code> of the KubeVirt CR, and puts back a change made there.</li>
+</ul>
+<p>Which nodes offer KVM:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">nodes</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">custom-columns=</span><span style="--0:#3EABAC;--1:#0B6B75">'NAME:.metadata.name,KVM:.status.allocatable.devices\.kubevirt\.io/kvm'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get nodes -o custom-columns=&#x27;NAME:.metadata.name,KVM:.status.allocatable.devices\.kubevirt\.io/kvm&#x27;"><div></div></button></div></figure></div>
+<p>A node with KVM shows a number, such as <code dir="auto">1k</code>. One without shows <code dir="auto">0</code>, or <code dir="auto">&lt;none&gt;</code> while KubeVirt does not run there. On a
+real machine, look for the virtualization setting (VT-x, AMD-V) in its firmware. When the node is a VM itself, its host
+must allow nested virtualization.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="who-sets-kubevirts-settings">Who sets KubeVirt's settings</h2><a class="sl-anchor-link" href="#who-sets-kubevirts-settings"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Who sets KubeVirt's settings”</span></a></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Setting of the KubeVirt CR</th>
+<th>Who</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>feature gates</td>
+<td>you, Hangar and k4all together. k4all adds <code dir="auto">features.virt.kubevirt.featureGates</code> and takes away <code dir="auto">disabledFeatureGates</code>. It keeps every other gate that it finds</td>
+</tr>
+<tr>
+<td><code dir="auto">vmStateStorageClass</code>, for the EFI variables and the TPM of VMs</td>
+<td><code dir="auto">features.virt.kubevirt.vmStateStorageClass</code> when it is set, else the CR, else the default StorageClass</td>
+</tr>
+<tr>
+<td><code dir="auto">useEmulation</code></td>
+<td>k4all, as above</td>
+</tr>
+<tr>
+<td><code dir="auto">workloadUpdateStrategy</code></td>
+<td>k4all: <code dir="auto">LiveMigrate</code>, see <a href="../virtualization/#vms-in-an-upgrade">VMs in an upgrade</a></td>
+</tr>
+<tr>
+<td><code dir="auto">uninstallStrategy</code>, and <code dir="auto">infra.nodePlacement</code>, which prefers control planes</td>
+<td>k4all</td>
+</tr>
+<tr>
+<td><code dir="auto">cpuModel</code></td>
+<td>Hangar, or you</td>
+</tr>
+<tr>
+<td><code dir="auto">permittedHostDevices</code></td>
+<td>Hangar, when you map a device there, or you</td>
+</tr>
+<tr>
+<td><code dir="auto">evictionStrategy</code>, <code dir="auto">vmRolloutStrategy</code></td>
+<td>you. Without a value KubeVirt takes <code dir="auto">None</code> and <code dir="auto">LiveUpdate</code></td>
+</tr>
+<tr>
+<td>every other field that KubeVirt's own CR does not set</td>
+<td>you. k4all does not touch it</td>
+</tr>
+</tbody>
+</table></div>
+<p>A gate that you take away from the CR stays away, unless <code dir="auto">features.virt.kubevirt.featureGates</code> names it: then take it
+away there. One in <code dir="auto">disabledFeatureGates</code> is taken away again when somebody adds it to the CR. Of CDI's gates,
+<code dir="auto">HonorWaitForFirstConsumer</code> always comes back. The addon shows each gate and who set it.</p>
+<p>Before v2.6.6 each apply of KubeVirt removed the gates of others. A gate that was lost there does not come back: set it
+again.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="where-the-disks-are">Where the disks are</h2><a class="sl-anchor-link" href="#where-the-disks-are"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Where the disks are”</span></a></div>
+<p>A disk of a VM is a PVC. Its StorageClass decides whether the VM <strong>can</strong> move live. Whether it does so in a drain is its
+<a href="../virtualization/#vms-in-an-upgrade"><code dir="auto">evictionStrategy</code></a>.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>StorageClass</th>
+<th>Where the disk is</th>
+<th>Can the VM move live</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">topolvm-provisioner</code>, the default</td>
+<td>on one node: see <a href="../topolvm/">topolvm.md</a></td>
+<td>no. When that node reboots, the VM is down until it is back</td>
+</tr>
+<tr>
+<td><code dir="auto">ceph-rbd</code></td>
+<td>on the Ceph cluster: see <a href="../rook/">rook.md</a></td>
+<td>yes, when the PVC is ReadWriteMany. CDI makes it so</td>
+</tr>
+<tr>
+<td><code dir="auto">ceph-cephfs</code></td>
+<td>the same, as a file. <code dir="auto">ceph-rbd</code> is the one for VM disks: see <a href="../rook/#cephfs">CephFS</a></td>
+<td>yes</td>
+</tr>
+<tr>
+<td>a class of <a href="../nfs/">nfs.md</a></td>
+<td>on your NFS server</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table></div>
+<p>A VM can have other reasons why it cannot move, such as a device of its node.</p>
+<p><strong>Uploads</strong> go to CDI's upload proxy. k4all publishes it from v2.7.6 as <code dir="auto">cdi-uploadproxy.&lt;ingress domain&gt;</code>, over HTTPS,
+when Traefik serves the cluster and has an address. It does not when you set <code dir="auto">spec.config.uploadProxyURLOverride</code> in the
+CDI CR <code dir="auto">cdi</code>, or have an Ingress for the proxy. With <code dir="auto">virtctl</code>:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">virtctl </span><span style="--0:#E9F0F8;--1:#10243E">image-upload</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">dv</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">my-disk</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--size=10Gi</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--image-path=disk.img</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--insecure</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--force-bind</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="virtctl image-upload dv my-disk --size=10Gi --image-path=disk.img --insecure --force-bind"><div></div></button></div></figure></div>
+<p><code dir="auto">--force-bind</code> is for a class that waits for the first pod of a volume, such as <code dir="auto">topolvm-provisioner</code>. Without it
+<code dir="auto">virtctl</code> stops there with <code dir="auto">cannot upload to DataVolume in PendingPopulation phase</code>. The disk then lies on the node
+that the upload got, and the VM runs only there. For another class add <code dir="auto">--storage-class ceph-rbd</code>. A try that failed
+leaves its DataVolume: <code dir="auto">kubectl delete dv my-disk</code> deletes it, and the disk with it.</p>
+<p><code dir="auto">--insecure</code> is needed as long as Traefik has no certificate that your computer trusts. Which domain it is:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cdiconfig</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">config</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.status.uploadProxyURL}'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get cdiconfig config -o jsonpath=&#x27;{.status.uploadProxyURL}&#x27;"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h2"><h2 id="vms-in-an-upgrade">VMs in an upgrade</h2><a class="sl-anchor-link" href="#vms-in-an-upgrade"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “VMs in an upgrade”</span></a></div>
+<p><strong>With more nodes</strong>, the node drains first. What a VM does then is its <code dir="auto">evictionStrategy</code>. In Hangar that is "On host
+maintenance".</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th><code dir="auto">evictionStrategy</code></th>
+<th>In the drain</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>none, or <code dir="auto">None</code>: the default</td>
+<td>the VM shuts down, <strong>also when it could move live</strong></td>
+</tr>
+<tr>
+<td><code dir="auto">LiveMigrateIfPossible</code></td>
+<td>it moves live when it can. Else it shuts down</td>
+</tr>
+<tr>
+<td><code dir="auto">LiveMigrate</code></td>
+<td>it moves live. When it cannot, it holds the node</td>
+</tr>
+<tr>
+<td><code dir="auto">External</code></td>
+<td>it waits for a controller of yours, which has to move it. When it cannot move live, it holds the node</td>
+</tr>
+</tbody>
+</table></div>
+<p>A VM without a value of its own takes the one of the KubeVirt CR. A VM that shut down starts again by itself only when
+its <code dir="auto">runStrategy</code> says so, such as <code dir="auto">Always</code>, and only on its own node when its disk is there.</p>
+<p>The check before the upgrade lists each VM and what will happen to it. To move a VM live before the drain, approve the
+fix <code dir="auto">vm-migrate-first</code> for it, or set that fix to <code dir="auto">auto</code>. <strong>An upgrade does not wait for your answer</strong>: without one the
+VM shuts down. For a VM that holds its node there is <code dir="auto">vm-stop-start</code>. See
+<a href="../upgrade-checks/#the-fixes">upgrade-checks.md</a>.</p>
+<p><strong>On a single node</strong> nothing drains. The VMs shut down at the reboot. Each has its own grace period, but at most
+<code dir="auto">podStopMaxSeconds</code>, which is 300 seconds by default: see <a href="../upgrade-drains/#vms-on-a-single-node">VMs on a single node</a>.</p>
+<p><strong>After a release with a new KubeVirt</strong>, each VM that can move live moves again, to run with the new one (from v2.7.0).
+This move does not ask the <code dir="auto">evictionStrategy</code>. A VM that cannot move keeps the old one until it stops and starts. A VM
+keeps its metadata server in the same way, because that runs in the pod of the VM. A new metadata service alone moves no
+VM.</p>
+<p>VMs with CPUs of their own need the static CPU manager: see <a href="../node-settings/#dedicated-cpus-for-vms">Dedicated CPUs for
+VMs</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="turn-it-off">Turn it off</h2><a class="sl-anchor-link" href="#turn-it-off"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Turn it off”</span></a></div>
+<p><code dir="auto">features.virt.enabled: false</code> uninstalls what k4all installed for it, but not while something would be lost:</p>
+<ul>
+<li><strong>It is refused while there is a VM, a running instance of one (VirtualMachineInstance), a DataVolume, or a PVC that
+CDI made.</strong> The components stay, <code dir="auto">Installed</code>, with <code dir="auto">uninstall refused: &lt;reason&gt;</code> in their status and in the addon. The
+ReleaseManifest is not Ready for that time, but an upgrade goes on. Delete these objects, or turn Virtualization on
+again. A PVC that CDI made is a disk with your data: k4all does not delete it.</li>
+<li>Else the operator deletes the CRs of KubeVirt and CDI first, waits until their operators have cleaned up, and only
+then deletes these operators. <strong>After 15 minutes without an end</strong> the component is <code dir="auto">Failed</code> with
+<code dir="auto">uninstall stuck: &lt;reason&gt;</code>. Its operator stays, and the message names <a href="https://github.com/gpillon/k4all/issues/94">issue
+94</a>, which has the way out.</li>
+<li>The snapshot controller stays while Rook or Velero needs it.</li>
+</ul>
+<p>Up to v2.6.5 k4all deleted the operators first, also under running VMs. What stays there blocks changes of VMs, drains,
+and the deletion of each namespace. <a href="https://github.com/gpillon/k4all/issues/94">Issue 94</a> has the way out that keeps
+the disks. Take that one: to clear the finalizers by hand deletes them.</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.4, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>

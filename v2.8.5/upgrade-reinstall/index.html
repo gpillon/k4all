@@ -1,0 +1,513 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>A node that is installed again | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.5/upgrade-reinstall/"/><link rel="sitemap" href="/k4all/docs/v2.8.5/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.5/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="A node that is installed again"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.5/upgrade-reinstall/"/><meta property="og:locale" content="en"/><meta property="og:description" content="What helps when a restore, a first boot or a join stops?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="What helps when a restore, a first boot or a join stops?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.5";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.5/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.5/_astro/index.u3tXN81w.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="upgrade-reinstall"><noscript><a class="chosen" href="/k4all/docs/">v2.8.5</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.5/_astro/Search.astro_astro_type_script_index_0_lang.D1GDYcG9.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.5/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="1iq5iq7" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-internals/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-reinstall/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/upgrade-checks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/networking/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/virtualization/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/guest-bridge/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/headlamp-plugin/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.8.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.5</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.8.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.8.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.8.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.5/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-backup-during-the-installation-from-v283" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The backup during the installation (from v2.8.3)</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#which-iso-to-restore-with" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Which ISO to restore with</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-restore-that-fails-from-v280" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A restore that fails (from v2.8.0)</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-settings-of-the-cluster-after-a-restore" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The settings of the cluster after a restore</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-settings-of-a-backup-of-k4all-1x" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The settings of a backup of k4all 1.x</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#components-of-k4all-1x-that-need-a-hand" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Components of k4all 1.x that need a hand</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-operator-is-not-set-up-from-v280" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The operator is not set up (from v2.8.0)</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-join-that-fails-before-it-changes-anything" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A join that fails before it changes anything</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-join-code-is-a-secret" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The join code is a secret</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-control-plane-whose-join-stopped-halfway" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A control plane whose join stopped halfway</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.5/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-backup-during-the-installation-from-v283" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The backup during the installation (from v2.8.3)</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#which-iso-to-restore-with" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Which ISO to restore with</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-restore-that-fails-from-v280" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A restore that fails (from v2.8.0)</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-settings-of-the-cluster-after-a-restore" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The settings of the cluster after a restore</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-settings-of-a-backup-of-k4all-1x" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The settings of a backup of k4all 1.x</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#components-of-k4all-1x-that-need-a-hand" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Components of k4all 1.x that need a hand</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-operator-is-not-set-up-from-v280" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The operator is not set up (from v2.8.0)</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-join-that-fails-before-it-changes-anything" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A join that fails before it changes anything</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-join-code-is-a-secret" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The join code is a secret</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-control-plane-whose-join-stopped-halfway" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A control plane whose join stopped halfway</span></a></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.5/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="upgrade-reinstall" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">A node that is installed again</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><p>A node that is installed again gets its place back from a backup, or joins the cluster as a new one. This page is for the
+moment when one of the two stops. The reason is at the login prompt of the console, at SSH logins, and in
+<code dir="auto">sudo k4all-upgrade status</code>, as <code dir="auto">Install:   STOPPED: …</code>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-backup-during-the-installation-from-v283">The backup during the installation (from v2.8.3)</h2><a class="sl-anchor-link" href="#the-backup-during-the-installation-from-v283"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The backup during the installation (from v2.8.3)”</span></a></div>
+<p>The installer copies the backups of all disks into its memory, the newest first,
+because their disk may be formatted. Its page offers a restore only for a
+backup that it could copy whole. For another one it says why not, for example
+that there is not enough free memory. When the chosen backup cannot be copied to
+the new system at the end, the installer says so and asks whether to go on. The
+copy in memory may then be the only one, and it is gone when the machine
+restarts: the message says where it is, so that you can save it before you
+answer. The node has to be installed again to restore it.</p>
+<p>Before v2.8.3 the installer said nothing in these cases, and the node was set up
+as a new one (<a href="https://github.com/gpillon/k4all/issues/427">#427</a>). Keep a copy
+of the backup on another machine or on a USB stick before you install a node
+again. From v2.8.5 only root can read a backup, so <code dir="auto">scp</code> as the user <code dir="auto">core</code> is
+refused. Copy it from your machine with
+<code dir="auto">ssh core@NODE sudo cat /var/opt/k4all/backups/FILE &gt; FILE</code>.</p>
+<p>That is so for older backups too. Every boot sets the ones in k4all's own folders
+(<code dir="auto">/var/opt/k4all/backups</code>, <code dir="auto">/var/opt/k4all/restore</code> and
+<code dir="auto">/var/lib/k4all/upgrade/backup</code>) to root and the mode 0600, and <code dir="auto">k4all-backup.sh</code>
+does it for the ones in the folder that it writes to, also when that is one of
+your own. Only files named <code dir="auto">k4all-backup-*.tar.gz</code> change. The installer's copy
+on the new node is readable by root only as well; the file on the stick or the
+disk that it came from stays as it is.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="which-iso-to-restore-with">Which ISO to restore with</h2><a class="sl-anchor-link" href="#which-iso-to-restore-with"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Which ISO to restore with”</span></a></div>
+<p>Take the ISO of the minor release that the backup is from, in its newest patch, and upgrade from there:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>The backup is from</th>
+<th>Install with the ISO of</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v2.8</td>
+<td>v2.8.5 or later of v2.8</td>
+<td>an older one <a href="../upgrade-reinstall/#the-settings-of-the-cluster-after-a-restore">takes the settings back</a></td>
+</tr>
+<tr>
+<td>an older 2.x</td>
+<td>the newest patch of the same minor, and do <a href="../upgrade-reinstall/#the-settings-of-the-cluster-after-a-restore">the steps before the backup</a></td>
+<td>a newer ISO jumps over the minor releases in between, and each of them changes something. A cluster of v2.3 with the ISO of v2.8.5, for example, keeps the ingress-nginx that v2.4.0 takes out, next to Traefik</td>
+</tr>
+<tr>
+<td>k4all 1.x</td>
+<td>v2.8.5 or later</td>
+<td>an older one does not read <a href="../upgrade-reinstall/#the-settings-of-a-backup-of-k4all-1x">the settings of 1.x</a></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Kubernetes does not go forward in a restore.</strong> The control plane comes from the backup and keeps its version, the kubelet has
+the one of the ISO: v2.2.4 to v2.5.0 have Kubernetes 1.35, the releases from v2.6.0 have 1.36. <code dir="auto">kubectl version</code> on the old
+cluster shows what the backup has, k4all 1.8.2 for example 1.35.</p>
+<ul>
+<li><strong>One minor apart</strong>, as with a backup of 1.35 and the ISO of v2.8.5: the cluster runs, but Kubernetes does not support a kubelet
+that is newer than the API server. From v2.8.5 the next upgrade to a node release brings the control plane up, and until then
+<code dir="auto">sudo k4all-upgrade status</code> has a <code dir="auto">Warning:</code>. No command does it at once. More is in <a href="../upgrade-stopped/">When an upgrade
+stops</a>, under "The control plane is older than the kubelet".</li>
+<li><strong>Two minors apart or more:</strong> do not restore with that ISO. No upgrade can bring that control plane up.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="a-restore-that-fails-from-v280">A restore that fails (from v2.8.0)</h2><a class="sl-anchor-link" href="#a-restore-that-fails-from-v280"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A restore that fails (from v2.8.0)”</span></a></div>
+<p>A restore that fails for any reason stops the first boot: the bootstrap node
+does not make a new cluster, and a control plane or a worker does not join by
+itself. The reason and what to do are at the console's login prompt, at SSH
+logins and in <code dir="auto">k4all-upgrade status</code> (<code dir="auto">Install:   STOPPED: …</code>); the log is
+<code dir="auto">journalctl -u fck8s-restore</code>.</p>
+<ul>
+<li>If the backup on this node is the only copy, first copy it to another place: a
+new installation clears the disk. The message names the file.</li>
+<li>The restore runs again at every boot until it succeeds. Fix the cause and
+reboot, or install the node again.</li>
+<li>Delete the archive and reboot only when the message says "Nothing was
+restored", as for a refused backup. The node then restores the next backup
+that it finds, and is a new install when there is none. After a
+restore that stopped halfway the node has the backup's config, hostname and
+certificates. Before v2.8.3 it would make a new cluster with them when the
+archive is gone.</li>
+<li>From v2.8.3 the node waits after a stop: it takes no role, no proxy and no
+firewall settings from the installer, and the setup does not reboot it. Fix the
+cause, or put a good copy in the place of the file, and reboot: the restore
+then starts from the beginning. Before v2.8.3 the firewall, proxy and role
+settings of the installer could stay on the node
+(<a href="https://github.com/gpillon/k4all/issues/431">#431</a>): there, install the node
+again with a good copy of the backup.</li>
+<li>A node that waits tries the restore again every few seconds, because kubelet
+starts it. From v2.8.3 it reboots by itself when such a try succeeds, for example
+after you put a good copy in the place of the file. The rest of the setup and
+the network of the backup come after that reboot. When you take the file away
+and put none in its place, the node waits: only a reboot makes it a new install.</li>
+<li>From v2.8.3 no such try touches a node that is set up already. The one at the
+boot still does: see the end of this section.</li>
+<li>From v2.8.3 a node with a part of a backup on it does not become a new node when
+the archive is gone: the first boot stops again and says so. A node that is
+already set up goes on as it is.</li>
+<li>From v2.8.5 a node whose first boot is stopped takes no automatic update, with
+every <code dir="auto">mode</code> of the updates: neither the timer nor the k4all-operator starts one,
+so the node does not reboot for it. <code dir="auto">k4all-upgrade status</code> and the login say so,
+and <code dir="auto">sudo k4all-upgrade run</code> still works. The node at the end of this section,
+whose first boot is long over, takes updates. Before v2.8.5 a stopped node can
+take one, and reboot, in the upgrade window
+(<a href="https://github.com/gpillon/k4all/issues/451">#451</a>).</li>
+<li>A backup of k4all 1.x: see
+<a href="../upgrade-reinstall/#the-settings-of-a-backup-of-k4all-1x">its settings</a>.</li>
+<li>From v2.8.3 a restored node keeps the <code dir="auto">/etc/k8s-config.yaml</code> of its backup, with
+the cluster's networks and the names in <code dir="auto">certSANs</code>. Before v2.8.3 it got the
+template of a new node
+(<a href="https://github.com/gpillon/k4all/issues/432">#432</a>). To repair such a node,
+take the file from the backup:
+<code dir="auto">tar -xzf BACKUP -O ./config/k8s-config.yaml</code>. Compare it with the one on the
+node first, and keep a copy of that one. A file in the format <code dir="auto">v1beta3</code> (k4all
+up to 1.7) is converted: the old one stays as <code dir="auto">/etc/k8s-config.yaml.v1beta3.bak</code>.</li>
+<li>From v2.8.3, a file with a backup's name (<code dir="auto">k4all-backup-*.tar.gz</code>) that is
+cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
+node was set up as a new one, and the only sign was the line "No backup
+archive found" in the log. That could happen with a good backup too
+(<a href="https://github.com/gpillon/k4all/issues/423">#423</a>).</li>
+<li>The node looks for a backup in <code dir="auto">/var/opt/k4all/restore</code>, where the installer
+puts the one you chose, and then in <code dir="auto">/var/opt/k4all/backups</code>. The first
+folder with such a file decides, and in it the last path by name: of one
+node's backups next to each other the newest. When that file is not good, the
+node takes no other one by itself, also not from the next folder. It does not
+look on USB drives and data partitions: choose a backup that is there in the
+installer, under <strong>K4All Storage &amp; Backup</strong>. Before v2.8.5 <code dir="auto">k4all-backup.sh</code>
+names both as places where the node finds it by itself: it does not
+(<a href="https://github.com/gpillon/k4all/issues/429">#429</a>).</li>
+<li>From v2.8.5 a file gets a backup's name only when it is whole. When the disk is
+full or the script is stopped, <code dir="auto">k4all-backup.sh</code> ends with
+<code dir="auto">No backup was made</code> and the reason, and leaves no such file. A file
+<code dir="auto">k4all-backup.*.part</code> is what a power loss left: the next backup in that folder
+deletes it when it is an hour old. Before v2.8.5 a cut file with a backup's name
+stays, and the first boot takes it for the newest one: delete it. <code dir="auto">gzip -t FILE</code>
+tells whether a file is whole
+(<a href="https://github.com/gpillon/k4all/issues/428">#428</a>).</li>
+</ul>
+<p><strong>Before the hop into v2.8.0</strong>, look for a node that was set up although its
+restore failed, which releases before v2.8.0 allowed. Its restore still runs,
+and fails, at every boot:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.5/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.5/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">systemctl </span><span style="--0:#E9F0F8;--1:#10243E">is-failed</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">fck8s-restore</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="systemctl is-failed fck8s-restore"><div></div></button></div></figure></div>
+<p>Where a node in the cluster says <code dir="auto">failed</code>, tell it that there is nothing to
+restore:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">touch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/opt/k4all/restore.done</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo touch /opt/k4all/restore.done"><div></div></button></div></figure></div>
+<p>Otherwise, from v2.8.0, the units that need the restore fail with it at every
+boot; on the bootstrap node the one that refreshes the dashboard's routes is
+among them. From v2.8.3 the role dispatcher is too: the node then keeps the
+scripts of the older image. Do not only move the archive out of <code dir="auto">/var/opt/k4all/restore</code>: the
+next boot would then restore the newest of the node's own backups in
+<code dir="auto">/var/opt/k4all/backups</code>, over the running node.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-settings-of-the-cluster-after-a-restore">The settings of the cluster after a restore</h2><a class="sl-anchor-link" href="#the-settings-of-the-cluster-after-a-restore"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The settings of the cluster after a restore”</span></a></div>
+<p>A restore of the bootstrap node brings back the whole cluster, with its ClusterConfig and its release. What the first
+boot then does with them depends on the release of the ISO that you install with, not on the one of the backup.</p>
+<p><strong>From v2.8.5 the cluster stays as it was in the backup</strong>
+(<a href="https://github.com/gpillon/k4all/issues/562">#562</a>):</p>
+<ul>
+<li><strong>Its settings</strong> are those of its ClusterConfig. The node's <code dir="auto">/etc/k4all-config.yaml</code> is not applied to the cluster,
+also when you edited that file before the backup. It is for the node: its setup and its proxy. The settings of a
+cluster that runs change only in the ClusterConfig, so you need none of the commands below.</li>
+<li><strong>The proxy of the node</strong> is the one that you give for the new installation, in its
+<a href="../proxy/#set-it-at-the-installation">kickstart</a>. A value of it that you leave out there is the one of the backup.
+Before v2.8.5 all of it is the backup's.</li>
+<li><strong>Its release</strong> stays when it is the one of the ISO, or a newer one such as a cluster patch. With a newer ISO the
+components go forward to that release, but <a href="../upgrade-reinstall/#which-iso-to-restore-with">Kubernetes does not</a>.
+<code dir="auto">journalctl -u fck8s-operator-deploy</code> says which of the two was done.</li>
+</ul>
+<p>A backup of k4all 1.x has no ClusterConfig: the first boot makes it, from the settings below.</p>
+<p><strong>Before v2.8.5</strong> the first boot applies two files of the node to the cluster: its <code dir="auto">/etc/k4all-config.yaml</code>, and the
+release of its image. A cluster that has changed since its installation goes back in two things:</p>
+<ul>
+<li><strong>Its settings.</strong> What you changed later, in Headlamp or in the ClusterConfig, has the value of the installation again.
+An add-on that you turned on later is removed. The operator refuses that while something of yours needs the add-on,
+such as VMs, their disks or a Ceph cluster.</li>
+<li><strong>Its release</strong>, when it is on a cluster patch that is newer than the image. An older k4all-operator runs then, and
+components are <code dir="auto">Failed</code> with <code dir="auto">not downgrading</code>. <code dir="auto">k4all-upgrade status</code> shows the older release and no error. The patch
+comes back in the next maintenance window.</li>
+</ul>
+<p>So restore a cluster of v2.8 with the ISO of v2.8.5 or later. For <a href="../upgrade-reinstall/#which-iso-to-restore-with">an older ISO</a>, write the
+cluster's settings into the file that the backup takes along, <strong>before the backup</strong>. On the bootstrap node:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#8DB4FF;--1:#1D4ED0">-i</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">export KUBECONFIG=/etc/kubernetes/admin.conf</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">umask </span><span style="--0:#E9F0F8;--1:#10243E">077</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterconfig</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cluster-config</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> |</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">jq </span><span style="--0:#3EABAC;--1:#0B6B75">'{apiVersion, kind, metadata: {name: .metadata.name}, spec}'</span><span style="--0:#E9F0F8;--1:#10243E"> | yq </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">yaml</span><span style="--0:#E9F0F8;--1:#10243E"> &gt; </span><span style="--0:#E9F0F8;--1:#10243E">/root/k4all-config.yaml</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">diff </span><span style="--0:#E9F0F8;--1:#10243E">/etc/k4all-config.yaml</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/root/k4all-config.yaml</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo -iexport KUBECONFIG=/etc/kubernetes/admin.confumask 077kubectl get clusterconfig k4all-cluster-config -o json |  jq &#x27;{apiVersion, kind, metadata: {name: .metadata.name}, spec}&#x27; | yq -p json -o yaml > /root/k4all-config.yamldiff /etc/k4all-config.yaml /root/k4all-config.yaml"><div></div></button></div></figure></div>
+<p>Look at the differences. The proxy is a setting of each node: when you changed it in the node's file, write the same
+values into the new one. Then put it in place, and make the backup:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">cat </span><span style="--0:#E9F0F8;--1:#10243E">/root/k4all-config.yaml</span><span style="--0:#E9F0F8;--1:#10243E"> &gt; </span><span style="--0:#E9F0F8;--1:#10243E">/etc/k4all-config.yaml</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">k4all-backup.sh</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="cat /root/k4all-config.yaml > /etc/k4all-config.yamlk4all-backup.sh"><div></div></button></div></figure></div>
+<p><strong>After the restore</strong>, also only with an ISO before v2.8.5, wait until <code dir="auto">/opt/k4all/operator-deployed.done</code> exists, and
+take the patch again without waiting for the maintenance window. It is the update that the window would install, so it can
+also be a newer one, with a reboot:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-upgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">run</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--yes</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo k4all-upgrade run --yes"><div></div></button></div></figure></div>
+<p>When the backup was made without the first step, set again what you had changed, in Headlamp or in the ClusterConfig.
+An add-on that was removed is installed again when you turn it on.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-settings-of-a-backup-of-k4all-1x">The settings of a backup of k4all 1.x</h2><a class="sl-anchor-link" href="#the-settings-of-a-backup-of-k4all-1x"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The settings of a backup of k4all 1.x”</span></a></div>
+<p>k4all 1.x keeps the settings of a node in <code dir="auto">/etc/k4all-config.json</code>. From v2.8.5 the restore writes them into the node's
+<code dir="auto">/etc/k4all-config.yaml</code>, over the ones that you chose in the installer
+(<a href="https://github.com/gpillon/k4all/issues/452">#452</a>). <code dir="auto">journalctl -u fck8s-restore</code> names each of them:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Settings</th>
+<th>From</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The CNI, the firewall, Virtualization, Argo CD, the API address and its high availability</td>
+<td>the backup. One that the backup does not have is what 1.x did without it</td>
+</tr>
+<tr>
+<td>The proxy</td>
+<td>the <a href="../proxy/#set-it-at-the-installation">kickstart</a> of the new installation. What you leave out there is the one of the backup</td>
+</tr>
+<tr>
+<td>The networks of the pods and the Services</td>
+<td>the backup's <code dir="auto">/etc/k8s-config.yaml</code>, where 1.x has them</td>
+</tr>
+<tr>
+<td>What 1.x has no setting for, such as the ingress, Rook and NFS</td>
+<td>the new installation. Two defaults for new clusters are not applied to the cluster: <code dir="auto">maxPods: 250</code> and the metadata service of the VMs</td>
+</tr>
+<tr>
+<td>The CNI of a control plane or a worker that joins</td>
+<td>nowhere: it is the bootstrap node's choice</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Left out, and named in the log:</strong> what 2.x has no setting for, such as <code dir="auto">disk</code>, <code dir="auto">networking.iface</code> and
+<code dir="auto">features.gateway</code>, and a value that 2.x does not know, such as <code dir="auto">short</code> for <code dir="auto">apiEndPointUseHostName</code>. The restore goes on.
+The disk is the one of the new installation, and the network comes from the backup's NetworkManager connections.</li>
+<li><strong><code dir="auto">autoJoin</code> is left out too:</strong> join the node with <code dir="auto">join_cluster.sh</code> and a new code.</li>
+<li><strong>A <code dir="auto">k4all-config.json</code> that cannot be read</strong> leaves the settings of the installer, with a <code dir="auto">WARNING</code> in the log.</li>
+<li><strong>Kubernetes stays the one of the backup</strong> until <a href="../upgrade-reinstall/#which-iso-to-restore-with">the next upgrade</a>.</li>
+<li>The components that the cluster already runs stay <code dir="auto">Unmanaged</code>: the operator does not touch them. Two of them need a hand:
+<a href="../upgrade-reinstall/#components-of-k4all-1x-that-need-a-hand">below</a>.</li>
+</ul>
+<p>Before v2.8.5 the choices of the installer win. Choose there what the old node had:
+<code dir="auto">tar -xzf BACKUP -O ./config/k4all-config.json</code> shows it.</p>
+<p><strong>The backup script is not on a node of k4all 1.x.</strong> Take the one of k4all 2.x, on the old node:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">curl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-fLO</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">https://raw.githubusercontent.com/gpillon/k4all/main/bootc/overlay/usr/local/bin/k4all-backup.sh</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">bash</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-backup.sh</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="curl -fLO https://raw.githubusercontent.com/gpillon/k4all/main/bootc/overlay/usr/local/bin/k4all-backup.shsudo bash k4all-backup.sh"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="components-of-k4all-1x-that-need-a-hand">Components of k4all 1.x that need a hand</h3><a class="sl-anchor-link" href="#components-of-k4all-1x-that-need-a-hand"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Components of k4all 1.x that need a hand”</span></a></div>
+<p><strong>Cilium 1.19.1, the one of k4all 1.8.2, does not start on Linux 7.2 or later</strong>, and every ISO from v2.2.4 on has Linux 7.3:
+see <a href="../networking/#the-kernel-of-the-node-and-the-version-of-your-cilium">the versions that start</a>. Its log says
+<code dir="auto">failed to probe helper</code>, and the first boot waits: <code dir="auto">No node is Ready and schedulable</code>. Cilium 1.19.8 starts. On the restored
+node:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#8DB4FF;--1:#1D4ED0">-i</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">export KUBECONFIG=/etc/kubernetes/admin.conf</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">helm </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">upgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--repo</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">https://helm.cilium.io/</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--version</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">1.19.8</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--reset-then-reuse-values</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo -iexport KUBECONFIG=/etc/kubernetes/admin.confhelm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version 1.19.8 --reset-then-reuse-values"><div></div></button></div></figure></div>
+<p>The first boot then goes on by itself. With <code dir="auto">--reuse-values</code> the old image stays. A Cilium older than 1.19 goes up one minor
+at a time, so do that before the backup: the links are in
+<a href="../networking/#to-hand-cilium-to-k4all-from-v271">networking.md</a>.</p>
+<p><strong>The ingress-nginx of k4all 1.x keeps serving, and Traefik stays <code dir="auto">Failed</code></strong> with <code dir="auto">IngressClass "nginx" ... exists</code>. A cluster
+patch waits for Traefik too. k4all does not uninstall ingress-nginx by itself. From v2.8.5 <code dir="auto">sudo k4all-upgrade status</code> has a
+<code dir="auto">Warning:</code> with the command as long as it is so, and <code dir="auto">journalctl -u fck8s-operator-deploy</code> has it too. To change over,
+uninstall ingress-nginx. Within some minutes the operator installs <a href="../addons/traefik/">Traefik</a>, which also serves Ingresses
+of the class <code dir="auto">nginx</code>. Until then no Ingress answers:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">helm </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ingress-nginx</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">uninstall</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ingress-nginx</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="helm -n ingress-nginx uninstall ingress-nginx"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-operator-is-not-set-up-from-v280">The operator is not set up (from v2.8.0)</h2><a class="sl-anchor-link" href="#the-operator-is-not-set-up-from-v280"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The operator is not set up (from v2.8.0)”</span></a></div>
+<p>The last step of the bootstrap node's first boot, <code dir="auto">fck8s-operator-deploy</code>,
+installs the k4all-operator and creates the ClusterConfig and the
+ReleaseManifest from the node's files. When it fails, for example because the
+API server refuses a value of <code dir="auto">/etc/k4all-config.yaml</code>, the node has a cluster
+in which nothing is installed. The reason, in the API server's words, is at
+the login prompt, at SSH logins and in <code dir="auto">k4all-upgrade status</code>. Fix the cause
+and run <code dir="auto">sudo systemctl restart fck8s-operator-deploy</code>; a reboot tries again too.</p>
+<p>The steps before it say the same way that they do not go on:</p>
+<ul>
+<li><code dir="auto">kubeadm init</code> (<code dir="auto">fck8s-k8s-setup-init</code>) failed. It is tried again every 30
+seconds, at most ten times in ten minutes, and at every boot. A try that stopped halfway leaves
+files that the next one refuses; the message has the command to start over.</li>
+<li>No node is Ready and schedulable after 10 minutes
+(<code dir="auto">fck8s-node-ready-and-schedulable</code>). The step waits on, and the first boot
+goes on by itself.</li>
+<li>The automatic join of a worker or a control plane failed
+(<code dir="auto">fck8s-auto-join</code>). It is tried again by itself, except on a control plane
+whose join stopped halfway (below). This join exists only where
+<code dir="auto">/etc/k4all-config.json</code> carries <code dir="auto">autoJoin</code> (k4all 1.x installs). On a 2.x
+install the join is run with <code dir="auto">join_cluster.sh</code>, by hand or by the tool that
+installs the node.</li>
+</ul>
+<p>A message goes away when its step succeeds.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="a-join-that-fails-before-it-changes-anything">A join that fails before it changes anything</h2><a class="sl-anchor-link" href="#a-join-that-fails-before-it-changes-anything"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A join that fails before it changes anything”</span></a></div>
+<p><code dir="auto">join_cluster.sh</code> says so, with what to do, on a control plane and on a
+worker. A usual cause is a join command that has expired: a control plane's
+after 2 hours, a worker's after a day. With an expired token kubeadm waits
+five minutes without a word after <code dir="auto">[preflight] Running pre-flight checks</code>,
+then fails. Make a new command on a control plane, with
+<code dir="auto">sudo /var/opt/k4all/bin/generate_join.sh control</code> (or <code dir="auto">worker</code>), and use it on
+the node as below. That join changed nothing on the node, so it does not need to
+be installed again.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-join-code-is-a-secret">The join code is a secret</h2><a class="sl-anchor-link" href="#the-join-code-is-a-secret"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The join code is a secret”</span></a></div>
+<p>It has the join token (valid for a day) and, for a control plane, the key to the
+cluster's certificates (valid for 2 hours). <code dir="auto">sudo</code> writes each command line to the
+journal of the node, and a journal can end in a log server or in a bug report.</p>
+<ul>
+<li>From v2.8.3, run <code dir="auto">sudo /var/opt/k4all/bin/join_cluster.sh</code> without an argument
+and paste the code, on one line, when it asks. A program gives it on standard
+input. <code dir="auto">sudo</code> then writes nothing of the code to the journal.</li>
+<li>Before v2.8.3, and when the code is an argument, the journal of the new node has
+it. When others can read that journal and no join is under way, delete the
+tokens on a control plane: <code dir="auto">sudo kubeadm token list</code>, then for each one
+<code dir="auto">sudo kubeadm token delete &lt;its first six characters&gt;</code>. The key of the
+certificates stops working after 2 hours by itself; to end it at once, delete the
+Secret: <code dir="auto">kubectl -n kube-system delete secret kubeadm-certs</code>.</li>
+<li>The automatic join of a k4all 1.x install (<code dir="auto">autoJoin</code>) still leaves the code in
+the journal, also in v2.8.3: not in the text of the lines, but in their field
+<code dir="auto">_CMDLINE</code>, which <code dir="auto">journalctl -o json</code> shows.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="a-control-plane-whose-join-stopped-halfway">A control plane whose join stopped halfway</h2><a class="sl-anchor-link" href="#a-control-plane-whose-join-stopped-halfway"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A control plane whose join stopped halfway”</span></a></div>
+<p><code dir="auto">kubeadm join</code> of a control plane first checks, then writes certificates and
+manifests on the node, then adds the node to the cluster's etcd. A join that
+fails in the checks (the endpoint, an expired token) changed nothing and is
+tried again. One that fails later is not: kubeadm refuses to start on what is
+left, and the node may have an etcd member that does not run. While such a
+member votes, a cluster that went from one control plane to two has no quorum
+without it. The node says so at the login prompt, also after a reboot.</p>
+<p><strong>First look whether the node is joined after all.</strong> On a control plane that
+works, run <code dir="auto">kubectl get nodes</code>. If the node is <code dir="auto">Ready</code> with the role
+<code dir="auto">control-plane</code>, do not reset it. k4all checks the same at each boot, on the
+node's own API server, and then takes the message away; it cannot while that
+API server does not answer. On the node:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">rm</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-f</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/opt/k4all/control-join.state</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-upgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-vip-manifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--write</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--save-ha</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">reboot</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo rm -f /opt/k4all/control-join.statesudo k4all-upgrade kube-vip-manifest --write --save-hasudo reboot"><div></div></button></div></figure></div>
+<p>The second command is what a plain <code dir="auto">kubeadm join</code> leaves out and
+<code dir="auto">join_cluster.sh</code> does: in a cluster with kube-vip this node then holds the
+API address too. It changes nothing in a cluster without kube-vip. A plain
+<code dir="auto">kubeadm join</code> also leaves the node's control-plane taint, which k4all removes
+(<code dir="auto">kubectl taint nodes &lt;name&gt; node-role.kubernetes.io/control-plane:NoSchedule-</code>),
+and no kubeconfig for <code dir="auto">root</code> and <code dir="auto">core</code>.</p>
+<p>If it is not joined, clean up in this order: <code dir="auto">kubeadm reset</code> removes the etcd member only when it
+can read the node's data from the cluster, and it wipes the node's etcd data
+in any case.</p>
+<p><strong>1. Remove the etcd member</strong>, from a control plane that works:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pods</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">component=etcd</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">wide</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">exec</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">&lt;etcd-pod&gt;</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">etcdctl</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">--cacert</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/kubernetes/pki/etcd/ca.crt</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--cert</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/kubernetes/pki/etcd/peer.crt</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">--key</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/kubernetes/pki/etcd/peer.key</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">member</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">list</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">exec</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">&lt;etcd-pod&gt;</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">etcdctl</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">--cacert</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/kubernetes/pki/etcd/ca.crt</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--cert</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/kubernetes/pki/etcd/peer.crt</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">--key</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/kubernetes/pki/etcd/peer.key</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">member</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">remove</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">&lt;member-id&gt;</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n kube-system get pods -l component=etcd -o widekubectl -n kube-system exec <etcd-pod> -- etcdctl \  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \  --key /etc/kubernetes/pki/etcd/peer.key member listkubectl -n kube-system exec <etcd-pod> -- etcdctl \  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \  --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>"><div></div></button></div></figure></div>
+<p><code dir="auto">&lt;etcd-pod&gt;</code> is the etcd pod of a control plane that works. The member of the
+node that failed is the line with that node's address; it may have no name
+(<code dir="auto">unstarted</code>). No such line: there is nothing to remove. When the API does not
+answer, etcd has lost its quorum: start the failed node again, with its kubelet
+and its etcd, before anything else, and do not reset it.</p>
+<p><strong>2. Clean the node that failed:</strong> <code dir="auto">sudo kubeadm reset --force</code>.</p>
+<p><strong>3. Join again.</strong> On the control plane that works, <code dir="auto">kubectl delete node &lt;name&gt;</code> if the node is listed. It can print <code dir="auto">deleted</code> and then wait for about
+5 minutes: the Node has the finalizer <code dir="auto">topolvm.io/node</code>, and TopoLVM's
+controller has to run to take it off. When it ran on the node that failed, it
+has to start on another node first. Do not interrupt the command. Go on only
+when <code dir="auto">kubectl get nodes</code> no longer lists the node: a join while the old Node is
+still being deleted was never tried. Then make a new join command, with
+<code dir="auto">sudo /var/opt/k4all/bin/generate_join.sh control</code>. Without <code dir="auto">sudo</code> it shows an
+error and still prints a code: do not use that one. On the node, run
+<code dir="auto">sudo /var/opt/k4all/bin/join_cluster.sh</code> and paste the code (before v2.8.3 the
+code is its argument).</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.5, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>

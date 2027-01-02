@@ -1,0 +1,1020 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>The k4all section in Headlamp | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.3/headlamp-plugin/"/><link rel="sitemap" href="/k4all/docs/v2.8.3/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.3/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="The k4all section in Headlamp"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.3/headlamp-plugin/"/><meta property="og:locale" content="en"/><meta property="og:description" content="What can be done from the web pages of the cluster?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="What can be done from the web pages of the cluster?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.3";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.3/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.3/_astro/index.UJOdhEEq.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="headlamp-plugin"><noscript><a class="chosen" href="/k4all/docs/">v2.8.3</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.3/_astro/Search.astro_astro_type_script_index_0_lang.CUuvPaMl.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.3/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="0cbldq3" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-internals/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-reinstall/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/upgrade-checks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/networking/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/virtualization/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/guest-bridge/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/headlamp-plugin/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.3</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.3/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#pages" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Pages</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ingresses-still-on-the-nginx-class" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Ingresses still on the nginx class</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#upgrading-the-cluster" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Upgrading the cluster</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#cluster-patches" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Cluster patches</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#draining" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Draining</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#before-you-upgrade" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Before you upgrade</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-a-node-gets-stuck" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When a node gets stuck</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#virtualization-settings" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Virtualization settings</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#node-settings" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Node settings</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#storage" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Storage</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#nfs-servers" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>NFS servers</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#backups" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Backups</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#network" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Network</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#topology" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Topology</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#before-you-plug-in-a-new-nic" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Before you plug in a new NIC</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#make-a-bridge" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Make a bridge</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#make-a-network" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Make a network</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#safe-changes" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Safe changes</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#the-bridge-on-the-main-interface" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>The bridge on the main interface</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#tests" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Tests</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#firewall" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Firewall</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#advanced" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Advanced</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#fixes-for-drains-settings--upgrades" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Fixes for drains: Settings → Upgrades</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#settings-that-need-a-newer-operator" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Settings that need a newer operator</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-cni-and-the-bridge-on-the-main-interface" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The CNI and the bridge on the main interface</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#applications-galleria" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Applications: Galleria</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#users-other-than-admin" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Users other than admin</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updates-of-the-plugin-itself" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Updates of the plugin itself</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-login-token" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The login token</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-headlamp-from-1x" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A Headlamp from 1.x</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.3/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#pages" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Pages</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ingresses-still-on-the-nginx-class" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Ingresses still on the nginx class</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#upgrading-the-cluster" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Upgrading the cluster</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#cluster-patches" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Cluster patches</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#draining" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Draining</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#before-you-upgrade" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Before you upgrade</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-a-node-gets-stuck" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When a node gets stuck</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#virtualization-settings" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Virtualization settings</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#node-settings" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Node settings</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#storage" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Storage</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#nfs-servers" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>NFS servers</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#backups" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Backups</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#network" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Network</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#topology" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Topology</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#before-you-plug-in-a-new-nic" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Before you plug in a new NIC</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#make-a-bridge" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Make a bridge</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#make-a-network" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Make a network</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#safe-changes" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Safe changes</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#the-bridge-on-the-main-interface" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>The bridge on the main interface</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#tests" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Tests</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#firewall" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Firewall</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#advanced" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Advanced</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#fixes-for-drains-settings--upgrades" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Fixes for drains: Settings → Upgrades</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#settings-that-need-a-newer-operator" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Settings that need a newer operator</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-cni-and-the-bridge-on-the-main-interface" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The CNI and the bridge on the main interface</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#applications-galleria" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Applications: Galleria</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#users-other-than-admin" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Users other than admin</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updates-of-the-plugin-itself" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Updates of the plugin itself</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-login-token" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The login token</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#a-headlamp-from-1x" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>A Headlamp from 1.x</span></a></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.3/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="headlamp-plugin" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">The k4all section in Headlamp</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><p>The Headlamp dashboard has a <strong>k4all</strong> section in its
+sidebar. It shows the state of the cluster, runs upgrades, and changes the
+common settings without editing YAML.</p>
+<p>Open Headlamp on NodePort 32323 (<code dir="auto">http://&lt;node-ip&gt;:32323/</code>, without TLS), or on
+<code dir="auto">https://dashboard.&lt;IP&gt;.nip.io/</code> through the ingress, and log in with the admin
+token. A control plane shows it at root's login (<code dir="auto">sudo -i</code>), or:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.3/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.3/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">secret</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">headlamp-admin-token</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">headlamp</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.data.token}'</span><span style="--0:#E9F0F8;--1:#10243E"> | base64 </span><span style="--0:#8DB4FF;--1:#1D4ED0">-d</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get secret headlamp-admin-token -n headlamp -o jsonpath=&#x27;{.data.token}&#x27; | base64 -d"><div></div></button></div></figure></div>
+<p>On a cluster restored from 1.x the Secret is <code dir="auto">admin-user</code>.
+<code dir="auto">sudo k4all-login-info</code> prints whichever one exists.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="pages">Pages</h2><a class="sl-anchor-link" href="#pages"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Pages”</span></a></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Page</th>
+<th>What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Overview</strong></td>
+<td>The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase.</td>
+</tr>
+<tr>
+<td><strong>Upgrades</strong></td>
+<td>Move every node to a newer k4all release and follow it.</td>
+</tr>
+<tr>
+<td><strong>Network</strong></td>
+<td>How every node is wired, the bridges and networks for VMs and pods, storage and live migration, tests that the nodes really talk, and the ports open on the nodes.</td>
+</tr>
+<tr>
+<td><strong>Settings</strong></td>
+<td>Features (Virtualization, Rook/Ceph storage, Velero backups, hosted clusters with Cloister, the application store Galleria, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. It links the settings pages below and warns when Cilium's pod addresses overlap another network (<code dir="auto">PodNetworkOverlap</code>).</td>
+</tr>
+<tr>
+<td><strong>Virtualization</strong></td>
+<td>The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent and its guest bridge, the metadata service.</td>
+</tr>
+<tr>
+<td><strong>Node settings</strong></td>
+<td>Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after.</td>
+</tr>
+<tr>
+<td><strong>Storage</strong></td>
+<td>Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. Also the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass.</td>
+</tr>
+<tr>
+<td><strong>Backups</strong></td>
+<td>Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console.</td>
+</tr>
+<tr>
+<td><strong>Components</strong></td>
+<td>Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx and kubevirt-manager) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The Node page of Headlamp also gets a k4all section: role, release, upgrade
+phase, network interfaces, and one line about its bridges and networks.</p>
+<p>Every change opens a review first. The API server checks it (dry run), and
+the review lists what changes and what that does to the cluster, with the
+YAML diff. Nothing is saved until you apply it. If someone else changed the
+same resource in the meantime, the review says so before anything is
+written.</p>
+<p>When k4all-operator keeps a component it should remove (for example
+KubeVirt while VMs exist, or Rook while a Ceph cluster exists), the Overview
+and the feature's switch say so with the operator's reason; the component
+goes once that is gone.</p>
+<p>The Overview and Upgrades pages say when they were last updated, with a
+<strong>Refresh</strong> button. While the cluster does not answer, for example while
+the API server or Headlamp restarts during an upgrade, they keep the last
+known state, say so, and retry by themselves; you do not need to reload.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="ingresses-still-on-the-nginx-class">Ingresses still on the nginx class</h2><a class="sl-anchor-link" href="#ingresses-still-on-the-nginx-class"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Ingresses still on the nginx class”</span></a></div>
+<p>Traefik is the ingress controller. It also serves the Ingresses of class <code dir="auto">nginx</code>, through its ingress-nginx compatibility, but
+they are best moved to the <code dir="auto">traefik</code> class. <strong>Settings &gt; Ingress</strong> lists
+them, and the Overview counts them. <strong>Switch to traefik</strong> sets the class and
+converts what has a Traefik equivalent:</p>
+<ul>
+<li><code dir="auto">nginx.ingress.kubernetes.io/force-ssl-redirect</code> or <code dir="auto">ssl-redirect: "true"</code>
+become the HTTPS redirect middleware k4all provides;</li>
+<li><code dir="auto">nginx.ingress.kubernetes.io/backend-protocol: HTTPS</code> moves to the
+backend Services (<code dir="auto">traefik.ingress.kubernetes.io/service.serversscheme</code>).</li>
+</ul>
+<p>Other nginx annotations stay and stop having an effect: the review lists
+them and asks you to confirm. An Ingress that Helm or Argo CD manage must
+be changed where it comes from (chart values, Git), or the next upgrade or
+sync puts the nginx class back; the review says when it sees one.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="upgrading-the-cluster">Upgrading the cluster</h2><a class="sl-anchor-link" href="#upgrading-the-cluster"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Upgrading the cluster”</span></a></div>
+<p>Every k4all upgrade can be run from <strong>k4all &gt; Upgrades</strong>. The
+k4all-operator moves the nodes one at a time: the bootstrap node, then the
+other control planes, then the workers. Each release on the way is one <em>hop</em>;
+every node reboots once per hop. A hop never skips a minor release, and a
+node takes the latest patch of its release line before moving to the next
+one (see <a href="../upgrades/">upgrades.md</a>).</p>
+<ol>
+<li><strong>Choose a release.</strong> The page lists the releases the cluster can move
+to, newest first: whether it is a minor or a patch, its Kubernetes and
+Fedora versions, its notes, and the hops it takes from where you are. If
+k4all-operator cannot read the upgrade graph, the page says so instead of
+"up to date".</li>
+<li><strong>Review.</strong> The review shows the path hop by hop and what each hop
+changes, the node order, how nodes are drained, and how many reboots and
+how much downtime to expect. You can change the drain timeout and whether
+a node goes ahead when its drain times out. Tick the box and start.</li>
+<li><strong>Follow it.</strong> The page shows the hop in progress, each node's phase
+(waiting, draining, upgrading, done), what <code dir="auto">k4all-upgrade</code> is doing on
+the node (staging, rebooting, syncing…), how long each hop and node took,
+and how long the current drain has left.</li>
+</ol>
+<p>While the node that runs Headlamp reboots, the page loses its connection. It
+comes back when the node is up; reload it if it does not.</p>
+<p><strong>Pause</strong> stops the upgrade before the next node; the node in progress
+finishes its hop. <strong>Resume</strong> goes on. <strong>Stop</strong> clears the target: the node in
+progress finishes, and the nodes already upgraded stay on their release until
+you start again. Until k4all-operator has put back what it changed for the
+drains, the upgrade reads "Stopping" ("Stopping: putting fixes back"), and
+no node shows Done: the Release column says which nodes hopped. Prefer Pause
+for a break.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="cluster-patches">Cluster patches</h3><a class="sl-anchor-link" href="#cluster-patches"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Cluster patches”</span></a></div>
+<p>A release can be a <strong>cluster patch</strong>: it changes only the
+components of the cluster (k4all-operator, this addon and others) and has no
+new OS image. The list marks it "cluster patch, no reboot". One control
+plane applies it (the bootstrap node, where there is one); no node is drained or rebooted, and there is no rollback.</p>
+<ul>
+<li>The path to a cluster patch can start with hops. The review says which
+releases reboot the nodes, and that the last step does not.</li>
+<li>A cluster patch waits while a node is not Ready or another large change is
+in work. The page shows "Waiting" with the reason, and it starts by itself.
+When it waits for an answer to a finding, the page lists the finding with
+<strong>Accept</strong>, and it starts after the answer.</li>
+<li>After it the cluster and its nodes run two releases, for example the cluster
+v2.8.1 and the nodes the image of v2.8.0. This is normal: the nodes are not
+behind.</li>
+<li>If the sync fails it goes on hold. The page shows the commands to run on the
+node that syncs. If the request was taken off the node before the sync was
+done, the page shows "Stopped", and <strong>Retry</strong> asks for it again.</li>
+</ul>
+<div class="sl-heading-wrapper level-h3"><h3 id="draining">Draining</h3><a class="sl-anchor-link" href="#draining"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Draining”</span></a></div>
+<p>On a cluster with more than one node, each node is cordoned and its pods are
+evicted before its hop, respecting PodDisruptionBudgets. If that takes longer
+than the drain timeout (30 minutes by default), the node fails and the
+upgrade waits; or, with "continue when the drain times out", the hop runs
+anyway and the pods left on the node stop when it reboots.</p>
+<p>A single-node cluster is only cordoned: its workloads, the Kubernetes API and
+the dashboard are down while it reboots.</p>
+<p>k4all-operator does not start a drain that could never end, or would delete
+pods for good; the node stays uncordoned and the page says why, with what to
+do and the commands:</p>
+<ul>
+<li>a PodDisruptionBudget allows no disruption of a pod on the node (a
+single-instance database, for example): relax the budget or move the
+workload (<a href="../upgrade-drains/#drains-that-never-end">Drains that never end</a>);</li>
+<li>pods on the node declare no controller (started with <code dir="auto">kubectl run</code>, or
+by hand): nothing would recreate them after the drain. Delete them, or
+recreate them under a Deployment, StatefulSet or Job
+(<a href="../upgrade-drains/#pods-that-declare-no-controller">Pods that declare no controller</a>).</li>
+</ul>
+<p>The upgrade, or the node-settings rollout, goes on by itself once they are
+gone.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="before-you-upgrade">Before you upgrade</h3><a class="sl-anchor-link" href="#before-you-upgrade"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Before you upgrade”</span></a></div>
+<p>The k4all-operator checks what each
+node's drain and reboot would do: every 30 minutes while a release is
+available or an upgrade runs, before each node's drain, and when you click
+<strong>Check again</strong> (with dry-run evictions). The <strong>Before you upgrade</strong> panel
+shows its verdict ("1 thing will stop the upgrade; 10 VMs will shut down, 7 of
+them until their node is back", per hop when the path has several), then a card
+per node in upgrade order:</p>
+<ul>
+<li>what <strong>stops the drain</strong> (a single-instance database, a VM that must
+move live and cannot, a pod that declares no controller, Ceph not healthy), each with
+its fixes;</li>
+<li>what <strong>disrupts</strong> (a VM that shuts down, a pod that waits for its node);</li>
+<li>what is good to know, folded.</li>
+</ul>
+<p>Each fix says what it does, its risk (no downtime, or downtime), and its
+mode: <em>auto</em> fixes k4all applies by itself, <em>ask</em> fixes wait for your
+approval, <em>off</em> fixes are only reported (Settings → Upgrades sets the modes).</p>
+<p>When you start an upgrade, the review begins with the same cards: choose a
+fix (or <strong>Fix it myself</strong>, or go on anyway) for what stops a drain, and tick
+the fixes you want for what disrupts. <strong>Approve all safe fixes</strong> picks every
+fix without downtime. The choices are written with the upgrade, for that
+release only: they never carry over to the next upgrade.</p>
+<p>While the upgrade runs, a node that waits shows <strong>what holds it now</strong>, with
+<strong>Apply fix</strong> and <strong>Accept</strong> (go on without a fix: for something that stops
+the drain, the node is drained anyway, up to the drain timeout; a pod that
+declares no controller is deleted by the drain). <strong>What k4all changed</strong>
+lists every fix k4all applied and puts back once the node is done; <strong>Put
+back now</strong> restores one at once, for a node that is not coming back. On a
+node still waiting for its drain, the fix's standing approval applies it
+again at once: withdraw the approval first (<code dir="auto">spec.approvals</code>,
+<code dir="auto">kubectl edit clusterupgrade k4all</code>).</p>
+<p>An approval counts only for the release it was given for, as k4all-operator
+counts it. One left from an earlier upgrade shows as "approved for" that release,
+"not for this upgrade": approve it again (<strong>Apply fix</strong>, or in the start
+review) to have it applied.</p>
+<p>A fix that failed (<em>A fix failed</em>, <code dir="auto">RemediationFailed</code>: not ready in time,
+or refused) holds its node, and its card says why. <strong>Retry</strong> applies it
+again. It applies that fix only
+(the annotation <code dir="auto">k4all.magesgate.com/retry-remediation</code>, with the fix's
+record), and never a fix you answered otherwise: with an Accept, or another fix of its finding
+approved. While another failed fix holds the node, the retried fix waits
+until that one is answered: What holds lists it as <em>An approved fix waits</em>,
+with what it waits for (any fix k4all would apply for the node while
+something else holds it is listed so). The other fixes of the
+finding it was for are offered too: <strong>Apply instead</strong> withdraws your
+approval of the failed fix, since k4all applies the first approved fix in
+the order offered. <strong>Accept</strong> lets the node go without it. The node-settings
+rollout has no retry: Accept, or another fix.</p>
+<p>Headlamp runs one replica: when the node that runs it drains, this page is
+gone for a while (for the whole hop if Headlamp is pinned to that node), and
+its card says so. Answer for that node before it starts, and follow the
+upgrade from kubectl meanwhile: <code dir="auto">kubectl get clusterupgrade k4all -w</code>,
+<code dir="auto">kubectl get events --field-selector involvedObject.name=k4all</code>.</p>
+<p>"Ask also for disruptions" in the upgrade settings makes a node wait for an
+answer to what would only disrupt too; off (the default), an unattended
+upgrade goes through them as reported. The same in the API, for kubectl:
+<a href="../upgrade-checks/">upgrade-checks.md</a>.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="when-a-node-gets-stuck">When a node gets stuck</h3><a class="sl-anchor-link" href="#when-a-node-gets-stuck"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “When a node gets stuck”</span></a></div>
+<p>The page explains what happened and what to run. Commands to run on a node
+need <code dir="auto">ssh</code> to it and <code dir="auto">sudo</code>.</p>
+<ul>
+<li><strong>On hold</strong>: <code dir="auto">k4all-upgrade</code> on the node stopped the hop and waits for you.
+Find the cause with <code dir="auto">sudo k4all-upgrade status</code>, fix it, then
+<code dir="auto">sudo k4all-upgrade clear-hold &amp;&amp; sudo k4all-upgrade resume</code>. The upgrade
+continues by itself. To give up the hop on that node instead:
+<code dir="auto">sudo k4all-upgrade clear-hold --abandon</code>, then <strong>Retry</strong> or <strong>Stop</strong>.</li>
+<li><strong>Refused the hop</strong>: the node plans on a different upgrade graph than the
+cluster. The graph in
+the upgrade settings must be the one in <code dir="auto">/etc/k4all-upgrade.yaml</code> on the
+nodes.</li>
+<li><strong>Rolled back</strong>: the new image did not start, so the node went back to the
+previous one and holds; the same commands as for a hold.</li>
+<li><strong>Abandoned</strong>: the hop was given up on the node. <strong>Retry</strong> drains the node
+again and asks it for the hop.</li>
+<li><strong>Waiting for a node to be Ready</strong>: not an error; the next node starts once
+every node is Ready.</li>
+<li><strong>Drain did not finish</strong>: find the pods left on the node
+(<code dir="auto">kubectl get pods -A -o wide --field-selector spec.nodeName=&lt;node&gt;</code>) and
+the PodDisruptionBudgets that hold them, move or delete them, then
+<strong>Retry</strong>. Or turn on "continue when the drain times out" in the upgrade
+settings, then <strong>Retry</strong>: the drain starts over and, at the timeout, the
+hop runs anyway.</li>
+<li><strong>The upgrade stopped without a stuck node</strong> (for example a target older
+than the cluster, or a node without the k4all-upgrade annotations): the
+page shows k4all-operator's message. Choose another target, or <strong>Stop</strong>.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="virtualization-settings">Virtualization settings</h2><a class="sl-anchor-link" href="#virtualization-settings"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Virtualization settings”</span></a></div>
+<p><strong>k4all &gt; Virtualization</strong> (<code dir="auto">/k4all/settings/virtualization</code>; Hangar links
+to it). What k4all does for VMs, and what an upgrade does to them, is in
+<a href="../virtualization/">virtualization.md</a>.</p>
+<ul>
+<li><strong>Feature gates</strong> (<code dir="auto">#feature-gates</code>): the gates of the KubeVirt version
+the cluster runs, with their maturity (GA, Beta, Alpha), whether they are
+on by default and now, and who set them: <strong>k4all</strong> (this page), <strong>set
+elsewhere</strong> (Hangar or an admin, in the KubeVirt CR), or nobody. For each
+gate choose <strong>On</strong> (k4all adds it, next to the others' gates), <strong>Off</strong>
+(k4all removes it, even where Hangar set it) or <strong>Not set</strong> (Hangar
+decides). GA gates are always on and cannot be turned off. Turning one of
+HotplugVolumes / DeclarativeHotplugVolumes on turns the other off.</li>
+<li><strong>VM state</strong> (<code dir="auto">#vm-state</code>): the StorageClass of the VMs' persistent EFI
+variables and TPM. Not set, the KubeVirt CR's value (Hangar) applies, else
+the default StorageClass. A ReadWriteOnce class works, but KubeVirt copies
+the state at each live migration.</li>
+<li><strong>Hangar node agent</strong>: the privileged agent behind Hangar's Hardware tab
+and PCI passthrough; on by default with Virtualization.</li>
+<li><strong>Hangar guest bridge</strong>: the API behind Hangar's Guest and
+Files tabs, one pod per node; on by default with Virtualization. When its
+APIService has been unavailable for more than 10 minutes the row says
+so, as k4all-operator reports it. See <a href="../guest-bridge/">guest-bridge.md</a>.</li>
+<li><strong>Metadata service</strong> (<code dir="auto">#metadata</code>): VMs reach <code dir="auto">169.254.169.254</code> (OpenStack
+and EC2 formats) for their instance metadata, the SSH keys of their
+<code dir="auto">accessCredentials</code> and ServiceAccount tokens; the user-data served is the
+one of the VM's cloud-init volume, and a VM without one gets no
+user-data. With <strong>Labelled</strong> a VM opts in with the template label
+<code dir="auto">k4all.magesgate.com/metadata: enabled</code> (Hangar's wizard sets it) and picks
+its ServiceAccount with <code dir="auto">k4all.magesgate.com/service-account</code>. The VM needs
+a pod-network (masquerade) interface, and namespaces that enforce
+PodSecurity <code dir="auto">baseline</code> or <code dir="auto">restricted</code> are skipped: their VMs keep a
+cloud-init disk. The server runs in the VM's own pod, and an update does not
+restart it: a running VM keeps its server, and gets the new one when it is
+stopped and started again.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="node-settings">Node settings</h2><a class="sl-anchor-link" href="#node-settings"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Node settings”</span></a></div>
+<p><strong>k4all &gt; Node settings</strong> (<code dir="auto">/k4all/settings/nodes</code>) sets the same values on
+every node. What each setting does, and what to do when a change does not go
+on: <a href="../node-settings/">node-settings.md</a>.</p>
+<p>Each field starts "not set by k4all": kubeadm's (or your own)
+value stays until you set it. Clearing a value k4all set gives back what
+<code dir="auto">kube-system/kubelet-config</code> had before k4all set it (kubelet's default,
+such as 110 pods, if it had none); the page names that value when it can
+read it. A clear rolls out like any change: kubelet restarts for max pods,
+the nodes drain for the CPU and topology settings.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Change</th>
+<th>What each node does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Max pods only</td>
+<td>kubelet restarts; no drain, pods keep running, <a href="../node-settings/#settings-that-leave-too-little-room">as long as they fit</a></td>
+</tr>
+<tr>
+<td>CPU manager, reserved CPUs, topology manager</td>
+<td>drained, kubelet restarts</td>
+</tr>
+<tr>
+<td>Hugepages, IOMMU</td>
+<td>drained, reboots with the new kernel arguments</td>
+</tr>
+</tbody>
+</table></div>
+<p>Before you save, the page shows the plan: the nodes in order (workers,
+control planes, the bootstrap node, the node running k4all-operator last),
+what each does, and what stops. On a single node nothing can move: for a change
+that drains, the node is only cordoned. The workloads stop while it reboots for
+hugepages or the IOMMU; the CPU and topology settings restart kubelet alone. The hugepages
+row shows how much of each node's memory they take: keep it at 50 % or less;
+k4all-operator refuses more than 80 %. Reserved CPUs must exist on every
+node (each node's CPU count is shown).</p>
+<p>VMs with dedicated CPUs (<code dir="auto">dedicatedCpuPlacement</code>) need more than the static
+CPU manager: KubeVirt's <code dir="auto">CPUManager</code> gate too, which KubeVirt 1.9 and
+1.10 leave off. Without it those VMs stay unschedulable.
+With Virtualization on, the CPU manager row says so while the gate is off, and
+links to the gates of the Virtualization page (<code dir="auto">#feature-gates</code>), where you
+turn it on.</p>
+<p>After saving, the rollout goes one node at a time; <strong>Pause</strong> stops it before
+the next node (the one in progress finishes), <strong>Resume</strong> goes on. It never
+runs during a cluster upgrade. When it is held (a node refuses the settings,
+a drain cannot evict a pod, nodes still on an older release), the page says
+why and what to do.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="storage">Storage</h2><a class="sl-anchor-link" href="#storage"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Storage”</span></a></div>
+<p><strong>k4all &gt; Storage</strong> (<code dir="auto">/k4all/settings/storage</code>; Cairn links to it) turns
+Rook/Ceph on. k4all then creates, once, a Ceph cluster on the blank disks of
+the nodes (or those matching <strong>Disks for Ceph</strong>, a regular expression such
+as <code dir="auto">^sdb$</code>; with Hangar's node agent the page lists the disks that would
+become OSDs), the pool <code dir="auto">vm-pool</code> and the StorageClass <code dir="auto">ceph-rbd</code>. Below 3
+nodes it creates nothing unless <strong>Below 3 nodes</strong> is <strong>Allow</strong>. On one node
+a failed disk then loses data, and on two nodes Ceph stops while the node of
+its only mon is down: see <a href="../rook/#small-clusters">Small clusters</a>.</p>
+<p>Once the cluster exists the page says <strong>Created: manage it in Cairn</strong>:
+disks, pools and daemon counts are Cairn's from then on, and the creation
+inputs here do nothing.</p>
+<p>The page also has:</p>
+<ul>
+<li><strong>Named devices</strong>: instead of <strong>Disks for Ceph</strong>, name the devices of each
+node that become OSDs, one OSD each: <code dir="auto">/dev/&lt;vg&gt;/&lt;lv&gt;</code> for a logical
+volume, <code dir="auto">/dev/disk/by-id/&lt;id&gt;</code> or <code dir="auto">/dev/sdX</code> for a disk. It is the only
+way to give Ceph a logical volume, which must be thick (outside TopoLVM's
+thin pool) and carry no signature:
+<code dir="auto">lvcreate -L &lt;size&gt; -n &lt;lv&gt; --wipesignatures y --zero y &lt;vg&gt;</code>. The disks
+table shows a disk with LVM as "LVM: a logical volume can be named". The
+pool gets one replica per named node, and never more than 3; below 3 named
+nodes the <strong>Below 3 nodes</strong> rule applies to them.</li>
+<li><strong>Ceph CSI image</strong> (<code dir="auto">#csi-image</code>): Auto picks the cephcsi build from the
+nodes' CPUs (the standard build needs x86-64-v3 on amd64; the other is the
+same version for older CPUs). The page says which build runs and why, and
+the CPU level each node reports.</li>
+<li><strong>Crash collector</strong> (<code dir="auto">#crash-collector</code>): on or off as the CephCluster has
+it now. <strong>Turn on</strong> / <strong>Turn off</strong> changes the CephCluster itself, like
+Cairn does; k4all set it once (on) and never changes it again.</li>
+<li><strong>Monitoring</strong> (<code dir="auto">#monitoring</code>): Ceph's metrics and alert rules for a
+Prometheus Operator your cluster runs (k4all ships none), with the labels
+your Prometheus selects by. Without one the page says so before you turn
+it on.</li>
+<li><strong>CephFS</strong> (<code dir="auto">#cephfs</code>): a shared-files (ReadWriteMany) StorageClass
+<code dir="auto">ceph-cephfs</code>. Not set, it comes with the Ceph cluster that k4all creates;
+<strong>On</strong> creates it on a Ceph cluster that has none. Pods that share a CephFS volume need the
+same <code dir="auto">securityContext.seLinuxOptions.level</code>.</li>
+</ul>
+<p>Turning Rook off is refused while a Ceph cluster exists; the page shows the
+reason and the steps (move or delete what lives on Ceph in Cairn, then
+delete the CephCluster). k4all never wipes disks: before turning Rook on
+again, wipe <code dir="auto">/var/lib/rook</code> on every node and the disks the OSDs used.
+More in <a href="../rook/">rook.md</a>.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="nfs-servers">NFS servers</h3><a class="sl-anchor-link" href="#nfs-servers"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “NFS servers”</span></a></div>
+<p><strong>NFS storage</strong> installs csi-driver-nfs. Each entry of <strong>NFS servers</strong>
+(<code dir="auto">#nfs</code>) becomes a StorageClass named after it, on one export of one
+server: shared (ReadWriteMany) filesystem volumes, on which VMs can
+move live; Hangar offers them as shared datastores. Turning NFS on also
+installs the snapshot controller, if nothing else has installed it already.</p>
+<ul>
+<li><strong>Add an NFS server</strong>: a name (the StorageClass's), the server (an
+address or a name the nodes resolve) and the share (the export path).
+These three cannot change later: to use another server or export, add a
+new entry. The other fields show their defaults: NFS 4.1 (4.2 and 4.0
+break volumes shared by several pods on a server that exports SELinux
+labels), the folder of each volume (<code dir="auto">subDir</code>), the reclaim policy, what
+the driver does with a deleted volume's folder, the folder's mode, and
+whether the class is the default for VM disks (one class at most). Mount
+options go one per line; <code dir="auto">nfsvers=</code>, <code dir="auto">vers=</code>, Kerberos and <code dir="auto">context=</code> are
+refused. Changing <code dir="auto">subDir</code>, the reclaim policy, on delete or the mode
+recreates the StorageClass; changing the version or the options applies
+to new volumes only.</li>
+<li><strong>The probe</strong>: k4all checks each server through its class, from two
+nodes, and the table says what it found: owners are numeric (what k4all
+needs), the server sends user names (set its NFSv4 ownership to numeric
+IDs), root is squashed (turn root squash off for the cluster's nodes), the
+server exports SELinux labels (use NFS 4.1), or the server does not answer
+on port 2049. See <a href="../nfs/">nfs.md</a> for the server side. A probe runs when an
+entry is added or changed; <strong>Probe now</strong> runs it again, for example after
+you fixed the server (an unreachable server is not tried again by
+itself).</li>
+<li><strong>Remove</strong>: the volumes of a removed entry keep working, and the table
+keeps a row for it while they exist; new volumes can no longer use the
+class. The default class cannot be removed: pick another default first.</li>
+<li><strong>Turning NFS off</strong> is refused while volumes of <code dir="auto">nfs.csi.k8s.io</code> exist,
+from k4all's classes or others; the switch lists them.</li>
+</ul>
+<p>k4all owns every field of these StorageClasses and of their Secrets
+<code dir="auto">csi-nfs/&lt;name&gt;-mount-options</code>: change them here, not in another console.
+StorageClasses of <code dir="auto">nfs.csi.k8s.io</code> that k4all did not make are left alone.</p>
+<p><strong>Default storage class</strong> (<code dir="auto">#default-class</code>): the class of the claims that
+name none. Not set, TopoLVM is the default; pick an NFS server, or
+<code dir="auto">ceph-rbd</code> with Rook. k4all annotates the new default before the old one
+gives it up. The page shows the class that is the default now, says when
+k4all waits for the chosen class to exist, and warns when another
+StorageClass is also marked as the default (Kubernetes then uses the
+newest).</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="backups">Backups</h2><a class="sl-anchor-link" href="#backups"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Backups”</span></a></div>
+<p><strong>k4all &gt; Backups</strong> (<code dir="auto">/k4all/settings/backup</code>; Cellar links to it for what
+k4all owns) turns Velero on, with Cellar, the backup console. More in
+<a href="../velero/">velero.md</a>.</p>
+<ul>
+<li><strong>Velero backups</strong>: installs Velero and Cellar. Turning it off is refused
+while a backup or a restore runs, and the switch says so. Velero's CRDs,
+what Cellar made and the backups in the storage locations stay.</li>
+<li><strong>Node agent</strong> (on by default): copies the data of volumes out of the
+cluster. Without it a backup keeps volumes only as snapshots.</li>
+<li><strong>Volume method</strong>: what a backup does with the data of its volumes, unless
+it says otherwise. <em>Snapshot, then copy out of the cluster</em> (the default)
+is a real backup; <em>Snapshot only</em> is fast but stays in the cluster's
+storage; <em>File copy</em> reads the files from the running pods, without a
+snapshot, so not of one point in time. The two that copy need the node
+agent.</li>
+<li><strong>Keep backups for</strong>: how long a backup that sets no lifetime is kept, in
+hours and minutes (<code dir="auto">720h</code> is 30 days; empty: Velero's 30 days).</li>
+</ul>
+<p>A change of the volume method or of the lifetime restarts the Velero
+server, which fails a backup or restore running at that moment. The page
+shows the condition <code dir="auto">VeleroReady</code> (for example "no storage location yet")
+and, while Headlamp has Cellar's plugin loaded, <strong>Open Cellar</strong>: storage
+locations, schedules, backups and restores are managed there. The page reads
+only the ClusterConfig and the ReleaseManifest.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="network">Network</h2><a class="sl-anchor-link" href="#network"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Network”</span></a></div>
+<p><strong>k4all &gt; Network</strong> (<code dir="auto">/k4all/network</code>) shows how the nodes are wired and
+lets you add what a virtualizer calls virtual switches and port groups:</p>
+<ul>
+<li>a <strong>bridge</strong> is a virtual switch (Open vSwitch) on every node, or on the
+nodes you choose. Its <strong>uplink</strong> is a NIC, a bond of NICs, or nothing;</li>
+<li>a <strong>network</strong> is a VLAN, or the untagged network, on a bridge. Nodes can
+have an address on it (storage, live migration), and VMs and pods can
+attach to it: a network for VMs and pods is a <strong>workload network</strong>.</li>
+</ul>
+<p>The words are explained in the <a href="https://github.com/gpillon/k4all/blob/v2.8.3/GLOSSARY.md#the-node-network">glossary</a>.</p>
+<p>The header names the cluster's pod network (Calico or Cilium); the page
+does not change it and works the same with either.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="topology">Topology</h3><a class="sl-anchor-link" href="#topology"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Topology”</span></a></div>
+<p>Each node is a row. From left to right: its NICs (link, speed, the switch
+and port it is plugged into when the switch announces it), a bond if there
+is one, the bridge, the networks on it, and who uses each network: the
+node itself, with its address, or "VMs and pods". The interface the node
+reaches the cluster through (its main interface) is marked <strong>MGMT</strong>, and
+its address is shown as the <strong>Main address</strong>. A NIC nothing uses is dashed
+and says <strong>Free</strong>. A bridge that is not for a node is not drawn on it.</p>
+<p>Point at a box to light up its path and the same network on the other
+nodes. Click it for the details (MAC, MTU, addresses, switch port) and for
+what you can do there: make a bridge on a free NIC, add a network to a
+bridge, edit, test. The details open in a panel on the right, below the
+top bar. With many nodes use the filter, "Only nodes that need
+attention", <strong>Compact</strong>, and expand or collapse all; nodes wired like an
+earlier one start collapsed.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="before-you-plug-in-a-new-nic">Before you plug in a new NIC</h3><a class="sl-anchor-link" href="#before-you-plug-in-a-new-nic"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Before you plug in a new NIC”</span></a></div>
+<p>From v2.8.3 the default route of the main bridge <code dir="auto">ovs-bridge</code> wins over the one of
+a new NIC, when the bridge gets its address from DHCP (metric 90). So a new NIC
+does not take such a node off the network. The rest of this part is for a node on
+an older release, a node with a static address (<code dir="auto">ip route</code> shows the metric 100 for
+its default route), and a node without <code dir="auto">ovs-bridge</code>.</p>
+<p>A NIC that you add to a running node can take the node off the other networks.
+NetworkManager gives a new Ethernet NIC a profile of its own, with DHCP. When
+the DHCP server of that network also gives a gateway, the node gets a second
+default route, and the new one wins: its metric is about 100, and the one of
+the main bridge is 800. Then the node answers only in its own networks, and so
+do the API address and the Ingress on it.</p>
+<p>So first tell NetworkManager, on that node, to make no profile for new NICs:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">printf </span><span style="--0:#3EABAC;--1:#0B6B75">'[main]\nno-auto-default=*\n'</span><span style="--0:#E9F0F8;--1:#10243E"> | sudo </span><span style="--0:#E9F0F8;--1:#10243E">tee</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/NetworkManager/conf.d/90-new-nics.conf</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">systemctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">reload</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">NetworkManager</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="printf &#x27;[main]\nno-auto-default=*\n&#x27; | sudo tee /etc/NetworkManager/conf.d/90-new-nics.confsudo systemctl reload NetworkManager"><div></div></button></div></figure></div>
+<p>Then plug the NIC in. It gets no address, so it is a free NIC, and you can put a
+bridge on it. The profiles that are there already stay as they are. The option
+is in the manual page <code dir="auto">NetworkManager.conf</code>.</p>
+<p>While the file is there, a NIC that replaces another one gets no profile
+either. Before you change the NIC of the main interface, remove the file and
+reload NetworkManager.</p>
+<p><strong>When the node is away already</strong>, use its console, or SSH from the new NIC's
+network or its own. Find the profile that NetworkManager made for the new NIC
+(the column <code dir="auto">DEVICE</code> has the NIC), such as <code dir="auto">Wired connection 1</code>, and delete it.
+NetworkManager does not make it again for that NIC:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">nmcli </span><span style="--0:#8DB4FF;--1:#1D4ED0">-f</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">NAME,TYPE,DEVICE</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">connection</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">show</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">nmcli</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">connection</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">delete</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">"Wired connection 1"</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="nmcli -f NAME,TYPE,DEVICE connection showsudo nmcli connection delete &quot;Wired connection 1&quot;"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="make-a-bridge">Make a bridge</h3><a class="sl-anchor-link" href="#make-a-bridge"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Make a bridge”</span></a></div>
+<p><strong>Bridges → New bridge</strong>, or <strong>Make a bridge on this NIC</strong> from a free NIC
+in the topology.</p>
+<ol>
+<li>
+<p>Name it (at most 15 characters: it is also the interface name on the
+nodes).</p>
+</li>
+<li>
+<p><strong>Where</strong>: which nodes get the bridge.</p>
+<ul>
+<li><strong>All nodes</strong> (the default): every node, and the nodes that join
+later.</li>
+<li><strong>Chosen nodes</strong>: tick the nodes in the map below. A node that joins
+later does not get the bridge.</li>
+<li><strong>By label</strong>: for nodes you label yourself, such as <code dir="auto">rack=a</code>. The
+dialog suggests the labels some nodes have and shows which nodes match
+now; nodes that get the label later get the bridge too.</li>
+</ul>
+<p>A bridge whose node selector was written by hand in a way the dialog
+cannot show keeps it: the dialog shows it as written, read only, with a
+link to edit the YAML.</p>
+</li>
+<li>
+<p><strong>Uplink</strong>:</p>
+<ul>
+<li><strong>Choose NICs</strong> is the recommended way when the nodes have a free
+NIC.</li>
+<li><strong>The node's main interface</strong> is for nodes with a single NIC. The
+node keeps its address, which moves onto the bridge. This is the
+risky choice: read "Safe changes" below. On a cluster with a virtual
+API address (HA), see "The API address" there too: on control planes
+it can be refused.</li>
+<li><strong>No uplink (internal)</strong>: a network inside each node.</li>
+</ul>
+</li>
+<li>
+<p><strong>On each node</strong>: a map with a row per node and its NICs. Click a NIC to
+use it; lines show the picked NICs going into a bond (two or more NICs,
+with the bond mode) and into the bridge.</p>
+<ul>
+<li>A NIC that is in use (in another bridge or bond, with an address, or
+the node's main interface) has a lock and cannot be picked; point at
+it to see why. A NIC without link can be picked, with a warning.</li>
+<li><strong>Same NICs on every node</strong> (the default): clicking a NIC picks the
+NIC of that name on every node. A node that has no NIC of that name
+is marked in red: set the NICs per node, or take it out of the
+bridge.</li>
+<li><strong>Different per node</strong>: a click changes that node only, and each row
+can copy its NICs to every node. A node keeps the NICs of the others
+until you change its own. To give a node the bridge with no uplink,
+use <strong>No uplink on this node</strong> on its row (a node whose NICs you all
+untick is marked in red until you pick some or choose that). Only the
+nodes that differ are written in the bridge.</li>
+<li>With many nodes, filter by name or show only the nodes with a
+problem. <strong>Compact</strong> folds the nodes that have the same NICs as the
+others and nothing wrong to one line; <strong>Show NICs</strong> opens one.</li>
+</ul>
+</li>
+<li>
+<p><strong>Review</strong>, then <strong>Apply changes</strong>. The review lists every node: gets
+the bridge, uplink changes, unchanged, bridge removed, or not touched.
+When an edit takes the bridge off a node, its networks leave that node
+too, and the review warns which node addresses it loses.</p>
+</li>
+</ol>
+<p>Bridges k4all did not make (the one of the installation on the main
+interface, or one made by hand) are listed as <strong>Adopted</strong>. The
+page does not change them, but networks can go on them.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="make-a-network">Make a network</h3><a class="sl-anchor-link" href="#make-a-network"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Make a network”</span></a></div>
+<p><strong>Networks → New network</strong> starts from what the network is for:
+<strong>Workload network</strong> (VMs and pods attach to it; named <code dir="auto">workloads</code> unless
+you change it), Storage network, Storage replication, Live migration, or
+Custom. That sets its roles and who gets access; you can change
+everything.</p>
+<ul>
+<li><strong>Bridge</strong> and <strong>VLAN</strong> (empty: untagged), optional MTU, subnet and
+gateway. The gateway is never used as a node's default route.</li>
+<li><strong>Node access</strong>: none, <strong>Static addresses</strong> (type one per node the
+bridge is on, or give a start address and press <strong>Fill</strong>), or <strong>DHCP</strong>.</li>
+<li><strong>VMs and pods can attach</strong>: makes an attachment named after the
+network, in <code dir="auto">default</code> (usable from every namespace) or in the namespaces
+you list. It needs <em>OVS secondary networks</em> in Settings → Features; the
+dialog says so when it is off.</li>
+</ul>
+<p>After a network that VMs and pods can attach to is created, the page shows
+what to paste. The same is behind the <code dir="auto">{ }</code> button of its row:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># KubeVirt VirtualMachine</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">networks</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">- </span><span style="--0:#8DB4FF;--1:#1D4ED0">name</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">workloads</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">multus</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">networkName</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">default/workloads</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="# KubeVirt VirtualMachinenetworks:  - name: workloads    multus:      networkName: default/workloads"><div></div></button></div></figure></div>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># Pod</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">metadata</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">annotations</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">k8s.v1.cni.cncf.io/networks</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">default/workloads</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="# Podmetadata:  annotations:    k8s.v1.cni.cncf.io/networks: default/workloads"><div></div></button></div></figure></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="safe-changes">Safe changes</h3><a class="sl-anchor-link" href="#safe-changes"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Safe changes”</span></a></div>
+<p>Every change of a bridge or a network opens a review: what changes, the
+YAML diff as the API server would store it, and a line that says how risky
+it is:</p>
+<ul>
+<li>"This does not touch the nodes' main interface", or</li>
+<li>"This changes the interface the nodes use to reach the cluster".</li>
+</ul>
+<p>Three things protect the cluster. Each node rolls itself back if it loses
+its gateway or the API server after the change. The change goes to one
+node at a time and stops at the first failure. And <strong>Undo automatically
+unless I confirm within 2 min</strong>: when the change is on every node, a banner
+on the Network page (and a line on the Overview) counts down and asks.</p>
+<ul>
+<li><strong>Keep the change</strong>: the change stays.</li>
+<li><strong>Undo now</strong>: the last confirmed settings come back at once. A bridge or
+network that was never confirmed is deleted.</li>
+<li>Do nothing, for example because the change cut you off from this
+dashboard: k4all-operator undoes it when the time is over. The banner
+then says the change is being undone, and which nodes do not have the
+settings of before yet, until every node has them.</li>
+</ul>
+<p>When the change stops before every node has it (a node failed, or it waits
+for Cilium with some nodes done), you have 15 minutes to repair the cause, or
+the time you picked if it is longer. The banner says where it stopped and
+counts down to when it is undone. If it goes on, the countdown stops, and the
+time to confirm starts when the change is on every node.</p>
+<p>For a change of the main interface the confirmation cannot be turned off.
+For the others it is on, and you can turn it off or pick another time. On
+a cluster whose Cilium k4all manages, moving the main address onto a bridge
+also restarts Cilium's agents once: k4all restarts the agent of one node,
+waits until it is ready, moves that node's address, and goes to the next
+node. You have nothing to run. The nodes after a node that waits for Cilium
+wait too. It stops, with every address that has not moved where it was, in
+two cases:</p>
+<ul>
+<li>the new agent is not ready after 5 minutes: the node's message has the
+command that shows its log, and the change goes on by itself once the
+agent is ready;</li>
+<li>the agent has not read other changes of Cilium's settings either. A
+restart would activate them, so k4all leaves it to you: the message names
+them, and the command to run when they may take effect.</li>
+</ul>
+<p><strong>The API address.</strong> On an HA cluster kube-vip holds the
+cluster's API address on the main interface of a control plane. When a
+bridge takes that interface, the API address must go with it:</p>
+<ul>
+<li>with kube-vip and <code dir="auto">cluster.ha.interface: auto</code> (the default), k4all moves
+it, one control plane at a time; the review names the nodes;</li>
+<li>with kube-vip on an interface set by hand, the bridge is refused on the
+control planes: use free NICs, or first set <code dir="auto">cluster.ha.interface</code> to
+<code dir="auto">auto</code> in the ClusterConfig;</li>
+<li>while the ClusterConfig still says <code dir="auto">keepalived</code>, which k4all does not
+support, the page says so and refuses the bridge on the control
+planes: move to kube-vip first, as in <a href="https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip">Keepalived to kube-vip</a>.</li>
+</ul>
+<p><strong>A Cilium that k4all does not manage.</strong> If you set Cilium to Unmanaged,
+k4all cannot add the bridge to Cilium's devices, and the bridge waits: the
+node keeps its address where it is. The Network page then shows the steps
+(add the bridge to <code dir="auto">devices</code>, keep <code dir="auto">forceDeviceDetection</code> on, restart
+cilium-operator and the agents) with the commands. When you have done them,
+click <strong>I added it to Cilium's devices</strong>: k4all then moves the address, one
+node at a time. Do not say so before it is true: a Cilium agent that does
+not know the bridge stops at its next restart, and the pods of the node
+lose their network. The button sets the annotation
+<code dir="auto">network.k4all.magesgate.com/cilium-device-added: "true"</code> on the
+NetworkBridge.</p>
+<p>While a change is applied the tables show which nodes are done, for a
+node that failed or was rolled back the message of nmstate, and for a
+node that waits, why (not ready, waiting for Cilium...), with an icon for
+the kind of reason. Deleting has
+no confirmation timer: the dialog says what it removes. A bridge that is
+in use cannot be deleted: the dialog lists the networks, the
+NetworkAttachmentDefinitions, the virtual machines and the pods on it. When
+something takes the bridge after the delete was sent, k4all-operator keeps the
+bridge, and the page says what holds it. The delete then
+waits. It cannot be taken back: the bridge goes by itself as soon as nothing
+uses it. Do not take the finalizer off the object by hand: the bridge is then
+removed at once, under what uses it. Neither the page nor the operator can see
+a pod whose attachment was deleted while it ran, the pod of a VM included.</p>
+<p>Before you delete a network, delete the VMs and pods that are attached to it,
+or take them off the network. The k4all-operator waits for the running ones,
+and the page says which. If you restart a VM while its network waits
+to be deleted, the network can go between the old pod of the VM and the new
+one, and the new pod then has no network to attach to.</p>
+<p><strong>A pod or a VM whose bridge or network went away has no network, also after
+you make them again.</strong> The VM still shows <code dir="auto">Running</code> and <code dir="auto">Ready</code>. When the
+bridge and the network are back, restart the VM (<code dir="auto">virtctl restart &lt;vm&gt;</code>) or
+delete the pod so that its controller makes a new one.</p>
+<p>An edit of a bridge's nodes or uplink has no such check: a node that leaves
+the bridge loses it, also under the VMs and pods attached there.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="the-bridge-on-the-main-interface">The bridge on the main interface</h3><a class="sl-anchor-link" href="#the-bridge-on-the-main-interface"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The bridge on the main interface”</span></a></div>
+<p>The <strong>main bridge</strong>, <code dir="auto">ovs-bridge</code>, is on the nodes' main interface and
+carries their main address.</p>
+<p><strong>The main bridge that the installation made cannot be edited or removed.</strong>
+It is listed as Adopted, read only; networks can go on it. A NetworkBridge
+<code dir="auto">ovs-bridge</code> that you make by hand for it is only shown as <code dir="auto">Adopted</code>, and an
+edit of it changes nothing on the nodes.</p>
+<p>On a cluster installed without the main bridge you can add it here, and it is
+then a bridge like the others:</p>
+<ul>
+<li><strong>Delete</strong> gives the main address back to the NIC, one node at a time.
+Each node loses the address for a moment. You type the name of the bridge
+to confirm. VMs and pods can then no longer attach to the nodes' own
+network.</li>
+<li><strong>Add the bridge on the main interface</strong> makes it, with the
+confirmation timer. The button is there when no bridge is on the main
+interface.</li>
+<li>On a cluster with kube-vip, the API address can be away for up to about 25
+seconds at each control plane, when the bridge goes and when it comes
+back: kube-vip's lease has to run out. <code dir="auto">kubectl</code> and this page then fail
+for a moment.</li>
+</ul>
+<div class="sl-heading-wrapper level-h3"><h3 id="tests">Tests</h3><a class="sl-anchor-link" href="#tests"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Tests”</span></a></div>
+<p><strong>Tests → Run a test</strong> checks that the nodes really talk on a network:
+every node pings every other one, and the extra targets you name (the
+gateway is filled in). It can also <strong>probe a VLAN before anything is
+configured</strong>, on a bridge or on a free NIC: useful to see that the switch
+passes the VLAN before you build on it. Give an <strong>MTU</strong> to check that
+jumbo frames pass whole. A probe's temporary address must be one nobody
+has: not a node's own, not a node's default gateway, and not the one of
+another node of the test; the dialog refuses it.</p>
+<p>The result is a table of who reached whom, with loss, round-trip time,
+the MTU result and the MAC address that answered, then the targets and a
+summary in words. A test with a single node has no one to ping but its
+targets, so it shows only those. A test leaves nothing on the nodes. There is a test
+button on every network and bridge too.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="firewall">Firewall</h3><a class="sl-anchor-link" href="#firewall"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Firewall”</span></a></div>
+<p>The <strong>Firewall</strong> tab is about the firewall of the nodes themselves
+(firewalld), for services that listen on a node's own address, such as
+Ceph on the host network or an NFS server.</p>
+<ul>
+<li>For each node it shows whether firewalld runs and, per zone, the
+interfaces and the open services and ports. On a node without firewalld
+it says "firewalld is not running: every port is open"; rules have
+nothing to do there, and that is not an error.</li>
+<li><strong>Open ports</strong> makes a rule: ports (presets for Ceph monitors, Ceph
+OSDs, NFS and iSCSI), who may connect (anywhere, a network of the
+Networks tab, or subnets), and which nodes (all, chosen ones, or by
+label).</li>
+<li>k4all only opens ports here; it never closes one. Deleting a rule stops
+k4all opening its ports; a port something else opens stays open.</li>
+<li>Rules made by a console (for example "made by cairn") are shown so you
+see every opening in one place. They are read only: the console owns
+them.</li>
+<li>A rule k4all cannot apply (for example its network has no subnet) is
+Failed with the reason, and the nodes keep the openings they have. A
+node that is not ready waits, and the rule says so for that node.</li>
+</ul>
+<p>Whether firewalld runs at all is chosen at installation.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="advanced">Advanced</h3><a class="sl-anchor-link" href="#advanced"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Advanced”</span></a></div>
+<p>The <strong>Advanced</strong> tab lists what is behind bridges and networks: nmstate's
+policies, what each node made of them, and the network attachment
+definitions, marked as made by k4all or not, with their YAML. Read only.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="fixes-for-drains-settings--upgrades">Fixes for drains: Settings → Upgrades</h2><a class="sl-anchor-link" href="#fixes-for-drains-settings--upgrades"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Fixes for drains: Settings → Upgrades”</span></a></div>
+<p><strong>Settings → Upgrades</strong> sets the mode of each fix the operator can apply
+before a drain, for upgrades and the node-settings rollout alike: <em>auto</em>,
+<em>ask</em> (the default) or <em>off</em>. <em>auto</em> is offered only for the fixes the
+catalog allows it (a fix that creates a volume, changes a workload's size or
+turns a budget's guarantee off always asks). Waiting for Ceph to be healthy
+is built in. An entry the page does not know is shown read-only. The Node
+settings page lists what holds the rollout's drain with the same fixes.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="settings-that-need-a-newer-operator">Settings that need a newer operator</h2><a class="sl-anchor-link" href="#settings-that-need-a-newer-operator"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Settings that need a newer operator”</span></a></div>
+<p>Each k4all release brings the addon and the k4all-operator that belong
+together. When the operator in the cluster is older, because its component is
+<code dir="auto">Unmanaged</code> for example, a page that needs a newer one says which, and is
+read-only.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-cni-and-the-bridge-on-the-main-interface">The CNI and the bridge on the main interface</h2><a class="sl-anchor-link" href="#the-cni-and-the-bridge-on-the-main-interface"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The CNI and the bridge on the main interface”</span></a></div>
+<p><strong>Settings → Networking</strong> shows the CNI that runs: what the operator finds in
+the cluster, not what the ClusterConfig asks for.</p>
+<p>The CNI is chosen at installation. When someone changes
+<code dir="auto">networking.cni.type</code> on a running cluster, k4all-operator refuses the
+change and removes nothing. The page shows the reason, and <strong>Put the type
+back</strong> changes the setting back; review and apply it as any other change.</p>
+<p><code dir="auto">features.ovsBridge.enabled</code> only says what the installation starts with: with
+or without the bridge on the nodes' main interface. A later change is refused,
+and <strong>Settings → Features</strong> shows it with a button that sets the field back.
+The main bridge of an installation cannot be changed or removed: see
+<a href="../headlamp-plugin/#the-bridge-on-the-main-interface">The bridge on the main interface</a>.</p>
+<p><em>OVS secondary networks</em> cannot be turned off on a running cluster: the switch
+stays on once Multus is installed. When
+someone sets <code dir="auto">features.ovsCni.enabled</code> to <code dir="auto">false</code> in another way, the operator
+refuses the change and Multus stays installed: the card shows the reason, and
+<strong>Turn it back on</strong> sets the field back. Until then the Overview and the
+Network page show secondary networks as on, because they are. What would
+happen without that refusal:
+<a href="../networking/#turned-off-no-new-pod-starts">Turned off: no new pod starts</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="applications-galleria">Applications: Galleria</h2><a class="sl-anchor-link" href="#applications-galleria"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Applications: Galleria”</span></a></div>
+<p><a href="https://github.com/kalik1/galleria">Galleria</a> is an application store in
+Headlamp's sidebar. It finds charts on Artifact Hub and in your own
+repositories, and operators in OLM's catalogs, and installs them with Helm,
+with Argo CD (the Argo CD feature), or as a commit to a Git repository that
+Argo CD follows; what already runs can be saved to Git. It is optional:
+turn on <strong>Application store (Galleria)</strong> in <strong>Settings → Features</strong>, or set
+it in the ClusterConfig:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">spec</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">features</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8DB4FF;--1:#1D4ED0">galleria</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">      </span><span style="--0:#8DB4FF;--1:#1D4ED0">enabled</span><span style="--0:#E9F0F8;--1:#10243E">: true</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="spec:  features:    galleria:      enabled: true"><div></div></button></div></figure></div>
+<p>Headlamp restarts to load or unload the plugin, and the page reloads.</p>
+<p><strong>Hosted clusters (Cloister)</strong> sits next to it, and turns on
+<code dir="auto">features.cloister</code> the same way (see <a href="../cloister/">Cloister</a>).</p>
+<p>The feature is the plugin only. By itself Galleria changes nothing in the
+cluster: its backend, the hub (Helm releases, private chart repositories,
+Git commits), and OLM are installed from its <strong>Setup</strong> page, when someone
+asks, and every change is shown before it is made. Turning the feature off
+removes the plugin from Headlamp at once; what was installed with Galleria,
+its hub and OLM stay (remove them from its Setup page first, if you want
+them gone). Galleria leaves k4all's own components to k4all and takes the
+cluster's ingress domain for the web addresses of what it installs. Its
+roles for users other than admin (<code dir="auto">galleria-viewer</code>, <code dir="auto">galleria-installer</code>,
+<code dir="auto">galleria-admin</code>, <code dir="auto">galleria-credentials</code>) come with the hub, or from
+<code dir="auto">galleria-roles.yaml</code> of its release.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="users-other-than-admin">Users other than admin</h2><a class="sl-anchor-link" href="#users-other-than-admin"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Users other than admin”</span></a></div>
+<p>The admin token can do everything. For other users there are three
+ClusterRoles in
+<a href="https://github.com/gpillon/k4all/blob/v2.8.3/headlamp-plugin/distribution/rbac.yaml"><code dir="auto">headlamp-plugin/distribution/rbac.yaml</code></a>.
+k4all does not install them: take the file, look at its end, and apply it.
+<strong>The bindings at its end are examples, and they work at once</strong>: they give
+<code dir="auto">k4all-editor</code> and <code dir="auto">k4all-upgrader</code> to every member of a group <code dir="auto">k4all-ops</code>.
+Put your own group or user there, or take them out.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Can</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">k4all-viewer</code></td>
+<td>see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters, and to nmstate's objects and the network attachment definitions for the Network page)</td>
+</tr>
+<tr>
+<td><code dir="auto">k4all-editor</code></td>
+<td>also change settings, overrides, management, re-apply, and switch Ingresses to traefik; make, change and delete bridges, networks and firewall rules, run tests, keep or undo a network change</td>
+</tr>
+<tr>
+<td><code dir="auto">k4all-upgrader</code></td>
+<td>also start, pause, resume, stop and retry upgrades; check again, approve fixes, accept, put back now (and read the ClusterConfig)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Controls a user may not use are disabled, with the reason; the buttons
+of the fixes are not shown at all. Settings → Upgrades and the rollout's fixes
+need <code dir="auto">k4all-editor</code>. The crash collector's Turn on / Turn off needs <code dir="auto">patch</code>
+on the CephCluster (Cairn's <code dir="auto">cairn-editor</code>, or the admin token).</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="updates-of-the-plugin-itself">Updates of the plugin itself</h2><a class="sl-anchor-link" href="#updates-of-the-plugin-itself"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Updates of the plugin itself”</span></a></div>
+<p>The plugin is part of the k4all release, like every component: a release
+that brings a new version updates Headlamp during the release sync. Reload
+the page afterwards. Developer notes: <code dir="auto">headlamp-plugin/DESIGN.md</code> and
+<code dir="auto">headlamp-plugin/DISTRIBUTION.md</code>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-login-token">The login token</h2><a class="sl-anchor-link" href="#the-login-token"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The login token”</span></a></div>
+<p><code dir="auto">headlamp/headlamp-admin-token</code> has the token of the admin. A control plane shows it at each login of root, with the
+addresses of the dashboard. To read it, or to make one that ends by itself:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">secret</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">headlamp-admin-token</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">headlamp</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.data.token}'</span><span style="--0:#E9F0F8;--1:#10243E"> | base64 </span><span style="--0:#8DB4FF;--1:#1D4ED0">-d</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">headlamp</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">create</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">token</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">headlamp-admin</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get secret headlamp-admin-token -n headlamp -o jsonpath=&#x27;{.data.token}&#x27; | base64 -dkubectl -n headlamp create token headlamp-admin"><div></div></button></div></figure></div>
+<p>The login message is <code dir="auto">/usr/local/bin/k4all-login-info</code>. The block <code dir="auto">K4ALL HELPER</code> in <code dir="auto">/root/.bash_profile</code> calls it.
+<code dir="auto">k4all-login-info.service</code> puts a changed block back at each boot. A block that you delete stays away.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="a-headlamp-from-1x">A Headlamp from 1.x</h2><a class="sl-anchor-link" href="#a-headlamp-from-1x"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A Headlamp from 1.x”</span></a></div>
+<p>A cluster restored from 1.x keeps its Headlamp, <code dir="auto">Unmanaged</code> like the other components that the restore found. So it has
+no k4all section, and its token is in <code dir="auto">headlamp/admin-user</code>. Headlamp keeps no state of its own, so k4all can take it
+over:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--type</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">merge</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"spec":{"components":{"headlamp":{"management":"Managed"}}}}'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl patch releasemanifest k4all --type merge \  -p &#x27;{&quot;spec&quot;:{&quot;components&quot;:{&quot;headlamp&quot;:{&quot;management&quot;:&quot;Managed&quot;}}}}&#x27;"><div></div></button></div></figure></div>
+<p>The operator upgrades the same Helm release, with the k4all addon. NodePort 32323 and the Secret <code dir="auto">headlamp/admin-user</code>
+stay, and <code dir="auto">headlamp/headlamp-admin-token</code> comes next to it. When the component is Failed with <code dir="auto">not taking over: …</code>,
+carry or accept the values that it lists: see <a href="../networking/#to-hand-cilium-to-k4all-from-v271">To hand Cilium to
+k4all</a>, step 4.</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.3, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>

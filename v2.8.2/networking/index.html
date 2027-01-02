@@ -1,0 +1,1043 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Networking | k4all documentation</title><link rel="canonical" href="https://gpillon.github.io/k4all/docs/v2.8.2/networking/"/><link rel="sitemap" href="/k4all/docs/v2.8.2/sitemap-index.xml"/><link rel="icon" href="data:,"/><link rel="shortcut icon" href="/k4all/docs/v2.8.2/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Networking"/><meta property="og:type" content="article"/><meta property="og:url" content="https://gpillon.github.io/k4all/docs/v2.8.2/networking/"/><meta property="og:locale" content="en"/><meta property="og:description" content="How are the addresses, the CNI, the ingress and the bridges set?"/><meta property="og:site_name" content="k4all documentation"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="How are the addresses, the CNI, the ingress and the bridges set?"/><meta name="referrer" content="no-referrer"/><script src="/k4all/docs/versions.js"></script><script>(function(){const tag = "v2.8.2";
+const base = "/k4all/docs";
+const repository = "https://github.com/gpillon/k4all";
+const names = {"latest":"Latest","next":"Next, in test","before":"Older","back":"Taken back"};
+
+	(() => {
+		const all = (window.k4allDocs && window.k4allDocs.releases) || [];
+		const own = all.find((one) => one.version === tag);
+		const latest = all.find((one) => one.kind === 'latest');
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+			'September', 'October', 'November', 'December'];
+
+		const make = (name, attributes, ...children) => {
+			const element = document.createElement(name);
+			Object.entries(attributes || {}).forEach(([key, value]) => {
+				if (value !== null) element.setAttribute(key, value);
+			});
+			element.append(...children.filter((child) => child !== null));
+			return element;
+		};
+		const has = (one, page) => page === '' || one.pages.includes(page);
+		const address = (one, page) =>
+			`${base}/${one.version}/${has(one, page) && page ? page + '/' : ''}`;
+		const day = (date) => {
+			const [year, month, number] = date.split('-').map(Number);
+			return `${number} ${months[month - 1]} ${year}`;
+		};
+
+		// the menu in the head: the line of the releases, the newest one on top
+		customElements.define('k4-menu', class extends HTMLElement {
+			connectedCallback() {
+				const page = this.dataset.page;
+				if (!all.length) {
+					this.append(make('a', { class: 'chosen', href: `${base}/` }, tag));
+					return;
+				}
+				const stops = all.map((one) => {
+					const missing = has(one, page) ? null
+						: make('span', { class: 'missing' }, 'does not have this page');
+					return make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+						make('a', { href: address(one, page), 'aria-current': one === own ? 'true' : null },
+							make('b', {}, one.version), make('span', {}, names[one.kind]), missing));
+				});
+				const details = make('details', {},
+					make('summary', { class: 'chosen' },
+						make('span', { class: 'sr-only' }, 'Release: '), tag,
+						make('span', { class: 'kind' }, own ? names[own.kind] : '')),
+					make('div', { class: 'releases' }, make('ul', {}, ...stops),
+						make('a', { class: 'list', href: `${base}/` }, 'All releases')));
+				this.append(details);
+				document.addEventListener('click', (event) => {
+					if (!this.contains(event.target)) details.open = false;
+				});
+				this.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && details.open) {
+						details.open = false;
+						details.querySelector('summary').focus();
+					}
+				});
+			}
+		});
+
+		// the band over a page of a release that is not Latest
+		customElements.define('k4-band', class extends HTMLElement {
+			connectedCallback() {
+				if (!own || own.kind === 'latest') return;
+				const page = this.dataset.page;
+				const words = {
+					before: `${tag} is not the Latest release.`,
+					next: `${tag} is in test, and not the Latest release yet.`,
+					back: `${tag} was taken back, and no cluster gets it any more.`,
+				};
+				const text = make('p', {}, make('b', {}, words[own.kind]));
+				if (own.kind === 'back') {
+					text.append(' ', make('a', {
+						href: `${repository}/releases/tag/${tag}`,
+					}, 'What a cluster that runs it has to do'));
+				}
+				if (latest) {
+					const there = has(latest, page);
+					text.append(there ? ' ' : ` ${latest.version}, the Latest one, does not have this page. `,
+						make('a', { href: address(latest, page) },
+							there ? `This page for ${latest.version}, the Latest one`
+								: `Start page of ${latest.version}`));
+				}
+				this.className = own.kind;
+				this.append(text);
+			}
+		});
+
+		// the line of the releases on the start page, the oldest one first
+		customElements.define('k4-line', class extends HTMLElement {
+			connectedCallback() {
+				if (!own) return;
+				const said = {
+					latest: 'The Latest release', next: 'The next release, in test',
+					before: 'An older release', back: 'Taken back',
+				};
+				const at = all.indexOf(own);
+				const near = all.slice(Math.max(0, Math.min(at - 2, all.length - 5)))
+					.slice(0, 5).reverse();
+				this.append(
+					make('p', { class: 'said' }, `${said[own.kind]}, published on ${day(own.date)}.`),
+					make('ol', {}, ...near.map((one) =>
+						make('li', { class: `stop ${one.kind}${one === own ? ' here' : ''}` },
+							one === own ? make('b', { 'aria-current': 'true' }, one.version)
+								: make('a', { href: address(one, '') }, one.version),
+							make('span', {}, names[one.kind]), make('span', {}, day(one.date))))));
+			}
+		});
+	})();
+})();</script><script type="module">var e=document.querySelector(`.right-sidebar`);e&&new MutationObserver(()=>{let t=e.querySelector(`a[aria-current="true"]`);if(!t)return;let{top:n,bottom:r}=t.getBoundingClientRect();(n<96||r>window.innerHeight-48)&&(e.scrollTop+=n-window.innerHeight/3)}).observe(e,{attributes:!0,attributeFilter:[`aria-current`],subtree:!0});</script><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/k4all/docs/v2.8.2/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/k4all/docs/v2.8.2/_astro/index.BS4xFWts.css"></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="k4-header"><a class="name" href="https://gpillon.github.io/k4all/">k4all</a><k4-menu data-page="networking"><noscript><a class="chosen" href="/k4all/docs/">v2.8.2</a></noscript></k4-menu><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/k4all/docs/v2.8.2/_astro/Search.astro_astro_type_script_index_0_lang.D33hsz-d.js"></script><nav class="doors" aria-label="k4all"><a href="/k4all/docs/v2.8.2/" aria-current="true">Documentation</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><div class="theme"><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="00x6m78" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/in-this-release/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is in this release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/known-problems/" class="large" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Known problems</span></a></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Install and upgrade</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/install/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/add-and-remove-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Add and remove nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrades/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Upgrade a cluster</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-several-nodes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Several nodes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-stopped/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>When an upgrade stops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-drains/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pods that hold a drain</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-cluster-patches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cluster patches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Settings of an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-internals/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>How an upgrade works</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-reinstall/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Install a node again</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/upgrade-checks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checks before an upgrade</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/old-releases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From an old release</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Network and nodes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/networking/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Networking</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The API address</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/keepalived-to-kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>From keepalived to kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Load balancer addresses</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/proxy/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Proxy</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/node-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Node settings</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Storage and backups</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/rook/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Backups with Velero</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Virtual machines</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/virtualization/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Virtualization</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/guest-bridge/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Guest bridge</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Headlamp and clusters</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/headlamp-plugin/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The k4all pages in Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hosted clusters</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Addons</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Made for k4all</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/cloister/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cloister</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/hangar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Hangar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/cellar/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cellar</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/galleria/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Galleria</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/cairn/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cairn</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>From other projects</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/argocd/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Argo CD</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/calico/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Calico</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/cilium/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Cilium</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/cert-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>cert-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/gateway-api/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Gateway API</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/headlamp/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Headlamp</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/kube-vip/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kube-vip</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/kubevirt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>KubeVirt and CDI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/kubevirt-manager/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>kubevirt-manager</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/metallb/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>MetalLB</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/metrics-server/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>metrics-server</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/multus-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Multus</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/csi-driver-nfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>NFS CSI driver</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/nmstate/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>nmstate</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/ovs-cni/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OVS CNI</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/rook-ceph/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Rook and Ceph</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/snapshot-controller/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>snapshot-controller</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/topolvm/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>TopoLVM</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/traefik/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Traefik</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/addons/velero/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Velero</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Release notes</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.8.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.2</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Earlier releases</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.8.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.8.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.8.0</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.8/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.8</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.7/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.7</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.6/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.6</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.5/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.5</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.4/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.4</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.3/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.3</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.2/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.2</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.1/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.1</span></a></li><li data-astro-cid-rmhv4bp6><a href="/k4all/docs/v2.8.2/release-notes/v2.7.0/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>v2.7.0</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="https://github.com/gpillon/k4all/blob/main/docs/README.md" class="large leaves" class="leaves" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Develop k4all</span></a></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="k4-menu-foot"><nav class="doors" aria-label="k4all"><a href="https://gpillon.github.io/k4all/">Home</a><a href="https://gpillon.github.io/k4all/releases/">Releases</a><a href="https://github.com/gpillon/k4all">GitHub</a></nav><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-api-servers-endpoint" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The API server&#39;s endpoint</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#a-name-must-resolve-on-every-node" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>A name must resolve on every node</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#the-first-boot-checks-it-from-v272" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>The first boot checks it (from v2.7.2)</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#what-to-do" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>What to do</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-the-control-plane-that-holds-the-api-address-goes-away" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When the control plane that holds the API address goes away</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#kube-vip-what-k4all-writes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>kube-vip: what k4all writes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-dns-servers-of-the-pods" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The DNS servers of the pods</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-address-a-node-registers" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The address a node registers</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#loadbalancer-addresses-from-the-control-plane" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>LoadBalancer addresses from the control plane</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ingress-traefik" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Ingress: Traefik</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#an-ingress-of-the-class-nginx" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>An Ingress of the class nginx</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#secondary-networks-featuresovscni-on-a-running-cluster" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Secondary networks: features.ovsCni on a running cluster</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#turned-on-with-cilium" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Turned on, with Cilium</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#turned-off-no-new-pod-starts" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Turned off: no new pod starts</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#multuss-memory" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Multus&#39;s memory</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#cilium-what-k4all-sets" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Cilium: what k4all sets</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#after-a-change-the-agents-must-restart" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>After a change, the agents must restart</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#where-cilium-is-unmanaged" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Where Cilium is Unmanaged</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#to-hand-cilium-to-k4all-from-v271" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>To hand Cilium to k4all (from v2.7.1)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-stops-while-the-network-restarts" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What stops while the network restarts</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#firewalld-and-the-pod-network" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>firewalld and the pod network</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#pods-that-start-late-after-a-boot-with-cilium" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Pods that start late after a boot, with Cilium</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-cni-on-a-node-k4all-cni-switch-from-v280" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The CNI on a node: k4all-cni-switch (from v2.8.0)</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-to-run-it-by-hand" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When to run it by hand</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#a-cni-change-that-stopped-half-way-on-v27x" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>A CNI change that stopped half way on v2.7.x</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#names-and-ports-the-components-take" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Names and ports the components take</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/k4all/docs/v2.8.2/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-api-servers-endpoint" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The API server&#39;s endpoint</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#a-name-must-resolve-on-every-node" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>A name must resolve on every node</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#the-first-boot-checks-it-from-v272" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>The first boot checks it (from v2.7.2)</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#what-to-do" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>What to do</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-the-control-plane-that-holds-the-api-address-goes-away" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When the control plane that holds the API address goes away</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#kube-vip-what-k4all-writes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>kube-vip: what k4all writes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-dns-servers-of-the-pods" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The DNS servers of the pods</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-address-a-node-registers" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The address a node registers</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#loadbalancer-addresses-from-the-control-plane" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>LoadBalancer addresses from the control plane</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ingress-traefik" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Ingress: Traefik</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#an-ingress-of-the-class-nginx" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>An Ingress of the class nginx</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#secondary-networks-featuresovscni-on-a-running-cluster" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Secondary networks: features.ovsCni on a running cluster</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#turned-on-with-cilium" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Turned on, with Cilium</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#turned-off-no-new-pod-starts" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Turned off: no new pod starts</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#multuss-memory" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Multus&#39;s memory</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#cilium-what-k4all-sets" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Cilium: what k4all sets</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#after-a-change-the-agents-must-restart" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>After a change, the agents must restart</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#where-cilium-is-unmanaged" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Where Cilium is Unmanaged</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#to-hand-cilium-to-k4all-from-v271" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>To hand Cilium to k4all (from v2.7.1)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#what-stops-while-the-network-restarts" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>What stops while the network restarts</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#firewalld-and-the-pod-network" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>firewalld and the pod network</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#pods-that-start-late-after-a-boot-with-cilium" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Pods that start late after a boot, with Cilium</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#the-cni-on-a-node-k4all-cni-switch-from-v280" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>The CNI on a node: k4all-cni-switch (from v2.8.0)</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#when-to-run-it-by-hand" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>When to run it by hand</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#a-cni-change-that-stopped-half-way-on-v27x" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>A CNI change that stopped half way on v2.7.x</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#names-and-ports-the-components-take" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Names and ports the components take</span></a></li></ul></nav></starlight-toc><script type="module" src="/k4all/docs/v2.8.2/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><k4-band data-page="networking" data-pagefind-ignore="true"></k4-band><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" class="k4-title">Networking</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><aside class="notice" aria-label="Notice">
+<p class="notice-title">Rules of an nginx Ingress that keep clients out have to be checked</p>
+<p>Traefik serves the Ingresses of the class <code dir="auto">nginx</code>, and does not follow all of their annotations that keep clients out.
+Nothing on the cluster says so:
+<a href="../networking/#an-ingress-of-the-class-nginx">An Ingress of the class nginx</a> has the list, and a command that finds them.</p>
+</aside>
+<p>For who runs a cluster: which address belongs to what, who gives it, and what k4all sets in the CNI and on the nodes. The
+networks and bridges of a node, and how to change them in the console, are in
+<a href="../headlamp-plugin/">headlamp-plugin.md</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-api-servers-endpoint">The API server's endpoint</h2><a class="sl-anchor-link" href="#the-api-servers-endpoint"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The API server's endpoint”</span></a></div>
+<p>The cluster's API endpoint, kubeadm's <code dir="auto">controlPlaneEndpoint</code>, is the address
+that every kubeconfig, kube-proxy, Cilium's agents and the join command
+name. The bootstrap node sets it at its first boot, from <code dir="auto">spec.cluster</code> of
+<code dir="auto">/etc/k4all-config.yaml</code> (the installer's K4All screen, or the kickstart),
+in this order:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Endpoint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">ha.type: kubevip</code></td>
+<td>the VIP, <code dir="auto">ha.apiControlEndpoint</code></td>
+</tr>
+<tr>
+<td><code dir="auto">customApiEndPoint</code> (<code dir="auto">--custom-api-endpoint</code>)</td>
+<td>that name or address</td>
+</tr>
+<tr>
+<td><code dir="auto">apiEndPointUseHostName: true</code> (<code dir="auto">--api-hostname=true</code>)</td>
+<td>the bootstrap node's name, <code dir="auto">hostname -f</code></td>
+</tr>
+<tr>
+<td><code dir="auto">apiEndPointUseHostName: short</code> (the installer's <em>Use short hostname</em>)</td>
+<td><code dir="auto">hostname</code></td>
+</tr>
+<tr>
+<td>none of these (the default)</td>
+<td>none: the bootstrap node's address</td>
+</tr>
+</tbody>
+</table></div>
+<p>From v2.8.0 <code dir="auto">ha.type: keepalived</code> is not supported: a cluster that has it
+moves to kube-vip first: see
+<a href="../keepalived-to-kube-vip/">keepalived-to-kube-vip.md</a>.</p>
+<p>The endpoint goes into the API server's certificates and every kubeconfig
+at the installation, so it does not change later.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="a-name-must-resolve-on-every-node">A name must resolve on every node</h3><a class="sl-anchor-link" href="#a-name-must-resolve-on-every-node"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A name must resolve on every node”</span></a></div>
+<p>kube-proxy, Cilium's agents, and kubeadm and the kubelet on the other nodes
+look the name up as the cluster's pods do: in the node's <code dir="auto">/etc/hosts</code>, then
+at the network's DNS servers, the ones in kubelet's resolv.conf
+(<code dir="auto">/run/systemd/resolve/resolv.conf</code>). The name must resolve there on every
+node, to the bootstrap node's address (or to the VIP, or to a load balancer
+in front of the control planes).</p>
+<p>The node's own resolver does not tell. On the bootstrap node,
+systemd-resolved and nss-myhostname answer the node's own name with its
+addresses whatever the DNS has, so <code dir="auto">getent hosts $(hostname -f)</code> there
+always works. When the DNS does not have the name, kube-proxy cannot reach
+the API server, the <code dir="auto">kubernetes</code> Service gets no rule, and the k4all-operator
+cannot start the components.</p>
+<p>With <code dir="auto">apiEndPointUseHostName</code> the name is the one k4all gives the bootstrap
+node at its first boot: <code dir="auto">kube-bootstrap-&lt;5 characters&gt;</code>, plus the DNS domain
+the network gives by DHCP. It cannot be in a DNS before the install. It
+resolves only through a DNS that registers the names of DHCP clients, or
+through <code dir="auto">/etc/hosts</code>. If your DNS does not do that, keep the default (the
+node's address), or set a <code dir="auto">customApiEndPoint</code> that you add to the DNS. The
+installer says so when you choose the node's name.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="the-first-boot-checks-it-from-v272">The first boot checks it (from v2.7.2)</h3><a class="sl-anchor-link" href="#the-first-boot-checks-it-from-v272"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The first boot checks it (from v2.7.2)”</span></a></div>
+<ul>
+<li><strong>On the bootstrap node, before kubeadm init</strong>, <code dir="auto">k4all-upgrade check-endpoint</code> looks the endpoint up as the pods do. The node's own name
+must resolve to one of the node's own addresses (not CRI-O's bridge, not
+loopback). Another name may resolve to any address.</li>
+<li><strong>On the other nodes, before kubeadm join</strong>, <code dir="auto">join_cluster.sh</code> checks the
+join command's endpoint: it must resolve, and the API server must answer on
+its port at one of the addresses.</li>
+<li>An address needs no check.</li>
+</ul>
+<p>When the check fails, the first boot stops at that step, with the error in
+these places:</p>
+<ul>
+<li>the output of the step: <code dir="auto">journalctl -u fck8s-k8s-setup-init</code> on the
+bootstrap node, and the output of <code dir="auto">join_cluster.sh</code> on the other nodes;</li>
+<li><code dir="auto">k4all-upgrade status</code>, as <code dir="auto">Install:   STOPPED: …</code>;</li>
+<li>SSH logins (the motd), and the console above the login prompt.</li>
+</ul>
+<p>The error names the endpoint, says where it was looked up and what that
+said, and says what to do. On the bootstrap node k4all checks again by
+itself: the step waits a minute, then systemd starts it again 30 seconds
+later, and the first boot goes on once the name resolves, with nothing left
+to restart. On the other nodes, on a 2.x install, the join is run with
+<code dir="auto">join_cluster.sh</code>, by hand or by the tool that installs the node, and does not
+try again: once the name resolves, run it again. Only the automatic join
+(<code dir="auto">fck8s-auto-join</code>) tries again by itself, and it exists only where
+<code dir="auto">/etc/k4all-config.json</code> carries <code dir="auto">autoJoin</code> (k4all 1.x installs). The error
+stays in <code dir="auto">status</code>, the motd and the console until a join works.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="what-to-do">What to do</h3><a class="sl-anchor-link" href="#what-to-do"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What to do”</span></a></div>
+<ul>
+<li>
+<p><strong>Add the name to the network's DNS</strong>, with the bootstrap node's address
+(or the VIP).</p>
+</li>
+<li>
+<p><strong>Or add it to <code dir="auto">/etc/hosts</code> on every node</strong>, the bootstrap node included,
+before each node joins:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/k4all/docs/v2.8.2/_astro/ec.m19jg.css"><script type="module" src="/k4all/docs/v2.8.2/_astro/ec.0vx5m.js"></script><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">echo </span><span style="--0:#3EABAC;--1:#0B6B75">"&lt;the bootstrap node's address&gt; &lt;the name&gt;"</span><span style="--0:#E9F0F8;--1:#10243E"> | sudo </span><span style="--0:#E9F0F8;--1:#10243E">tee</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-a</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/hosts</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="echo &quot;<the bootstrap node&#x27;s address> <the name>&quot; | sudo tee -a /etc/hosts"><div></div></button></div></figure></div>
+<p>A pod in the host's network copies <code dir="auto">/etc/hosts</code> when it starts.</p>
+</li>
+<li>
+<p><strong>Or turn the option off</strong>, on the bootstrap node before kubeadm init.
+The endpoint is then the node's address:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">yq</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-i</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'.spec.cluster.apiEndPointUseHostName = false'</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/k4all-config.yaml</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">yq</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-i</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'del(select(.kind == "ClusterConfiguration").controlPlaneEndpoint)'</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/k8s-config.yaml</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo yq -i &#x27;.spec.cluster.apiEndPointUseHostName = false&#x27; /etc/k4all-config.yamlsudo yq -i &#x27;del(select(.kind == &quot;ClusterConfiguration&quot;).controlPlaneEndpoint)&#x27; /etc/k8s-config.yaml"><div></div></button></div></figure></div>
+</li>
+</ul>
+<p>A cluster that already runs with a name as its endpoint is not checked
+again at an upgrade. A node that joins it later checks the name before its
+join.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="when-the-control-plane-that-holds-the-api-address-goes-away">When the control plane that holds the API address goes away</h3><a class="sl-anchor-link" href="#when-the-control-plane-that-holds-the-api-address-goes-away"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “When the control plane that holds the API address goes away”</span></a></div>
+<p>With kube-vip one control plane holds the API address. When it reboots or
+stops, the address is away for about 15 to 20 seconds: another control plane
+takes it only when kube-vip's lease has run out. The other control planes
+still answer on their own addresses. A change of the main bridge moves the
+address too: see
+<a href="../headlamp-plugin/#the-bridge-on-the-main-interface">The bridge on the main interface</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="kube-vip-what-k4all-writes">kube-vip: what k4all writes</h2><a class="sl-anchor-link" href="#kube-vip-what-k4all-writes"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “kube-vip: what k4all writes”</span></a></div>
+<p>See <a href="../kube-vip/#what-k4all-writes">kube-vip.md</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-dns-servers-of-the-pods">The DNS servers of the pods</h2><a class="sl-anchor-link" href="#the-dns-servers-of-the-pods"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The DNS servers of the pods”</span></a></div>
+<p>The kubelet gives CoreDNS, and every pod that uses the node's DNS, the file
+<code dir="auto">/run/systemd/resolve/resolv.conf</code> as it is when the pod starts.</p>
+<p>This file can be without any DNS server on a node whose main bridge has a static
+address, when a second network card with DHCP knows the same DNS server as the
+bridge. CoreDNS then stops with <code dir="auto">plugin/forward: no nameservers found</code>, mostly
+after a reboot, although the node itself resolves names. It is a fault of
+systemd-resolved, repaired in systemd 262.3 (<code dir="auto">rpm -q systemd</code> on the node says
+which one it has). On a node with an older one:</p>
+<ol>
+<li>
+<p>Take the DNS server away from the second card, on the node.
+<code dir="auto">nmcli connection show</code> has the name of its profile:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">nmcli</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">connection</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">modify</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">"Wired connection 1"</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ipv4.ignore-auto-dns</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">yes</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ipv6.ignore-auto-dns</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">yes</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">nmcli</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">connection</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">up</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">"Wired connection 1"</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo nmcli connection modify &quot;Wired connection 1&quot; ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yessudo nmcli connection up &quot;Wired connection 1&quot;"><div></div></button></div></figure></div>
+<p>If the profile names the server itself, empty its <code dir="auto">ipv4.dns</code> instead.</p>
+</li>
+<li>
+<p>Make the pods of CoreDNS new:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">delete</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pod</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k8s-app=kube-dns</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n kube-system delete pod -l k8s-app=kube-dns"><div></div></button></div></figure></div>
+</li>
+</ol>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-address-a-node-registers">The address a node registers</h2><a class="sl-anchor-link" href="#the-address-a-node-registers"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The address a node registers”</span></a></div>
+<p>At every boot <code dir="auto">k4all-node-ip.service</code> gives the kubelet the node's own address
+(<code dir="auto">--node-ip</code>), in <code dir="auto">KUBELET_EXTRA_ARGS</code> of <code dir="auto">/etc/sysconfig/kubelet</code>. When that
+address leaves the node, for example with a new DHCP lease, the next boot takes
+the new one. Until that reboot the cluster still has the old one: with Calico,
+other nodes do not reach the pods of this node (from v2.8.2). So give the nodes
+a fixed lease, and reboot a node whose address has changed.</p>
+<p>A <code dir="auto">--node-ip</code> that is not k4all's stays as it is: one that you wrote in that
+file, or one in <code dir="auto">/var/lib/kubelet/kubeadm-flags.env</code>, also from a restore. The
+one of k4all is in <code dir="auto">/var/lib/k4all/kubelet-node-ip</code>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="loadbalancer-addresses-from-the-control-plane">LoadBalancer addresses from the control plane</h2><a class="sl-anchor-link" href="#loadbalancer-addresses-from-the-control-plane"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “LoadBalancer addresses from the control plane”</span></a></div>
+<p>kubeadm labels every control-plane node
+<code dir="auto">node.kubernetes.io/exclude-from-external-load-balancers</code>, and MetalLB
+announces no address from a node with that label. On a cluster made of
+control planes only, k4all of one node included, MetalLB would give a
+LoadBalancer Service its address and never announce it: the address answers
+on the node and from pods, not from the network. A dedicated ingress IP
+(<code dir="auto">spec.ingress.traefik.dedicatedIP</code>) is such an address.</p>
+<p>From k4all-operator v0.7.4 (k4all v2.7.6) MetalLB's speaker runs with
+<code dir="auto">--ignore-exclude-lb</code> when it has to:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th><code dir="auto">spec.networking.loadBalancer.announceFromControlPlane</code></th>
+<th>MetalLB announces from control-plane nodes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>left out (Automatic in the console)</td>
+<td>while no node outside the control plane can run pods: a first worker turns it off, and MetalLB is applied again</td>
+</tr>
+<tr>
+<td><code dir="auto">true</code></td>
+<td>always</td>
+</tr>
+<tr>
+<td><code dir="auto">false</code></td>
+<td>never, as kubeadm means it</td>
+</tr>
+</tbody>
+</table></div>
+<p>The node labels are not changed. Only MetalLB is concerned: Cilium's L2
+announcements (<code dir="auto">spec.networking.cni.cilium.l2announcements</code>) are not. The
+setting is in the console under Settings, Networking, "Load balancer
+(MetalLB)".</p>
+<p>MetalLB answers ARP for the address; the router of the network must then
+use that answer. A router that only trusts addresses it gave by DHCP (on
+MikroTik, an interface with <code dir="auto">arp=reply-only</code>) needs a static ARP entry for
+each address of MetalLB's pools, or ARP turned back on.</p>
+<p>With Cilium, a Service without a class is MetalLB's while k4all runs MetalLB,
+that is, while the ingress has a dedicated IP (from v2.8.0). Cilium's LB IPAM
+then serves only the Services with one of its classes, such as
+<code dir="auto">io.cilium/l2-announcer</code>. This also holds on kube-vip clusters, where Traefik's
+address is kube-vip's but MetalLB is installed all the same. A Service without
+a class that has only a CiliumLoadBalancerIPPool stays <code dir="auto">&lt;pending&gt;</code>: give it a
+MetalLB pool, or create it again with the class of Cilium, as in
+<a href="../old-releases/#services-without-a-class-the-hop-into-v280">old-releases.md</a>.</p>
+<ul>
+<li>Do not set <code dir="auto">defaultLBServiceIPAM: lbipam</code> in <code dir="auto">componentOverrides.cilium</code>:
+MetalLB and Cilium then rewrite the address of the same Services without end,
+and requests to them fail.</li>
+<li>Where Cilium is <code dir="auto">Unmanaged</code>, set it yourself, with only the <code dir="auto">helm upgrade</code>
+line of <a href="../networking/#where-cilium-is-unmanaged">Where Cilium is <code dir="auto">Unmanaged</code></a> and
+<code dir="auto">--set defaultLBServiceIPAM=none</code> in place of its other <code dir="auto">--set</code>. Only
+cilium-operator has to restart for it:
+<code dir="auto">kubectl -n kube-system delete pods -l io.cilium/app=operator</code>.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="ingress-traefik">Ingress: Traefik</h2><a class="sl-anchor-link" href="#ingress-traefik"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Ingress: Traefik”</span></a></div>
+<p>Traefik is the ingress controller. Its settings are <code dir="auto">spec.ingress.traefik</code> in
+the ClusterConfig:</p>
+<ul>
+<li><code dir="auto">dedicatedIP</code>: an address of its own. MetalLB announces it, or kube-vip on a
+cluster with kube-vip;</li>
+<li><code dir="auto">isDefault</code>: whether the class <code dir="auto">traefik</code> is the default IngressClass.</li>
+</ul>
+<p>Without a dedicated IP, Traefik listens on ports 80 and 443 of all control planes
+when it is the default class. When it is not, it answers only on the address of
+one control plane.</p>
+<p>In a kickstart they are <code dir="auto">--ingress-traefik-ip</code>, <code dir="auto">--no-ingress-traefik</code> and
+<code dir="auto">--ingress-default=traefik|cilium</code>. From v2.8.0 the installer refuses the old
+<code dir="auto">--ingress-nginx*</code> options and <code dir="auto">--ingress-default=nginx</code>, and names the option to
+use.</p>
+<p>k4all's own routes are of the class <code dir="auto">traefik</code>: the Headlamp dashboard, Argo CD,
+and with Virtualization CDI's upload proxy. The dashboard answers on
+<code dir="auto">dashboard.&lt;FQDN&gt;</code> and on <code dir="auto">dashboard.&lt;IP&gt;.nip.io</code>: the IP is the dedicated IP,
+or without one the address of a control plane, the bootstrap node's first.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="an-ingress-of-the-class-nginx">An Ingress of the class <code dir="auto">nginx</code></h3><a class="sl-anchor-link" href="#an-ingress-of-the-class-nginx"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “An Ingress of the class nginx”</span></a></div>
+<p>Traefik serves the class <code dir="auto">nginx</code> too, and understands a part of its
+<code dir="auto">nginx.ingress.kubernetes.io/*</code> annotations, ssl-passthrough included. <a href="https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/ingress-nginx/">Traefik's
+documentation</a>
+lists them. That class is never the default one.</p>
+<blockquote>
+<p><strong>Warning: rules that keep clients out are yours to check.</strong> Traefik does not
+follow all of them, and nothing on the cluster says so:</p>
+<ul>
+<li><code dir="auto">denylist-source-range</code>, <code dir="auto">auth-tls-match-cn</code>, <code dir="auto">auth-tls-verify-depth</code> and the
+ModSecurity annotations have no effect. Use <code dir="auto">whitelist-source-range</code>, your
+firewall, or a CA that signs only the clients you want.</li>
+<li>An Ingress with a snippet, a missing <code dir="auto">auth-secret</code> or a wrong address range is
+left out. Another Ingress of the same host can then answer in its place.</li>
+<li><code dir="auto">whitelist-source-range</code>, <code dir="auto">auth-type</code>, <code dir="auto">auth-url</code> and <code dir="auto">auth-tls-secret</code> work.
+With the class <code dir="auto">traefik</code> they do not: make a Traefik Middleware for each first.</li>
+</ul>
+<p>This lists the Ingresses to look at. No line means that there is none:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ingress</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-A</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> | jq </span><span style="--0:#8DB4FF;--1:#1D4ED0">-r</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'.items[]</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#3EABAC;--1:#0B6B75">  </span></span><span style="--0:#3EABAC;--1:#0B6B75">| select((.spec.ingressClassName // .metadata.annotations["kubernetes.io/ingress.class"]) == "nginx")</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#3EABAC;--1:#0B6B75">  </span></span><span style="--0:#3EABAC;--1:#0B6B75">| [.metadata.annotations // {} | keys[] | select(test("denylist|match-cn|verify-depth|modsecurity|owasp|snippet|auth-secret|whitelist"))] as $a</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#3EABAC;--1:#0B6B75">  </span></span><span style="--0:#3EABAC;--1:#0B6B75">| select($a != []) | "\(.metadata.namespace)/\(.metadata.name): \($a | join(", "))"'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get ingress -A -o json | jq -r &#x27;.items[]  | select((.spec.ingressClassName // .metadata.annotations[&quot;kubernetes.io/ingress.class&quot;]) == &quot;nginx&quot;)  | [.metadata.annotations // {} | keys[] | select(test(&quot;denylist|match-cn|verify-depth|modsecurity|owasp|snippet|auth-secret|whitelist&quot;))] as $a  | select($a != []) | &quot;\(.metadata.namespace)/\(.metadata.name): \($a | join(&quot;, &quot;))&quot;&#x27;"><div></div></button></div></figure></div>
+</blockquote>
+<p>To move such an Ingress to the class <code dir="auto">traefik</code>, use <strong>Switch to traefik</strong> in the
+addon (see
+<a href="../headlamp-plugin/#ingresses-still-on-the-nginx-class">Ingresses still on the nginx class</a>),
+or change it by hand:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>ingress-nginx</th>
+<th>Traefik</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">ingressClassName: nginx</code></td>
+<td><code dir="auto">ingressClassName: traefik</code></td>
+</tr>
+<tr>
+<td><code dir="auto">nginx.ingress.kubernetes.io/force-ssl-redirect: "true"</code></td>
+<td><code dir="auto">traefik.ingress.kubernetes.io/router.middlewares: traefik-redirect-https@kubernetescrd</code></td>
+</tr>
+<tr>
+<td><code dir="auto">nginx.ingress.kubernetes.io/backend-protocol: HTTPS</code></td>
+<td><code dir="auto">traefik.ingress.kubernetes.io/service.serversscheme: https</code> on the backend Service; Traefik verifies the backend certificate, so a self-signed one also needs a <code dir="auto">ServersTransport</code> with <code dir="auto">insecureSkipVerify</code></td>
+</tr>
+<tr>
+<td><code dir="auto">nginx.ingress.kubernetes.io/ssl-passthrough: "true"</code></td>
+<td>an <code dir="auto">IngressRouteTCP</code> with <code dir="auto">tls.passthrough: true</code>; the addon does not make it</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h2"><h2 id="secondary-networks-featuresovscni-on-a-running-cluster">Secondary networks: <code dir="auto">features.ovsCni</code> on a running cluster</h2><a class="sl-anchor-link" href="#secondary-networks-featuresovscni-on-a-running-cluster"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Secondary networks: features.ovsCni on a running cluster”</span></a></div>
+<p><code dir="auto">features.ovsCni</code> installs Multus and the OVS CNI, which give pods and VMs
+their secondary networks.</p>
+<p>The <a href="../headlamp-plugin/#make-a-network">Network page</a> makes such a network for
+you. By hand it is a NetworkAttachmentDefinition. This one is VLAN 100 on the
+main bridge, without addresses from Kubernetes: a VM takes its own from the
+DHCP server of that VLAN.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">apiVersion</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">k8s.cni.cncf.io/v1</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">kind</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">NetworkAttachmentDefinition</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">metadata</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">name</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">vlan100</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">namespace</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#E9F0F8;--1:#10243E">default</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">spec</span><span style="--0:#E9F0F8;--1:#10243E">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">config</span><span style="--0:#E9F0F8;--1:#10243E">: </span><span style="--0:#8DB4FF;--1:#1D4ED0">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">    </span></span><span style="--0:#E9F0F8;--1:#10243E">{</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">      </span></span><span style="--0:#E9F0F8;--1:#10243E">"cniVersion": "0.3.1",</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">      </span></span><span style="--0:#E9F0F8;--1:#10243E">"type": "ovs",</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">      </span></span><span style="--0:#E9F0F8;--1:#10243E">"bridge": "ovs-bridge",</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">      </span></span><span style="--0:#E9F0F8;--1:#10243E">"vlan": 100</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">    </span></span><span style="--0:#E9F0F8;--1:#10243E">}</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="apiVersion: k8s.cni.cncf.io/v1kind: NetworkAttachmentDefinitionmetadata:  name: vlan100  namespace: defaultspec:  config: |    {      &quot;cniVersion&quot;: &quot;0.3.1&quot;,      &quot;type&quot;: &quot;ovs&quot;,      &quot;bridge&quot;: &quot;ovs-bridge&quot;,      &quot;vlan&quot;: 100    }"><div></div></button></div></figure></div>
+<p><code dir="auto">ovs-bridge</code> is there with <code dir="auto">features.ovsBridge</code>. Leave <code dir="auto">vlan</code> out for the
+untagged network. A pod or a VM names it as <code dir="auto">default/vlan100</code>.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="turned-on-with-cilium">Turned on, with Cilium</h3><a class="sl-anchor-link" href="#turned-on-with-cilium"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Turned on, with Cilium”</span></a></div>
+<p>The Cilium agents that run still put Multus's configuration aside, so a new
+pod gets no secondary network, and no error says so. The agents must restart
+first, then Multus. The status of the component <code dir="auto">cilium</code> in the ReleaseManifest
+has the commands, for cilium-operator and the agents. From k4all-operator
+v0.8.0 they end with the restart of Multus. With an older operator, run this
+after them:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rollout</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">restart</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds/kube-multus-ds</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n kube-system rollout restart ds/kube-multus-ds"><div></div></button></div></figure></div>
+<p>Until Multus has restarted after the agents (the last two commands), pods and
+VMs get no secondary network; those that asked for one before then must be
+made again.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="turned-off-no-new-pod-starts">Turned off: no new pod starts</h3><a class="sl-anchor-link" href="#turned-off-no-new-pod-starts"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Turned off: no new pod starts”</span></a></div>
+<p>From v0.8.0 the operator refuses to turn <code dir="auto">features.ovsCni</code> off on a cluster
+where Multus is installed. Multus and OVS CNI stay installed and managed, the
+ClusterConfig gets the condition <code dir="auto">SecondaryNetworks</code> with reason <code dir="auto">Refused</code>, and
+setting the field back to <code dir="auto">true</code> clears it. An earlier operator removed Multus
+and left its CNI configuration on every node, where no new pod could start
+afterwards. While the change is refused:</p>
+<ul>
+<li><strong>Do not delete <code dir="auto">ds/kube-multus-ds</code> by hand.</strong> The operator then uninstalls
+the rest, with the attachment CRD and every attachment. Set the field back to
+<code dir="auto">true</code> first.</li>
+<li><strong>Set the field back to <code dir="auto">true</code> before you go back to operator v0.7.5.</strong> The
+ClusterConfig keeps <code dir="auto">false</code> while the change is refused, and v0.7.5 would
+uninstall Multus.</li>
+</ul>
+<p>The rest of this part is for a cluster where an earlier operator removed Multus.</p>
+<p>In that state the pods that run go on, the node is Ready and the
+ReleaseManifest too. New pods stay in <code dir="auto">ContainerCreating</code>, with <code dir="auto">plugin type="multus" failed (add)</code> and <code dir="auto">error waiting for pod: Unauthorized</code> in their
+events. <strong>Do not reboot or upgrade such a node before the repair:</strong> after a
+reboot most pods do not start, CoreDNS, Traefik and the k4all-operator among
+them.</p>
+<p>A node is in this state when the first command finds the file and the second,
+on a control plane, says <code dir="auto">NotFound</code>:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">ls </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/00-multus.conflist</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-multus-ds</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="ls /etc/cni/net.d/00-multus.conflistkubectl -n kube-system get ds kube-multus-ds"><div></div></button></div></figure></div>
+<p>The repair, on each such node, before or after a reboot:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">rm</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/00-multus.conflist</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo rm /etc/cni/net.d/00-multus.conflist"><div></div></button></div></figure></div>
+<p>The pods start by themselves within a minute, with no other reboot. If you
+want the secondary networks back, and the node has not rebooted, set
+<code dir="auto">features.ovsCni</code> to <code dir="auto">true</code> again instead: Multus writes its files again and
+the pods start. After the <code dir="auto">rm</code>, a pod that had a secondary network comes back
+with <code dir="auto">eth0</code> only, while its annotation <code dir="auto">network-status</code> can still list <code dir="auto">net1</code>.
+When Multus is there again, delete such a pod so that it is made again.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="multuss-memory">Multus's memory</h3><a class="sl-anchor-link" href="#multuss-memory"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Multus's memory”</span></a></div>
+<p>From v2.8.0 Multus has a memory limit of 200Mi, before it was 50Mi. When its pods
+are killed at their start on an older release, that limit is why.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="cilium-what-k4all-sets">Cilium: what k4all sets</h2><a class="sl-anchor-link" href="#cilium-what-k4all-sets"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Cilium: what k4all sets”</span></a></div>
+<p>k4all writes the values of Cilium's chart. <code dir="auto">componentOverrides.cilium</code> wins over
+each of them. Always there are <code dir="auto">kubeProxyReplacement: true</code>,
+<code dir="auto">externalIPs.enabled: true</code> and the pod network (<code dir="auto">ipam</code>). These come from a
+field of the ClusterConfig, under <code dir="auto">networking.cni.cilium</code>: <code dir="auto">l2announcements</code>,
+<code dir="auto">gatewayAPI</code>, and <code dir="auto">hubble</code> with its relay and its UI. The others follow the
+cluster:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Value</th>
+<th>When</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">devices</code>, with <code dir="auto">forceDeviceDetection: true</code></td>
+<td>the OVS bridge is on, or a bridge of the Network page carries a node's address</td>
+<td>Cilium 1.20 does not find such a bridge by itself. An agent that starts without the name stops with <code dir="auto">unable to determine direct routing device</code></td>
+</tr>
+<tr>
+<td><code dir="auto">socketLB.hostNamespaceOnly: true</code></td>
+<td>Virtualization is on</td>
+<td>VMs on the pod network reach the Services, DNS included</td>
+</tr>
+<tr>
+<td><code dir="auto">cni.exclusive: false</code></td>
+<td><code dir="auto">features.ovsCni</code> is on</td>
+<td>Multus keeps its configuration</td>
+</tr>
+<tr>
+<td><code dir="auto">k8sServiceHost</code>, <code dir="auto">k8sServicePort</code></td>
+<td>from v2.7.2 always with kube-proxy replacement, and on a cluster without kube-proxy from v2.7.1</td>
+<td>the agents find the API server without the <code dir="auto">kubernetes</code> Service. It is kubeadm's <code dir="auto">controlPlaneEndpoint</code>, or the address that the only API server advertises. When k4all finds neither, with two control planes and no endpoint for example, it does not apply Cilium, and the message says so</td>
+</tr>
+<tr>
+<td><code dir="auto">defaultLBServiceIPAM: none</code></td>
+<td>from v2.8.0, while k4all runs MetalLB</td>
+<td>see <a href="../networking/#loadbalancer-addresses-from-the-control-plane">above</a></td>
+</tr>
+<tr>
+<td><code dir="auto">operator.replicas: 1</code></td>
+<td>from v2.8.1, while only one node can run cilium-operator</td>
+<td>a second pod finds no place there</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="after-a-change-the-agents-must-restart">After a change, the agents must restart</h3><a class="sl-anchor-link" href="#after-a-change-the-agents-must-restart"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “After a change, the agents must restart”</span></a></div>
+<p>A Cilium agent reads its configuration only when it starts. What a change of
+yours does depends on what it changes:</p>
+<ul>
+<li><strong>a value in <code dir="auto">cilium-config</code></strong>, such as the devices, <code dir="auto">socketLB</code>,
+<code dir="auto">cni.exclusive</code>, <code dir="auto">l2announcements</code> or <code dir="auto">gatewayAPI</code>: nothing restarts. The
+agents run the old configuration until you restart them;</li>
+<li><strong>the pods themselves</strong>, such as an own <code dir="auto">k8sServiceHost</code>, <code dir="auto">resources</code> or an
+image in <code dir="auto">componentOverrides.cilium</code>: all agents restart by themselves, two
+nodes at a time.</li>
+</ul>
+<p>While agents run the old configuration, the component <code dir="auto">cilium</code> stays Installed
+with the message
+<code dir="auto">waiting: N of M Cilium agents run the configuration from before &lt;time&gt;; …</code> and
+the command to run, and <code dir="auto">cilium-config</code> gets the Event <code dir="auto">CiliumConfigChanged</code>
+(from v2.7.2). That holds no hop. The command restarts cilium-operator, then the
+agents. Read <a href="../networking/#what-stops-while-the-network-restarts">what stops meanwhile</a>
+first:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">delete</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pods</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">io.cilium/app=operator</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=2m</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; \</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">wait</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--for=condition=Available</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">deploy/cilium-operator</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=5m</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; \</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rollout</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">restart</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds/cilium</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; \</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rollout</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">status</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds/cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=30m</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n kube-system delete pods -l io.cilium/app=operator --timeout=2m &amp;&amp; \  kubectl -n kube-system wait --for=condition=Available deploy/cilium-operator --timeout=5m &amp;&amp; \  kubectl -n kube-system rollout restart ds/cilium &amp;&amp; \  kubectl -n kube-system rollout status ds/cilium --timeout=30m"><div></div></button></div></figure></div>
+<ul>
+<li>cilium-operator comes first: it registers the CRDs that a new setting can need
+(<code dir="auto">gatewayAPI</code>, for one). Agents that start without them stop again and again
+with <code dir="auto">Unable to find all Cilium CRDs necessary</code>.</li>
+<li>A step that times out stops the command. It is safe to run it again.</li>
+<li>When <code dir="auto">features.ovsCni</code> is among what changed, Multus must restart after the
+agents: see <a href="../networking/#turned-on-with-cilium">Turned on, with Cilium</a>.</li>
+<li>An operator before v0.8.0 prints a command with <code dir="auto">rollout restart</code> for
+cilium-operator. On a cluster of one node that never ends, and stops with
+<code dir="auto">exceeded its progress deadline</code> before anything restarted. Run the command
+above: it also repairs that.</li>
+</ul>
+<p><strong>There is nothing to run when:</strong></p>
+<ul>
+<li>a bridge of the Network page comes to the devices, or goes, and nothing else
+changed (from v2.7.7): k4all restarts the agent of each node that needs it,
+one at a time;</li>
+<li>the dedicated IP of the ingress is set or taken away: k4all replaces the pods
+of cilium-operator, and the agents need nothing;</li>
+<li>a node release changes the configuration: in its hop k4all restarts the agent
+of the bootstrap node, then Multus there. The other nodes read it when they
+reboot into the release;</li>
+<li>a release brings a new Cilium: all agents, Envoy and cilium-operator restart
+by themselves, two nodes at a time.</li>
+</ul>
+<p><strong>After a cluster patch look at the message of <code dir="auto">cilium</code>.</strong> A cluster patch
+reboots no node. When it changes the configuration and not the version of
+Cilium, k4all restarts the agent of one node only, and the others need the
+command.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="where-cilium-is-unmanaged">Where Cilium is <code dir="auto">Unmanaged</code></h3><a class="sl-anchor-link" href="#where-cilium-is-unmanaged"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Where Cilium is Unmanaged”</span></a></div>
+<aside class="notice" aria-label="Notice">
+<p class="notice-title">A Cilium of your own has to be new enough for the kernel of the node</p>
+<p>Every release from v2.2.4 on has Linux 7.3. A Cilium older than 1.18.14, 1.19.8 or 1.20.2 does not start there
+(<a href="https://github.com/cilium/cilium/issues/48016">cilium#48016</a>): its log says <code dir="auto">failed to probe helper</code>, and the node has no
+network for its pods. This shows the version that runs:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.spec.template.spec.containers[?(@.name=="cilium-agent")].image}{"\n"}'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n kube-system get ds cilium -o jsonpath=&#x27;{.spec.template.spec.containers[?(@.name==&quot;cilium-agent&quot;)].image}{&quot;\n&quot;}&#x27;"><div></div></button></div></figure></div>
+<p>Upgrade an older one before the update from v2.2.3 or older. The same repairs a node that has the new kernel already. On a
+control plane, as root, for a Cilium 1.19; it restarts all agents:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">export KUBECONFIG=/etc/kubernetes/admin.conf</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">helm </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">upgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--repo</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">https://helm.cilium.io/</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--version</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">1.19.8</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--reset-then-reuse-values</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="export KUBECONFIG=/etc/kubernetes/admin.confhelm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version 1.19.8 --reset-then-reuse-values"><div></div></button></div></figure></div>
+</aside>
+<p>k4all leaves such a Cilium alone, as after a restore from 1.x, and sets none of
+the values above. Set by hand what the cluster needs. This restarts all agents:
+read <a href="../networking/#what-stops-while-the-network-restarts">what stops meanwhile</a> first.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">helm </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">metadata</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E">      </span><span style="--0:#A9BACF;--1:#4A5C72"># note VERSION and REVISION</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">helm </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">upgrade</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--repo</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">https://helm.cilium.io/</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--version</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">&lt;VERSION&gt;</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">--reuse-values</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--set</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">socketLB.hostNamespaceOnly=true</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; \</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rollout</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">restart</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds/cilium</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; \</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E9F0F8;--1:#10243E">  </span></span><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rollout</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">status</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds/cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=30m</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="helm -n kube-system get metadata cilium      # note VERSION and REVISIONhelm -n kube-system upgrade cilium cilium --repo https://helm.cilium.io/ --version <VERSION> \  --reuse-values --set socketLB.hostNamespaceOnly=true &amp;&amp; \  kubectl -n kube-system rollout restart ds/cilium &amp;&amp; \  kubectl -n kube-system rollout status ds/cilium --timeout=30m"><div></div></button></div></figure></div>
+<ul>
+<li><code dir="auto">socketLB.hostNamespaceOnly</code> is for VMs on the pod network.</li>
+<li>Where Multus runs, add <code dir="auto">--set cni.exclusive=false</code>.</li>
+<li>On Cilium 1.20 with the OVS bridge, add
+<code dir="auto">--set devices='{ovs-bridge}' --set forceDeviceDetection=true</code>. Cilium 1.19
+finds that bridge by itself.</li>
+</ul>
+<p>To go back: <code dir="auto">helm -n kube-system rollback cilium &lt;REVISION&gt;</code>, then the two
+<code dir="auto">rollout</code> commands again.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="to-hand-cilium-to-k4all-from-v271">To hand Cilium to k4all (from v2.7.1)</h3><a class="sl-anchor-link" href="#to-hand-cilium-to-k4all-from-v271"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “To hand Cilium to k4all (from v2.7.1)”</span></a></div>
+<p><strong>This upgrades Cilium to the version of your k4all release, and restarts it on
+every node</strong>, two nodes at a time, once for each step. From 1.18 or 1.19 there
+are two steps: a 1.19 that the release names, then the version of the release.
+Read <a href="../networking/#what-stops-while-the-network-restarts">what stops meanwhile</a>, and do it
+in a quiet hour. Tested is only the hand-over of a Cilium that has the version
+of the release already, on one node.</p>
+<p><strong>k4all does not bring the old version back.</strong> <code dir="auto">Unmanaged</code> again only makes it
+leave Cilium alone, with the version and the values that it has then.</p>
+<ol>
+<li>
+<p>Look at the version that runs: <code dir="auto">helm -n kube-system get metadata cilium</code>.
+k4all goes on from 1.18 or later. An older Cilium, as clusters that were
+installed with k4all 1.4 to 1.7 have it, must first be brought to 1.18 by
+hand, one minor at a time, each time to its latest patch, and with the values
+in a file (<code dir="auto">helm get values</code>, not <code dir="auto">--reuse-values</code>): see Cilium's guides for
+<a href="https://docs.cilium.io/en/v1.17/operations/upgrade/">1.17</a> and for
+<a href="https://docs.cilium.io/en/v1.18/operations/upgrade/">1.18</a>. Each of these
+steps restarts Cilium as well. k4all itself would take it to that 1.19 in one
+step, and nobody has tested that.</p>
+</li>
+<li>
+<p>Set what the ClusterConfig has a field for, such as
+<code dir="auto">networking.cni.cilium.l2announcements: true</code>. Put every other value of
+<code dir="auto">helm get values cilium -n kube-system</code> that you keep under
+<code dir="auto">spec.componentOverrides.cilium.values</code>. Leave out <code dir="auto">k8sServiceHost</code> and
+<code dir="auto">k8sServicePort</code>: k4all finds them itself, as in the table above.</p>
+</li>
+<li>
+<p>Hand it over:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--type</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">merge</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"spec":{"components":{"cilium":{"management":"Managed"}}}}'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.status.components.cilium}'</span><span style="--0:#E9F0F8;--1:#10243E"> | jq </span><span style="--0:#E9F0F8;--1:#10243E">.</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl patch releasemanifest k4all --type merge \  -p &#x27;{&quot;spec&quot;:{&quot;components&quot;:{&quot;cilium&quot;:{&quot;management&quot;:&quot;Managed&quot;}}}}&#x27;kubectl get releasemanifest k4all -o jsonpath=&#x27;{.status.components.cilium}&#x27; | jq ."><div></div></button></div></figure></div>
+</li>
+<li>
+<p>When k4all's values would drop or change a value of the running release,
+nothing changes. The component is Failed with <code dir="auto">not taking over: …</code> and the
+list of these values, and the ReleaseManifest has the condition
+<code dir="auto">ValuesDropRefused</code>. The message names the field of the ClusterConfig for
+each value that has one. Carry the values, or accept their loss for exactly
+that revision of the Helm release. k4all then goes on with the upgrade:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span><span style="--0:#E9F0F8;--1:#10243E"> \</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/allow-values-drop=cilium=&lt;revision&gt;</span><span style="--0:#E9F0F8;--1:#10243E">     </span><span style="--0:#A9BACF;--1:#4A5C72"># all entries at once: cilium=8,headlamp=3</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl annotate releasemanifest k4all --overwrite \  k4all.magesgate.com/allow-values-drop=cilium=<revision>     # all entries at once: cilium=8,headlamp=3"><div></div></button></div></figure></div>
+<p>The same command with <code dir="auto">k4all.magesgate.com/allow-values-drop-</code> takes the
+annotation away.</p>
+<p>The defaults of the chart can go: <code dir="auto">routingMode: tunnel</code>,
+<code dir="auto">tunnelProtocol: vxlan</code>, and <code dir="auto">k8sClientRateLimit</code> with 10 and 20. Never drop
+<code dir="auto">l2announcements.enabled</code> while a Service uses an address that Cilium
+announces: the agents stop announcing it at their next restart.</p>
+</li>
+<li>
+<p>Look at the message of the component <code dir="auto">cilium</code>. Only when it says that agents
+run the configuration from before, run the command
+<a href="../networking/#after-a-change-the-agents-must-restart">above</a>.</p>
+</li>
+</ol>
+<p>The same refusal is there for every component whose Helm release was last
+written by somebody else than k4all.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="what-stops-while-the-network-restarts">What stops while the network restarts</h2><a class="sl-anchor-link" href="#what-stops-while-the-network-restarts"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What stops while the network restarts”</span></a></div>
+<p>Pods that run keep their network when an agent of Cilium or <code dir="auto">calico-node</code>
+restarts. With Cilium, Services, the ingress and VMs stop for some seconds at
+most. Two things wait longer, on one or two nodes at a time:</p>
+<ul>
+<li><strong>traffic through Cilium's Envoy</strong>, when a new Cilium comes, or
+<code dir="auto">k8sServiceHost</code> changes: 15 seconds to two and a half minutes on each node.
+That is traffic to pods with HTTP rules in a CiliumNetworkPolicy, Cilium's
+Gateway API and its Ingress. New connections fail, and open ones are closed;</li>
+<li><strong>a new pod on that node</strong>: up to two and a half minutes with Cilium, up to a
+minute with Calico. It can show <code dir="auto">FailedCreatePodSandBox</code>, and then starts by
+itself.</li>
+</ul>
+<p>With Cilium most of that time is the download of the images. With the images on
+the node before, both took less than 20 seconds.</p>
+<p>In a hop each node reboots, so its own pods move or stop, and the node is away
+for two to four minutes.</p>
+<p>These times are from tests with three nodes. A slow connection or a slow disk
+makes them longer. Not measured are:</p>
+<ul>
+<li>the reboot of a node with Calico;</li>
+<li>Services and VMs while <code dir="auto">calico-node</code> restarts;</li>
+<li>an address that MetalLB or Cilium announces, and DNS rules of a
+CiliumNetworkPolicy;</li>
+<li>the restart command alone. Envoy is not in it, so its traffic should go on.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="firewalld-and-the-pod-network">firewalld and the pod network</h2><a class="sl-anchor-link" href="#firewalld-and-the-pod-network"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “firewalld and the pod network”</span></a></div>
+<p>firewalld is off, unless you turned it on (<code dir="auto">networking.firewalld.enabled</code>).
+Without it, nothing of this section concerns you.</p>
+<p>Where firewalld runs, <code dir="auto">k4all-cni-firewalld</code> sets it up for the CNI of the node:
+at every change of <code dir="auto">/etc/cni/net.d</code>, in the running firewall and in the
+permanent configuration, without a reload.</p>
+<ul>
+<li>It opens the ports of Calico, Cilium or Flannel. It never closes one. Only
+<a href="../networking/#the-cni-on-a-node-k4all-cni-switch-from-v280"><code dir="auto">k4all-cni-switch clean</code></a>
+takes those of the old CNI away.</li>
+<li>It puts the interfaces of the CNI into firewalld's default zone (from v2.7.4):
+<code dir="auto">cali+</code>, <code dir="auto">vxlan.calico</code>, <code dir="auto">vxlan-v6.calico</code>, <code dir="auto">tunl0</code>, <code dir="auto">wireguard.cali</code> and
+<code dir="auto">wg-v6.cali</code> of Calico, <code dir="auto">lxc+</code> and <code dir="auto">cilium_+</code> of Cilium, <code dir="auto">cni0</code> and <code dir="auto">flannel+</code>
+of Flannel. What pods may reach on the host stays the same.</li>
+</ul>
+<p>For pods on different nodes to talk, three things must be so:</p>
+<ul>
+<li>the node's NIC is in the default zone, as after an installation;</li>
+<li>that zone forwards, which is firewalld's default. k4all does not turn it on,
+because the zone then forwards everything between its interfaces, not only the
+traffic of pods;</li>
+<li>no interface of the CNI is in another zone. One that you put there stays
+there.</li>
+</ul>
+<p>To look, and to turn forwarding on, on each node:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">firewall-cmd</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--state</span><span style="--0:#E9F0F8;--1:#10243E">                                          </span><span style="--0:#A9BACF;--1:#4A5C72"># "not running": nothing to do</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">journalctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-u</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cni-firewalld.service</span><span style="--0:#E9F0F8;--1:#10243E"> | grep </span><span style="--0:#E9F0F8;--1:#10243E">firewalld:</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># "does not forward", "is in zone ..."</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">zone=$(sudo </span><span style="--0:#E9F0F8;--1:#10243E">firewall-cmd</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--get-default-zone</span><span style="--0:#E9F0F8;--1:#10243E">)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">firewall-cmd</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--permanent</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--zone=</span><span style="--0:#3EABAC;--1:#0B6B75">"$zone"</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--add-forward</span><span style="--0:#E9F0F8;--1:#10243E"> &amp;&amp; sudo </span><span style="--0:#E9F0F8;--1:#10243E">firewall-cmd</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--zone=</span><span style="--0:#3EABAC;--1:#0B6B75">"$zone"</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--add-forward</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo firewall-cmd --state                                          # &quot;not running&quot;: nothing to dosudo journalctl -u k4all-cni-firewalld.service | grep firewalld:   # &quot;does not forward&quot;, &quot;is in zone ...&quot;zone=$(sudo firewall-cmd --get-default-zone)sudo firewall-cmd --permanent --zone=&quot;$zone&quot; --add-forward &amp;&amp; sudo firewall-cmd --zone=&quot;$zone&quot; --add-forward"><div></div></button></div></figure></div>
+<p>Back: the last line with <code dir="auto">--remove-forward</code>. On a release before v2.7.4, see
+<a href="../old-releases/#calico-with-firewalld-the-hop-into-v274">old-releases.md</a>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="pods-that-start-late-after-a-boot-with-cilium">Pods that start late after a boot, with Cilium</h2><a class="sl-anchor-link" href="#pods-that-start-late-after-a-boot-with-cilium"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Pods that start late after a boot, with Cilium”</span></a></div>
+<p>After a cold start of a node, Cilium can refuse some pods for a moment. Their
+events show <code dir="auto">unable to create endpoint</code> and
+<code dir="auto">[429] putEndpointIdTooManyRequests</code>: Cilium limits how many pods it connects at a
+time. The kubelet tries again, and the pods come up by themselves, in a
+minute or two. There is nothing to do.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="the-cni-on-a-node-k4all-cni-switch-from-v280">The CNI on a node: <code dir="auto">k4all-cni-switch</code> (from v2.8.0)</h2><a class="sl-anchor-link" href="#the-cni-on-a-node-k4all-cni-switch-from-v280"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The CNI on a node: k4all-cni-switch (from v2.8.0)”</span></a></div>
+<p>The CNI is chosen at install. To change it on a running cluster is a cold
+CNI switch (<a href="https://github.com/gpillon/k4all/issues/311">#311</a>): the
+cluster stops, the old CNI is removed from the cluster, every node is
+cleaned and rebooted, one at a time, and only then the new CNI is
+installed. A k4all-operator that has the switch carries it out. One that has
+not refuses a change of <code dir="auto">spec.networking.cni.type</code> and removes nothing.</p>
+<p><code dir="auto">/usr/local/bin/k4all-cni-switch</code> is the step on each node, in every image
+from v2.8.0. <strong>It is the operator's tool.</strong> The operator runs it as root on
+the node, also on a node with no pod network. Each verb prints one line,
+<code dir="auto">K4ALL-RESULT</code> and a JSON object with <code dir="auto">"version": 1</code>, and exits 0. A verb
+that refuses prints the same line with <code dir="auto">"error"</code> (one word) and <code dir="auto">"message"</code>
+(why, and what to do), and exits 1.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Verb</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">check</code></td>
+<td>Changes nothing. <code dir="auto">cni</code>: the CNIs whose configuration is in <code dir="auto">/etc/cni/net.d</code>. <code dir="auto">leftovers</code>: what a CNI that is not there left on the node. <code dir="auto">switch</code>: the switch the node is in, whether it was cleaned and whether it booted since</td>
+</tr>
+<tr>
+<td><code dir="auto">clean --from calico|cilium --id ID</code></td>
+<td>Removes the old CNI from the node (below) and notes it in <code dir="auto">/var/lib/k4all/cni-switch.json</code>. No reboot. Safe to run again</td>
+</tr>
+<tr>
+<td><code dir="auto">reboot --id ID</code></td>
+<td>Only after a clean with the same id. Reboots the node 10 seconds later. On a node that booted since its clean it does nothing and says <code dir="auto">"rebooted": true</code></td>
+</tr>
+<tr>
+<td><code dir="auto">done --id ID</code></td>
+<td>Removes <code dir="auto">/var/lib/k4all/cni-switch.json</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>What <code dir="auto">clean</code> removes, and nothing else:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>Calico</th>
+<th>Cilium</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>In <code dir="auto">/etc/cni/net.d</code></td>
+<td>its configuration (<code dir="auto">10-calico.conflist</code>), <code dir="auto">calico-kubeconfig</code></td>
+<td>its configuration (<code dir="auto">05-cilium.conflist</code>), the files it renamed to <code dir="auto">*.cilium_bak</code></td>
+</tr>
+<tr>
+<td>Multus</td>
+<td>the generated <code dir="auto">00-multus.conf*</code> that names the old CNI: Multus writes it again from the new one</td>
+<td>the same</td>
+</tr>
+<tr>
+<td>Binaries and state</td>
+<td><code dir="auto">/opt/cni/bin/calico</code>, <code dir="auto">/opt/cni/bin/calico-ipam</code>, <code dir="auto">/var/lib/calico</code>, <code dir="auto">/var/log/calico</code></td>
+<td><code dir="auto">/opt/cni/bin/cilium-cni</code>, <code dir="auto">/var/opt/k4all/bin/cilium</code> (the CLI, which is only on the node where the operator installed it)</td>
+</tr>
+<tr>
+<td>firewalld, when it runs</td>
+<td>the CNI's ports and interfaces that <code dir="auto">k4all-cni-firewalld</code> opened, from the same tables, in the running firewall and in the permanent configuration, without a reload</td>
+<td>the same</td>
+</tr>
+</tbody>
+</table></div>
+<p>It never touches the other CNI, the bridge <code dir="auto">ovs-bridge</code>, Multus's own files
+(<code dir="auto">multus.d</code>), kube-vip, or CRI-O's bridge. A port inside a range you opened,
+and an interface you put in another zone, stay. The reboot removes the
+rest: the CNI's interfaces, its iptables rules, ipsets and BPF maps. Until
+then <code dir="auto">check</code> lists the interfaces as <code dir="auto">interface:&lt;name&gt;</code>.</p>
+<p><code dir="auto">clean</code> and <code dir="auto">reboot</code> refuse, and change nothing:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th><code dir="auto">error</code></th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">CNIRunning</code></td>
+<td>The old CNI's pod still runs on the node (<code dir="auto">calico-node</code>, or Cilium's agent). It would write its configuration again. The CNI is removed from the cluster first</td>
+</tr>
+<tr>
+<td><code dir="auto">WrongCNI</code></td>
+<td>The node has another CNI's configuration and none of <code dir="auto">--from</code></td>
+</tr>
+<tr>
+<td><code dir="auto">UpgradeInWork</code></td>
+<td>A hop of <code dir="auto">k4all-upgrade</code> that started, or one on hold, or a cluster patch sync, is in work on the node. A hop that has not started does not count: it waits for the switch</td>
+</tr>
+<tr>
+<td><code dir="auto">NotCleaned</code>, <code dir="auto">WrongID</code></td>
+<td><code dir="auto">reboot</code> or <code dir="auto">done</code> without a clean, or with the id of another switch</td>
+</tr>
+<tr>
+<td><code dir="auto">PodsUnknown</code></td>
+<td>CRI-O does not answer, so nobody can tell whether the old CNI runs</td>
+</tr>
+<tr>
+<td><code dir="auto">BadID</code>, <code dir="auto">NotRoot</code>, <code dir="auto">Usage</code>, <code dir="auto">Failed</code></td>
+<td>A missing id, not root, a wrong command line, a command of the host that failed</td>
+</tr>
+</tbody>
+</table></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="when-to-run-it-by-hand">When to run it by hand</h3><a class="sl-anchor-link" href="#when-to-run-it-by-hand"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “When to run it by hand”</span></a></div>
+<p>Do not run it on a cluster that works: without its CNI's files a node
+starts no pod.</p>
+<p>Run it by hand on a node that was away while the cluster changed its CNI
+and that comes back, for example a node whose Node object was deleted
+during a switch that stood still. It still has the old CNI's files, and
+Cilium's configuration would stay first. <code dir="auto">check</code> on that node names the old
+CNI in <code dir="auto">cni</code>, or lists its files in <code dir="auto">leftovers</code>. Then:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cni-switch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clean</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--from</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--id</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">manual</span><span style="--0:#E9F0F8;--1:#10243E">   </span><span style="--0:#A9BACF;--1:#4A5C72"># the CNI the cluster left</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cni-switch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">reboot</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--id</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">manual</span><span style="--0:#E9F0F8;--1:#10243E">                </span><span style="--0:#A9BACF;--1:#4A5C72"># reboots 10 s later</span></div></div><div class="ec-line"><div class="code"><span style="--0:#A9BACF;--1:#4A5C72"># after the boot</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cni-switch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">check</span><span style="--0:#E9F0F8;--1:#10243E">     </span><span style="--0:#A9BACF;--1:#4A5C72"># "cni" names only the cluster's CNI, "leftovers" is empty</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cni-switch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">done</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--id</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">manual</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo k4all-cni-switch clean --from calico --id manual   # the CNI the cluster leftsudo k4all-cni-switch reboot --id manual                # reboots 10 s later# after the bootsudo k4all-cni-switch check     # &quot;cni&quot; names only the cluster&#x27;s CNI, &quot;leftovers&quot; is emptysudo k4all-cni-switch done --id manual"><div></div></button></div></figure></div>
+<p><code dir="auto">clean --lend-bridge</code> also lends CRI-O's bridge, as a new bootstrap node
+does until its CNI is installed. The operator's switch does not use it: on
+the bridge no NetworkPolicy holds, and every node has the same subnet. It is
+there for a cluster of one node, on a node that has the admin kubeconfig.
+Where the interface of the default route has an MTU below 1500, the lent
+bridge gets that MTU too, but never less than 1280 (from v2.8.0).</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="a-cni-change-that-stopped-half-way-on-v27x">A CNI change that stopped half way on v2.7.x</h3><a class="sl-anchor-link" href="#a-cni-change-that-stopped-half-way-on-v27x"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “A CNI change that stopped half way on v2.7.x”</span></a></div>
+<p>On k4all v2.7.x a change of <code dir="auto">networking.cni.type</code> from <code dir="auto">calico</code> to <code dir="auto">cilium</code> on
+a running cluster is not refused. The operator begins to remove Calico and
+cannot finish. The pods that run go on, but cluster DNS and the way out of the
+cluster are dead and no new pod starts. <strong>Do not reboot, do not upgrade and do
+not install another operator first:</strong> the operator's own new pod cannot start
+either, and the old one goes on acting.</p>
+<p>The signs, on a control plane: the first command prints a date and finalizers,
+the second says <code dir="auto">NotFound</code> for <code dir="auto">tigera-operator</code> alone.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">installations.operator.tigera.io</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">default</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.metadata.deletionTimestamp} {.metadata.finalizers}'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ns</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">tigera-operator</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">ls </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get installations.operator.tigera.io default -o jsonpath=&#x27;{.metadata.deletionTimestamp} {.metadata.finalizers}&#x27;kubectl get ns calico-system tigera-operatorls /etc/cni/net.d"><div></div></button></div></figure></div>
+<p>The last command tells which of two forms you have:</p>
+<ul>
+<li><strong>Form A:</strong> it shows <code dir="auto">10-calico.conflist</code>. Calico's file is still there.</li>
+<li><strong>Form B:</strong> it shows <code dir="auto">05-cilium.conflist</code> and <code dir="auto">10-calico.conflist.cilium_bak</code>.
+Cilium got in before the network went.</li>
+</ul>
+<p>These steps are for a <strong>cluster of one node</strong>. They were run on one node only,
+never on a cluster of several nodes: there, open an
+<a href="https://github.com/gpillon/k4all/issues">issue</a> first. The whole cluster stops
+for some minutes. On a release before v2.8.2, MetalLB is gone already, with its
+pools. From v2.8.2 it stays while you have pools of your own. Have the files of
+your own <code dir="auto">IPAddressPool</code> and <code dir="auto">L2Advertisement</code> ready in both cases.</p>
+<p>You choose which CNI the cluster gets: <code dir="auto">calico</code>, the way back, or <code dir="auto">cilium</code>.
+Both ways are open in both forms. Run all commands on the node, as <code dir="auto">core</code>.</p>
+<ol>
+<li>
+<p>Stop the operator. It prints <code dir="auto">scaled</code>, then <code dir="auto">condition met</code>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-operator-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">scale</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">deploy</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-operator-controller-manager</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--replicas=0</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-operator-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">wait</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--for=delete</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pod</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-l</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">control-plane=controller-manager</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=60s</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n k4all-operator-system scale deploy k4all-operator-controller-manager --replicas=0kubectl -n k4all-operator-system wait --for=delete pod -l control-plane=controller-manager --timeout=60s"><div></div></button></div></figure></div>
+</li>
+<li>
+<p>Set the CNI, <code dir="auto">calico</code> or <code dir="auto">cilium</code>. It prints <code dir="auto">patched</code>, or <code dir="auto">patched (no change)</code>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterconfig</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cluster-config</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--type</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">merge</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"spec":{"networking":{"cni":{"type":"calico"}}}}'</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl patch clusterconfig k4all-cluster-config --type merge -p &#x27;{&quot;spec&quot;:{&quot;networking&quot;:{&quot;cni&quot;:{&quot;type&quot;:&quot;calico&quot;}}}}&#x27;"><div></div></button></div></figure></div>
+</li>
+<li>
+<p>Finish the removal of Calico, also when you chose <code dir="auto">calico</code>: it is installed
+again afterwards.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">installations.operator.tigera.io</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">default</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--type</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">merge</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"metadata":{"finalizers":null}}'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">delete</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ns</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">tigera-operator</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--ignore-not-found</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=60s</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl patch installations.operator.tigera.io default --type merge -p &#x27;{&quot;metadata&quot;:{&quot;finalizers&quot;:null}}&#x27;kubectl delete ns calico-system tigera-operator --ignore-not-found --timeout=60s"><div></div></button></div></figure></div>
+<p>The second command ends with <code dir="auto">error: timed out waiting for the condition</code>.
+That is expected: a finalizer holds the namespace. Take it off, there and on
+the cluster roles:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">for</span><span style="--0:#E9F0F8;--1:#10243E"> o </span><span style="--0:#8DB4FF;--1:#1D4ED0">in</span><span style="--0:#E9F0F8;--1:#10243E"> $(kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">sa,role,rolebinding</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> | jq </span><span style="--0:#8DB4FF;--1:#1D4ED0">-r</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'.items[]|select((.metadata.finalizers//[])|index("tigera.io/cni-protector"))|"\(.kind)/\(.metadata.name)"'</span><span style="--0:#E9F0F8;--1:#10243E">); </span><span style="--0:#8DB4FF;--1:#1D4ED0">do</span><span style="--0:#E9F0F8;--1:#10243E"> kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> $o </span><span style="--0:#8DB4FF;--1:#1D4ED0">--type</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">merge</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"metadata":{"finalizers":null}}'</span><span style="--0:#E9F0F8;--1:#10243E">; </span><span style="--0:#8DB4FF;--1:#1D4ED0">done</span></div></div><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">for</span><span style="--0:#E9F0F8;--1:#10243E"> o </span><span style="--0:#8DB4FF;--1:#1D4ED0">in</span><span style="--0:#E9F0F8;--1:#10243E"> $(kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterrole,clusterrolebinding</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> | jq </span><span style="--0:#8DB4FF;--1:#1D4ED0">-r</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'.items[]|select((.metadata.finalizers//[])|index("tigera.io/cni-protector"))|"\(.kind)/\(.metadata.name)"'</span><span style="--0:#E9F0F8;--1:#10243E">); </span><span style="--0:#8DB4FF;--1:#1D4ED0">do</span><span style="--0:#E9F0F8;--1:#10243E"> kubectl </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> $o </span><span style="--0:#8DB4FF;--1:#1D4ED0">--type</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">merge</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"metadata":{"finalizers":null}}'</span><span style="--0:#E9F0F8;--1:#10243E">; </span><span style="--0:#8DB4FF;--1:#1D4ED0">done</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">wait</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--for=delete</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ns/calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=60s</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ns</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">tigera-operator</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="for o in $(kubectl -n calico-system get sa,role,rolebinding -o json | jq -r &#x27;.items[]|select((.metadata.finalizers//[])|index(&quot;tigera.io/cni-protector&quot;))|&quot;\(.kind)/\(.metadata.name)&quot;&#x27;); do kubectl -n calico-system patch $o --type merge -p &#x27;{&quot;metadata&quot;:{&quot;finalizers&quot;:null}}&#x27;; donefor o in $(kubectl get clusterrole,clusterrolebinding -o json | jq -r &#x27;.items[]|select((.metadata.finalizers//[])|index(&quot;tigera.io/cni-protector&quot;))|&quot;\(.kind)/\(.metadata.name)&quot;&#x27;); do kubectl patch $o --type merge -p &#x27;{&quot;metadata&quot;:{&quot;finalizers&quot;:null}}&#x27;; donekubectl wait --for=delete ns/calico-system --timeout=60skubectl get ns calico-system tigera-operator"><div></div></button></div></figure></div>
+<p>This prints six lines <code dir="auto">patched</code>, <code dir="auto">condition met</code>, and <code dir="auto">NotFound</code> twice.</p>
+</li>
+<li>
+<p><strong>Only for form B, when you chose <code dir="auto">calico</code>:</strong> remove Cilium. It prints
+<code dir="auto">release "cilium" uninstalled</code>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">KUBECONFIG=/etc/kubernetes/admin.conf</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">helm</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">kube-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">uninstall</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">cilium</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--wait</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">rm</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-f</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/05-cilium.conflist</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n kube-system uninstall cilium --waitsudo rm -f /etc/cni/net.d/05-cilium.conflist"><div></div></button></div></figure></div>
+</li>
+<li>
+<p>Remove the old files, and lend CRI-O's bridge so that the operator's pod can
+start:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">rm</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-f</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/10-calico.conflist</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/calico-kubeconfig</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/00-multus.conflist</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d/*.cilium_bak</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">bash</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-c</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'source /usr/local/bin/k4all-utils; lend_crio_bridge_cni'</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">ls </span><span style="--0:#E9F0F8;--1:#10243E">/etc/cni/net.d</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">/var/lib/k4all/crio-bridge-lent</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="sudo rm -f /etc/cni/net.d/10-calico.conflist /etc/cni/net.d/calico-kubeconfig /etc/cni/net.d/00-multus.conflist /etc/cni/net.d/*.cilium_baksudo bash -c &#x27;source /usr/local/bin/k4all-utils; lend_crio_bridge_cni&#x27;ls /etc/cni/net.d /var/lib/k4all/crio-bridge-lent"><div></div></button></div></figure></div>
+<p>The second command prints <code dir="auto">Lent CRI-O's bridge CNI (100-crio-bridge.conflist) until the cluster's CNI is installed</code>, and the
+last one lists the marker <code dir="auto">crio-bridge-lent</code>. If the second prints nothing, a
+CNI file is still there. That is right only for form B when you chose
+<code dir="auto">cilium</code>: <code dir="auto">05-cilium.conflist</code> stays, and there is no marker. Else look at
+what <code dir="auto">ls</code> shows and repeat this step.</p>
+</li>
+<li>
+<p>Start the operator again, and reboot. The reboot removes the interfaces and
+rules of the old CNI.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-operator-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">scale</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">deploy</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-operator-controller-manager</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--replicas=1</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">sudo </span><span style="--0:#E9F0F8;--1:#10243E">systemctl</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">reboot</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl -n k4all-operator-system scale deploy k4all-operator-controller-manager --replicas=1sudo systemctl reboot"><div></div></button></div></figure></div>
+</li>
+<li>
+<p>When the API answers again, clear the mark that Calico leaves on the node.
+Without this the operator's pod stays <code dir="auto">Pending</code>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#8DB4FF;--1:#1D4ED0">for</span><span style="--0:#E9F0F8;--1:#10243E"> n </span><span style="--0:#8DB4FF;--1:#1D4ED0">in</span><span style="--0:#E9F0F8;--1:#10243E"> $(kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">nodes</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">name</span><span style="--0:#E9F0F8;--1:#10243E">); </span><span style="--0:#8DB4FF;--1:#1D4ED0">do</span><span style="--0:#E9F0F8;--1:#10243E"> kubectl </span><span style="--0:#E9F0F8;--1:#10243E">patch</span><span style="--0:#E9F0F8;--1:#10243E"> $n </span><span style="--0:#8DB4FF;--1:#1D4ED0">--subresource=status</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-p</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'{"status":{"conditions":[{"type":"NetworkUnavailable","status":"False","reason":"ClearedByHand","message":"the old CNI is gone"}]}}'</span><span style="--0:#E9F0F8;--1:#10243E">; </span><span style="--0:#8DB4FF;--1:#1D4ED0">done</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">nodes</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="for n in $(kubectl get nodes -o name); do kubectl patch $n --subresource=status -p &#x27;{&quot;status&quot;:{&quot;conditions&quot;:[{&quot;type&quot;:&quot;NetworkUnavailable&quot;,&quot;status&quot;:&quot;False&quot;,&quot;reason&quot;:&quot;ClearedByHand&quot;,&quot;message&quot;:&quot;the old CNI is gone&quot;}]}}&#x27;; donekubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key"><div></div></button></div></figure></div>
+<p>It prints <code dir="auto">patched</code>. The taint <code dir="auto">node.kubernetes.io/network-unavailable</code> may
+still be listed right after it: look again some seconds later.</p>
+<p><strong>Only for form B, when you chose <code dir="auto">calico</code>:</strong> when the operator's pod is
+Running and Ready, ask for Calico and then for MetalLB again. The operator
+still has both recorded as installed. Without this it says <code dir="auto">10/10 components installed</code> and installs nothing, and the pods stay on the lent bridge, where
+no NetworkPolicy holds.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/force-resync=calico</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-n</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">calico-system</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">rollout</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">status</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">ds/calico-node</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--timeout=180s</span><span style="--0:#E9F0F8;--1:#10243E">      </span><span style="--0:#A9BACF;--1:#4A5C72"># NotFound at first: repeat</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">annotate</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all.magesgate.com/force-resync=metallb</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--overwrite</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl annotate releasemanifest k4all k4all.magesgate.com/force-resync=calico --overwritekubectl -n calico-system rollout status ds/calico-node --timeout=180s      # NotFound at first: repeatkubectl annotate releasemanifest k4all k4all.magesgate.com/force-resync=metallb --overwrite"><div></div></button></div></figure></div>
+</li>
+<li>
+<p>Wait about two minutes. The operator installs the CNI, and the pods are then
+moved off the lent bridge. Look at all of these. <strong><code dir="auto">Ready True</code> alone is no
+proof:</strong> the marker must be gone, and no pod may have an address <code dir="auto">10.85.x.x</code>.</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">clusterconfig</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-cluster-config</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">jsonpath=</span><span style="--0:#3EABAC;--1:#0B6B75">'{.spec.networking.cni.type} {.status.activeCNI}{"\n"}'</span><span style="--0:#E9F0F8;--1:#10243E">     </span><span style="--0:#A9BACF;--1:#4A5C72"># NEW NEW</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">releasemanifest</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">json</span><span style="--0:#E9F0F8;--1:#10243E"> | jq </span><span style="--0:#8DB4FF;--1:#1D4ED0">-r</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'.status.conditions[]|"\(.type) \(.status) \(.message)"'</span><span style="--0:#E9F0F8;--1:#10243E">    </span><span style="--0:#A9BACF;--1:#4A5C72"># Ready True 10/10 components installed</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">ls </span><span style="--0:#E9F0F8;--1:#10243E">/var/lib/k4all/crio-bridge-lent</span><span style="--0:#E9F0F8;--1:#10243E">                                  </span><span style="--0:#A9BACF;--1:#4A5C72"># No such file or directory</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">journalctl </span><span style="--0:#8DB4FF;--1:#1D4ED0">-b</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-u</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">k4all-crio-bridge-handover</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">--no-pager</span><span style="--0:#E9F0F8;--1:#10243E"> | tail </span><span style="--0:#8DB4FF;--1:#1D4ED0">-4</span><span style="--0:#E9F0F8;--1:#10243E">    </span><span style="--0:#A9BACF;--1:#4A5C72"># "No pod is left on CRI-O's bridge: the handover is done"</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pods</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-A</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-o</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">wide</span><span style="--0:#E9F0F8;--1:#10243E"> | grep </span><span style="--0:#3EABAC;--1:#0B6B75">' 10\.85\.'</span><span style="--0:#E9F0F8;--1:#10243E">                      </span><span style="--0:#A9BACF;--1:#4A5C72"># nothing</span></div></div><div class="ec-line"><div class="code"><span style="--0:#E9F0F8;--1:#10243E">kubectl </span><span style="--0:#E9F0F8;--1:#10243E">get</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#E9F0F8;--1:#10243E">pods</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#8DB4FF;--1:#1D4ED0">-A</span><span style="--0:#E9F0F8;--1:#10243E"> | grep </span><span style="--0:#8DB4FF;--1:#1D4ED0">-vE</span><span style="--0:#E9F0F8;--1:#10243E"> </span><span style="--0:#3EABAC;--1:#0B6B75">'Running|Completed'</span><span style="--0:#E9F0F8;--1:#10243E">                  </span><span style="--0:#A9BACF;--1:#4A5C72"># on Cilium with one node: one cilium-operator Pending, expected</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="kubectl get clusterconfig k4all-cluster-config -o jsonpath=&#x27;{.spec.networking.cni.type} {.status.activeCNI}{&quot;\n&quot;}&#x27;     # NEW NEWkubectl get releasemanifest k4all -o json | jq -r &#x27;.status.conditions[]|&quot;\(.type) \(.status) \(.message)&quot;&#x27;    # Ready True 10/10 components installedls /var/lib/k4all/crio-bridge-lent                                  # No such file or directoryjournalctl -b -u k4all-crio-bridge-handover --no-pager | tail -4    # &quot;No pod is left on CRI-O&#x27;s bridge: the handover is done&quot;kubectl get pods -A -o wide | grep &#x27; 10\.85\.&#x27;                      # nothingkubectl get pods -A | grep -vE &#x27;Running|Completed&#x27;                  # on Cilium with one node: one cilium-operator Pending, expected"><div></div></button></div></figure></div>
+<p><code dir="auto">NEW</code> is the CNI you chose. For form B with <code dir="auto">cilium</code> the bridge was not lent:
+the journal then says <code dir="auto">skipped, unmet condition check</code>.</p>
+</li>
+<li>
+<p>With <code dir="auto">calico</code>, apply your MetalLB pools again. With <code dir="auto">cilium</code>, MetalLB is
+installed only when the ingress has a dedicated IP: without it, LoadBalancer
+Services keep their old address in the status and nothing answers.</p>
+</li>
+</ol>
+<p>While the pods are on the lent bridge, no NetworkPolicy holds.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="names-and-ports-the-components-take">Names and ports the components take</h2><a class="sl-anchor-link" href="#names-and-ports-the-components-take"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Names and ports the components take”</span></a></div>
+<p>A manifest sync creates objects with fixed names, and a few fixed ports.
+An object of yours in the way stops that component. Helm refuses to install
+over an object of the same name that it did not create (<code dir="auto">… exists and cannot be imported into the current release</code>), and the API server refuses a
+port that is already allocated. The sync then waits for the component until
+<code dir="auto">componentsTimeoutMinutes</code>; from v2.7.2 <code dir="auto">k4all-upgrade status</code> shows it at
+once, as <code dir="auto">Failed:</code> with the operator's message. Delete or rename your
+object, and the operator tries again.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Taken by</th>
+<th>From</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NodePort 32323</td>
+<td>Headlamp's Service <code dir="auto">headlamp/headlamp</code>. A Service of yours on that NodePort, left from 1.x for example, stops Headlamp's Helm step: <code dir="auto">provided port is already allocated</code></td>
+<td>v2.4.0</td>
+</tr>
+<tr>
+<td>host ports 80 and 443 of the control planes</td>
+<td>Traefik, when it is the default IngressClass and has no dedicated IP</td>
+<td>v2.4.0</td>
+</tr>
+<tr>
+<td>the ingress's dedicated IP (<code dir="auto">spec.ingress.traefik.dedicatedIP</code>)</td>
+<td>Traefik's Service, from MetalLB's pool <code dir="auto">metallb-system/k4all-ingress-pool</code>. From v2.7.2 the pool does not auto-assign: only a Service that asks for the address by name gets it</td>
+<td>v2.4.0</td>
+</tr>
+</tbody>
+</table></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Names</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Namespace</td>
+<td>the namespace of each component, as the ReleaseManifest lists it: <code dir="auto">traefik</code>, <code dir="auto">headlamp</code>, <code dir="auto">hangar-system</code>, <code dir="auto">rook-ceph</code>, <code dir="auto">csi-nfs</code> (v2.7.2) and the others</td>
+</tr>
+<tr>
+<td>StorageClass</td>
+<td><code dir="auto">topolvm-provisioner</code>; with Rook <code dir="auto">ceph-rbd</code>, and <code dir="auto">ceph-cephfs</code> (v2.7.2); one per NFS entry, named after it (v2.7.2)</td>
+</tr>
+<tr>
+<td>VolumeSnapshotClass</td>
+<td><code dir="auto">ceph-rbd-snapshot</code>, <code dir="auto">ceph-cephfs-snapshot</code> (v2.7.2), <code dir="auto">nfs</code> (v2.7.2)</td>
+</tr>
+<tr>
+<td>IngressClass</td>
+<td><code dir="auto">traefik</code>, and <code dir="auto">nginx</code> for your Ingresses still on that class</td>
+</tr>
+<tr>
+<td>Ingress</td>
+<td><code dir="auto">headlamp/headlamp</code>, the dashboard route; <code dir="auto">cdi/cdi-uploadproxy</code> with Virtualization (v2.7.6)</td>
+</tr>
+<tr>
+<td>ClusterRoleBinding</td>
+<td><code dir="auto">k4all-headlamp-admin</code> (v2.7.2), for the login token's ServiceAccount <code dir="auto">headlamp/headlamp-admin</code></td>
+</tr>
+<tr>
+<td>APIService</td>
+<td><code dir="auto">v1alpha1.subresources.hangar.magesgate.com</code> (v2.7.2, Hangar's guest bridge)</td>
+</tr>
+<tr>
+<td>Ceph objects, created once</td>
+<td>CephCluster <code dir="auto">rook-ceph/rook-ceph</code>, CephBlockPools <code dir="auto">vm-pool</code> and <code dir="auto">builtin-mgr</code> (v2.7.2), CephFilesystem <code dir="auto">cephfs</code> (v2.7.2), PrometheusRule <code dir="auto">k4all-ceph-alerts</code> (v2.7.2), and the ConfigMaps <code dir="auto">k4all-rook-seeds</code> and <code dir="auto">k4all-cephcsi-*</code> (v2.7.2), all in <code dir="auto">rook-ceph</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Some components look before they take a name, and leave yours alone. A
+CephCluster that existed before k4all turned Rook on keeps its settings and
+its own Ceph image. An NFS entry whose StorageClass name
+belongs to a class k4all did not make is skipped, and the component's
+message says so.</p>
+</div><footer class="k4-foot"><p>The documentation of k4all v2.8.2, for people who run it. <a class="leaves" href="https://github.com/gpillon/k4all/issues/new">Report a mistake</a></p></footer></div></div></main></div></div></div></div></body></html>
