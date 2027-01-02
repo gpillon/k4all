@@ -227,6 +227,10 @@ _Avoid_: cluster spec, k4all config
 The one cluster-wide request to bring every node to a target release. The operator walks the path one hop at a time, and each hop one node at a time; a cluster step, if there is one, comes last.
 _Avoid_: rolling upgrade, cluster update
 
+**Upgrade level**:
+The cluster's one setting for what the operator starts by itself: nothing (`manual`, as in a new cluster), cluster patches (`components`), node patches too (`patches`), or new minors too (`all`).
+_Avoid_: upgrade mode (that is one node's), channel, auto-update
+
 **Hop request**:
 The operator asking one node for one hop, by naming that hop's release. The node accepts only the hop its own planner would take next. A cluster patch is asked for with the same annotation, on the sync node only, and is not a hop.
 _Avoid_: "target" (the target release is where the whole upgrade ends)

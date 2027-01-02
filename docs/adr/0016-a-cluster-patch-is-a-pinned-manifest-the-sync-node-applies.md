@@ -112,3 +112,12 @@ The numbers are those of #300 and of the release automation (#230).
   different releases.
 - A new installation still starts at the release of its ISO. It takes the newest
   cluster patch later, like any upgrade, and not at its first boot.
+
+## Amendment, 2026-12-31: the operator applies it
+
+The operator applies a cluster patch itself and asks no sync node, and one
+setting of the cluster says whether it starts without a person
+([ADR-0029](0029-the-operator-applies-a-release-and-one-setting-says-when.md)).
+The sync node stays the rule of the tool, for `run` and for clusters with an
+older operator. The graph, the image release, the waits and the rules for
+releases stay.
