@@ -11,8 +11,9 @@ There are two kinds of releases:
 ## How an upgrade starts
 
 **With the default settings a person starts each upgrade**, [in Headlamp](#in-headlamp) or [from the command
-line](#from-the-command-line). No node takes a release by itself. That one is there, and how this node gets its updates,
-is in `sudo k4all-upgrade status`, and in the message that `root` sees at the login on a control plane:
+line](#from-the-command-line). No node takes a release by itself. Headlamp names a new one [on every
+page](headlamp-plugin.md#when-a-new-release-is-there). That one is there, and how this node gets its updates, is also in
+`sudo k4all-upgrade status`, and in the message that `root` sees at the login on a control plane:
 
 ```text
 Updates:   started by a person

@@ -604,8 +604,8 @@ what it says. "is waiting for a lab" means that the lab run did not end, or does
 not count, and says why.
 
 **First look at the clock.** Do not promote a release now, that way or by hand,
-while clusters sync by themselves, or in the hours before. By default that is on
-Saturday, 02:30 to 04:30 in the local time of each node, and nodes installed from
+while clusters sync by themselves, or in the hours before. With `mode: auto` that is
+on Saturday, 02:30 to 04:30 in the local time of each node, and nodes installed from
 our ISOs have UTC. Around the world that is from Friday 12:30 UTC to Saturday 16:30
 UTC.
 
