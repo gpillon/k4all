@@ -68,19 +68,29 @@ fi
 # Seconds the boot menu waits before starting the default entry (60 upstream).
 BOOT_TIMEOUT="${K4ALL_ISO_BOOT_TIMEOUT:-20}"
 
-UPDATES_PARAM=""
+# What every entry of the boot menu gets. plymouth, the program of the boot screen, takes
+# all that the system writes on its console. When it waits for a key that nobody presses,
+# the boot stands still after "Switch Root..." (k4all#363): the installer runs without it.
+# systemd.show_status: without plymouth, "quiet" would hide the steps of the boot.
+KERNEL_PARAMS=(plymouth.enable=0 systemd.show_status=1)
 if [ -n "$UPDATES_IMG" ]; then
-    UPDATES_PARAM="inst.updates=hd:LABEL=${VOLID}:/images/k4all_updates.img"
+    KERNEL_PARAMS+=("inst.updates=hd:LABEL=${VOLID}:/images/k4all_updates.img")
 fi
+
+# Add to the kernel lines of a boot menu each parameter that they do not have yet.
+add_kernel_params() { # FILE COMMAND (a pattern)
+    local param
+    for param in "${KERNEL_PARAMS[@]}"; do
+        sed -i "/^[[:space:]]*$2 /{/ ${param%%=*}=/!s|\$| ${param}|}" "$1"
+    done
+}
 
 # Modify GRUB configs — kernel command lines + branding
 for grub_cfg in "${WORK_DIR}/iso/EFI/BOOT/grub.cfg" "${WORK_DIR}/iso/boot/grub2/grub.cfg"; do
     if [ -f "$grub_cfg" ]; then
         # shellcheck disable=SC2046 # a fixed path without spaces
         echo "Modifying GRUB config: $(basename $(dirname "$grub_cfg"))/$(basename "$grub_cfg")"
-        if [ -n "$UPDATES_PARAM" ]; then
-            sed -i "/^[[:space:]]*linux\(efi\)\{0,1\} /{/inst.updates/!s|$| ${UPDATES_PARAM}|}" "$grub_cfg"
-        fi
+        add_kernel_params "$grub_cfg" 'linux\(efi\)\{0,1\}'
         sed -i "s/^\([[:space:]]*set timeout=\)[0-9]*/\1${BOOT_TIMEOUT}/" "$grub_cfg"
         # Rebrand menu entries: "Install Fedora ..." → "Install K4All ..."
         sed -i "s/Install Fedora[^'\"']*/Install K4All/g" "$grub_cfg"
@@ -93,10 +103,8 @@ done
 # Modify isolinux config for BIOS boot (if present)
 ISOLINUX_CFG="${WORK_DIR}/iso/isolinux/isolinux.cfg"
 if [ -f "$ISOLINUX_CFG" ]; then
-    if [ -n "$UPDATES_PARAM" ]; then
-        echo "Modifying isolinux config..."
-        sed -i "/^[[:space:]]*append /{/inst.updates/!s|$| ${UPDATES_PARAM}|}" "$ISOLINUX_CFG"
-    fi
+    echo "Modifying isolinux config..."
+    add_kernel_params "$ISOLINUX_CFG" append
     # isolinux counts in tenths of a second
     sed -i "s/^\([[:space:]]*timeout \)[0-9]*/\1$((BOOT_TIMEOUT * 10))/" "$ISOLINUX_CFG"
     sed -i 's/Install Fedora[^[:cntrl:]]*/Install K4All/g' "$ISOLINUX_CFG"
