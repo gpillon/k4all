@@ -25,6 +25,7 @@ def red(tmp_path, checker, today, runs, since="2026-06-01T10:00:00+02:00", other
     if text:
         (tmp_path / ("last-runs-%s.json" % other)).write_text(text)
     (tmp_path / "upstream.json").write_text('{"sources": {}}')
+    (tmp_path / "take-now.json").write_text("[]")
     verdict = tmp_path / "verdict.json"
     if checker == "watch":
         run("watch", "--today", today, "--facts", tmp_path, "--verdict", verdict)

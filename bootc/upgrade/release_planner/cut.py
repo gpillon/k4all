@@ -47,7 +47,7 @@ import collections
 import os
 
 from release_planner import bot_branches, bot_owned, candidates, classifier, cluster_patches, entry
-from release_planner import given_up, in_flight, ladder, promotion, release_notes, versions
+from release_planner import given_up, in_flight, ladder, promotion, release_notes, take_now, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
 from release_planner.policy import MANIFEST, PolicyError, load_components
@@ -177,6 +177,8 @@ def read_world(facts, now, track="cluster", tags_it=True):
         pulls = _pulls(facts)
         theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now, branch)
         holds += theirs
+        if track == "cluster" and not mine:     # what main has to be tagged for waits for nothing new
+            holds += take_now.holding(pulls, now)
         holds += in_flight.branches(latest.tag, _list(facts, "branches.json"), pulls,
                                     facts.json("branch-dates.json"), now)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -412,9 +414,9 @@ def title(version):
 def closing(run_url):
     """The comment on the release pull request that the bot closes."""
     return ("The release bot closes this: its files are not the ones of the next release any more. "
-            "A release that somebody makes goes first, or `main` has nothing left that a cluster "
-            "patch ships: [the run](%s) says which. When a cluster patch can be cut again, the "
-            "cluster track opens a new pull request.\n\n"
+            "A release that somebody makes, or an update that a person asked for, goes first, or "
+            "`main` has nothing left that a cluster patch ships: [the run](%s) says which. When a "
+            "cluster patch can be cut again, the cluster track opens a new pull request.\n\n"
             "[How the cluster track cuts a cluster patch](%s)\n" % (run_url, DOCS))
 
 

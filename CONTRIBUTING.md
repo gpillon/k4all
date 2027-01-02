@@ -365,6 +365,10 @@ Helm index and of ghcr.io are what the publisher wrote. For a component that is 
 manifest or a program from GitHub only the release has a date: files that were
 replaced under it, and the images that a manifest names, have none that we read.
 
+A person can ask the bot for a younger version of a component by name. That comes in a pull
+request of its own, which the bot never merges:
+[docs/releasing.md](docs/releasing.md#take-a-version-before-it-is-7-days-old).
+
 After the run wrote the pull request it waits for the checks of that commit, up
 to 100 minutes. Then the release planner reads the pull request back from GitHub
 and makes the bump again, from `main` and from upstream's versions. The bot
@@ -424,19 +428,21 @@ of a node patch, from the branch `bot/node-track`, is merged by the bot only wit
 `nodeTrack: node-patch`:
 [docs/releasing.md](docs/releasing.md#the-bot-merges-and-tags-a-node-patch).
 
-The bot has two more kinds of pull requests:
+The bot has three more kinds of pull requests:
 
+- `bot/take-now`: versions that a person asked for before they are 7 days old. The bot
+  **never** merges it.
 - `bot/update/<component>`: an update that needs the maintainer. The bot prepares it and
   **never** merges it.
 - `bot/answers`: the maintainer's answers "Later" and "No" to those, in `holds.yaml`. The
   bot merges it when it is, byte for byte, what the answers say.
 
-Both kinds have a switch of their own. How to answer, and how to stop them:
+The last two have a switch of their own. How to answer, and how to stop them:
 [docs/releasing.md](docs/releasing.md#updates-that-need-the-maintainer).
 
 ### Your commit on a branch of the bot
 
-The bot never pushes over the commit of a person. This is true for its four kinds of branches.
+The bot never pushes over the commit of a person. This is true for all its branches.
 
 - **The pull request is open.** The bot writes nothing there any more, and does not merge it. Merge
   it yourself, or close it.

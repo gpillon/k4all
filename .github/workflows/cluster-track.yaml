@@ -1,7 +1,8 @@
 name: Cluster track
 # The facts about the last runs leave a dry run out, by this name (watch-facts/last-runs.sh
-# and status-facts.sh): it does none of the work.
-run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'Cluster track' || 'Cluster track, dry run' }}
+# and status-facts.sh): it does none of the work. So they do with a run for the components that
+# a person asked for.
+run-name: ${{ format('Cluster track{0}{1}{2}', inputs.take_now && ', a person asked for ' || '', inputs.take_now, !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false)) && ', dry run' || '') }}
 
 # The cluster track of the release automation (k4all#230): every two weeks it
 # moves the pins of the release manifest that have an in-line update, in one
@@ -21,6 +22,12 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule
 # A dispatch is a dry run unless dry_run is turned off, and on another branch than main it
 # always is. A dry run only says what it would do, and writes nothing: no pull request, no
 # comment, no tag, no issue. With dry_run off a dispatch works as on a Monday.
+#
+# With take_now a dispatch takes the components that it names, and no other ones, also when
+# their new version is younger than 7 days (release_planner/take_now.py; docs/releasing.md,
+# "Take a version before it is 7 days old"). They get a pull request of their own, from the
+# branch bot/take-now, which the bot never merges. Of the jobs below only the first three run
+# then. The clock never sets take_now.
 #
 # The rules are in the release planner, not here: which Mondays, and which of the runs of
 # one week works (release-planner.py cluster-due), what moves and what the pull request says
@@ -84,17 +91,25 @@ on:
         description: "Dry run: say what it would do, and write nothing"
         type: boolean
         default: true
+      take_now:
+        description: "Components to take now, also when their new version is younger than 7 days, as: hangar, cellar"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 cache-mode: none
 
 concurrency:
-  # A dry run has a group of its own: it would cancel a real run that waits.
-  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'cluster-track' || 'cluster-track-dry-run' }}
+  # A dry run has a group of its own: it would cancel a real run that waits. So has a run that
+  # a person asked for with take_now: a later run of the clock would cancel it while it waits.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && (inputs.take_now && 'cluster-track-take-now' || 'cluster-track') || 'cluster-track-dry-run' }}
   cancel-in-progress: false
 
 env:
+  # What a person typed. The scripts get it from here alone, and the planner refuses all that
+  # is no list of components (take_now.py).
+  TAKE_NOW: ${{ inputs.take_now }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
@@ -118,6 +133,15 @@ jobs:
         with:
           fetch-depth: 0   # when each track's workflow came to main
           persist-credentials: false
+
+      - name: Can the track take the components that a person asked for
+        # Before anything else: a name that is wrong is red, and nothing is written.
+        if: ${{ inputs.take_now }}
+        run: |
+          set -o pipefail
+          python3 -m pip install --user --quiet pyyaml
+          python3 bootc/upgrade/release-planner.py cluster-bump names --take-now "$TAKE_NOW" |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Is this one of its Mondays, and is its work not done yet
         id: due
@@ -143,6 +167,7 @@ jobs:
           python3 -m pip install --user --quiet pyyaml 'jsonschema>=4.18'
           mkdir -p facts/charts bump
           bash bootc/upgrade/watch-facts/upstream.sh facts || echo "::warning::upstream.sh failed"
+          bash bootc/upgrade/take-now-facts.sh facts || echo "::warning::take-now-facts.sh failed"
           echo "HELM=$(sed -n 's/^ARG HELM_VERSION=//p' bootc/Containerfile)" >> "$GITHUB_ENV"
 
       - name: Set up Helm (the version the image ships)
@@ -155,7 +180,8 @@ jobs:
         if: steps.due.outputs.due == 'true'
         run: |
           python3 bootc/upgrade/release-planner.py cluster-bump candidate \
-            --today "$TODAY" --facts facts --manifest facts/candidate.yaml &&
+            --today "$TODAY" --facts facts --take-now "$TAKE_NOW" \
+            --manifest facts/candidate.yaml &&
           python3 bootc/upgrade/release-planner.py chart-pins plan \
             --old "$MANIFEST" --new facts/candidate.yaml > facts/charts/plan.json &&
           bash bootc/upgrade/chart-facts.sh facts/charts/plan.json facts/charts ||
@@ -169,8 +195,9 @@ jobs:
           set -o pipefail
           status=0
           python3 bootc/upgrade/release-planner.py cluster-bump decide \
-            --today "$TODAY" --facts facts --output bump --run-url "$RUN_URL" \
-            --verdict bump/verdict-bump.json | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+            --today "$TODAY" --facts facts --take-now "$TAKE_NOW" --output bump \
+            --run-url "$RUN_URL" --verdict bump/verdict-bump.json |
+            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           if [ -f bump/bump.json ]; then echo "decided=true" >> "$GITHUB_OUTPUT"; fi
           if [ -f bump/k4all-release.yaml ]; then
             git diff --no-index -- "$MANIFEST" bump/k4all-release.yaml | tee bump/bump.diff || true
@@ -260,6 +287,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       WRITTEN: ${{ needs.pull-request.outputs.head }}
+      BOT_BRANCH: ${{ inputs.take_now && 'bot/take-now' || 'bot/cluster-track' }}
       # kind-e2e stops after 90 minutes; most runs end in 25. New tries of a
       # check that could not download something (k4all#398) have to fit in too.
       WAIT_MINUTES: 100
@@ -293,6 +321,7 @@ jobs:
           status=0
           python3 bootc/upgrade/release-planner.py bot-owned judge \
             --now "$(date -u +%FT%TZ)" --facts facts --written "$WRITTEN" \
+            --take-now "$TAKE_NOW" \
             --decision decision.json --verdict verdict/verdict-bot-owned.json |
             tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo "decision=$(jq -c . decision.json)" >> "$GITHUB_OUTPUT"
@@ -310,8 +339,9 @@ jobs:
   merge:
     name: merge
     needs: bot-owned
-    # Also when the verdict is red: the comment has to say why.
-    if: ${{ !cancelled() && needs.bot-owned.outputs.decision != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    # Also when the verdict is red: the comment has to say why. Never for what a person asked
+    # for: a person merges that, and its text says so.
+    if: ${{ !cancelled() && !inputs.take_now && needs.bot-owned.outputs.decision != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
@@ -361,8 +391,9 @@ jobs:
   release:
     name: release
     needs: [bump, merge]
-    # Also when they are red: what is on main is there all the same.
-    if: ${{ !cancelled() && needs.bump.outputs.due == 'true' }}
+    # Also when they are red: what is on main is there all the same. Not in a run for what a
+    # person asked for: a release now would come without it.
+    if: ${{ !cancelled() && !inputs.take_now && needs.bump.outputs.due == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -656,8 +687,9 @@ jobs:
     needs: [bump, pull-request, bot-owned, merge, release, release-pull-request, release-owned, cut]
     # Not when it had nothing to do: a run that checked nothing must not close the
     # issue. A bump job that died says nothing about the day. The issue
-    # is about the runs that write, so a dry run does not touch it.
-    if: ${{ !cancelled() && needs.bump.outputs.due != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    # is about the runs that write, so a dry run does not touch it. Nor does a run for what a
+    # person asked for: that person looks at it, and it knows nothing of the last Monday.
+    if: ${{ !cancelled() && !inputs.take_now && needs.bump.outputs.due != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -42,6 +42,7 @@ class Track(Upstream):
         self.edit(MANIFEST, 'version: "0.46.0"\n', 'version: "0.46.0"\n'
                   "      repo: https://example.org\n      chart: headlamp\n")
         (path / "charts").mkdir()
+        (path / "take-now.json").write_text("[]")
         self.last_run("2026-12-20T05:50:00Z")
 
     def last_run(self, *times):
@@ -1113,7 +1114,7 @@ class GitHub:
             (bump / "k4all-release.yaml").write_text(manifest or good_manifest)
         return bump
 
-    def run(self, *args, **kwargs):
+    def run(self, *args, take_now="", **kwargs):
         """bot-pull-request.sh with a ``bump`` of these arguments; (process, its
         verdict's red reasons or None)."""
         bump, checkout = self.bump(*args, **kwargs), self.path / "checkout"
@@ -1122,8 +1123,8 @@ class GitHub:
         verdict.unlink(missing_ok=True)
         self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
         proc = subprocess.run(["bash", os.path.join(UPGRADE, "bot-pull-request.sh"), bump, verdict],
-                              cwd=checkout, env=self.env, capture_output=True, text=True,
-                              check=False)
+                              cwd=checkout, env=dict(self.env, TAKE_NOW=take_now),
+                              capture_output=True, text=True, check=False)
         return proc, json.loads(verdict.read_text())["red"] if verdict.exists() else None
 
     def pulls(self):

@@ -32,7 +32,7 @@ import test_release_planner_guest_escapes as escape_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
 from release_planner import (classifier, cut, in_flight, modules_of, promotion, site,
-                             status, status_html, status_texts, watch_checks)
+                             status, status_html, status_texts, take_now, watch_checks)
 from release_planner.commands import watch
 from release_planner.facts import Facts
 from release_planner.policy import POLICY, load_policy
@@ -4303,6 +4303,8 @@ def what_the_track_says():
         "draft": in_flight.drafts("v2.8.2", ["v2.8.3"], {"v2.8.3": day}, now)[0].why,
         "tag": in_flight.entry("v2.8.3", False, day, now).why,
         "pull-request": in_flight.pulls("v2.8.2", [], [(pull, ["v2.8.3"])], now)[0][0].why,
+        "asked-for": take_now.holding([(dict(pull, author=classifier.RELEASE_BOT, headRef=take_now.BRANCH),
+                                        None)], now)[0].why,
         "branch": in_flight.branches("v2.8.2", ["release/v2.8.3"], [], {"release/v2.8.3": day}, now)[0].why,
         "node-change": cut._for_another_class(node, now).why,
         "next-minor": cut._after_a_given_up_minor(

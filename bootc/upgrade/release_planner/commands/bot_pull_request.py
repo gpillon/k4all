@@ -40,16 +40,20 @@ else it stays as it is, a line says so, and the new pull request comes from the
 next free name (release_planner/bot_branches.py). A pull request that somebody
 else opened from such a branch is red, and changes nothing else.
 
+With --take-now NAMES, the components that a person asked for, it is about another pull
+request, from the branches bot/take-now, bot/take-now.2 and so on
+(release_planner/take_now.py). That one is never closed here: a person asked for it.
+
 With --dry-run it prints no decision, but says in words what the release bot would do.
 """
 
 import json
 import os
 
-from release_planner import REPO, bot_branches, error, verdict
+from release_planner import REPO, bot_branches, error, take_now, verdict
 from release_planner.bot_owned import BRANCH, FRAGMENT, stops
 from release_planner.facts import FactError, Facts
-from release_planner.policy import POLICY, PolicyError, load_auto_merge
+from release_planner.policy import POLICY, PolicyError, load_auto_merge, load_policy
 
 HELP = "decide what to do with the pull request of the cluster track"
 TITLE = "Pull request of the cluster track"
@@ -64,6 +68,8 @@ def add_arguments(parser):
     parser.add_argument("--bump", required=True, metavar="FILE")
     parser.add_argument("--github", required=True, metavar="DIR",
                         help="what GitHub has of the bot's branches")
+    parser.add_argument("--take-now", default="", metavar="NAMES",
+                        help="the components that a person asked for")
     parser.add_argument("--verdict", metavar="FILE",
                         help="also write the verdict there, for the issue command")
     parser.add_argument("--dry-run", action="store_true",
@@ -72,14 +78,16 @@ def add_arguments(parser):
                         help="the repository with the switch of the merge (default: this one)")
 
 
-def decide(bump, pulls, branches):
-    """(the decision, red reasons, lines). pulls, branches: of bot_branches.read()."""
+def decide(bump, pulls, branches, asked=()):
+    """(the decision, red reasons, lines). pulls, branches: of bot_branches.read(). asked: the
+    components of `take_now`."""
     decision = {"action": "none", "number": None, "head": None, "branch": None,
                 "stopAutoMerge": False, "fragment": FRAGMENT, "comment": ""}
     red, lines, pull = bot_branches.strangers(pulls), [], bot_branches.own(pulls)
     if pull is None:
         if bump["title"]:
-            branch, head, lines = bot_branches.free(BRANCH, pulls, branches)
+            branch, head, lines = bot_branches.free(take_now.BRANCH if asked else BRANCH, pulls,
+                                                    branches)
             decision.update(action="create", branch=branch, head=head)
         return decision, red, lines
     decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
@@ -91,39 +99,47 @@ def decide(bump, pulls, branches):
                                 % (pull["number"], ", ".join(others))], []
     if bump["title"]:
         decision.update(action="update", stopAutoMerge=pull["autoMerge"])
+    elif asked:
+        return decision, red, ["Nothing of what this run was asked for moves now, and #%d stays as "
+                               "it is. Close it when nobody wants it any more" % pull["number"]]
     elif not bump["red"]:
         stopped = stops(pull["draft"], pull["labels"], pull["reviews"])
         if stopped:
             return decision, red, ["Nothing is left to move, but somebody stopped #%d (%s): it "
                                    "stays open until a person closes it"
                                    % (pull["number"], ", ".join(stopped))]
-        decision.update(action="close", comment=CLOSED)
+        decision.update(action="close", comment=bump.get("closing") or CLOSED)
     return decision, red, []
 
 
-def would(decision, merges):
-    """What a run that is no dry run would do, in one line. merges: the switch autoMerge."""
+def would(decision, merges, asked=()):
+    """What a run that is no dry run would do, in one line. merges: the switch autoMerge. asked:
+    the components of `take_now`."""
     text = WOULD[decision["action"]]
     if "%s" in text:
         text %= decision["number"]
     if decision["action"] in ("create", "update"):
         text += ", waits for its checks, and " + (
-            "merges it when it is bot-owned and nobody stopped it" if merges else
+            "leaves the merge to a person, whatever `autoMerge` says: a person asked for these "
+            "versions" if asked else "merges it when it is bot-owned and nobody stopped it" if merges else
             "leaves the merge to a person: `autoMerge` in `%s` is not `bot-owned`" % POLICY)
-    return ("This is a dry run, and nothing is changed. Without it the release bot %s. To do that: "
-            "`gh workflow run cluster-track.yaml --ref main -f dry_run=false`" % text)
+    return ("This is a dry run, and nothing is changed. Without it the release bot %s. To do that: %s"
+            % (text, take_now.again(asked) if asked else
+               "`gh workflow run cluster-track.yaml --ref main -f dry_run=false`"))
 
 
 def run(args):
     try:
+        policy = os.path.join(args.repo, POLICY)
+        asked = take_now.names(args.take_now, load_policy(policy)) if args.take_now else ()
         with open(args.bump, encoding="utf-8") as fh:
             decision, red, lines = decide(json.load(fh), *bot_branches.read(
-                Facts(args.github, None, None)))
+                Facts(args.github, None, None)), asked)
         if args.dry_run:
-            lines = [would(decision, load_auto_merge(os.path.join(args.repo, POLICY)))] + lines
+            lines = [would(decision, load_auto_merge(policy), asked)] + lines
     except (OSError, ValueError, KeyError, TypeError, AttributeError, FactError,
-            PolicyError) as exc:
-        why = str(exc) if isinstance(exc, FactError) else (
+            PolicyError, take_now.AskedError) as exc:
+        why = str(exc) if isinstance(exc, (FactError, take_now.AskedError)) else (
             "cannot read the bump, the open pull requests or the policy: %r" % exc)
         error(why)
         if args.verdict:

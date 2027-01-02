@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The branches of the release bot's pull requests: bot/cluster-track, bot/release,
-bot/update/COMPONENT and bot/answers.
+"""The branches of the release bot's pull requests: bot/cluster-track, bot/take-now,
+bot/release, bot/update/COMPONENT and bot/answers.
 
 A pull request that somebody closed leaves its branch. When a person has pushed a commit to it,
 the bot never writes there again (k4all#396): the next one comes from NAME.2, and so on. A dot,

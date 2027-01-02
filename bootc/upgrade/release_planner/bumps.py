@@ -77,16 +77,18 @@ read_rows = _rows       # for the release notes
 
 class Candidates:
     """The upstream versions of one policy entry. digests: {pin: digest} of
-    its images that are pinned by digest."""
+    its images that are pinned by digest. now: a person asked for it, so every
+    version is old enough (take_now.py)."""
 
-    def __init__(self, entry, sources, today, digests=None):
+    def __init__(self, entry, sources, today, digests=None, now=False):
         self.entry = entry
         self.digests = digests or {}
         self.images = {pin: _rows(sources, "oci:" + pin) for pin in self.digests}
         # A version counts once 7 full days passed at the start of today:
         # only the date is known, so never less than 7 days.
-        self.newest_date = (datetime.datetime.combine(today, datetime.time())
-                            - datetime.timedelta(days=MINIMUM_AGE_DAYS))
+        self.start = datetime.datetime.combine(today, datetime.time())
+        self.newest_date = (datetime.datetime.max if now else
+                            self.start - datetime.timedelta(days=MINIMUM_AGE_DAYS))
         self.rows = _rows(sources, entry.source, "" if entry.releases else entry.tag_prefix,
                           entry.final)
         self.tags = {str(row.get("version")): row for row in sources[entry.source]["versions"]}
@@ -98,6 +100,10 @@ class Candidates:
         if version.newest <= self.newest_date:
             return None
         return TOO_YOUNG if version.date > self.newest_date else "its chart or image is " + TOO_YOUNG
+
+    def age(self, version):
+        """The full days that count for the 7-day rule."""
+        return max((self.start - version.newest).days, 0)
 
     def _taken(self, key):
         """(source, row) of each thing that the pins take at the version ``key``:
@@ -248,10 +254,11 @@ def _pinned(pins):
     return keys.pop()
 
 
-def _check(entry, components, sources, today):
+def _check(entry, components, sources, today, now):
     """(moves, out of line) of an entry. moves: [(group, update, why it is too
-    young or None)]."""
-    candidates = Candidates(entry, sources, today, read_digests(components, entry))
+    young or None)]. now: as for Candidates; then an update in line has its age
+    too, and the versions of its line, for the holds."""
+    candidates = Candidates(entry, sources, today, read_digests(components, entry), now)
     pins, steps = read_pins(components, entry), read_steps(components, entry)
     app_pins = read_app_pins(components, entry)
     moves, out = [], []
@@ -259,6 +266,9 @@ def _check(entry, components, sources, today):
     def in_line(group, pinned, some_pins, line, app_pins=()):
         version = line.best or line.young
         update = _update(entry, candidates, pinned, some_pins, version, app_pins)
+        if now:
+            update.update(age=candidates.age(version),
+                          versions=[number(each.key) for each in line.versions])
         moves.append((group, dict(update, since=write_date(line.since)),
                       candidates.too_young(version)))
 
@@ -291,14 +301,15 @@ def _check(entry, components, sources, today):
     return moves, out
 
 
-def decide(policy, components, sources, today):
-    """The output of `bump` (commands/bump.py documents it)."""
+def decide(policy, components, sources, today, now=()):
+    """The output of `bump` (commands/bump.py documents it). now: the names of the entries
+    for which the age does not count."""
     groups, blocked = collections.OrderedDict(), {}
     doc = {"inLine": [], "outOfLine": [], "notYet": [], "errors": [], "checked": []}
     for entry in policy:
         groups.setdefault(entry.group, [])
         try:
-            moves, out = _check(entry, components, sources, today)
+            moves, out = _check(entry, components, sources, today, entry.name in now)
             doc["checked"].append({"name": entry.name,
                                    "version": read_pins(components, entry)[0][1]})
         except (CheckError, PinError) as exc:

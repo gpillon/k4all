@@ -205,6 +205,7 @@ WAITS = (
     ("draft", r"v\S+ is a draft release"),
     ("tag", r"releases\.yaml on main lists v"),
     ("pull-request", r"#\d+ is an open release pull request"),
+    ("asked-for", r"#\d+ has versions that a person asked for"),
     ("branch", r"the branch \S+ is there: somebody prepares a release"),
     ("node-change", r"no cluster patch may be cut: #\d+ is `class: "),
     ("next-minor", r"no cluster patch may be cut: v\S+ was given up"),

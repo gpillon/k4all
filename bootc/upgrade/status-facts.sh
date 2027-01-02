@@ -135,8 +135,10 @@ failed_jobs() {
   jq -e 'select(.runs != [])' <<< "${runs}"
 }
 
-# The runs of a list that are no dry run: the name of a dry run says it.
-real='select((.display_title // "") | endswith(", dry run") | not)'
+# The runs of a list that did the work of their workflow: no dry run, and none of the cluster
+# track for the components that a person asked for. The name of a run says it.
+real='select((.display_title // "") | endswith(", dry run") | not)
+  | select((.display_title // "") | startswith("Cluster track, a person asked for ") | not)'
 
 # runs WORKFLOW: since when it is on main, and its last runs there. A run of
 # another branch is somebody's experiment, and a dry run of the cluster track did

@@ -2,7 +2,8 @@
 # Facts of the watch and of the two tracks: when each of them, and the
 # promotion, last ran on main, as last-runs-{watch,cluster,node,promotion}.json in the
 # directory $1 (release_planner/last_runs.py). A dry run of a track did none of
-# its work, so it is no run here: its name says it. A file is there only when its fetch
+# its work, so it is no run here: its name says it. Nor is one for the components that a
+# person asked for (take_now of cluster-track.yaml). A file is there only when its fetch
 # succeeded. Needs the history of main, and GH_TOKEN with actions: read.
 set -uo pipefail
 
@@ -19,6 +20,7 @@ fetch() {
       jq -e --arg since "${since}" \
         '{since: $since, runs: [.workflow_runs[]
            | select((.display_title // "") | endswith(", dry run") | not)
+           | select((.display_title // "") | startswith("Cluster track, a person asked for ") | not)
            | {created_at, event, conclusion}]}' \
         > "${file}.part"; then
     mv "${file}.part" "${file}"
