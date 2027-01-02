@@ -255,6 +255,11 @@ KUBE_VIP_SETTLED = "settled"
 # the filesystem of the manifest, so that each move is one rename.
 KUBE_VIP_ASIDE = "/etc/kubernetes/kube-vip.yaml.k4all-aside"
 API_ADDRESS_SECONDS = 15
+# How long the pods of a node that reboots go on after the API says that they
+# are not ready (Upgrader.leave_services): kube-proxy and Cilium on the other
+# nodes follow at once, and Traefik reads its backends every 2 s at most
+# (providersThrottleDuration).
+LEAVE_SERVICES_SECONDS = 5
 # The last steps of the bootstrap node's first boot: deploy-operator.sh is
 # through, and no pod is left on the bridge CRI-O lent (k4all-utils).
 OPERATOR_DEPLOYED = "/opt/k4all/operator-deployed.done"
@@ -2131,9 +2136,9 @@ def instance_config_before_kubeadm(host):
         return False
 
 
-def kubectl(host, kubeconfig, args, check=True, input_text=None):
+def kubectl(host, kubeconfig, args, check=True, input_text=None, timeout=None):
     return host.run(["kubectl", "--kubeconfig", host.path(kubeconfig)] + args,
-                    check=check, input_text=input_text)
+                    check=check, input_text=input_text, timeout=timeout)
 
 
 def kubectl_json(host, kubeconfig, args):
@@ -2184,6 +2189,24 @@ def node_ready(node):
         if cond.get("type") == "Ready":
             return cond.get("status") == "True"
     return False
+
+
+def ready_pods_of_services(pods):
+    """The Ready pods among ``pods`` that can be behind a Service: all but
+    the static ones, which are the control plane's own."""
+    return [pod for pod in pods if node_ready(pod) and MIRROR_ANNOTATION
+            not in (pod["metadata"].get("annotations") or {})]
+
+
+def not_ready_now(pod, now):
+    """``pod`` with the condition Ready False since ``now`` (UTC), as the
+    node controller of Kubernetes writes it for a lost node."""
+    pod = json.loads(json.dumps(pod))
+    for cond in pod["status"]["conditions"]:
+        if cond["type"] == "Ready":
+            cond.update(status="False",
+                        lastTransitionTime=now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return pod
 
 
 K4ALL_BOOTSTRAP_PREFIX = "kube-bootstrap-"     # set-hostname.sh
@@ -5865,7 +5888,10 @@ class Upgrader:
         CRI-O tears a pod's network down before it stops its containers;
         with the CNI agent stopping at the same time that teardown failed
         for 27 of about 40 pods on a lab VM, and their containers were left to
-        the reboot. The reboot waits at most twice podStopMaxSeconds."""
+        the reboot. The reboot waits at most twice podStopMaxSeconds.
+
+        Between the kubelet and the pods, the pods leave their Services:
+        leave_services."""
         host = self.host
         most = pod_stop_max_seconds(self.cfg)
         self.give_api_address()
@@ -5875,6 +5901,7 @@ class Upgrader:
         # and the reboot goes on.
         self._best_effort(["systemctl", "stop", "kubelet"], 120)
         put_kube_vip_back(host)     # nothing starts it before the next boot
+        self.leave_services()
         plan = self._pod_stop_plan(most)
         if not plan:
             return
@@ -5900,6 +5927,67 @@ class Upgrader:
                 "".join("%d %s\n" % (seconds, pod) for seconds, pod, _, _ in group))
             if got is not None:
                 self._report_pod_stops(group, got.stdout)
+
+    def leave_services(self):
+        """Before a reboot, with the kubelet stopped and the pods still
+        running: take this node's pods out of their Services, so that the
+        other nodes send no more requests there (k4all#376).
+
+        A drain leaves the pods of DaemonSets, Traefik's among them, and
+        without a kubelet nothing tells the API that they stop. They stayed
+        ready endpoints until Kubernetes counted the node as lost, about
+        50 s later. It then writes that they are not ready; this writes the
+        same, earlier. Nobody has to take it back: a kubelet that starts, in
+        either image or because the reboot failed, writes how its pods are (a
+        pod with a readiness probe after the probe's first success).
+        While it runs it does so at once, so this comes after its stop.
+
+        Best effort, as all of stop_pods: it never stops the reboot."""
+        try:
+            why = self._leave_services()
+        except Exception as exc:  # pylint: disable=broad-except
+            why = short_message(exc)[-200:]
+        if why:
+            self.host.log("before the reboot: pods of this node can stay in "
+                          "their Services until Kubernetes counts it as lost: "
+                          "%s" % why)
+
+    def _leave_services(self):
+        """None when no Service has a pod of this node, or nobody else is
+        there to ask it; else why not."""
+        host, kc = self.host, self._kubeconfig()
+        if not kc:
+            return None             # in no cluster
+
+        def read(*what):
+            return json.loads(kubectl(
+                host, kc, ["get"] + list(what)
+                + ["-o", "json", "--request-timeout=5s"], timeout=15).stdout)["items"]
+        # Only a bootstrap node can be alone (_single_node). One whose
+        # admin.conf is gone may not list the Nodes, and does not look.
+        if self._role() == "bootstrap" and kc == ADMIN_KUBECONFIG \
+                and len(read("nodes")) <= 1:
+            return None
+        pods = ready_pods_of_services(read(
+            "pods", "-A", "--field-selector", "spec.nodeName=" + self._node_name()))
+        if not pods:
+            return None
+        # `replace`, not `patch`: that one reads pods/status first, which a
+        # kubelet.conf may write but not read.
+        got = kubectl(host, kc, [
+            "replace", "--subresource=status", "--validate=false",
+            "--request-timeout=5s", "-f", "-"], check=False, timeout=15,
+            input_text=json.dumps({"apiVersion": "v1", "kind": "List", "items": [
+                not_ready_now(pod, host.utcnow()) for pod in pods]}))
+        done = len((got.stdout or "").splitlines())     # one line for each pod
+        if done:
+            host.log("before the reboot: %d pods of this node leave their "
+                     "Services; they stop in %d s" % (done, LEAVE_SERVICES_SECONDS))
+            host.sleep(LEAVE_SERVICES_SECONDS)
+        if got.returncode != 0:
+            return "%d of %d pods: %s" % (len(pods) - done, len(pods), short_message(
+                got.stderr or "kubectl rc=%d" % got.returncode)[-200:])
+        return None
 
     def give_api_address(self):
         """Before a reboot: give the API address to another control plane,
