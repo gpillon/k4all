@@ -466,9 +466,10 @@ or one (`lab-2node`), or [three control planes](#three-control-planes) (`lab-3co
    `generate_join.sh` on the control plane, `join_cluster.sh` on the worker;
 4. when all nodes are Ready, it runs the node checks of the VM test on each.
 
-Some installers stand still for ever where their console says `Starting
-initrd-switch-root.service - Switch Root...`. That is rare, and its cause is not
-known. When a node's console ends there for 5 minutes, the lab
+The installers of the tests run without plymouth, the program of the boot screen. With it, some
+installers stood still for ever where their console says `Starting
+initrd-switch-root.service - Switch Root...` ([#363](https://github.com/gpillon/k4all/issues/363)).
+The lab still looks for it. When a node's console ends there for 5 minutes, the lab
 presses one key on the VM's keyboard. If the console does not go on within a minute, the lab
 switches that VM off and installs the node again on a new disk, once. If that
 install stands still too, the run is red and names it. An install that fails in
