@@ -420,7 +420,7 @@ components:
       "0.1": >-
         the control planes and the nodes of your hosted clusters have images of
         their own, for the Kubernetes version of each cluster
-    pins: [cloister.version, cloister-engine.version, ghcr.io/kalik1/cloister-headlamp-plugin]
+    pins: [cloister.version, cloister-engine.version, cloister-boot.version, ghcr.io/kalik1/cloister-headlamp-plugin]
 
   galleria:
     source: github:kalik1/galleria

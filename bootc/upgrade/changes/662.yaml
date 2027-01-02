@@ -1,3 +1,0 @@
-class: node
-preReboot: false
-summary: "An update waits while the k4all-operator tries its own new version again, and stops only after the last try."

@@ -1,3 +1,0 @@
-class: node
-preReboot: true
-summary: "While a node reboots in an upgrade, the other nodes no longer send Ingress requests to it."

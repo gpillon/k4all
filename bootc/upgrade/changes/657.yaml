@@ -1,3 +1,0 @@
-class: node
-preReboot: true
-summary: "Updates start when a person asks for them. A cluster with the default settings takes this release by itself, as the last one."

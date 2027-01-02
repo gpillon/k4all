@@ -855,3 +855,21 @@ releases:
       on v2.8.3 gets the components of v2.8.4 too: first do what the notes of
       v2.8.4 say. Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45 are unchanged,
       and the hop runs no kubeadm.
+  - version: v2.8.6
+    kind: patch
+    # THE REHEARSAL of v2.8.6, on a branch test/...: the release gets its own
+    # entry on main. minFrom is v2.8.5, whose upgrade tool does new work before
+    # the reboot (#571, #595, #636). This one's does too (#579, #596, #597,
+    # #628, #657), so the next release has minFrom v2.8.6.
+    minFrom: v2.8.5
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # It brings the operator v0.9.0, the k4all add-on for Headlamp, Hangar,
+    # Cellar and Cloister.
+    syncManifest: true
+    notes: >-
+      A rehearsal of k4all v2.8.6, not a release: it is made to be tried on test
+      clusters, with a test build of k4all-operator v0.9.0 and of Cloister
+      v0.2.0. Each node reboots once, into a new image. Kubernetes 1.36.8,
+      CRI-O 1.36 and Fedora 45 are unchanged, and the hop runs no kubeadm.

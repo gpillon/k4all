@@ -1,0 +1,9 @@
+# The test builds that the rehearsal of k4all v2.8.6 pins (docs/releasing.md, "A rehearsal
+# with a test build"). Only a branch test/... has this file.
+test-pins:
+  - component: k4all-operator
+    version: v0.9.0-alpha.327.1
+    reason: the lab tries k4all v2.8.6 with the operator that becomes v0.9.0
+  - component: cloister
+    version: v0.2.0-rc.1
+    reason: the lab tries k4all v2.8.6 with the Cloister that becomes v0.2.0

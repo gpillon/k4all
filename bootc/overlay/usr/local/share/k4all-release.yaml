@@ -1130,7 +1130,7 @@ spec:
               - name: cellar-plugin
                 mountPath: /cellar-plugin
           - name: cloister-plugin
-            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.5
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.2.0-rc.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1476,7 +1476,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.5"   # same tag as k4all-operator
+      version: "v0.9.0-alpha.327.1"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1520,7 +1520,7 @@ spec:
     # exists, and keeps the CRDs of both files (ADR-0015).
     cloister-engine:
       type: manifest
-      version: "v0.1.5"   # same tag as cloister
+      version: "v0.2.0-rc.1"   # same tag as cloister
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-engine.yaml"
       featureGate: cloister
       dependsOn:
@@ -1539,11 +1539,25 @@ spec:
     # machines is not in the file.
     cloister:
       type: manifest
-      version: "v0.1.5"
+      version: "v0.2.0-rc.1"
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-cluster.yaml"
       featureGate: cloister
       dependsOn:
         - cloister-engine
+      custom: {}
+
+    # The boot server of Cloister for physical machines, and a list of the
+    # machines that started from it (features.cloister.bootServer.enabled, gate
+    # cloisterBootServer: k4all-operator v0.9.0 and later, k4all v2.8.6). It
+    # runs with or without hosted clusters. dependsOn: with both turned off at
+    # once, the boot server goes first.
+    cloister-boot:
+      type: manifest
+      version: "v0.2.0-rc.1"   # same tag as cloister
+      source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-boot-alone.yaml"
+      featureGate: cloisterBootServer
+      dependsOn:
+        - cloister
       custom: {}
 
     # --- GitOps ---
@@ -1837,7 +1851,8 @@ spec:
       # external: its operating system is left alone (k4all-operator#308). The
       # status says what the operator does while it does it. The CRDs change in
       # their texts, and in one more state of a network change (RevertFailed).
-      version: "v0.8.5"
+      # v0.9.0-alpha.327.1: the test build of v0.9.0, for the rehearsal of k4all v2.8.6.
+      version: "v0.9.0-alpha.327.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
