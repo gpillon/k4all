@@ -1859,6 +1859,27 @@ spec:
       # external: its operating system is left alone (k4all-operator#308). The
       # status says what the operator does while it does it. The CRDs change in
       # their texts, and in one more state of a network change (RevertFailed).
+      # v0.9.0 (k4all v2.8.6): a NodeJoinRequest brings a node in: it makes the
+      # command for a worker or a control plane, the volume with a profile, and
+      # the installation of a machine that waits in Cloister (k4all#554,
+      # k4all#555, k4all#560, k4all#561). Cloister's boot server has a gate of
+      # its own, and runs without hosted clusters (k4all#559).
+      # spec.ingress.domain is the domain of the dashboard's name
+      # (k4all-operator#131). The operator, its Jobs and CDI download through
+      # spec.proxy (k4all#564). features.ovsCni can be turned off: node by node,
+      # and not while something uses it (k4all-operator#181). Every Cilium
+      # leaves Multus's configuration alone (k4all-operator#180) and gives new
+      # pods their network faster after a boot (k4all#377). Another control
+      # plane takes the API address before a node's network changes
+      # (k4all-operator#183). The images of a hop and of the components are on
+      # the nodes before anything stops for them (k4all#356,
+      # k4all-operator#226). The CRDs in a chart's crds/ follow the chart
+      # (k4all-operator#189). Succeeded means that the cluster has the release's
+      # manifest (k4all#553), and nothing older is applied over a newer version
+      # that runs (k4all-operator#201). A new operator that does not get Ready
+      # goes back to the one before it (k4all-operator#309). A VMI without a
+      # VirtualMachine holds the drain of its node. One new CRD,
+      # NodeJoinRequest; the others get optional fields only.
       version: "v0.8.5"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
