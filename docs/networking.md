@@ -621,9 +621,10 @@ Make a backup first. Each step restarts all agents: read [what stops meanwhile](
 With 1.18 Cilium starts on every Linux that k4all has. Now make the backup, or take the bridge. Later you can
 [hand Cilium to k4all](#to-hand-cilium-to-k4all-from-v271).
 
-- **With Cilium's Gateway API on**, 1.17 and 1.18 each name the version of the CRDs that they need:
-  [1.17](https://docs.cilium.io/en/v1.17/network/servicemesh/gateway-api/gateway-api/),
-  [1.18](https://docs.cilium.io/en/v1.18/network/servicemesh/gateway-api/gateway-api/). Install these before the step.
+- **With Cilium's Gateway API on**, 1.17 names the version of the CRDs that it needs, to install before the step:
+  [1.17](https://docs.cilium.io/en/v1.17/network/servicemesh/gateway-api/gateway-api/). 1.18 works with the CRDs that
+  k4all installs, but its operator starts only when TLSRoute `v1alpha2` is served: run the command in point 3 of
+  [the hand-over](#to-hand-cilium-to-k4all-from-v271) before the step to 1.18.
 - **A node has Linux 7.2 or later already, and Cilium 1.16 or 1.17?** Its agent does not start, and the steps do not
   repair it, because 1.17 does not start either. After a restore, do the steps on the old cluster, make a new backup, and
   restore that one. When there is no old cluster, or it has such a Linux too, open an
@@ -635,8 +636,8 @@ With 1.18 Cilium starts on every Linux that k4all has. Now make the backup, or t
 every node**, two nodes at a time, once for each step. From 1.18 or 1.19 there
 are two steps: a 1.19 that the release names, then the version of the release.
 Read [what stops meanwhile](#what-stops-while-the-network-restarts), and do it
-in a quiet hour. Tested is only the hand-over of a Cilium that has the version
-of the release already, on one node.
+in a quiet hour. Tested, each on one node: the hand-over of a Cilium that has
+the version of the release already, and of Cilium 1.18 with the Gateway API on.
 
 **k4all does not bring the old version back.** `Unmanaged` again only makes it
 leave Cilium alone, with the version and the values that it has then.
@@ -651,9 +652,10 @@ leave Cilium alone, with the version and the values that it has then.
    `spec.componentOverrides.cilium.values`. Leave out `k8sServiceHost` and
    `k8sServicePort`: k4all finds them itself, as in the table above.
 3. Only with `networking.cni.cilium.gatewayAPI: true` and a Cilium older than
-   1.19: the operator of Cilium 1.19, the first step, does not start next to the
-   Gateway API of k4all. It asks for TLSRoute `v1alpha2`, which the CRD names
-   but does not serve. Serve it until Cilium has the version of the release:
+   1.19: the operators of Cilium 1.18 and of 1.19, the first step, do not start
+   next to the Gateway API of k4all. They ask for TLSRoute `v1alpha2`, which the
+   CRD names but does not serve. Serve it until Cilium has the version of the
+   release:
 
    ```bash
    kubectl patch crd tlsroutes.gateway.networking.k8s.io --type=json -p '[
