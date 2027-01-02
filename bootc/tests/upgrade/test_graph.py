@@ -261,10 +261,12 @@ def missing_tag(tag):
 def shipped_tool(tag, tmp_path):
     """k4all-upgrade as release ``tag`` ships it, from git (missing_tag
     without the tag)."""
+    # On this branch only: v2.8.6 is a rehearsal too, and has a branch and no tag.
+    ref = "origin/test/v2.8.6" if tag == "v2.8.6" else tag
     try:
         text = subprocess.run(
             ["git", "-C", REPO, "show",
-             "%s:bootc/overlay/usr/local/bin/k4all-upgrade" % tag],
+             "%s:bootc/overlay/usr/local/bin/k4all-upgrade" % ref],
             capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         missing_tag(tag)
@@ -650,7 +652,8 @@ def release_manifests(releases, patches=(), show=rp.git_show):
     out = {}
     for rel in listed:
         try:
-            text, _ = rp.image_manifest(rel.version, rel.version == rehearsed_on, show)
+            # On this branch only: v2.8.6 is a rehearsal too, and has a branch and no tag.
+            text, _ = rp.image_manifest(rel.version, rel.version in (rehearsed_on, "v2.8.6"), show)
         except ValueError:
             if rel is not newest:
                 missing_tag(rel.version)

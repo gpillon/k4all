@@ -873,3 +873,21 @@ releases:
       clusters, with a test build of k4all-operator v0.9.0 and of Cloister
       v0.2.0. Each node reboots once, into a new image. Kubernetes 1.36.8,
       CRI-O 1.36 and Fedora 45 are unchanged, and the hop runs no kubeadm.
+  - version: v2.8.7
+    kind: patch
+    # THE REHEARSAL of the release after v2.8.6, on a branch test/...: no such
+    # release is planned. It has the content of the rehearsal of v2.8.6, so that
+    # a hop to it shows what the upgrade tool of v2.8.6 does. minFrom is v2.8.6,
+    # which changed the work before the reboot.
+    minFrom: v2.8.6
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # As nearly every node patch: the sync after the hop is a part of the test.
+    syncManifest: true
+    notes: >-
+      A rehearsal of the release after k4all v2.8.6, not a release: it is made to
+      be tried on test clusters. It has the content of the rehearsal of v2.8.6, so
+      k4all-operator v0.9.0 too, as a test build. Each node reboots once, into a
+      new image. Kubernetes 1.36.8, CRI-O 1.36 and
+      Fedora 45 are unchanged, and the hop runs no kubeadm.

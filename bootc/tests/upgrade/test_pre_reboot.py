@@ -207,7 +207,8 @@ def published(files):
         try:
             own = pre_reboot.files_at(REPO, rel.version)
         except LookupError:
-            if rel is not releases[-1]:
+            # On this branch only: v2.8.6 is a rehearsal too, and has no tag. Its tool is this one.
+            if rel is not releases[-1] and rel.version != "v2.8.6":
                 missing_tag(rel.version)
             own = files
         prints[rel.version] = fingerprint(own)

@@ -1,4 +1,4 @@
-# The test builds that the rehearsal of k4all v2.8.6 pins (docs/releasing.md, "A rehearsal
+# The test builds that the rehearsals of k4all v2.8.6 and v2.8.7 pin (docs/releasing.md, "A rehearsal
 # with a test build"). Only a branch test/... has this file.
 test-pins:
   - component: k4all-operator

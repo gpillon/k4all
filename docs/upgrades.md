@@ -171,6 +171,7 @@ What changes in each release, in a few words. The [notes](https://github.com/gpi
 | v2.8.4 | cluster patch: fixes for upgrades, etcd, networks and uninstalls; Galleria 0.1.3 |
 | v2.8.5 | patch: Fedora packages, fixes for restores, backups and the installer; security fixes in Traefik |
 | v2.8.6 | patch: a rehearsal, not a release |
+| v2.8.7 | patch: a rehearsal, not a release |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support them |
 
 ## Moved
