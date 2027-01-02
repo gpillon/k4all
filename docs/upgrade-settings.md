@@ -15,7 +15,7 @@ setting does not: the default counts then. `k4all-upgrade status` shows the mode
 | `apiserverReadyTimeoutMinutes` | 5 | how long a control plane waits before a hop until the API server and all nodes are Ready, and from v2.8.5 after `kubeadm`, until its own API server is back |
 | `drainTimeoutMinutes` | 15 | how long a node that drains itself waits for its pods |
 | `postBootTimeoutMinutes` | 20 | how long a node may take to get healthy after the reboot, before it goes back |
-| `componentsTimeoutMinutes` | 45 | how long the sync waits for the components |
+| `componentsTimeoutMinutes` | 45 | how long the sync waits for the new k4all-operator, and then for the components. From v2.8.6 it waits longer for an operator that [tries its new version again](upgrade-stopped.md#k4all-operator--not-running) |
 | `graphUrl`, `image` | the ones of k4all on GitHub | where the [upgrade graph](../GLOSSARY.md) and the images come from. For [your own copies](#clusters-without-internet) |
 
 For example, every release by itself, on Sunday night:

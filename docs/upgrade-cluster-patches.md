@@ -130,5 +130,8 @@ yet, and the operator does not ask any more, because somebody cancelled the Clus
 and that time does not count for `componentsTimeoutMinutes`. `status` names the hop. When that hop is on HOLD, repair it
 there.
 
+**A sync whose new k4all-operator does not get Ready** has written nothing else yet. It can wait longer than
+`componentsTimeoutMinutes`: see [`k4all-operator … not running`](upgrade-stopped.md#k4all-operator--not-running).
+
 **No sync takes the cluster back to an older release**, also not `k4all-upgrade sync-manifest` or a hop after a
 `bootc rollback` by hand.
