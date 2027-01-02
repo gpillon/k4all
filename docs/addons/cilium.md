@@ -11,7 +11,7 @@ These options are in Headlamp under **k4all → Settings**, or in the ClusterCon
 | `hubble` | Hubble with its web page, to see the traffic between pods |
 | `gatewayAPI` | Cilium serves the [Gateway API](gateway-api.md) |
 | `l2announcements` | Cilium announces addresses of Services on the local network |
-| `additionalDevices` | more network cards that Cilium works on |
+| `additionalDevices` | the network cards that Cilium works on. Without `features.ovsBridge` and without a NetworkBridge that has a node's address, Cilium uses only these and looks for no others, so name a card of every node. With one of the two, they are added to what Cilium finds by itself |
 
 Other values of its chart go into `componentOverrides.cilium.values`. After a change the agents may have to restart: the
 status of the component says so, with the commands.
