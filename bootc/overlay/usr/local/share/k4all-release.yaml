@@ -1477,7 +1477,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.9.0-alpha.327.1"   # same tag as k4all-operator
+      version: "v0.9.0-alpha.328.1"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1880,7 +1880,7 @@ spec:
       # goes back to the one before it (k4all-operator#309). A VMI without a
       # VirtualMachine holds the drain of its node. One new CRD,
       # NodeJoinRequest; the others get optional fields only.
-      version: "v0.9.0-alpha.327.1"
+      version: "v0.9.0-alpha.328.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
