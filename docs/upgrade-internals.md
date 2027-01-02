@@ -75,6 +75,8 @@ it is waited for. The node makes the checks that the hop makes before its own do
      minutes at most. It restarts its own Cilium agent when the settings changed.
    - The operator comes with the release. If you install another one by hand, the sync waits 45 minutes for the one that the
      release has, and then stops with `k4all-operator <version> not running after 45 minutes`.
+   - From v2.8.6 the sync waits longer while the operator tries its new version again: about 90 minutes when no try works.
+     See [`k4all-operator … not running`](upgrade-stopped.md#k4all-operator--not-running).
 8. **Commit.** A control plane that drained itself takes its cordon away. The annotation goes away too, and the next hop
    starts.
 
@@ -102,7 +104,7 @@ sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume      # on the nod
 | `upgrade-in-progress` | node | the operator changes no component while a node has it |
 | `upgrade-phase` | node | the step of the hop, from `PREFLIGHT` to `COMMIT`, or `HOLD` or `ABANDONED`. Not there when nothing is in work |
 | `upgrade-message` | node | why it waits, is on HOLD, has stopped or was abandoned |
-| `upgrade-reason` | node | next to `HOLD`: `TargetRejected`, or `RollbackRebooted` when the node went back to the image before. Next to `SYNC`: `ApplyingManifest` while the node applies a release manifest. Next to any step: `Stopped` when no `k4all-upgrade` works on the hop, and `upgrade-message` has the command that goes on with it. Not there for another reason |
+| `upgrade-reason` | node | next to `HOLD`: `TargetRejected`, `RollbackRebooted` when the node went back to the image before, or from v2.8.6 `OperatorNotRunning` when the new k4all-operator did not come up. Next to `SYNC`: `ApplyingManifest` while the node applies a release manifest. Next to any step: `Stopped` when no `k4all-upgrade` works on the hop, and `upgrade-message` has the command that goes on with it. Not there for another reason |
 | `upgrade-done` | node | the target, when its hop is over |
 | `drain-readiness` | operator | what the check of this node found, as JSON: see [Drains that never end](upgrade-drains.md#drains-that-never-end) |
 | `x86-64-level` | node | `v1` to `v4`, what the CPU of an x86_64 node can do. [Ceph's CSI driver](rook.md) needs `v3`, or its own build below that |

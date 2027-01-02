@@ -127,9 +127,11 @@ PHASE_ABANDONED = "ABANDONED"
 # each other for ever. The same rule as k4all-cni-switch and the operator's.
 # A hop on hold shows HOLD, also a hold of PREFLIGHT, and holds.
 PHASES_NOT_STARTED = (PHASE_ABANDONED, "PREFLIGHT", "IDLE")
-# upgrade-reason next to HOLD; without it the operator sees a HostHold.
+# upgrade-reason next to HOLD. Without one, or with one that it does not know,
+# the operator sees a HostHold.
 REASON_TARGET_REJECTED = "TargetRejected"
 REASON_ROLLBACK_REBOOTED = "RollbackRebooted"
+REASON_OPERATOR_NOT_RUNNING = "OperatorNotRunning"
 # upgrade-reason next to another phase: what the phase alone does not tell.
 # Every operator reads these two only next to HOLD, and none there.
 # Applying (SYNC): this node applies a release manifest now, so the other
@@ -266,6 +268,15 @@ LEFT_BEHIND_GUIDE = ("https://github.com/gpillon/k4all/blob/main/docs/upgrade-st
 SUPER_ADMIN_KUBECONFIG = "/etc/kubernetes/super-admin.conf"
 OPERATOR_NAMESPACE = "k4all-operator-system"
 OPERATOR_DEPLOYMENT = "k4all-operator-controller-manager"
+# From v0.9.0 the operator takes back a version of itself that does not get
+# Ready, and tries it three times. A try fails after about 10 minutes, and the
+# next one starts 15 minutes after the way back: a sync that waits this long
+# after each news of a try is still there for the next one.
+OPERATOR_TRY_MINUTES = 30
+# What the operator's message says of a next try. A HOLD does not repeat it: the
+# sync waits for none any more, and it may never come.
+OPERATOR_NEXT_TRY = re.compile(
+    r"(That was try \d+ of \d+): the next one starts .*", re.S)
 
 DEFAULT_CONFIG = {
     # auto: the timer runs allowed hops inside the window
@@ -305,7 +316,9 @@ KubeVipPlan = collections.namedtuple("KubeVipPlan", "action want existing detail
 
 
 class UpgradeError(Exception):
-    """A step failed in a way that needs a human; the hop goes to HOLD."""
+    """A step failed in a way that needs a human; the hop goes to HOLD, with
+    ``code`` as its upgrade-reason."""
+    code = None
 
 
 class NoPathError(Exception):
@@ -1128,6 +1141,24 @@ def components_settled(cr):
 def generation_of(cr):
     """The generation of an object's spec, None when it has none."""
     return ((cr or {}).get("metadata") or {}).get("generation")
+
+
+def operator_tries(manifest, want):
+    """What the k4all-operator (v0.9.0) notes of its tries of its own version
+    ``want``: (what changes with each news of them, the news in words). ((), "")
+    when it notes none, or those of another version."""
+    back = ((manifest.get("status") or {}).get("operator") or {}).get(
+        "wentBack") or {}
+    if not back or _plain(back.get("version")) != _plain(want):
+        return (), ""
+    tries, failed = int(back.get("tries") or 0), back.get("reasons") or []
+    if tries > len(failed):
+        says = "try %d of k4all-operator %s runs" % (tries, want)
+    elif failed:
+        says = "k4all-operator %s did not get Ready in try %d" % (want, tries)
+    else:
+        says = "a person asked to try k4all-operator %s again" % want
+    return (tries, len(failed), back.get("at")), says
 
 
 def manifest_unseen(cr):
@@ -2977,6 +3008,7 @@ def put_on_hold(host, state, reason, code=None, recheck=False,
                      "at": host.now().isoformat(timespec="seconds")}
     if code:
         state["hold"]["code"] = code
+    state.pop("waiting", None)
     if recheck:
         state["hold"]["recheck"] = True
         if after_waits:
@@ -3158,6 +3190,7 @@ def node_report(state, role=None, release=None, problem=None, target=None,
         want[ANNOTATION_PHASE] = PHASE_HOLD
         want[ANNOTATION_MESSAGE] = short_message(
             "cluster patch %s: %s" % (sync["release"], sync["hold"].get("reason")))
+        want[ANNOTATION_REASON] = sync["hold"].get("code")
     elif sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
         want[ANNOTATION_PHASE] = CLUSTER_SYNC_SYNC
         want[ANNOTATION_REASON] = REASON_APPLYING
@@ -3343,6 +3376,11 @@ CLUSTER_PATCH_MAX_BYTES = 4 * 1024 * 1024
 NETWORK_KINDS = (("NetworkBridge", "networkbridges.k4all.magesgate.com"),
                  ("ClusterNetwork", "clusternetworks.k4all.magesgate.com"))
 NO_RESOURCE_TYPE = "the server doesn't have a resource type"
+
+
+class OperatorNotRunning(UpgradeError):
+    """The k4all-operator does not run at the version of the release."""
+    code = REASON_OPERATOR_NOT_RUNNING
 
 
 class ManifestOlder(UpgradeError):
@@ -7374,6 +7412,8 @@ class Upgrader:
         except UpgradeError as exc:
             sync["hold"] = {"reason": str(exc), "phase": CLUSTER_SYNC_SYNC,
                             "at": host.now().isoformat(timespec="seconds")}
+            if exc.code:
+                sync["hold"]["code"] = exc.code
             sync["waiting"] = None
             self._save(state)
             host.log("HOLD: cluster patch %s: %s" % (sync["release"], exc))
@@ -7876,9 +7916,31 @@ class Upgrader:
             self._save(state)
         return paused
 
+    def _say_waiting(self, state, why):
+        """What the sync of ``state`` waits for, None for nothing: on the Node
+        and in `status`, in the places of _operator_paused."""
+        sync = cluster_sync_open(state)
+        if sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
+            where = sync
+        elif (state or {}).get("hop"):
+            where = state
+        else:
+            return
+        if where.get("waiting") != why:
+            where["waiting"] = why
+            self._save(state)
+
     def _wait_operator(self, kc, want, pause_waits=False, state=None):
-        host, deadline = self.host, self._deadline()
-        paused = None
+        """Wait until the k4all-operator runs at version ``want``.
+
+        While the operator still tries that version, the wait goes on: at each
+        news of its tries it lasts OPERATOR_TRY_MINUTES more, when less is
+        left. So it ends that long after the last try failed, and a person who
+        repairs the cause by then and asks for a retry finds no HOLD. What the
+        first look finds is from before this wait, and no news."""
+        host, began, deadline = self.host, self.host.now(), self._deadline()
+        paused = seen = None
+        news = ""
         while True:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
@@ -7898,17 +7960,34 @@ class Upgrader:
                 # second step must not arrive before that.
                 if rollout.returncode == 0 and st.get("appliedHash") \
                         and self._operator_image_is(kc, want):
+                    self._say_waiting(state, None)
                     return
+            tries, says = operator_tries(cr, want)
+            if seen is None:
+                seen = tries
+            elif tries and tries != seen:
+                seen, news = tries, says
+                deadline = max(deadline, host.now() + datetime.timedelta(
+                    minutes=OPERATOR_TRY_MINUTES))
+                host.log("%s, and the sync waits for it until %s"
+                         % (news, deadline.isoformat(timespec="minutes")))
             if pause_waits:
                 paused = self._operator_paused(paused, state)
             if paused:
                 deadline += datetime.timedelta(seconds=30)
             elif host.now() >= deadline:
-                detail = (": %s" % st.get("message")) if st.get("message") else ""
-                raise UpgradeError("k4all-operator %s not running after %s "
-                                   "minutes (state %s)%s"
-                                   % (want, self.cfg["componentsTimeoutMinutes"],
-                                      st.get("state", "unknown"), detail))
+                # k4all-operator v0.9.0 knows this HOLD by its words up to
+                # "after".
+                detail = OPERATOR_NEXT_TRY.sub(r"\1", st.get("message") or "")
+                raise OperatorNotRunning(
+                    "k4all-operator %s not running after %d minutes (state "
+                    "%s)%s" % (want, (host.now() - began).total_seconds() // 60,
+                               st.get("state", "unknown"),
+                               detail and ": " + detail))
+            elif news:
+                # Again after a pause, which took its time off the wait.
+                self._say_waiting(state, "%s, and the sync waits for it until %s"
+                                  % (news, deadline.isoformat(timespec="minutes")))
             host.sleep(30)
 
     def _operator_image_is(self, kc, want):
@@ -8130,7 +8209,7 @@ class Upgrader:
                 return state
             except UpgradeError as exc:
                 # refused by its own preflight: nothing has started
-                self.hold(state, str(exc), recheck=phase == "PREFLIGHT",
+                self.hold(state, str(exc), exc.code, recheck=phase == "PREFLIGHT",
                           after_waits=isinstance(exc, RefusedAfterTheWaits))
                 return state
             self._save(state)

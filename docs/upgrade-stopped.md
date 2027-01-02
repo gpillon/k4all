@@ -12,6 +12,7 @@ drain, are in [upgrade-checks.md](upgrade-checks.md#what-holds-a-node).
 | `HOLD:`, and another phase | a step of the hop failed | repair the cause, then `clear-hold` and `resume` as below |
 | `HOLD:      rolled back to …` | the node was not healthy on the new release, and went back | [The node went back](#the-node-went-back-to-the-release-before) |
 | `HOLD:      cluster patch …` | the components of a cluster patch did not get ready | [A cluster patch sync on HOLD](upgrade-cluster-patches.md#a-cluster-patch-sync-on-hold) |
+| `HOLD:      … k4all-operator … not running after … minutes` | the new k4all-operator of the release did not get Ready | [`k4all-operator … not running`](#k4all-operator--not-running) |
 | `HOLD:      the node already runs …, but the hop stopped before its step with kubeadm was over` | somebody booted the new release too early | [The new release booted before kubeadm was over](#the-new-release-booted-before-kubeadm-was-over) |
 | `HOLD:      … fatal error creating etcd client …` | etcd came back later than kubeadm waits | [`fatal error creating etcd client`](#fatal-error-creating-etcd-client) |
 | `HOLD:      apiserver reports … after kubeadm upgrade apply …` | the tool of v2.8.4 or older asked the API address, and that is at another control plane | [`apiserver reports … after kubeadm upgrade apply`](#apiserver-reports--after-kubeadm-upgrade-apply) |
@@ -167,6 +168,33 @@ Only a hop that changes Kubernetes can stop with this message. Which one it is d
 
   When it is back: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`. That asks the same API server again, and
   does not run `kubeadm` a second time.
+
+## `k4all-operator … not running`
+
+A release can bring a new k4all-operator. The sync starts it first, and waits until it is Ready. When it does not get
+Ready, the sync stops in HOLD, and the other components of the release are not there yet. The message says how long the
+sync waited, and what the operator says.
+
+How long that is depends on the operator that runs before the update:
+
+- **Older than v0.9.0:** 45 minutes (`componentsTimeoutMinutes`).
+- **v0.9.0 or newer:** it puts its old version back and goes on with it. It tries the new version three times, in about an
+  hour. From v2.8.6 the sync waits for these tries. The HOLD comes about half an hour after the last one failed, so after
+  about 90 minutes. Until then `status` names the try, and says until when the sync waits.
+
+Repair the cause first. After three tries an operator from v0.9.0 on starts another one only when you ask for it:
+
+```bash
+# a ClusterUpgrade asked for the release:
+kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite
+# the timer or a command on the node started it:
+kubectl annotate releasemanifest k4all k4all.magesgate.com/retry-operator=<version>
+```
+
+- **Before the HOLD** that is all. The sync sees the new try, waits for it, and goes on by itself.
+- **After the HOLD** wait until the new version runs: `kubectl -n k4all-operator-system get deployment -o wide` shows it.
+  Then, on the node with the HOLD: `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume`. With an operator older
+  than v0.9.0 do this as soon as the cause is gone.
 
 ## The control plane is older than the kubelet
 

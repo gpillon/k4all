@@ -48,7 +48,9 @@ GRAPH_URL="http://$LAB_HOST_IP:$GRAPH_PORT/upgrade-graph.json"
 # are not taken for the node's.
 OPERATOR_URL="$GRAPH_URL?sync"
 START_TIMEOUT="${START_TIMEOUT:-1800}"      # seconds, until the cluster is ready for it
-SYNC_TIMEOUT="${SYNC_TIMEOUT:-6900}"        # above the tool's own two waits of 45 minutes
+# Above the tool's waits: 90 minutes for an operator that never gets Ready, or an hour
+# for one whose third try works and then 45 minutes for the components.
+SYNC_TIMEOUT="${SYNC_TIMEOUT:-6900}"
 VIA="${LAB_VIA:-command}"
 case "$VIA" in      # the operator looks every 30 s, the agent every minute
     timer) ASKED_TIMEOUT="${ASKED_TIMEOUT:-2100}" ;;    # two passes of the timer
