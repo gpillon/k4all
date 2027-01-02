@@ -27,6 +27,11 @@ A run that an advisory started is urgent. It makes a node patch also when the qu
 that one takes over a cluster patch that waits for its promotion: takes_over(). What else is in the
 way is red at once, because no later run comes by itself.
 
+A person can ask for one more node patch than the one of the quarter: the input `one_more` of
+node-track.yaml. Then that rule does not count, and nothing else is different. Only `plan` is told.
+What remembers it is the pull request: is_after() knows it from an old one, so that each later
+question, of the same run or of another one, goes on with it.
+
 What the track asks before the merge and before the tag has no packages.json: the notes then have
 cut.NOT_KNOWN where they tell of the images, and wrong_images() looks at the form of what is there.
 
@@ -70,6 +75,7 @@ DOCS = "https://github.com/gpillon/k4all/blob/main/docs/releasing.md" \
     "#the-node-track-prepares-a-node-patch"
 START = critical.start()
 AGAIN = "start the node track again with " + START
+ONE_MORE = critical.start(one_more=True)
 
 # The node patch that main would be. previous: the last release with an image. fields: of its
 # entry. moves: the build arguments. included: {pull request: its class}. early: whether main
@@ -115,9 +121,19 @@ def advisories(facts):
     return critical.identifiers(facts.json("advisories.json"))
 
 
-def opened_after(facts, number, when):
-    """Whether the open pull request ``number`` is younger than ``when``. FactError."""
-    return any(pull["number"] == number and pull["created"] > when for pull in facts.json("pulls.json"))
+def is_after(facts, number, image, when):
+    """Whether the open pull request ``number`` is for a node patch after ``image``, the one of the
+    quarter, which was tagged at ``when``: an advisory or a person asked for one more. It was
+    opened later; or it was there, and that run wrote it new, so it has the entry of ``image`` and one
+    that is newer. FactError."""
+    pull = next((pull for pull in facts.json("pulls.json") if pull["number"] == number), None)
+    if pull is None or pull["created"] > when or not pull["releases"]:
+        return pull is not None and pull["created"] > when
+    try:
+        listed = _images(read_file(os.path.join(facts.directory, "pulls", "%d.yaml" % number), dict, yaml=True))
+    except ValueError as exc:
+        raise FactError("which release #%d prepares: %s" % (number, exc)) from None
+    return image in listed and listed[-1] != image
 
 
 def takes_over(world, dates, now):
@@ -623,6 +639,17 @@ def _the_tag(facts, plan, world, now):
         files={path: cut.read_text(facts.repo_path(path)) for path in paths})
 
 
+def _one_more(done):
+    """What the run and the pull request say when a person asked for one more than ``done``."""
+    return ["it was started for one more node patch in this quarter, which has a new OS image already: %s, of %s"
+            % done] if done else []
+
+
+# Nothing but the pull request remembers what the person asked for.
+ASK_AGAIN = "no later run knows that one more was asked for: when nothing is in the way any more, start " \
+    + ONE_MORE
+
+
 def _started_for(found, over):
     """What the run and the pull request say of an urgent node patch."""
     return (["it was started for %s: %s" % (
@@ -632,13 +659,15 @@ def _started_for(found, over):
             % old for old in over]
 
 
-def decide(facts, now, event, sections=None, images=True, merged=None, over=None):
+def decide(facts, now, event, sections=None, images=True, merged=None, over=None, one_more=False):
     """(cut.Plan, the Patch or None). action: nothing, wait, stop, write, or tag, when main has
     the entry of the bot already. sections(world): as for cut.decide(). images: whether the job
     has packages.json. merged: the Containerfile of the merge that is to be tagged: a patch that
     upstream made since then is for the next release. over: what that merge takes over. Whether it
-    was urgent was asked before the merge, and a later run that only tags does not know it."""
+    was urgent was asked before the merge, and a later run that only tags does not know it. one_more:
+    whether a person asked for a node patch also when the quarter has one."""
     plan, patch = cut.Plan(cut.STOP, None, None, {}, [], [], [], {}, None, None), None
+    again = []      # what a person has to know when this makes nothing
     try:
         world = cut.read_world(facts, now, "node", load_node_patches(facts.repo_path(POLICY)))
         plan = plan._replace(pull=world.pull, mine=world.mine, lines=list(world.left_out))
@@ -658,12 +687,17 @@ def decide(facts, now, event, sections=None, images=True, merged=None, over=None
         holds = world.holds + [hold for hold in (failed, _a_minor(ships, facts)) if hold] \
             + _held(moves, facts, {each.name for each in load_policy(facts.repo_path(POLICY))})
         done = of_the_quarter(world.doc, dates, now.date())
-        if found or merged is not None or done and opened_after(facts, world.pull, dates[done[0]]):
-            done = None     # only an advisory opens one after it
+        if found or merged is not None or done and is_after(facts, world.pull, done[0], dates[done[0]]):
+            done = None     # only an advisory or a person makes one after it
+        asked = done if one_more else None
+        if asked:
+            done, again = None, [ASK_AGAIN]
+            holds = [hold._replace(why=hold.why.partition(bot_owned.LATER)[0].replace(START, ONE_MORE))
+                     for hold in holds]
         plan = plan._replace(waits=[hold.why for hold in holds],
                              since={hold.why: hold.since for hold in holds},
                              lines=plan.lines + lines + classifier.lines(ships)
-                             + _started_for(found, taken))
+                             + _started_for(found, taken) + _one_more(asked))
         red = ships["red"] + unread
         key = versions.release_key
         if done or world.holds and key(_images(world.doc)[-1]) > key(world.latest):
@@ -671,7 +705,8 @@ def decide(facts, now, event, sections=None, images=True, merged=None, over=None
             # its changes look like ones that nobody classified.
             red = [why for why in red if why.startswith("could not check")]
         if done:
-            said = "This quarter has a new OS image already: %s, of %s" % done
+            said = "This quarter has a new OS image already: %s, of %s. For one more in it, a person starts %s" % (
+                *done, ONE_MORE)
             return plan._replace(action=cut.NOTHING, lines=[said] + plan.lines, red=red), None
         hanging = [hold for hold in holds if hold.hangs or found or last_chance(event, now.date())]
         plan = plan._replace(
@@ -681,7 +716,7 @@ def decide(facts, now, event, sections=None, images=True, merged=None, over=None
                                     critical.start(found))) for hold in hanging],
             waits=[hold.why for hold in holds if hold not in hanging])
         if plan.red or plan.waits:
-            return plan._replace(action=cut.STOP if plan.red else cut.WAIT), None
+            return plan._replace(action=cut.STOP if plan.red else cut.WAIT, lines=plan.lines + again), None
         patch = make(facts, world, ships, moves, taken)
         text, problems = sections(world) if sections else (cut.NOT_KNOWN, [])
         found = packages(facts.json("packages.json"), now) if images else None
@@ -693,9 +728,11 @@ def decide(facts, now, event, sections=None, images=True, merged=None, over=None
                               cluster_patches.load_text(made[cluster_patches.RELEASES]))
         plan = plan._replace(version=patch.version, image=patch.previous, files=made,
                              red=problems + wrong)
-        return plan._replace(action=cut.STOP if plan.red else cut.WRITE), patch
+        return plan._replace(action=cut.STOP, lines=plan.lines + again) if plan.red else \
+            plan._replace(action=cut.WRITE), patch
     except (FactError, EditError, PolicyError, PinError, OSError, ValueError, KeyError, TypeError,
             AttributeError) as exc:
         why = str(exc) if isinstance(exc, (FactError, EditError, PolicyError, PinError)) else \
             "the facts are not in the format of cut-facts.sh: %r" % exc
-        return plan._replace(action=cut.STOP, red=plan.red + ["could not check: %s" % why]), None
+        return plan._replace(action=cut.STOP, red=plan.red + ["could not check: %s" % why],
+                             lines=plan.lines + again), None

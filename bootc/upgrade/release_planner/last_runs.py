@@ -47,8 +47,8 @@ def cluster_track_is_due(event, day):
 def node_track_is_due(event, day):
     """Whether ``day`` is one of the node track: the first Monday of January, April,
     July and October starts the quarter's node patch, and the later Mondays of that month
-    go on with what was in the way (node_track.py: a quarter gets one). It works
-    whenever somebody dispatches it."""
+    go on with what was in the way (node_track.py: a quarter gets one, and one more when a
+    person asks for it). It works whenever somebody dispatches it."""
     return event != "schedule" or (day - DAY * day.weekday()).month in NODE_MONTHS
 
 

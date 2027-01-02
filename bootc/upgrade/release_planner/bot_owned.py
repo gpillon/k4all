@@ -269,6 +269,10 @@ def forgotten(pull, labels, reviews, events, now):
 
 
 # --- a release on its way ------------------------------------------------------------
+# What a later run of the track does by itself. node_track.py takes it off when none does.
+LATER = ". This waits for the next run after its promotion"
+
+
 def held(release, latest, track="cluster"):
     """Why ``track`` merges and prepares nothing while ``release`` (in_flight.Release) waits
     to become the Latest one. The same text in each run, so the track's issue says it once."""
@@ -281,8 +285,8 @@ def held(release, latest, track="cluster"):
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
                 "it or give it up in `%s` (docs/releasing.md, \"One candidate at a time\"), then %s"
                 % (release.tag, in_flight.NORMAL.days, latest, RELEASES, again))
-    return ("the release %s is on its way, and Latest is still %s. This waits for the next run after "
-            "its promotion, up to %s. To be faster, %s" % (release.tag, latest, wait, again))
+    return ("the release %s is on its way, and Latest is still %s%s, up to %s. To be faster, %s"
+            % (release.tag, latest, LATER, wait, again))
 
 
 # --- what the job with the bot's key was told --------------------------------------------
