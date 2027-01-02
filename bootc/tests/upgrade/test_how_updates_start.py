@@ -432,6 +432,23 @@ def test_a_cluster_patch_is_named_until_the_cluster_runs_it(sync_cluster):  # no
     assert cluster_release(host) == C and len(updates(host)) == 1
 
 
+@pytest.mark.parametrize("sync,named", [
+    ({"phase": ku.CLUSTER_SYNC_SYNC}, False),
+    ({"phase": ku.CLUSTER_SYNC_PREFLIGHT, "waiting": "a node is away"}, False),
+    ({"phase": ku.CLUSTER_SYNC_SYNC, "hold": {"reason": "no"}}, False),
+    ({"phase": ku.CLUSTER_SYNC_DONE}, True),        # the cluster went back since
+    ({"phase": ku.CLUSTER_SYNC_SYNC, "release": R}, True),      # an older one
+])
+def test_a_cluster_patch_that_is_being_synced_is_not_offered(
+        sync_cluster, sync, named):  # noqa: F811
+    host = sync_cluster()
+    new_default(host)
+    host.clock = IN_WINDOW
+    run_cli(host, "auto")
+    ku.save_state(host, {"clusterSync": {"release": C, **sync}})
+    assert updates(host)[1:] == ([BY_HAND % C] if named else [])
+
+
 def test_a_prerelease_is_not_named(sync_cluster):  # noqa: F811
     host = sync_cluster(patches=())
     new_default(host)

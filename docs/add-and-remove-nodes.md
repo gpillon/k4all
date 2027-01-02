@@ -218,6 +218,14 @@ The machine stays in the list of Cloister as long as its node is in the cluster.
 [remove the node](#remove-a-node) for good, it goes from that list, and it waits for a decision again when it starts from
 a boot media.
 
+**Within that hour it still counts as installed.** Started from its boot media, it starts the old system from its disk, and
+the node that you removed comes back, without the role `worker`. To use the machine again at once, delete it in Cloister
+before you start it. That takes an administrator of this cluster:
+
+```bash
+kubectl -n cloister-system delete host NAME
+```
+
 Without the console, make a `NodeJoinRequest` with `form: machine`:
 [the fields](https://github.com/gpillon/k4all-operator/blob/main/docs/node-join-request.md#a-machine-that-waits-in-cloister).
 
@@ -376,4 +384,6 @@ kubectl get nodes
 
 The command can print `deleted` and then wait, because TopoLVM's controller removes the finalizer `topolvm.io/node` of the Node. When its one pod was on the node that you remove, this takes about six minutes, until Kubernetes has started the pod on another node. Do not interrupt it.
 
-**Do not start the machine again as it is.** To use it again, install it, and join it as a new node.
+**Do not start the machine again as it is:** its node comes back. To use it again, install it, and join it as a new node.
+A machine that was added from Cloister counts as installed there
+[for one hour more](#make-a-machine-that-waits-a-node-of-this-cluster).
