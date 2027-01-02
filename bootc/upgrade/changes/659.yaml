@@ -1,0 +1,3 @@
+class: node
+preReboot: false
+summary: "The installer no longer stands still at Switch Root until somebody presses a key."

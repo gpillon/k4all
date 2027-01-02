@@ -610,6 +610,11 @@ the job `release` uploads them like the ISOs.
 image of the release, as in `upgrade-graph.json`. The files have no signature, like the ISOs:
 their sha256 is the check, in this list and in GitHub's API.
 
+**The kernel line is the boot server's own.** It needs `plymouth.enable=0`, which the ISO's boot
+menu has too: with plymouth, the program of the boot screen, the installer can stand still until
+somebody presses a key ([#363](https://github.com/gpillon/k4all/issues/363)). With `quiet` in the
+line, `systemd.show_status=1` shows the steps of the boot.
+
 **Which release to ask** depends on the OS image of the cluster. For a cluster patch it is its
 image release: `upgrade-graph.json` of the cluster patch names it.
 
