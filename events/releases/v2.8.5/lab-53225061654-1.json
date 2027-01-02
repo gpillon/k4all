@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "id": "releases/v2.8.5/lab-53225061654-1",
+ "kind": "lab-tested",
+ "time": "2027-01-02T02:16:39Z",
+ "release": "v2.8.5",
+ "by": null,
+ "proof": "https://github.com/gpillon/k4all/actions/runs/53225061654",
+ "recorded": "2027-01-02T02:19:52Z",
+ "later": false,
+ "data": {
+  "result": "passed",
+  "scenario": "hop",
+  "network": null
+ },
+ "ai": null
+}
