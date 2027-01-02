@@ -1,0 +1,10 @@
+# The prereleases that the release manifest pins until k4all-operator v0.9.0 and Cloister v0.2.0
+# are out. This file goes away with the final pins: no pull request with it can be merged
+# (docs/releasing.md, "A rehearsal with a test build").
+test-pins:
+  - component: k4all-operator
+    version: v0.9.0-alpha.327.1
+    reason: k4all-operator v0.9.0 is not out yet, and this is the build that becomes v0.9.0
+  - component: cloister
+    version: v0.2.0-rc.1
+    reason: Cloister v0.2.0 is not out yet, and this is the build that becomes v0.2.0
