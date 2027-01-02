@@ -415,5 +415,5 @@ def test_the_coupled_pins():
                    "ghcr.io/kalik1/hangar-headlamp-plugin"],
         "cairn": ["cairn.version", "ghcr.io/kalik1/cairn-headlamp-plugin"],
         "cellar": ["cellar.version", "ghcr.io/kalik1/cellar-headlamp-plugin"],
-        "cloister": ["cloister.version", "cloister-engine.version",
+        "cloister": ["cloister.version", "cloister-engine.version", "cloister-boot.version",
                      "ghcr.io/kalik1/cloister-headlamp-plugin"]}
