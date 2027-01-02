@@ -163,7 +163,6 @@ def ready_ones_do_not_match(host):
 
 
 @pytest.mark.parametrize("change,why", [
-    (no_kube_vip, "no kube-vip on this node"),
     (the_operators_pod, "names no address"),
     (lambda host: setattr(host, "vip_holder", "cp-b"), "cp-b has it"),
     (lambda host: setattr(host, "vip_holder", ""), "no node has it"),
@@ -180,7 +179,16 @@ def test_the_step_is_skipped_with_one_line(three, change, why):
     assert three.reboots == 1
     assert len(not_given(three)) == 1 and why in not_given(three)[0]
     assert not any(aside for _, _, aside in three.seen), "it never moved"
-    assert on_disk(three) == (change is not no_kube_vip, False)
+    assert on_disk(three) == (True, False)
+
+
+def test_without_kube_vip_there_is_nothing_to_say(three):
+    """A worker, or a cluster whose API has no address of its own."""
+    no_kube_vip(three)
+    assert hop(three) == 0
+    assert three.reboots == 1
+    assert not any("API address" in line for line in three.logs)
+    assert on_disk(three) == (False, False)
 
 
 @pytest.mark.parametrize("stays", [False, True])

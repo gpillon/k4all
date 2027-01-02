@@ -6062,10 +6062,11 @@ class Upgrader:
                           "another control plane: %s" % why)
 
     def _give_api_address(self):
-        """None when another control plane has the address, else why not."""
+        """None when another control plane has the address, or when this node
+        has none to give (a worker, a cluster without kube-vip), else why not."""
         host = self.host
         if not host.exists(KUBE_VIP_MANIFEST):
-            return "no kube-vip on this node"
+            return None
         kc, me = self._kubeconfig(), self._node_name()
         mine = load_yaml_file(host, KUBE_VIP_MANIFEST)
         address = kube_vip_env_value(mine, "address")
@@ -9043,8 +9044,8 @@ def look_for_new_releases(host, cfg, args, upgrader, state):
 
 def new_releases(host, upgrader, state, version):
     """The releases that the timer saw and that this node, or its cluster, does
-    not run yet, the oldest first. None while an upgrade is open: `status`
-    says more about it."""
+    not run yet, the oldest first. None while an upgrade is open, and not the
+    cluster patch whose sync is open: `status` says more about them."""
     if _active(state) or not is_version(version):
         return []
     seen = load_new_releases(host)
@@ -9053,8 +9054,9 @@ def new_releases(host, upgrader, state, version):
         return is_version(str(release or "")) \
             and parse_version(release) > parse_version(than)
     ahead = [r for r in seen.get("releases") or [] if after(r, version)]
-    patch = seen.get("clusterPatch")
-    if after(patch, version):
+    patch, sync = seen.get("clusterPatch"), cluster_sync_open(state)
+    if after(patch, sync["release"] if sync else version) \
+            and after(patch, version):
         # a worker cannot read the cluster's release, and has no patch here
         cluster = upgrader.cluster_release()[0]
         if is_version(str(cluster or "")) and after(patch, cluster):
