@@ -10,7 +10,7 @@ run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest rele
 #
 #   smoke    one node from the bootstrap ISO, with the VM test's node checks.
 #            Any lab takes it
-#   install  one control plane and two workers (size lab-3node) or one
+#   install  one control plane and two workers (size lab-3node or lab-3small) or one
 #            (lab-2node) from the release's ISOs; they join, and the node
 #            checks run on every node. Only a lab that offers the size
 #   hop      the same cluster from the ISOs of the start release, then a hop to
@@ -66,9 +66,9 @@ on:
         description: Hop, the URL of an upgrade graph that has the candidate (empty = the candidate release's own, or without a release the published one plus the image with the candidate's tag). Sync, of one that lists the cluster patch (empty = the cluster patch's own release)
         default: ""
       size:
-        description: Install, hop and sync, how many nodes; lab-3control = three control planes behind kube-vip and no worker, else one control plane. Without a lab of that size the job waits 24 hours and ends as "no lab"
+        description: Install, hop and sync, how many nodes; lab-3small = install only, three nodes with less memory, for a smaller lab; lab-3control = three control planes behind kube-vip and no worker, else one control plane. Without a lab of that size the job waits 24 hours and ends as "no lab"
         type: choice
-        options: [lab-2node, lab-3node, lab-3control]
+        options: [lab-2node, lab-3node, lab-3small, lab-3control]
         default: lab-2node
       workloads:
         description: Hop and sync with lab-3node or lab-3control, ceph-vm = Rook/Ceph on virtual disks and a small guest that the hop must migrate live and the sync must leave running

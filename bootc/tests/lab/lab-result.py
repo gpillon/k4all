@@ -14,7 +14,7 @@ group:
   scenario          install | hop | sync (which adds fields: lab-sync.sh)
   version           the release under test; for a hop, the candidate
   fault             what was broken on purpose, or none
-  size, nodes       lab-3node | lab-2node | lab-3control, and how many nodes that is. A
+  size, nodes       lab-3node | lab-3small | lab-2node | lab-3control, and how many nodes that is. A
                     cluster of lab-3control has the checks "controls-first",
                     "controls-before", "controls", "api-address", "etcd-members",
                     "ingress-nodes" and "etcd-pods" too, the last never red, and with the

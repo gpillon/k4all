@@ -64,6 +64,7 @@ FAKES = {
     "test-iso-install.sh": r"""
 [ "${INSTALL_STALL_SECONDS:-}" = 0 ] || exit 3      # the lab itself looks for a stall
 echo "install $NODE_ROLE $NET_TAP $SSH_HOST $(basename "$1")" >>"$C/calls"
+echo "$MEM_MB" >>"$C/memory"
 echo "console of $SSH_HOST" >"$WORK_DIR/boot-serial.log"
 [ ! -e "$C/vm-$SSH_HOST" ] || ! kill -0 "$(cat "$C/vm-$SSH_HOST")" 2>/dev/null || echo "$SSH_HOST" >>"$C/tap-is-busy"
 echo $$ >"$C/vm-$SSH_HOST"
@@ -424,6 +425,7 @@ def test_nothing_that_a_test_started_outlives_it(tmp_path):
 
 
 @pytest.mark.parametrize("size,workers", [("lab-3node", [WORKER1, WORKER2]),
+                                          ("lab-3small", [WORKER1, WORKER2]),
                                           ("lab-2node", [WORKER1])])
 def test_a_cluster_is_installed_joined_and_checked_on_every_node(lab, size, workers):
     proc = install(lab, size)
@@ -442,6 +444,16 @@ def test_a_cluster_is_installed_joined_and_checked_on_every_node(lab, size, work
     assert all(isinstance(got[key], int)
                for key in ("seconds", "download_seconds", "install_seconds"))
     assert alive(lab) == []
+
+
+@pytest.mark.parametrize("size, runner, memory", [
+    ("lab-3node", {}, "12288"), ("lab-2node", {}, "12288"), ("lab-2node", {"NODE_MEM_MB": "8192"}, "8192"),
+    # the preflight counts with this one, whatever the runner has for its two nodes
+    ("lab-3small", {}, "5632"), ("lab-3small", {"NODE_MEM_MB": "8192"}, "5632")])
+def test_the_nodes_have_the_memory_of_their_size(lab, size, runner, memory):
+    proc = install(lab, size, **{"NODE_MEM_MB": "", **runner})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert set((lab / "memory").read_text().split()) == {memory}
 
 
 def test_the_join_code_is_in_no_log(lab):

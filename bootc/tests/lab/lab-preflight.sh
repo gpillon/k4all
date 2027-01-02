@@ -1,7 +1,7 @@
 #!/bin/bash
 # lab-preflight.sh SIZE: this machine can be a lab runner of that size
 # (docs/lab-runner.md, "Minimum size"). SIZE: lab-3node, lab-3control (the same
-# machine: three nodes of the same size), lab-2node, or
+# machine: three nodes of the same size), lab-2node, lab-3small, or
 # smoke, what the one node of the smoke job needs. The limits are a bit under
 # the documented sizes: the VM's own system takes its share. PREFLIGHT_DIR:
 # where the disk space is needed (default /). PREFLIGHT_MEMINFO: for the tests.
@@ -9,6 +9,8 @@
 # NODE_MEM_MB: the memory of a node, when the runner sets it (lab-cluster.sh).
 # Two nodes never have Ceph, so smaller ones will do, and with them a smaller
 # machine. Three nodes have it in the test of a release: no other size for them.
+# lab-3small is three nodes that never have it: their size is fixed, so that a
+# runner that sets NODE_MEM_MB for its two nodes can take that job too.
 set -euo pipefail
 FAILED=0 WHY=""
 case "${1:-}" in
@@ -25,8 +27,9 @@ case "${1:-}" in
         fi
         MEM_GIB=$(((2 * NODE + 1023) / 1024 + 6))
         WHY=": 2 nodes of $NODE MiB (NODE_MEM_MB) and 6 GiB for the rest" ;;
+    lab-3small) CPUS=8 MEM_GIB=23 DISK_GB=60 WHY=": 3 nodes of 5632 MiB (lab-cluster.sh) and 6 GiB for the rest" ;;
     smoke) CPUS=4 MEM_GIB=14 DISK_GB=60 ;;
-    *) echo "usage: lab-preflight.sh lab-3node|lab-3control|lab-2node|smoke" >&2; exit 2 ;;
+    *) echo "usage: lab-preflight.sh lab-3node|lab-3control|lab-2node|lab-3small|smoke" >&2; exit 2 ;;
 esac
 need() { # WHAT HAVE NEED [WHY]
     if [ "$2" -ge "$3" ]; then echo "ok   $1: $2 (at least $3)"

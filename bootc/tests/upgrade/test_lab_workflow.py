@@ -171,7 +171,7 @@ def preflight(tmp_path, size, cpus, mem_gib, disk_gb, **env):
 
 
 @pytest.mark.parametrize("size,cpus,mem_gib,disk_gb", [
-    ("lab-3node", 12, 47, 360), ("lab-2node", 8, 31, 60), ("smoke", 4, 15, 60)])
+    ("lab-3node", 12, 47, 360), ("lab-2node", 8, 31, 60), ("lab-3small", 8, 24, 60), ("smoke", 4, 15, 60)])
 def test_a_machine_of_the_documented_size_is_a_runner_and_a_smaller_one_is_not(
         tmp_path, size, cpus, mem_gib, disk_gb):
     lines, failed = preflight(tmp_path, size, cpus, mem_gib, disk_gb)
@@ -183,9 +183,29 @@ def test_a_machine_of_the_documented_size_is_a_runner_and_a_smaller_one_is_not(
 
 
 # The VM of bootc/tests/lab/runner/kubevirt, which takes every job
-@pytest.mark.parametrize("size", ["lab-3node", "lab-2node", "smoke"])
+@pytest.mark.parametrize("size", ["lab-3node", "lab-2node", "lab-3small", "smoke"])
 def test_the_vm_of_the_recipe_takes_every_size(tmp_path, size):
     assert preflight(tmp_path, size, 12, 48, 400)[1] == []
+
+
+def test_the_small_size_counts_with_its_own_nodes(tmp_path):
+    with open(os.path.join(LAB, "lab-cluster.sh"), encoding="utf-8") as fh:
+        [node] = re.findall(r"lab-3small\) .*\bMEM_MB=(\d+)", fh.read())
+    # what the runner sets for its two nodes is not for these
+    for env in ({}, {"NODE_MEM_MB": "8192"}):
+        _, [failed] = preflight(tmp_path, "lab-3small", 8, 16, 60, **env)
+        assert failed == ("FAIL RAM, GiB: 15, at least %d needed: 3 nodes of %s MiB (lab-cluster.sh) "
+                          "and 6 GiB for the rest" % (-(-3 * int(node) // 1024) + 6, node))
+
+
+@pytest.mark.parametrize("scenario", ["smoke", "hop", "sync"])
+def test_the_small_size_is_for_an_install_only(scenario):
+    def fits(what, *more):
+        return subprocess.run([os.path.join(LAB, "lab-inputs.sh"), what, "lab-3small", "none", "none", *more],
+                              capture_output=True, text=True, check=False)
+    proc = fits(scenario)
+    assert proc.returncode == 1 and "lab-3small is for the scenario install" in proc.stderr
+    assert fits("install").returncode == fits("install", "command", "cilium").returncode == 0
 
 
 def test_two_smaller_nodes_need_a_smaller_machine(tmp_path):

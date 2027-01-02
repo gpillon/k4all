@@ -2,7 +2,7 @@
 # lab-cluster.sh up VERSION SIZE     install a k4all cluster from the ISOs of
 #                                    the release VERSION, without a person: one
 #                                    control plane and the workers of SIZE
-#                                    (lab-3node: two, lab-2node: one), or three
+#                                    (lab-3node, lab-3small: two, lab-2node: one), or three
 #                                    control planes (lab-3control). Exit 0
 #                                    when all have joined and are Ready
 # lab-cluster.sh serve GRAPH         serve the upgrade graph GRAPH to the nodes,
@@ -44,6 +44,10 @@
 # in the same kickstart (lab-control-checks.py). The other two are installed from the ISO for
 # a control plane, as it is published. These disks are never golden: the install and the two
 # joins are a part of what this size is for.
+#
+# lab-3small: the nodes of lab-3node with less memory, for a cluster without Ceph. It fits in
+# a machine of 24 GiB, so another lab can take it while a hop runs. It is never golden: the
+# install is what it is for.
 #
 # The published ISOs have no way to give a node its cluster. So the join is
 # the README's, over SSH: generate_join.sh here, join_cluster.sh there.
@@ -345,8 +349,10 @@ up() { # VERSION SIZE
     case "$2" in
         lab-3node) names="control worker1 worker2" ;;
         lab-2node) names="control worker1" ;;
+        # whatever NODE_MEM_MB says: lab-preflight.sh counts with this
+        lab-3small) names="control worker1 worker2" MEM_MB=5632 golden="" ;;
         lab-3control) names="control control2 control3" kinds="bootstrap control" golden="" ;;
-        *) echo "SIZE is lab-3node, lab-2node or lab-3control, not '$2'" >&2; return 2 ;;
+        *) echo "SIZE is lab-3node, lab-3small, lab-2node or lab-3control, not '$2'" >&2; return 2 ;;
     esac
     mkdir -p "$CLUSTER_DIR"
     : >"$CLUSTER_DIR/times"

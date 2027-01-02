@@ -20,11 +20,13 @@ This page is for lab owners. The recipe is in
 | `lab-3node` | 3 | about 12 | about 48 GiB | about 400 GB |
 | `lab-3node`, for a cluster of [three control planes](lab-tests.md#three-control-planes) | 3 | the same | the same | the same |
 | `lab-2node` | 2 | about 8 | about 32 GiB, or less with [smaller nodes](#smaller-nodes) | about 80 GB |
+| `lab-3small` | 3 | about 8 | about 24 GiB | about 80 GB |
 
 The label says which jobs your lab takes. Each nested node of a cluster gets 4
 vCPU, 12 GiB and a thin disk of 100 GB; the rest is for the VM itself, which
 keeps the nodes' disks in its cache. Two nodes never have Ceph, and fill little
-of their disks: a fresh install and a hop wrote 26 GB. The smoke job asks for
+of their disks: a fresh install and a hop wrote 26 GB. The three nodes of `lab-3small`
+have 5.5 GiB each and never have Ceph. That size is for the scenario `install` only. The smoke job asks for
 no size: every lab takes it. A test with three control planes (`size` = `lab-3control`)
 asks for the label `lab-3node`: its nodes are as large, so your lab has no other label to
 offer. Each of them runs an API server and etcd in its own memory, and all three
@@ -51,7 +53,7 @@ what k4all itself needs, is refused. A job that finds too little memory ends
 red at its first check, which says how much is needed.
 
 Do not set it for `lab-3node`: its nodes run Ceph and need 13312, and the check
-refuses any other value. The smoke job does not use it.
+refuses any other value. The smoke job and `lab-3small` do not use it.
 
 ## What the lab gives away, and what it does not
 
@@ -280,14 +282,14 @@ A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
 The labels of the scale set say which sizes your lab takes.
 [`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml) offers
-both, `lab-3node` and `lab-2node`, for the VM of `vm.yaml` as it is. If you made
-the VM smaller, offer `lab-2node` only, else jobs for three nodes come and fail
+`lab-3node`, `lab-2node` and `lab-3small`, for the VM of `vm.yaml` as it is. If you made
+the VM smaller, leave `lab-3node` out, else jobs for three nodes with Ceph come and fail
 at the check of the size:
 
 - with Argo CD, in your copy of `argocd-runners.yaml`, next to `maxRunners`:
-  `scaleSetLabels: [self-hosted, k4all-lab, lab-2node]`;
+  `scaleSetLabels: [self-hosted, k4all-lab, lab-2node, lab-3small]`;
 - with `helm`, add
-  `--set-json 'scaleSetLabels=["self-hosted","k4all-lab","lab-2node"]'` to
+  `--set-json 'scaleSetLabels=["self-hosted","k4all-lab","lab-2node","lab-3small"]'` to
   every install and upgrade.
 
 The cluster needs memory of its own next to the VM. One node with 78 GiB, 20 threads

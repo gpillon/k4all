@@ -23,7 +23,7 @@ spec:
           - $values/bootc/tests/lab/runner/kubevirt/arc-runners.yaml
         # What one lab sets for itself. 0 pauses it. A lab too small for
         # three nodes also sets here what it offers:
-        #   scaleSetLabels: [self-hosted, k4all-lab, lab-2node]
+        #   scaleSetLabels: [self-hosted, k4all-lab, lab-2node, lab-3small]
         valuesObject:
           maxRunners: 1
     - repoURL: https://github.com/gpillon/k4all

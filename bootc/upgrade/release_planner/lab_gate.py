@@ -151,6 +151,7 @@ CHECKS = {
                                      "old-image", "old-image-avc")},
 }
 NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control", "worker1"),
+         "lab-3small": ("control", "worker1", "worker2"),
          THREE_CONTROL: ("control", "control2", "control3")}
 # Here a WARN is not good enough, because no person reads it before the release goes
 # out: the operator never checked the cluster before the sync; Rook, KubeVirt or CDI did

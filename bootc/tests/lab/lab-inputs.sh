@@ -5,6 +5,8 @@
 set -euo pipefail
 SCENARIO=${1:?} SIZE=${2:?} WORKLOADS=${3:?} FAULT=${4:?} VIA=${5:-command} CNI=${6:-calico} PATCH=${7:-}
 no() { echo "$*" >&2; exit 1; }
+# Its nodes are too small for what a hop or a sync has to show.
+[ "$SIZE" != lab-3small ] || [ "$SCENARIO" = install ] || no "the size lab-3small is for the scenario install, not $SCENARIO"
 case "$WORKLOADS" in
     none) ;;
     ceph-vm)

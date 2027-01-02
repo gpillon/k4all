@@ -1,6 +1,6 @@
 #!/bin/bash
 # lab-install.sh VERSION SIZE GRAPH OUT: the install scenario of the lab
-# workflow. Installs a cluster of SIZE (lab-3node, lab-2node, lab-3control) from the ISOs of
+# workflow. Installs a cluster of SIZE (lab-3node, lab-3small, lab-2node, lab-3control) from the ISOs of
 # the release VERSION and runs the node checks on every node: lab-cluster.sh
 # does the work.
 #

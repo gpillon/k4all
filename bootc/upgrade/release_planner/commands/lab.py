@@ -74,7 +74,7 @@ def add_arguments(parser):
                         help="the result.json of that job")
     parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
     parser.add_argument("--version", required=True, help="the release under test")
-    parser.add_argument("--size", required=True, help="lab-2node, lab-3node or lab-3control; smoke has none")
+    parser.add_argument("--size", required=True, help="lab-2node, lab-3node, lab-3small or lab-3control; smoke has none")
     parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
     parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
     parser.add_argument("--cni", default="calico", help="calico or cilium; smoke has calico")
