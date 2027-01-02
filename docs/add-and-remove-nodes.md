@@ -163,6 +163,11 @@ Nobody types anything on the machine, and there is no file. It becomes a worker,
 of this cluster, so whoever had the media in their hands can read them. Cloister refuses a boot media that was changed
 after it was made, and one with SSH keys.
 
+**The machine needs a direct way to the registry of k4all's image:** to `ghcr.io` and to
+`pkg-containers.githubusercontent.com`, both at port 443. It gets no proxy, also when the [cluster has one](proxy.md). The
+installer asks `ghcr.io` before it writes to the disk, and stops when it gets no answer. It does not ask the second one:
+behind a firewall that lets only the first one through, the installation fails after the disk was erased.
+
 1. **Press Make it a node of this cluster** at the machine. Compare the serial number at the top of the form with the
    one on the machine.
 2. **Choose the disk.** The form shows each disk with its model, size and serial number. With one disk it is chosen

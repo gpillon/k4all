@@ -77,7 +77,7 @@ users:
         question: How does a Service get an address of its own?
       - page: proxy
         label: Proxy
-        question: How does a node reach the internet through a proxy?
+        question: How do the nodes and the operator reach the internet through a proxy?
       - page: node-settings
         label: Node settings
         question: How are max pods, dedicated CPUs, hugepages and the IOMMU changed?

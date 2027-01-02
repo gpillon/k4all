@@ -4,8 +4,9 @@ Multus gives a pod or a virtual machine more than one network. The first one sta
 one is described by a NetworkAttachmentDefinition, for example a VLAN through [OVS CNI](ovs-cni.md).
 
 It is optional and comes together with OVS CNI: **OVS secondary networks** in **k4all → Settings → Features**, or
-`features.ovsCni.enabled: true` in the ClusterConfig. Once it is installed it cannot be turned off on a running cluster:
-k4all refuses that, because no new pod would start.
+`features.ovsCni.enabled: true` in the ClusterConfig. From k4all v2.8.6 it can be turned off again: k4all takes it off one
+node after the other, and keeps it while a pod or a virtual machine has a secondary network. See
+[Turned off](../networking.md#turned-off).
 
 You rarely write the definitions by hand: the page **k4all → Network** makes a network for VMs and pods, and
 [Hangar](hangar.md) attaches a VM to it.

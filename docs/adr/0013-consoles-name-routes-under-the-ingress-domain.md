@@ -7,20 +7,20 @@ in the ClusterConfig status (gpillon/k4all-operator#129):
 
 - `status.ingress.ip`, the ingress IP: the controller's dedicated IP, or else
   the address of the control-plane node the operator chooses;
-- `status.ingress.domain`, the ingress domain: today always
-  `<ingress IP>.nip.io`.
+- `status.ingress.domain`, the ingress domain: the one that the admin chose in
+  `spec.ingress.domain` (from k4all v2.8.6), or else `<ingress IP>.nip.io`.
 
 It also publishes `status.ingress.className`, k4all's IngressClass.
 
 A console names a default route `<name>.<ingress domain>` and never builds a
 nip.io host itself. The dashboard is `dashboard.<ingress domain>`, computed
-by the same code. When the admin can choose the domain
-(gpillon/k4all-operator#131), only the operator changes, and no console does.
+by the same code. So a domain of the admin's (gpillon/k4all-operator#131)
+changes only what the operator publishes, and no console.
 
-The two fields each have one owner. The operator observes the IP. The domain
-is derived from the IP today, and the admin will choose it later. The DNS
-record behind a chosen domain belongs to the admin's DNS, which k4all does
-not control. At most it can check that the record resolves to the IP.
+The two fields each have one owner. The operator observes the IP. The domain is
+the admin's, and is derived from the IP when they chose none. The DNS record
+behind a chosen domain belongs to the admin's DNS, which k4all does not control:
+it neither makes the record nor checks it.
 
 ## Considered options
 
@@ -34,8 +34,9 @@ not control. At most it can check that the record resolves to the IP.
   certificates and kubeconfigs at init, it may point at the control-plane VIP
   rather than the ingress IP, and it is one name, not a wildcard domain.
 - The bootstrap node's FQDN as the domain. Rejected: it resolves only where
-  the admin made a record for it, and nip.io always resolves. The
-  `dashboard.<FQDN>` rule that `update-routes.sh` adds stays as an extra route.
+  the admin made a record for it, and nip.io always resolves.
+  `dashboard.<FQDN>` stays as an extra route of the dashboard. From k4all v2.8.6
+  the operator writes it, before that a timer on the node.
 
 ## Consequences
 
