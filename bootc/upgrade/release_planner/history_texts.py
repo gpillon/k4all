@@ -58,7 +58,7 @@ EN = {
         "release-given-up": ("{release} withdrawn for good", ("Reason: {reason}", "Replaced by {replacedBy}")),
         "release-tested": ("{release}: {at} {result}", ("{tests}",)),
         "lab-tested": ("{release}: lab test {result}", ("{scenario}", "{network}")),
-        "updates-merged": ("Component updates merged", ("{prepared}", "{changes}")),
+        "updates-merged": ("Component updates ready for the next release", ("{prepared}", "{changes}")),
         "updates-declined": ("Component updates declined", ("{what}",)),
         "update-held": ("{update} on hold until {until}", ("Also on hold: {also}", "Reason: {reason}")),
         "hold-ended": ("{update} no longer on hold", ()),

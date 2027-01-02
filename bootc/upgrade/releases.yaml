@@ -822,3 +822,36 @@ releases:
       update: first do what the notes of v2.8.1 and v2.8.2 say under
       "Before the update". Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45
       are unchanged, and the hop runs no kubeadm.
+  - version: v2.8.5
+    kind: patch
+    # A node patch, after the cluster patch v2.8.4, which runs on the image of
+    # v2.8.3. minFrom is v2.8.3, whose upgrade tool does new work before the
+    # reboot. This one's does too (#571, #595, #636), and the tool of the
+    # release that a node leaves does that work: so the next release has
+    # minFrom v2.8.5. #571 has to be on every node before the first release
+    # with a newer Kubernetes, so this one still has 1.36.8.
+    minFrom: v2.8.3
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # A node patch after a cluster patch syncs (ADR-0010): a cluster on v2.8.3
+    # gets the pins of v2.8.4 here. From v2.8.4 it brings the operator, Traefik,
+    # Argo CD and the k4all add-on for Headlamp.
+    syncManifest: true
+    notes: >-
+      A node patch: each node reboots once, into a new image with Fedora's
+      package updates. No node can skip it. It repairs faults of the restore
+      from a backup, of the installer and of the upgrade tool: a restored
+      cluster keeps its settings and its release, a backup has its name only
+      when it is whole, and an update waits for a component of which only the
+      settings change. It brings Traefik 3.8.3 with three security fixes, one of
+      them for Ingresses with the annotation auth-url of ingress-nginx, and
+      k4all-operator v0.8.5: a network change that could not be undone holds
+      the upgrade until you decide, and a node that was not installed with
+      k4all can be in the cluster. Change no network until every control plane
+      runs v2.8.5. An approval of something that stops a drain needs the
+      decision Accept. Only root can read a backup from now on, so scp as the
+      user core no longer copies one: read the release notes first. A cluster
+      on v2.8.3 gets the components of v2.8.4 too: first do what the notes of
+      v2.8.4 say. Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45 are unchanged,
+      and the hop runs no kubeadm.

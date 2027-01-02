@@ -30,6 +30,7 @@ unless the text says something else.
 |---|---|---|
 | Monday, from 06:17, in even ISO weeks | The cluster track moves the versions of the components that have a small update, in one pull request, and merges it. Then it cuts a cluster patch of what is on `main` | the pull requests of the release bot, the run of "Cluster track" |
 | Monday, from 04:47, in January, April, July and October | The node track prepares the node patch of the quarter: one pull request, and the tests of its image in VMs. With `node-patch` the bot merges it some hours later and tags the merge; else a person does | the pull request from `bot/node-track`, the run of "Node track" |
+| the second day of each month, from 05:17 | When Kubernetes or Fedora, as `main` pins them, reaches its end of life within four months, the bot prepares the next minor: one pull request and all its tests. A person merges it and tags the merge | the pull request from `bot/minor-release`, the run of "Minor release" |
 | after the push of a tag | The build publishes the release as a candidate and tests the published files. The lab then tests them on several nodes | the run of the tag, the runs of "Lab" |
 | several times a day | A candidate that still needs a lab test gets one | the run of "Lab test of the candidate" |
 | Thursday, from 00:37 | The promotion: a patch that is a day old and has every check green becomes the Latest release | the release says "What was tested" |
@@ -48,8 +49,9 @@ the cluster track then has nothing to do, and the watch looks again. What you st
 
 **Most jobs that did not run are found**: the watch looks at the cluster track, the node track and the promotion, the cluster track
 looks at the watch, and the status page says after 26 hours that it is out of date. Nothing says it of the approval,
-the lab test of a candidate and the history. [GitHub's clock](release-automation.md#githubs-clock) says for each job
-what a run that is left out costs.
+the lab test of a candidate, the history, the preparation of a minor (`minor-release.yaml`) and the
+[GitHub Project](https://github.com/users/gpillon/projects/7) (`project.yaml`).
+[GitHub's clock](release-automation.md#githubs-clock) says for each job what a run that is left out costs.
 
 **Some of it has a switch**, a line in
 [`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). `report-only` means off: each run then says
@@ -515,7 +517,14 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    request takes it over: see
    ["One candidate at a time"](#one-candidate-at-a-time). The pages in `docs/` say "from vX.Y.Z"
    for what comes with a release. Look whether that number is the one of this release:
-   `git grep -n -i "from v2.8.2" docs`.
+   `git grep -n -i "from v2.8.2" docs`. Who writes the pull request by hand also does this:
+   - `minFrom` of the entry. For a node patch it is the one of the node patch before, or that
+     release itself when it changed the work before the reboot. After a minor it is the minor.
+     For a minor it is the last node patch of the stream before;
+   - the row of the release in the table of [upgrades.md](upgrades.md#versions-minor-and-patch);
+   - the [change fragments](../CONTRIBUTING.md#change-fragments): delete
+     `bootc/upgrade/changes/<number>.yaml` of each change that the release ships. The one of
+     this pull request stays, and so does one of a pull request that is still open.
 2. Tag the merge of that pull request, `v2.8.2`, and push the tag. On a commit of its branch
    the release [waits for a person](#promoting-a-candidate), also after the merge.
 3. The first job of the build looks for another candidate. Then the build checks the
@@ -1404,7 +1413,9 @@ the release commit of v2.9.0 deleted its fragment. When a class is wrong, put th
 one, and after a revert with `class: node` ([CONTRIBUTING.md](../CONTRIBUTING.md#change-fragments)).
 
 **Delete a draft in each case but the flake**, also when the tag stays: then only with the first command
-below. A draft that nobody deletes holds the cluster track for good, and no run is red for that.
+below. A draft without a tag holds the cluster track until somebody deletes it. After 4 weeks the run of the
+track is red for that: see "What holds the cut" in
+["The cluster track cuts a cluster patch"](#the-cluster-track-cuts-a-cluster-patch).
 
 **To delete the tag**, first cancel the build if it still runs, and wait until the second command says that it
 is `completed`:
@@ -1847,6 +1858,17 @@ the exit patch reaches nodes only through the next release from main.
      | python3 bootc/upgrade/release-planner.py release-text promoted > notes.md \
      && gh release edit "$V" --prerelease=false --latest=false --notes-file notes.md
    ```
+
+**When the last patch of the stream is a cluster patch**, step 2 is different
+([ADR-0010](adr/0010-releases-come-from-main-in-version-order.md#cluster-patches)). With v2.8.4, a
+cluster patch on the image of v2.8.3:
+
+- Branch from the tag of the image release, `v2.8.3`, and not from `v2.8.4`. The tag of a cluster
+  patch is on main, and has host changes that were never released.
+- Take the release manifest of the cluster patch, and change nothing in it:
+  `git checkout v2.8.4 -- bootc/overlay/usr/local/share/k4all-release.yaml`.
+- The entry has `syncManifest: true`. Without that a cluster that skipped the cluster patch would not get
+  its versions. `minFrom` is the image release, `v2.8.3`: it never names a cluster patch.
 
 ## Rehearsing a release
 

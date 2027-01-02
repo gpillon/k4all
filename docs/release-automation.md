@@ -95,10 +95,10 @@ all the rest. One that is deleted from the Project comes back while it is open, 
 A part that needs a person opens one issue with the label `ready-for-human`, and its next good run closes it.
 These are the promotion with the approval, the cluster track, the node track, the ready updates, the answers and the watch.
 
-The build of `main` opens no issue. The status page shows it: it is red while the newest build that passed or failed
-is one that failed, and names the jobs that failed. A build that still runs or was cancelled does not count: each push
-to `main` cancels the build before it. Neither does the build of a tag or of another branch. When no build passed or
-failed for three days, the page says that in red. The history has nothing of these builds.
+The build of `main` opens no issue. The status page shows it, as "Development build": it is red while the newest build
+that passed or failed is one that failed, and names the jobs that failed. A build that still runs or was cancelled
+does not count: each push to `main` cancels the build before it. Neither does the build of a tag or of another branch.
+When no build passed or failed for three days, the page says that in red. The history has nothing of these builds.
 
 The page "Releases" also shows what is on `main` and in no release yet, as "In preparation": the pull requests with a
 change fragment, each by its `summary` or else its title, that the newest published release does not have, and for the

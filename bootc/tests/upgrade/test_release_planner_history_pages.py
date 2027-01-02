@@ -279,7 +279,7 @@ def test_the_events_of_one_moment_have_an_order(page):
                       version="v1.67.0", package=False, reason=None))
     page.make()
     places = [page.history.index(text) for text in (
-        "Component updates merged", "Ceph 21.2.2", "TopoLVM 21.2.2", "CDI 1.67.0")]
+        "Component updates ready for the next release", "Ceph 21.2.2", "TopoLVM 21.2.2", "CDI 1.67.0")]
     assert places == sorted(places)
 
 
@@ -336,7 +336,7 @@ def test_a_red_that_ended_has_its_begin(page):
 def test_a_step_of_an_upgrade_path_is_no_version_of_its_component(page, changes, said):
     page.add(a_merge(None, *changes))
     page.make()
-    assert "Component updates merged " + said in page.history
+    assert "Component updates ready for the next release " + said in page.history
 
 
 def test_a_change_that_nobody_wrote_down_says_that_its_time_is_not_known(page):
