@@ -40,10 +40,11 @@ def written(found):
     return ", ".join(found)
 
 
-def start(found=()):
-    """The command with which a person starts the node track."""
-    return "`gh workflow run node-track.yaml --ref main -f dry_run=false%s`" % (
-        ' -f advisories="%s"' % written(found) if found else "")
+def start(found=(), one_more=False):
+    """The command with which a person starts the node track. one_more: also when the quarter has
+    a new system image already."""
+    return "`gh workflow run node-track.yaml --ref main -f dry_run=false%s%s`" % (
+        ' -f advisories="%s"' % written(found) if found else "", " -f one_more=true" if one_more else "")
 
 
 def started(runs):

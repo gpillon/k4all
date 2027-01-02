@@ -73,12 +73,13 @@ def evaluate(text, **given):
                   lambda found: "Value(%r)" % (known.get(found[0]),), text)
     for old, new in (("!cancelled()", "True"), ("!(", "not ("), ("&&", " and "), ("||", " or ")):
         text = text.replace(old, new)
-    text = re.sub(r"\bfalse\b", "Value(False)", text)
+    text = re.sub(r"(?<!')\bfalse\b", "Value(False)", text)       # not the text 'false'
     found = eval(text.strip(), {     # the text is of this repository
         "__builtins__": {}, "Value": Value, "fromJSON": json.loads,
         "contains": lambda items, item: any(Value(each) == item for each in items),
         "startsWith": lambda value, start: str(value.value or "").lower().startswith(start.lower()),
-        "format": lambda text, *args: text.format(*(Value(arg).value for arg in args))})
+        "format": lambda text, *args: text.format(*(
+            "" if Value(arg).value is None else Value(arg).value for arg in args))})
     return found.value if isinstance(found, Value) else found
 
 

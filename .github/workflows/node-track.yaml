@@ -2,8 +2,8 @@ name: Node track
 # The facts about the last runs leave a dry run out, by this name (watch-facts/last-runs.sh
 # and status-facts.sh): it does none of the work.
 # And for which security advisories the watch started it is known by this name alone
-# (release_planner/critical.py).
-run-name: ${{ format('Node track{0}{1}{2}', inputs.advisories && ' for ' || '', inputs.advisories, !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false)) && ', dry run' || '') }}
+# (release_planner/critical.py). It also says when a person asked for one more in a quarter.
+run-name: ${{ format('Node track{0}{1}{2}{3}', inputs.advisories && ' for ' || '', inputs.advisories, inputs.one_more && ', one more node patch' || '', !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false)) && ', dry run' || '') }}
 
 # The node track of the release automation (k4all#230): once in a quarter it makes a node
 # patch, a release with a new OS image. The release bot opens the pull request with the newest
@@ -11,6 +11,8 @@ run-name: ${{ format('Node track{0}{1}{2}', inputs.advisories && ' for ' || '', 
 # build of that branch, which tests the image in VMs (k4all#262). When that and the required
 # checks are green, it merges the pull request and tags the merge (k4all#263). The build of the
 # tag publishes the candidate, the lab tests it, and the promotion makes it Latest.
+# A person can ask for one more in the same quarter, with the input one_more. Nothing else is
+# different then: later runs go on with its pull request, and do not need the input.
 # The switch is nodeTrack in bootc/upgrade/bump-policy.yaml. With pull-request a person merges
 # and tags. With report-only, and in a dry run, it only says what it would do, with the entry
 # and the notes. A red run means that a human is needed: read the run's summary, or the one
@@ -60,6 +62,10 @@ on:
         description: "The critical security advisories that this is for, as: CVE-2026-1234, CVE-2026-5678"
         type: string
         default: ""
+      one_more:
+        description: "One more node patch, also when this quarter has a new OS image already"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -136,13 +142,14 @@ jobs:
         if: steps.due.outputs.due == 'true'
         env:
           DRY_RUN: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'false' || 'true' }}
+          ONE_MORE: ${{ inputs.one_more && 'true' || 'false' }}   # never of the clock
         # Exit 1 when red, with the plan complete all the same.
         run: |
           set -o pipefail
           status=0
           python3 bootc/upgrade/release-planner.py node-track plan --now "$(date -u +%FT%TZ)" \
-            --facts facts --event "$GITHUB_EVENT_NAME" --dry-run "$DRY_RUN" --run-url "$RUN_URL" \
-            --output release --verdict release/verdict-plan.json |
+            --facts facts --event "$GITHUB_EVENT_NAME" --dry-run "$DRY_RUN" --one-more "$ONE_MORE" \
+            --run-url "$RUN_URL" --output release --verdict release/verdict-plan.json |
             tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           {
             echo "go=$(jq -r .go release/decision.json)"

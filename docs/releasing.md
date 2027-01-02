@@ -611,7 +611,9 @@ gh workflow run node-track.yaml --repo gpillon/k4all -f dry_run=false     # on a
 ```
 
 It runs on the Mondays of January, April, July and October. The first one does the work. The later ones go on when
-something was in the way, and write the open pull request new, from `main` as it is then.
+something was in the way, and write the open pull request new, from `main` as it is then. By itself it makes one node
+patch in a quarter, because each one restarts every node. A person can
+[ask for one more](#one-more-node-patch-in-a-quarter).
 
 What the pull request, from `bot/node-track`, changes:
 
@@ -645,7 +647,7 @@ Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release 
 
 | Reason | What then |
 |---|---|
-| The quarter has a new OS image already, a minor too | nothing to do until the next quarter. An open pull request of the bot that is older than that image is closed. This does not count for [a critical advisory](#a-critical-advisory-starts-the-node-track) |
+| The quarter has a new OS image already, a minor too | nothing to do until the next quarter. An open pull request of the bot that is older than that image is closed. This does not count for [a critical advisory](#a-critical-advisory-starts-the-node-track), nor when a person [asks for one more](#one-more-node-patch-in-a-quarter) |
 | A release is on its way: a candidate, a rehearsal, a draft, an entry without a tag, a release pull request, or a branch `release/…` | it waits: [one candidate at a time](#one-candidate-at-a-time) |
 | The newest build of `main` that passed or failed is one that failed | it waits for a green one |
 | A version that would move is held in `holds.yaml` | it waits for the end of the hold, or for a newer patch. The pull request and the summary have only the `public` sentence of a hold, never its reason |
@@ -655,6 +657,35 @@ Nor yq, which needs a new sha256 in the workflows too, nor a pin of the release 
 
 A pull request with the label `hold`, a draft, and one with "changes requested" stay as they are. A red run opens the
 one issue of the track. The watch is red when the track did not run in its quarter.
+
+### One more node patch in a quarter
+
+When something should not wait for the next quarter, for example a feature that is ready, ask for one more node patch
+with `one_more`. The form on GitHub has it as "One more node patch, also when this quarter has a new OS image already":
+
+```bash
+gh workflow run node-track.yaml --repo gpillon/k4all -f one_more=true                      # a dry run
+gh workflow run node-track.yaml --repo gpillon/k4all -f dry_run=false -f one_more=true     # for real
+```
+
+In the list of runs its name is `Node track, one more node patch`. Only the rule of one new OS image in a quarter does
+not count for it. All the rest does: the switch, what can be in the way, the checks, the lab test and the promotion. It
+takes over no release that waits.
+
+When something is in the way, it prepares nothing, and no later run knows that you asked. Start it again with the same
+command when the way is free.
+
+Once its pull request is open, it is like any other one, and no run needs `one_more` for it again:
+
+| What | Then |
+|---|---|
+| A later run, by the clock or by hand | it writes the pull request new, from `main` as it is then. With `node-patch` it also merges it and tags the merge |
+| The next quarter begins, and the pull request is still open | the first run of that quarter writes it new. It is then the node patch of that quarter |
+| Another release with a new OS image is tagged first | the next run closes it |
+| You close it | no later run opens it again in this quarter |
+
+The release counts for the quarter in which it is tagged. When that is a new quarter, the clock makes no other one
+in it.
 
 ### The bot merges and tags a node patch
 

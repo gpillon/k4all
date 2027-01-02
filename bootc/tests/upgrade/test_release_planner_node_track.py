@@ -22,6 +22,7 @@ from release_planner.policy import MANIFEST, POLICY, load_node_track
 from release_planner.releases_edit import put_node_patch
 from test_cluster_track_cut import Cutting
 from test_lab_workflow import WORKFLOWS, triggers
+from test_ready_workflows import evaluate
 from test_release_planner_candidates import RELEASES
 from test_release_planner_classify import BOT, change, fragment
 from test_release_planner_cut import LADDER, NOW, RUN_URL, SHA, World, at_v281
@@ -57,6 +58,7 @@ class Node(World):
         self.early = {}
         self.advisories = []    # the critical ones that started the run (#264)
         self.same = False       # whether every release has the manifest of main
+        self.image = None       # the last release with an image, when it is a newer one than v2.8.0
         self.packages = {"old": ["bash\t5.3-1.fc45", "kernel-core\t7.0.1-1.fc45", "cri-o1.36\t1.36.2-1.fc45",
                                  "kubelet\t1.36.8-1", "gone\t1-1"],
                          "new": ["bash\t5.3-2.fc45", "kernel-core\t7.0.9-1.fc45", "cri-o1.36\t1.36.4-1.fc45",
@@ -76,18 +78,22 @@ class Node(World):
                                      for number, (how, when) in enumerate(self.builds)])
         self.json("pre-reboot-releases.json", self.early)
         self.json("advisories.json", self.advisories)
+        for name in ("classify-node.json", "classify-pre-reboot.json") if self.image else ():
+            self.json(name, dict(json.loads((self.facts / name).read_text()), since=self.image))
         for tag in self.tags:
             self.json("manifests/%s.yaml" % tag, self.files[MANIFEST] if self.same else at_v281(MANIFEST))
         self.json("packages.json", {side: {
             "image": "ghcr.io/gpillon/k4all-bootc:" + tag, "created": self.built, "packages": self.packages[side]}
             for side, tag in (("old", "v2.8.0"), ("new", "main"))})
 
-    def plan(self, dry=False, event="workflow_dispatch", now=NOW):
-        """(the decision, the text of the run, the red reasons)"""
+    def plan(self, dry=False, event="workflow_dispatch", now=NOW, more=None):
+        """(the decision, the text of the run, the red reasons). more: whether a person asked for one
+        more in this quarter; None is a run that nobody tells about it."""
         out, verdict = self.path / "out", self.path / "verdict.json"
         shutil.rmtree(out, ignore_errors=True)
         proc = self.run("node-track plan", "--dry-run", str(dry).lower(), "--event", event, "--output", out,
-                        "--run-url", RUN_URL, "--verdict", verdict, now=now)
+                        "--run-url", RUN_URL, "--verdict", verdict,
+                        *([] if more is None else ["--one-more", str(more).lower()]), now=now)
         doc = json.loads(verdict.read_text())
         assert doc["track"] == "node" and proc.returncode == (1 if doc["red"] else 0), proc.stderr
         return json.loads((out / "decision.json").read_text()), proc.stdout, doc["red"]
@@ -363,6 +369,158 @@ def test_a_quarter_gets_one_node_patch(node):
     node.pull(head="bot/node-track", author=BOT, created="2026-12-31T00:00:00Z")
     decision, said, _ = node.plan()
     assert decision["go"] == "close" and "closes its pull request #500" in said
+
+
+# --- one more in a quarter, when a person asks for it ---------------------------------------------------
+@pytest.fixture
+def full(node):
+    """A quarter that has its image: v2.8.0, which is the Latest one with an image."""
+    node.tags["v2.8.0"] = "2027-01-01T10:00:00Z"
+    return node
+
+
+@pytest.mark.parametrize("event, more", [
+    ("schedule", None), ("schedule", False), ("workflow_dispatch", None), ("workflow_dispatch", False)])
+def test_without_the_input_a_quarter_gets_no_second_one_and_the_run_says_how_to_ask(full, event, more):
+    decision, said, red = full.plan(event=event, more=more)
+    assert red == [] and (decision["action"], decision["go"]) == ("nothing", "")
+    assert "This quarter has a new OS image already: v2.8.0, of 2027-01-01. For one more in it, a person " \
+        "starts `gh workflow run node-track.yaml --ref main -f dry_run=false -f one_more=true`" in said
+
+
+def test_a_person_gets_one_more(node):
+    # a quarter without an image: the same files, and nothing is said about one more
+    first, _, _ = node.plan(more=True)
+    files = node.made()
+    assert "one more" not in first["body"] and first == node.plan()[0]
+    node.tags["v2.8.0"] = "2027-01-01T10:00:00Z"
+    decision, said, red = node.plan(more=True)
+    assert red == [] and (decision["action"], decision["go"], decision["version"]) == ("write", "write", "v2.8.2")
+    assert node.made() == files and node.row()["minFrom"] == "v2.8.0" and decision["gone"] == [440]
+    assert decision["over"] == [] and node.paths().returncode == 0
+    why = "it was started for one more node patch in this quarter, which has a new OS image already: v2.8.0, " \
+        "of 2027-01-01"
+    assert why in said and why in decision["body"] and node_track.ASK_AGAIN not in said
+    # it is no urgent one, and a dry run stays one
+    assert "advisory" not in said + decision["body"]
+    decision, said, red = node.plan(more=True, dry=True)
+    assert red == [] and (decision["action"], decision["go"]) == ("write", "") and "this is a dry run" in said
+
+
+def test_one_more_after_a_node_patch_of_the_quarter(node):
+    with_patches(node, ("v2.8.2", "v2.8.0"))
+    node.tags["v2.8.2"], node.image = "2027-01-02T00:00:00Z", "v2.8.2"
+    node.early = {"v2.8.2": ["Upgrader.preflight changed"]}
+    assert node.plan()[0]["action"] == "nothing"
+    decision, said, red = node.plan(more=True)
+    assert red == [] and (decision["go"], decision["version"]) == ("write", "v2.8.3"), said
+    # as in any other node patch: nobody skips the one that changed the work before the reboot
+    assert node.row()["minFrom"] == "v2.8.2" and "| Part | From (v2.8.2) | To |" in node.made()[
+        "docs/release-notes/v2.8.3.md"]
+
+
+@pytest.mark.parametrize("value, go", [("report-only", ""), ("pull-request", "write"), ("node-patch", "write")])
+def test_the_switch_counts_for_one_more_too(full, value, go):
+    full.files[POLICY] = full.files[POLICY].replace("nodeTrack: pull-request", "nodeTrack: " + value)
+    decision, _, red = full.plan(more=True)
+    assert red == [] and (decision["action"], decision["go"]) == ("write", go)
+    assert decision["merges"] is (value == "node-patch")
+
+
+@pytest.mark.parametrize("before, why", [
+    *NO.values(), (lambda n: n.cluster("v2.8.2").tag("v2.8.2", published=True), "v2.8.2 is on its way")],
+    ids=[*NO, "a cluster patch that an advisory takes over"])
+def test_what_is_in_the_way_holds_one_more_and_is_not_red(full, before, why):
+    before(full)
+    decision, said, red = full.plan(more=True)
+    assert red == [] and (decision["action"], decision["go"], decision["over"]) == ("wait", "", []), said
+    assert why in said and not full.made()
+    assert node_track.START not in said and "waits for the next run" not in said
+    # the clock does not know of it
+    assert node_track.ASK_AGAIN in said and full.plan(event="schedule")[0]["action"] == "nothing"
+
+
+def test_one_more_is_red_when_a_release_waits_for_too_long(full):
+    full.cluster("v2.8.2").tag("v2.8.2", "2026-12-20T00:00:00Z", published=True)
+    decision, _, [red] = full.plan(more=True)
+    assert decision["action"] == "stop" and "v2.8.2 was tagged more than 8 days ago" in red
+    assert "then start the node track again with " + node_track.ONE_MORE in red
+
+
+def test_a_red_reason_is_one_for_one_more_too(full):
+    full.changes.append(change(442, HOST))
+    decision, said, red = full.plan(more=True)
+    assert decision["action"] == "stop" and any("#442 has no change fragment" in why for why in red)
+    assert node_track.ASK_AGAIN in said
+    del full.changes[-1]
+    full.missing.add("packages.json")
+    (full.facts / "packages.json").unlink()
+    decision, said, red = full.plan(more=True)
+    assert decision["action"] == "stop" and "could not check" in red[0] and node_track.ASK_AGAIN in said
+
+
+MONDAYS = [("schedule", "2027-01-11T07:00:00Z"), ("schedule", "2027-01-25T07:00:00Z"),
+           ("workflow_dispatch", "2027-02-17T07:00:00Z")]
+
+
+def at(node, now):
+    """The same main on a later day, with a build of that day."""
+    node.builds, node.built = [("success", now)], now.replace("Z", ".1Z")
+    return {"now": now}
+
+
+@pytest.mark.parametrize("event, now", MONDAYS)
+@pytest.mark.parametrize("created", ["2027-01-04T08:00:00Z", "2026-12-31T00:00:00Z"])
+def test_later_runs_keep_the_pull_request_of_one_more_up_to_date(full, event, now, created):
+    """created: also one that was there before the image, and that the run with the input wrote new."""
+    full.plan(more=True)
+    full.pull(head="bot/node-track", author=BOT, releases=full.made()[RELEASES], created=created)
+    full.changes.append(change(441, HOST, fragments.path_of(441)))
+    full.fragment(441, "node")
+    decision, said, red = full.plan(event=event, **at(full, now))
+    assert red == [] and (decision["action"], decision["go"], decision["version"]) == ("write", "write", "v2.8.2")
+    assert "writes #500 new" in said and decision["gone"] == [440, 441]
+    # a person released that number by hand since: then it is an old one
+    full.files[RELEASES] = full.made()[RELEASES]
+    full.tag("v2.8.2", "2027-01-05T00:00:00Z", published=True)
+    full.latest = "v2.8.2"
+    decision, said, _ = full.plan(event=event, **at(full, now))
+    assert decision["go"] == "close" and "new OS image already: v2.8.2" in said
+
+
+def test_the_next_quarter_takes_the_open_pull_request_over(full):
+    full.plan(more=True)
+    full.pull(head="bot/node-track", author=BOT, releases=full.made()[RELEASES], created="2027-01-04T08:00:00Z")
+    for event, now in (("schedule", "2027-04-05T07:00:00Z"), ("schedule", "2027-04-26T07:00:00Z")):
+        decision, said, red = full.plan(event=event, **at(full, now))
+        assert red == [] and (decision["go"], decision["version"]) == ("write", "v2.8.2")
+        assert "writes #500 new" in said
+    # a person merged and tagged it in April: it is the one of that quarter, and the clock makes no other
+    full.files[RELEASES] = full.made()[RELEASES]
+    full.pulls.clear()
+    full.tag("v2.8.2", "2027-04-06T00:00:00Z", published=True)
+    decision, said, red = full.plan(event="schedule", **at(full, "2027-04-12T07:00:00Z"))
+    assert red == [] and decision["action"] == "nothing" and "already: v2.8.2, of 2027-04-06" in said
+
+
+@pytest.mark.parametrize("image, after", [
+    ("v2.8.0", True),       # it was written when that image was there already
+    ("v2.8.2", False),      # a person released its number by hand
+    ("v2.9.0", False), ("v2.7.9", False)])      # of these it does not know
+def test_what_an_older_pull_request_was_written_for(node, image, after):
+    node.pull(head="bot/node-track", author=BOT, created="2026-12-31T00:00:00Z",
+              releases="releases:\n- version: v2.8.0\n- version: v2.8.2\n")
+    node.write()
+    facts = Facts(str(node.facts), None, str(node.repo))
+    assert node_track.is_after(facts, 500, image, "2027-01-01T10:00:00Z") is after
+    assert node_track.is_after(facts, 500, image, "2026-12-30T10:00:00Z") is True
+    assert node_track.is_after(facts, None, image, "2026-12-30T10:00:00Z") is False
+
+
+def test_an_old_pull_request_that_cannot_be_read_is_not_closed(full):
+    full.pull(head="bot/node-track", author=BOT, releases="- x\n", created="2026-12-31T00:00:00Z")
+    decision, _, red = full.plan()
+    assert decision["go"] == "" and any("which release #500 prepares" in why for why in red)
 
 
 def test_a_blocked_release_brought_no_image(node):
@@ -657,6 +815,18 @@ def test_the_jobs_with_the_key_run_only_when_the_run_writes():
                                                                "permission-pull-requests: write"]
         assert "ref: main" in text and "helm" not in text and "podman" not in text
     assert not re.search(r"gh (pr merge|release)|/git/(tags|refs)\b|\bgit tag\b", WORKFLOWS["node-track.yaml"])
+
+
+def test_only_a_person_can_ask_for_one_more():
+    asked = WORKFLOW[True]["workflow_dispatch"]["inputs"]["one_more"]
+    assert (asked["type"], asked["default"]) == ("boolean", False)
+    told = [step for job in WORKFLOW["jobs"].values() for step in job["steps"]
+            if "one-more" in step.get("run", "") or "ONE_MORE" in step.get("env", {})]
+    [step] = told       # the merge and the tag do not know it: the pull request says enough
+    assert '--one-more "$ONE_MORE"' in step["run"]
+    for event, value, text in (("workflow_dispatch", True, "true"), ("workflow_dispatch", False, "false"),
+                               ("schedule", None, "false")):
+        assert evaluate(step["env"]["ONE_MORE"], github__event_name=event, inputs__one_more=value) == text
 
 
 def test_the_build_that_it_starts_is_a_rehearsal():

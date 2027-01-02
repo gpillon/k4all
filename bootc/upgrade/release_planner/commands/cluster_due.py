@@ -3,7 +3,7 @@
 prints true or false.
 
 The node track works on the Mondays of January, April, July and October. A quarter gets
-one node patch, and `node-track plan` looks at that. The rest is the same for both.
+one node patch by itself, and `node-track plan` looks at that. The rest is the same for both.
 
 The workflow of the cluster track starts every Monday, because cron has no "every second week".
 A scheduled run works in even ISO weeks and does nothing in the others; a run
