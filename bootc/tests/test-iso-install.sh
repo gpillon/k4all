@@ -359,7 +359,11 @@ fi
 # which collides with using ttyS0 as our console and can hang the boot.
 # sysrq_always_enabled: for the task dump of an installer that stands still. The
 # installed system does not get it.
-APPEND="$BASE_ARGS inst.text systemd.mask=brltty.service sysrq_always_enabled console=ttyS0,115200n8 console=tty0"
+# plymouth.enable=0: with plymouth, the program of the boot screen, an installer can stand
+# still at Switch Root until somebody presses a key (k4all#363). The ISOs up to v2.8.5 start
+# it. It also copied the steps of the boot to the serial port. Without it systemd writes them,
+# to the last console=, and with "quiet" only when show_status says so.
+APPEND="$BASE_ARGS plymouth.enable=0 systemd.show_status=1 inst.text systemd.mask=brltty.service sysrq_always_enabled console=tty0 console=ttyS0,115200n8"
 
 # ---------------------------------------------------------------------------
 # PHASE A: run the unattended install
