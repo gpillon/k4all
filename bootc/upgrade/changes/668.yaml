@@ -1,0 +1,3 @@
+class: node
+preReboot: false
+summary: "New nodes join from Headlamp, downloads use the proxy of the ClusterConfig, and secondary networks that are set to off are removed."

@@ -823,10 +823,12 @@ then a bridge like the others:
 - **Add the bridge on the main interface** makes it, with the
   confirmation timer. The button is there when no bridge is on the main
   interface.
-- On a cluster with kube-vip, the API address can be away for up to about 25
-  seconds at each control plane, when the bridge goes and when it comes
-  back: kube-vip's lease has to run out. `kubectl` and this page then fail
-  for a moment.
+- On a cluster with kube-vip and several control planes, another one takes
+  the API address before the network of the node that holds it changes (from
+  v2.8.6). The address is away for some seconds. With one control plane, or
+  when no other one is ready, it can be away for up to about 25 seconds, when
+  the bridge goes and when it comes back: kube-vip's lease has to run out.
+  `kubectl` and this page then fail for a moment.
 
 ### Tests
 
@@ -944,7 +946,8 @@ spec:
 Headlamp restarts to load or unload the plugin, and the page reloads.
 
 **Hosted clusters (Cloister)** sits next to it, and turns on
-`features.cloister` the same way (see [Cloister](cloister.md)).
+`features.cloister` the same way (see [Cloister](cloister.md)). Cloister's boot
+server for physical machines has its switch on the page **Add node**.
 
 The feature is the plugin only. By itself Galleria changes nothing in the
 cluster: its backend, the hub (Helm releases, private chart repositories,

@@ -5,7 +5,7 @@
 # release manifest pins a newer k4all-operator: then copy the new one here
 #   git -C <k4all-operator clone> show <tag>:config/crd/bases/k4all.magesgate.com_clusterconfigs.yaml
 # and set the version.
-# k4all-operator: v0.8.5
+# k4all-operator: v0.9.0-alpha.328.1
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -134,9 +134,29 @@ spec:
                     type: object
                   cloister:
                     description: |-
-                      Hosted Kubernetes clusters, with the Cloister console. Optional:
-                      absent or not enabled, k4all installs no Cloister.
+                      Hosted Kubernetes clusters, with the Cloister console, and Cloister's
+                      boot server for physical machines, each with its own switch. Optional:
+                      absent or with neither enabled, k4all installs no Cloister.
                     properties:
+                      bootServer:
+                        description: |-
+                          Cloister's boot server, with or without hosted clusters. Absent or not
+                          enabled: k4all installs none.
+                        properties:
+                          enabled:
+                            description: |-
+                              Install the boot server. With cloister.enabled false it runs alone: the
+                              boot server, the list of hosts and the console, without hosted clusters,
+                              Cluster API and Kamaji. With cloister.enabled true it runs beside them.
+                              Turning cloister.enabled on or off leaves the hosts and the boot media
+                              as they are. It keeps system images on a volume of 5 GiB, and machines
+                              reach it at the node ports 30443 and, to start from the network, 30080.
+                              Turning it off keeps the hosts, the boot media and their certificate, and
+                              waits for a machine that is installing itself as a node of this cluster.
+                              Needs a k4all release with the component cloister-boot: the condition
+                              CloisterBootServerReady says when it is missing.
+                            type: boolean
+                        type: object
                       enabled:
                         description: |-
                           Install Cloister, its engine and its console. Turning it off does not
@@ -671,6 +691,25 @@ spec:
                         description: Dedicated LoadBalancer IP for Cilium ingress
                         type: string
                     type: object
+                  domain:
+                    description: |-
+                      The ingress domain: k4all and its consoles name their routes
+                      <name>.<domain>, and the dashboard is dashboard.<domain>. Type the
+                      domain of a wildcard DNS record that points at the ingress IP
+                      (status.ingress.ip): apps.example.com for *.apps.example.com. The
+                      record is yours: k4all neither makes it nor checks it. Empty or left
+                      out, the domain is <ingress IP>.nip.io. While k4all finds no ingress
+                      IP, status.ingress is absent with a domain too, and nothing is
+                      published under it. Routes that you made under another domain stay as
+                      they are.
+                    maxLength: 189
+                    type: string
+                    x-kubernetes-validations:
+                    - message: 'type the domain alone, in small letters, e.g. apps.example.com
+                        for the DNS record *.apps.example.com: no *. in front, no
+                        IP address, no https://, no port'
+                      rule: self == '' || (self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                        && !self.matches('^[0-9.]+$'))
                   nginx:
                     description: |-
                       Deprecated since k4all v2.6.0: use ingress.traefik. From v2.6.0 the
@@ -715,8 +754,11 @@ spec:
                         properties:
                           additionalDevices:
                             description: |-
-                              Interfaces Cilium attaches to, in addition to ovs-bridge when the OVS
-                              bridge feature is enabled.
+                              Interfaces Cilium works on. With the OVS bridge feature, or with a
+                              NetworkBridge that carries a node's address, they are in addition to
+                              those bridges and to what Cilium finds by itself. Without either, Cilium
+                              uses only the interfaces of this list, on every node: name one of each
+                              node, or a node without any of them has no network for its pods.
                             items:
                               type: string
                             type: array
@@ -881,9 +923,11 @@ spec:
                                 acknowledge changes nothing. On a finding that blocks it counts with
                                 Accept only; on one that disrupts every decision means Accept. A pod that
                                 declares no controller is then deleted by the drain, and nothing makes it
-                                again. One that is made later under the same name needs an Accept of its
-                                own. k4all tells it by the last write of the tool that set the approvals,
-                                so take an entry out once its pod is gone.
+                                again. The same goes for a VirtualMachineInstance that no VirtualMachine
+                                and no other controller makes again. One that is made later under the same
+                                name needs an Accept of its own: uid tells the two apart. Without uid, k4all
+                                tells it by the last write of the tool that set the approvals, so take an
+                                entry out once its object is gone.
                               enum:
                               - Apply
                               - Accept
@@ -920,6 +964,12 @@ spec:
                               - kind
                               - name
                               type: object
+                            uid:
+                              description: |-
+                                The uid of the object that the Accept is for, as the finding shows it. The
+                                approval then counts for that object only, and never for another one of the
+                                same name. Read for a finding that has a uid; left out: see decision.
+                              type: string
                           required:
                           - remediation
                           - settingsHash
@@ -937,15 +987,35 @@ spec:
                 type: object
               proxy:
                 description: |-
-                  Proxy configuration for cluster-wide HTTP(S) proxy settings.
-                  Pre-boot scripts read these before the cluster starts; the operator
-                  also exposes them for in-cluster components that need proxy awareness.
+                  The HTTP proxy that is the way to the internet. Each node has its own
+                  from its file; here it is for what runs in the cluster: the operator's
+                  downloads, those of its Jobs, and CDI's imports of disk images
+                  (importProxy of the CDI resource, unless somebody else wrote it). A
+                  change needs no restart. The operator never asks a proxy for the API
+                  server.
                 properties:
                   httpProxy:
+                    description: |-
+                      The proxy for http:// addresses, like http://proxy.example.com:3128. A
+                      user and password in it are no secret: who can read this resource, the
+                      Jobs of k4all-operator-system or the CDI resource reads them. With
+                      Virtualization on it is every account of the cluster, that of any pod
+                      too: CDI imports disk images through this proxy, and shows it in the
+                      CDIConfig, which all may read. Give the proxy a user for this alone.
                     type: string
                   httpsProxy:
+                    description: |-
+                      The proxy for https:// addresses, most often the same one, with http://
+                      too: nearly every download is https. Empty: these go without a proxy. Who
+                      can read a user and password in it: see httpProxy.
                     type: string
                   noProxy:
+                    description: |-
+                      What goes without the proxy: names, domains such as .example.com, and
+                      networks, separated by commas. In the cluster the operator adds what is
+                      missing of localhost, .svc, .cluster.local, the networks of the Services,
+                      the pods and the nodes (the /24 of each node's address), and the API
+                      endpoint. The file of a node needs all of them written out.
                     type: string
                 type: object
               storage:
@@ -1173,8 +1243,8 @@ spec:
                     type: string
                   domain:
                     description: |-
-                      The ingress domain: routes are named <name>.<domain>. Today always
-                      <ip>.nip.io.
+                      The ingress domain: routes are named <name>.<domain>. It is
+                      spec.ingress.domain, or else <ip>.nip.io.
                     type: string
                   ip:
                     description: |-
@@ -1303,6 +1373,12 @@ spec:
                                 - Blocks
                                 - Disrupts
                                 - Info
+                                type: string
+                              uid:
+                                description: |-
+                                  The object's uid, when the drain loses the object for good: a pod that
+                                  declares no controller, or a VirtualMachineInstance that nothing makes
+                                  again. For the uid of its approval.
                                 type: string
                             required:
                             - kind

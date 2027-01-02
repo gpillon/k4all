@@ -951,16 +951,17 @@ spec:
         # with the new plugin. The operator's headlamp hook finds the
         # entries by name: it leaves out hangar-plugin without
         # features.virt, cairn-plugin without Rook, cellar-plugin without
-        # Velero, cloister-plugin without features.cloister and
-        # galleria-plugin without features.galleria, and merges the
+        # Velero, cloister-plugin without hosted clusters and without the
+        # boot server (features.cloister), and galleria-plugin without
+        # features.galleria, and merges the
         # entries of componentOverrides.headlamp with these by name
         # (volumeMounts by mountPath) instead of Helm's list replace. An
         # override entry with one of these names replaces it, unless it
         # runs another tag of the same image (a copy made for an older
         # release): k4all's pin stays. The hangar, hangar-node-agent,
-        # hangar-guest-bridge, cairn, cellar, cloister-engine and cloister
-        # components are the same releases' cluster objects: bump their
-        # version with these tags.
+        # hangar-guest-bridge, cairn, cellar, cloister-engine, cloister and
+        # cloister-boot components are the same releases' cluster objects:
+        # bump their version with these tags.
         # cellar-plugin is gated only by k4all-operator v0.7.3 and later:
         # older ones do not know its name and give it to Headlamp on
         # every cluster. Release it only with that operator (the manifest
@@ -1130,7 +1131,7 @@ spec:
               - name: cellar-plugin
                 mountPath: /cellar-plugin
           - name: cloister-plugin
-            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.5
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.2.0-rc.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1476,7 +1477,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.5"   # same tag as k4all-operator
+      version: "v0.9.0-alpha.328.1"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1520,7 +1521,7 @@ spec:
     # exists, and keeps the CRDs of both files (ADR-0015).
     cloister-engine:
       type: manifest
-      version: "v0.1.5"   # same tag as cloister
+      version: "v0.2.0-rc.1"   # same tag as cloister
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-engine.yaml"
       featureGate: cloister
       dependsOn:
@@ -1536,14 +1537,35 @@ spec:
     # HostedCluster's spec, and which namespaces the controller may touch).
     # The gateway sets the APIService's caBundle to its own CA: the file has
     # none, so k4all's apply never owns it. The boot server of physical
-    # machines is not in the file.
+    # machines is not in the file: it is the component cloister-boot.
     cloister:
       type: manifest
-      version: "v0.1.5"
+      version: "v0.2.0-rc.1"
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-cluster.yaml"
       featureGate: cloister
       dependsOn:
         - cloister-engine
+      custom: {}
+
+    # Cloister's boot server for physical machines, with the list of the
+    # machines that started from it: features.cloister.bootServer.enabled (gate
+    # cloisterBootServer: k4all-operator v0.9.0 and later, k4all v2.8.6; an
+    # older one does not know the gate and skips the component). It runs with
+    # hosted clusters or without them. The file is all that it needs alone,
+    # without cloister-engine and cloister. Beside hosted clusters the
+    # operator's cloister-boot hook applies and removes only the objects with
+    # the label app.kubernetes.io/component: boot, because the others are in
+    # cloister-cluster.yaml too. The hosts, the boot media and the boot
+    # server's certificate are in no file, so they stay (ADR-0015).
+    # dependsOn: beside hosted clusters it is installed after Cloister, and
+    # with both turned off at once it goes first.
+    cloister-boot:
+      type: manifest
+      version: "v0.2.0-rc.1"   # same tag as cloister
+      source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-boot-alone.yaml"
+      featureGate: cloisterBootServer
+      dependsOn:
+        - cloister
       custom: {}
 
     # --- GitOps ---
@@ -1837,7 +1859,28 @@ spec:
       # external: its operating system is left alone (k4all-operator#308). The
       # status says what the operator does while it does it. The CRDs change in
       # their texts, and in one more state of a network change (RevertFailed).
-      version: "v0.8.5"
+      # v0.9.0 (k4all v2.8.6): a NodeJoinRequest brings a node in: it makes the
+      # command for a worker or a control plane, the volume with a profile, and
+      # the installation of a machine that waits in Cloister (k4all#554,
+      # k4all#555, k4all#560, k4all#561). Cloister's boot server has a gate of
+      # its own, and runs without hosted clusters (k4all#559).
+      # spec.ingress.domain is the domain of the dashboard's name
+      # (k4all-operator#131). The operator, its Jobs and CDI download through
+      # spec.proxy (k4all#564). features.ovsCni can be turned off: node by node,
+      # and not while something uses it (k4all-operator#181). Every Cilium
+      # leaves Multus's configuration alone (k4all-operator#180) and gives new
+      # pods their network faster after a boot (k4all#377). Another control
+      # plane takes the API address before a node's network changes
+      # (k4all-operator#183). The images of a hop and of the components are on
+      # the nodes before anything stops for them (k4all#356,
+      # k4all-operator#226). The CRDs in a chart's crds/ follow the chart
+      # (k4all-operator#189). Succeeded means that the cluster has the release's
+      # manifest (k4all#553), and nothing older is applied over a newer version
+      # that runs (k4all-operator#201). A new operator that does not get Ready
+      # goes back to the one before it (k4all-operator#309). A VMI without a
+      # VirtualMachine holds the drain of its node. One new CRD,
+      # NodeJoinRequest; the others get optional fields only.
+      version: "v0.9.0-alpha.328.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system

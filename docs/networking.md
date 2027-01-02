@@ -247,7 +247,8 @@ From v2.8.6 the Ingress page of the k4all settings in Headlamp warns as long as 
 ClusterConfig has the old key.
 
 In a kickstart they are `--ingress-traefik-ip`, `--no-ingress-traefik` and
-`--ingress-default=traefik|cilium`. From v2.8.0 the installer refuses the old
+`--ingress-default=traefik|cilium`. The ingress domain (below) has no option: it
+is `ingress.domain` in the body of the section of k4all. From v2.8.0 the installer refuses the old
 `--ingress-nginx*` options and `--ingress-default=nginx`, and names the option to
 use.
 
@@ -340,38 +341,61 @@ untagged network. A pod or a VM names it as `default/vlan100`.
 
 ### Turned on, with Cilium
 
-The Cilium agents that run still put Multus's configuration aside, so a new
-pod gets no secondary network, and no error says so. The agents must restart
-first, then Multus. The status of the component `cilium` in the ReleaseManifest
-has the commands, for cilium-operator and the agents. From k4all-operator
-v0.8.0 they end with the restart of Multus. With an older operator, run this
-after them:
+From k4all v2.8.6 every Cilium leaves Multus's configuration alone, with this
+feature or without it. A Cilium agent reads that when it starts:
 
-```bash
-kubectl -n kube-system rollout restart ds/kube-multus-ds
-```
+- **A cluster installed with v2.8.6 or later:** there is nothing to do.
+- **A cluster that comes from an older release:** each node has it once its agent
+  has started again, which the update of the node to v2.8.6 brings. Until then the
+  agent puts Multus's configuration aside, and a new pod on that node gets no
+  secondary network, and no error says so.
 
-Until Multus has restarted after the agents (the last two commands), pods and
-VMs get no secondary network; those that asked for one before then must be
-made again.
+When you turn the feature on and some agents have not started again yet, the
+message of the component `cilium` in the ReleaseManifest names their nodes, and
+has the command that restarts cilium-operator and the agents. Read [what stops
+meanwhile](#what-stops-while-the-network-restarts) first. k4all restarts Multus
+by itself after them. Pods and VMs that asked for a secondary network before then
+must be made again.
+
+### Turned off
+
+From k4all v2.8.6 you can turn the feature off on a running cluster, with **OVS
+secondary networks** in **k4all > Settings > Features**, or with
+`features.ovsCni.enabled: false`. The operator takes Multus's configuration off
+one node after the other, looks whether a new pod gets its network there, and
+then removes OVS CNI and Multus. That takes about two minutes. The condition
+`SecondaryNetworks` of the ClusterConfig is `Removing` meanwhile, and names the nodes
+that are not done.
+
+**Nothing is removed while something needs it.** Multus and OVS CNI then stay, and
+go on as before. The condition is `Refused` then, and names what holds them:
+
+| What holds them | What to do |
+|---|---|
+| a pod or a VM with a secondary network, also a VM that is stopped | take the network out of it, or delete it |
+| a NetworkAttachmentDefinition that k4all did not make | save it and delete it: the kind goes with Multus, and every object of it |
+| a node that is not Ready | start it, or delete the Node when the machine does not come back |
+
+The operator looks again every minute, and begins by itself when nothing holds
+them any more. To keep them, set the field back to `true`. That works at any
+moment, also while they are being removed.
+
+- **A Deployment or a CronJob that has no pod at that moment** holds nothing. Its
+  next pod starts without the secondary network.
+- **The networks of the Network page stay**, with their bridges and the addresses
+  of the nodes. One that is for VMs and pods is `Failed` after that, because its
+  attachment is gone. It comes back with the feature.
+- **Do not delete `ds/kube-multus-ds` by hand**, to turn the feature off or for
+  another reason: its configuration stays on the nodes, and no new pod starts.
+
+**Was the field already `false`, and refused?** From v2.8.0 to v2.8.5 k4all kept
+Multus in that case. The update to v2.8.6 then removes it, when nothing of the
+table holds it. To keep it, set the field to `true` before the update.
 
 ### Turned off: no new pod starts
 
-From v0.8.0 the operator refuses to turn `features.ovsCni` off on a cluster
-where Multus is installed. Multus and OVS CNI stay installed and managed, the
-ClusterConfig gets the condition `SecondaryNetworks` with reason `Refused`, and
-setting the field back to `true` clears it. An earlier operator removed Multus
-and left its CNI configuration on every node, where no new pod could start
-afterwards. While the change is refused:
-
-- **Do not delete `ds/kube-multus-ds` by hand.** The operator then uninstalls
-  the rest, with the attachment CRD and every attachment. Set the field back to
-  `true` first.
-- **Set the field back to `true` before you go back to operator v0.7.5.** The
-  ClusterConfig keeps `false` while the change is refused, and v0.7.5 would
-  uninstall Multus.
-
-The rest of this part is for a cluster where an earlier operator removed Multus.
+This is for a cluster where k4all v2.7.8 or older removed Multus and left its CNI
+configuration on the nodes.
 
 In that state the pods that run go on, the node is Ready and the
 ReleaseManifest too. New pods stay in `ContainerCreating`, with `plugin
@@ -419,7 +443,8 @@ cluster:
 |---|---|---|
 | `devices`, with `forceDeviceDetection: true` | the OVS bridge is on, or a bridge of the Network page carries a node's address | Cilium 1.20 does not find such a bridge by itself. An agent that starts without the name stops with `unable to determine direct routing device` |
 | `socketLB.hostNamespaceOnly: true` | Virtualization is on | VMs on the pod network reach the Services, DNS included |
-| `cni.exclusive: false` | `features.ovsCni` is on | Multus keeps its configuration |
+| `cni.exclusive: false` | from v2.8.6 always, before that while `features.ovsCni` is on | Multus keeps its configuration. Another CNI that somebody installed by hand keeps its own too: remove what is left of one in `/etc/cni/net.d` when you do not use it any more |
+| `apiRateLimit`, for new pods | from v2.8.6 always | after a boot the pods of a node do not wait for each other to get their network |
 | `k8sServiceHost`, `k8sServicePort` | from v2.7.2 always with kube-proxy replacement, and on a cluster without kube-proxy from v2.7.1 | the agents find the API server without the `kubernetes` Service. It is kubeadm's `controlPlaneEndpoint`, or the address that the only API server advertises. When k4all finds neither, with two control planes and no endpoint for example, it does not apply Cilium, and the message says so |
 | `defaultLBServiceIPAM: none` | from v2.8.0, while k4all runs MetalLB | see [above](#loadbalancer-addresses-from-the-control-plane) |
 | `operator.replicas: 1` | from v2.8.1, while only one node can run cilium-operator | a second pod finds no place there |
@@ -455,8 +480,9 @@ kubectl -n kube-system delete pods -l io.cilium/app=operator --timeout=2m && \
   (`gatewayAPI`, for one). Agents that start without them stop again and again
   with `Unable to find all Cilium CRDs necessary`.
 - A step that times out stops the command. It is safe to run it again.
-- When `features.ovsCni` is among what changed, Multus must restart after the
-  agents: see [Turned on, with Cilium](#turned-on-with-cilium).
+- When `features.ovsCni` is among what changed, k4all restarts Multus after the
+  agents by itself (from v2.8.6): see [Turned on, with
+  Cilium](#turned-on-with-cilium).
 - An operator before v0.8.0 prints a command with `rollout restart` for
   cilium-operator. On a cluster of one node that never ends, and stops with
   `exceeded its progress deadline` before anything restarted. Run the command
